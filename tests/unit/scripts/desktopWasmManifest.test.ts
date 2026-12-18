@@ -19,17 +19,10 @@ vi.mock(import('node:path'), async (importOriginal) => {
 });
 
 const rolePaths = {
-    'page-ops': 'public/wasm/evb-pdf-page-ops.wasm',
+    'pdf-reader': 'public/wasm/evb-pdf-reader.wasm',
     'pdf-tile': 'public/wasm/evb-pdf-tile.wasm',
-    qpdf: 'public/wasm/evb-qpdf.wasm',
-    search: 'public/wasm/evb-pdf-search.wasm',
+    'pdf-search': 'public/wasm/evb-pdf-search.wasm',
     djvu: 'public/wasm/evb-djvu.wasm',
-    ocr: 'public/wasm/evb-tesseract.wasm',
-    'ocr-threads': 'public/wasm/evb-tesseract-threads.wasm',
-    'scan-cleanup': 'public/wasm/evb-scan-cleanup.wasm',
-    'scan-cleanup-threads': 'public/wasm/evb-scan-cleanup-threads.wasm',
-    'raster-io': 'public/wasm/evb-raster-io.wasm',
-    'pdf-image-combine-host': 'resources/wasm/evb-pdf-image-combine-host.wasm',
 };
 
 it('stats and extracts all Desktop WASM entries by their Windows ASAR names', () => {
@@ -99,7 +92,7 @@ it('looks up all desktop roles by exact staged path and ignores stale nuxt-outpu
             JSON.stringify({
                 schemaVersion: 1,
                 files: Object.entries(cohortSha256ByPath).map(([path, sha256]) => ({
-                    path: path === rolePaths['pdf-image-combine-host'] ? 'public/wasm/evb-pdf-image-combine-host.wasm' : path,
+                    path,
                     sha256,
                 })),
             }),
@@ -122,11 +115,11 @@ it('looks up all desktop roles by exact staged path and ignores stale nuxt-outpu
 it('requires the browser WASM alias map and verifies every desktop-served canonical entry', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-wasm-aliases-'));
     const asarPath = 'app.asar';
-    const qpdfBytes = Buffer.from('qpdf-wasm');
-    const qpdfSha = createHash('sha256').update(qpdfBytes).digest('hex');
+    const readerBytes = Buffer.from('reader-wasm');
+    const readerSha = createHash('sha256').update(readerBytes).digest('hex');
     const extractFile = vi.fn((_archive: string, name: string) => {
-        if (name === win32.normalize('nuxt-output/public/wasm/evb-qpdf.wasm')) {
-            return qpdfBytes;
+        if (name === win32.normalize('nuxt-output/public/wasm/evb-pdf-reader.wasm')) {
+            return readerBytes;
         }
         throw new Error(`Missing ASAR entry ${name}`);
     });
@@ -139,9 +132,9 @@ it('requires the browser WASM alias map and verifies every desktop-served canoni
         await writeFile(
             mapFile,
             JSON.stringify({
-                'evb-qpdf.wasm': { path: `/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, sha256: qpdfSha },
-                'evb-pdf-image-combine-host.wasm': {
-                    path: `/wasm/by-content/${'b'.repeat(64)}/evb-pdf-image-combine-host.wasm`,
+                'evb-pdf-reader.wasm': { path: `/wasm/by-content/${'a'.repeat(64)}/evb-pdf-reader.wasm`, sha256: readerSha },
+                'evb-engine.wasm': {
+                    path: `/wasm/by-content/${'b'.repeat(64)}/evb-engine.wasm`,
                     sha256: 'c'.repeat(64),
                 },
             }),
@@ -152,7 +145,7 @@ it('requires the browser WASM alias map and verifies every desktop-served canoni
         await writeFile(
             mapFile,
             JSON.stringify({
-                'evb-qpdf.wasm': { path: `/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`, sha256: '0'.repeat(64) },
+                'evb-pdf-reader.wasm': { path: `/wasm/by-content/${'a'.repeat(64)}/evb-pdf-reader.wasm`, sha256: '0'.repeat(64) },
             }),
         );
         expect(() => assertPackagedBrowserWasmAliases(asarPath, root, { extractFile })).toThrow(/Desktop WASM SHA-256 mismatch/u);

@@ -68,7 +68,7 @@ function createStandardWasmToolAbi(prefix, entryPoint, extra = {}) {
     };
 }
 
-const threadedMemory = { hasMax: true, shared: true, memory64: false, initial: 96, max: 65536 };
+const threadedMemory = { hasMax: true, shared: true, memory64: false, initial: 128, max: 65536 };
 
 const engineImports = functionImports('evb_host', {
     evb_host_source_len: wasmFunction(['i32'], ['f64']),
@@ -102,6 +102,15 @@ const firstPartyAbis = {
             ...engineImports,
             ...functionImports('wasi_snapshot_preview1', {
                 clock_time_get: wasmFunction(['i32', 'i64', 'i32']),
+                fd_filestat_get: wasmFunction(['i32', 'i32']),
+                path_filestat_get: wasmFunction(['i32', 'i32', 'i32', 'i32', 'i32']),
+                fd_read: wasmFunction(['i32', 'i32', 'i32', 'i32']),
+                fd_seek: wasmFunction(['i32', 'i64', 'i32', 'i32']),
+                fd_tell: wasmFunction(['i32', 'i32']),
+                path_open: wasmFunction(['i32', 'i32', 'i32', 'i32', 'i32', 'i64', 'i64', 'i32', 'i32']),
+                fd_close: wasmFunction(['i32']),
+                fd_prestat_get: wasmFunction(['i32', 'i32']),
+                fd_prestat_dir_name: wasmFunction(['i32', 'i32', 'i32']),
                 fd_write: wasmFunction(['i32', 'i32', 'i32', 'i32']),
                 sched_yield: wasmFunction([]),
                 random_get: wasmFunction(['i32', 'i32']),
@@ -177,7 +186,7 @@ const artifactBuilds = [
         packageName: 'evb-engine',
         publicRelativePath: 'public/wasm/evb-engine-threads.wasm',
         rustTarget: WASM_THREADS_TARGET,
-        // The shared memory starts at a fixed 96 pages (6 MiB), so a host can create it
+        // The shared memory starts at a fixed 128 pages (8 MiB), so a host can create it
         // without reading the module, and may grow to the 4 GiB wasm32 limit
         // (the linker otherwise caps it at its initial size). The reactor
         // startup object, which rustc leaves out of a cdylib, sets up libc and
@@ -186,7 +195,7 @@ const artifactBuilds = [
             '-C',
             'target-feature=+simd128',
             '-C',
-            'link-arg=--initial-memory=6291456',
+            `link-arg=--initial-memory=${threadedMemory.initial * 65536}`,
             '-C',
             'link-arg=--max-memory=4294967296',
             '-C',

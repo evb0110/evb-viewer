@@ -1,6 +1,6 @@
 /**
  * The host side of a threaded EVB native WASM engine, built for
- * `wasm32-wasip1-threads` (today the threaded scan cleanup engine). Every
+ * `wasm32-wasip1-threads`. Every
  * instance, the main one and one per host thread, runs on one shared memory
  * and takes the WASI imports below.
  *
@@ -15,11 +15,11 @@
  */
 
 /**
- * The shared memory's initial size in 64 KiB pages, 6 MiB. The engine is
+ * The shared memory's initial size in 64 KiB pages, 8 MiB. The engine is
  * linked with exactly this initial size (`--initial-memory`), so a host can
  * create its memory without reading the module; a mismatch fails instantiation.
  */
-export const NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES = 96;
+export const NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES = 128;
 
 /** The shared memory's maximum in 64 KiB pages, 4 GiB: the wasm32 limit the engine is linked for. */
 export const NATIVE_WASM_THREADS_MAXIMUM_MEMORY_PAGES = 65536;
@@ -49,8 +49,6 @@ export interface INativeWasmThreadImportsOptions {
     spawnThread: (startArg: number) => number;
     /** Receives text the engine writes to stdout or stderr, such as a panic message. */
     writeOutput: (text: string) => void;
-    /** Receives live sub-page stage progress relayed by the calling thread's poll loop. */
-    onProgress?: ((stage: number, completed: number, total: number) => void) | undefined;
 }
 
 const WASI_ESUCCESS = 0;
@@ -79,12 +77,7 @@ function nowNanoseconds() {
  * WASI calls Rust's standard library makes on this target, and the thread
  * spawn call. Make one set per instance.
  */
-export function createNativeWasmThreadImports({
-    memory,
-    spawnThread,
-    writeOutput,
-    onProgress,
-}: INativeWasmThreadImportsOptions): WebAssembly.Imports {
+export function createNativeWasmThreadImports({ memory, spawnThread, writeOutput }: INativeWasmThreadImportsOptions): WebAssembly.Imports {
     // The buffer object changes when the memory grows: read it on every call.
     const view = () => new DataView(memory.buffer);
     const decoder = new TextDecoder();
@@ -94,9 +87,6 @@ export function createNativeWasmThreadImports({
     return {
         env: {
             memory,
-            evb_progress: (stage: number, completed: number, total: number) => {
-                onProgress?.(unsigned(stage), unsigned(completed), unsigned(total));
-            },
         },
         wasi_snapshot_preview1: {
             clock_time_get(clockId: number, _precision: bigint, timePointer: number) {
@@ -106,6 +96,17 @@ export function createNativeWasmThreadImports({
                 view().setBigUint64(unsigned(timePointer), nowNanoseconds(), true);
                 return WASI_ESUCCESS;
             },
+            // No file descriptors or directories are preopened. Documents
+            // and scratch files are available only through evb_host.
+            fd_filestat_get: () => WASI_EBADF,
+            path_filestat_get: () => WASI_EBADF,
+            fd_read: () => WASI_EBADF,
+            fd_seek: () => WASI_EBADF,
+            fd_tell: () => WASI_EBADF,
+            path_open: () => WASI_EBADF,
+            fd_close: () => WASI_EBADF,
+            fd_prestat_get: () => WASI_EBADF,
+            fd_prestat_dir_name: () => WASI_EBADF,
             fd_write(fd: number, iovecs: number, iovecCount: number, writtenPointer: number) {
                 if (fd !== 1 && fd !== 2) {
                     return WASI_EBADF;

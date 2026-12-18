@@ -69,4 +69,55 @@ describe('native Rust targets', () => {
             rustTarget: 'aarch64-pc-windows-msvc',
         });
     });
+
+    it('normalizes platform and architecture aliases across macOS, Linux, and Windows targets and rejects unknown values', () => {
+        expect(
+            getRequestedNativeRustTarget(
+                { EVB_NATIVE_TARGET_ARCH: 'amd64', EVB_NATIVE_TARGET_PLATFORM: 'macos' },
+                { arch: 'arm64', platform: 'darwin' },
+            ),
+        ).toEqual({
+            arch: 'x64',
+            binaryExtension: '',
+            cargoTargetArgs: ['--target', 'x86_64-apple-darwin'],
+            isHostTarget: false,
+            platform: 'darwin',
+            platformArch: 'darwin-x64',
+            rustTarget: 'x86_64-apple-darwin',
+        });
+        expect(
+            getRequestedNativeRustTarget(
+                { EVB_NATIVE_TARGET_ARCH: 'aarch64', EVB_NATIVE_TARGET_PLATFORM: 'linux' },
+                { arch: 'x64', platform: 'linux' },
+            ),
+        ).toEqual({
+            arch: 'arm64',
+            binaryExtension: '',
+            cargoTargetArgs: ['--target', 'aarch64-unknown-linux-gnu'],
+            isHostTarget: false,
+            platform: 'linux',
+            platformArch: 'linux-arm64',
+            rustTarget: 'aarch64-unknown-linux-gnu',
+        });
+        expect(
+            getRequestedNativeRustTarget(
+                { EVB_NATIVE_TARGET_ARCH: 'x86_64', EVB_NATIVE_TARGET_PLATFORM: 'linux' },
+                { arch: 'x64', platform: 'linux' },
+            ),
+        ).toEqual({
+            arch: 'x64',
+            binaryExtension: '',
+            cargoTargetArgs: ['--target', 'x86_64-unknown-linux-gnu'],
+            isHostTarget: true,
+            platform: 'linux',
+            platformArch: 'linux-x64',
+            rustTarget: 'x86_64-unknown-linux-gnu',
+        });
+        expect(() => getRequestedNativeRustTarget({ EVB_NATIVE_TARGET_PLATFORM: 'freebsd' }, { arch: 'x64', platform: 'linux' })).toThrow(
+            /Unsupported native Rust target platform/u,
+        );
+        expect(() => getRequestedNativeRustTarget({ EVB_NATIVE_TARGET_ARCH: 'riscv64' }, { arch: 'x64', platform: 'linux' })).toThrow(
+            /Unsupported native Rust target architecture/u,
+        );
+    });
 });

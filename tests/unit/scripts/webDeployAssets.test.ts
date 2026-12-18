@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import path, { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
-import { readStagedBrowserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
+import type { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { readStagedBrowserWasmCohorts, stageBrowserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
 import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES } from '@scripts/wasm-artifacts.mjs';
 import { assertRouteShellModulePreloads } from '@scripts/lib/routeShellModulePreloads.mjs';
 
@@ -54,21 +54,34 @@ const {
 
 let wasmFixtureRoot: string;
 const wasmMapPath = 'app/platform/browser/browserWasmAssets.generated.json';
-const wasmCohortKeys = readStagedBrowserWasmCohorts(process.cwd()).flatMap(({ members }) => members.map(({ key }) => key));
-const wasmFixturePaths = new Set([
-    ...wasmCohortKeys,
+const canonicalWasmPaths = new Set([
     ...REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => relativePath),
     ...PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths).map((relativePath) => relativePath.replace(/^public\//u, '')),
 ]);
+let wasmFixturePaths = new Set<string>();
+let stagedCohortKeyByName = new Map<string, string>();
+
+function stagedCohortKey(name: Parameters<typeof browserWasmPath>[0]) {
+    const key = stagedCohortKeyByName.get(name);
+    if (!key) {
+        throw new Error(`Missing staged cohort key for ${name}`);
+    }
+    return key;
+}
 
 beforeAll(async () => {
-    // Keep real WASM bytes once, on the same volume as the disposable projects.
+    // Keep real WASM bytes once, on the same volume as the disposable projects,
+    // and stage cohorts inside the fixture root from the canonical public/wasm/ files.
     wasmFixtureRoot = await mkdtemp(path.join(tmpdir(), 'evb-web-wasm-'));
-    for (const relativePath of wasmFixturePaths) {
-        const destination = path.join(wasmFixtureRoot, relativePath);
+    for (const relativePath of canonicalWasmPaths) {
+        const destination = path.join(wasmFixtureRoot, 'public', relativePath);
         await mkdir(path.dirname(destination), { recursive: true });
         await copyFile(path.join(process.cwd(), 'public', relativePath), destination);
     }
+    stageBrowserWasmCohorts(wasmFixtureRoot);
+    const cohorts = readStagedBrowserWasmCohorts(wasmFixtureRoot);
+    stagedCohortKeyByName = new Map(cohorts.flatMap(({ members }) => members.map(({ name, key }) => [name, key])));
+    wasmFixturePaths = new Set([...canonicalWasmPaths, ...stagedCohortKeyByName.values()]);
 });
 
 afterAll(async () => {
@@ -82,17 +95,17 @@ async function createTempProject() {
     const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-web-assets-'));
     const roots = ['public', 'nuxt-output/public', '.vercel/output/static'];
     await mkdir(path.join(tempRoot, path.dirname(wasmMapPath)), { recursive: true });
-    await copyFile(wasmMapPath, path.join(tempRoot, wasmMapPath));
+    await copyFile(path.join(wasmFixtureRoot, wasmMapPath), path.join(tempRoot, wasmMapPath));
 
     for (const root of roots) {
         await mkdir(path.join(tempRoot, root, 'wasm'), { recursive: true });
     }
 
     for (const relativePath of wasmFixturePaths) {
-        const sourcePath = path.join(wasmFixtureRoot, relativePath);
+        const sourcePath = path.join(wasmFixtureRoot, 'public', relativePath);
         for (const root of roots) {
             // These fixtures only read or unlink WASM files. Separate directory
-            // entries preserve deletion checks without rewriting 19 MiB per case.
+            // entries preserve deletion checks without rewriting ~40 MiB per case.
             const target = path.join(tempRoot, root, relativePath);
             await mkdir(path.dirname(target), { recursive: true });
             await link(sourcePath, target);
@@ -163,7 +176,15 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('passes without PDF.js assets and enforces required Rust PDF WASM assets across desktop and hosted outputs', async () => {
+    it('passes without PDF.js assets and enforces all six Rust WASM assets across desktop and hosted outputs', async () => {
+        expect(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => relativePath).sort()).toEqual([
+            'wasm/evb-djvu.wasm',
+            'wasm/evb-engine-threads.wasm',
+            'wasm/evb-engine.wasm',
+            'wasm/evb-pdf-reader.wasm',
+            'wasm/evb-pdf-search.wasm',
+            'wasm/evb-pdf-tile.wasm',
+        ]);
         const tempRoot = await createTempProject();
         try {
             await expect(
@@ -172,16 +193,18 @@ describe('web deploy assets check', () => {
 
             for (const [outputRoot, relativePath] of [
                 ['nuxt-output/public', 'wasm/evb-pdf-tile.wasm'],
-                ['.vercel/output/static', browserWasmPath('evb-pdf-tile.wasm').slice(1)],
-                ['nuxt-output/public', 'wasm/evb-pdf-page-ops.wasm'],
-                ['.vercel/output/static', browserWasmPath('evb-pdf-page-ops.wasm').slice(1)],
+                ['.vercel/output/static', stagedCohortKey('evb-pdf-tile.wasm')],
+                ['nuxt-output/public', 'wasm/evb-pdf-reader.wasm'],
+                ['.vercel/output/static', stagedCohortKey('evb-pdf-reader.wasm')],
+                ['nuxt-output/public', 'wasm/evb-engine.wasm'],
+                ['.vercel/output/static', stagedCohortKey('evb-engine.wasm')],
             ] as const) {
                 const target = path.join(tempRoot, outputRoot, relativePath);
                 await rm(target);
                 await expect(validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: [outputRoot] })).rejects.toThrow(
                     `Missing web build output ${outputRoot} asset: ${relativePath}`,
                 );
-                await copyFile(path.join(wasmFixtureRoot, relativePath), target);
+                await copyFile(path.join(wasmFixtureRoot, 'public', relativePath), target);
             }
             const notices = 'licenses/THIRD-PARTY-NOTICES.txt';
             for (const outputRoot of ['nuxt-output/public', '.vercel/output/static']) {
@@ -195,12 +218,12 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('rejects a mismatched hosted qpdf pair', async () => {
+    it('rejects a replaced hosted pinned D9 reader', async () => {
         const tempRoot = await createTempProject();
         try {
-            const glue = path.join(tempRoot, '.vercel/output/static', browserWasmPath('evb-qpdf.mjs'));
-            await rm(glue);
-            await copyFile(path.join(tempRoot, 'public', browserWasmPath('evb-tesseract.mjs')), glue);
+            const reader = path.join(tempRoot, '.vercel/output/static', stagedCohortKey('evb-pdf-reader.wasm'));
+            await rm(reader);
+            await copyFile(path.join(wasmFixtureRoot, 'public', 'wasm/evb-pdf-tile.wasm'), reader);
             await expect(validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: ['.vercel/output/static'] })).rejects.toThrow(
                 /differs from the browser WASM map|does not match its pinned size and SHA-256/u,
             );
@@ -210,17 +233,17 @@ describe('web deploy assets check', () => {
     });
 
     it.each([
-        { outputRoot: 'nuxt-output/public', relativePath: 'wasm/evb-pdf-image-combine-host.wasm' },
-        { outputRoot: '.vercel/output/static', relativePath: browserWasmPath('evb-pdf-image-combine-host.wasm') },
-    ])('refuses a deployed combiner whose imports differ from the ABI in $outputRoot', async ({ outputRoot, relativePath }) => {
+        { outputRoot: 'nuxt-output/public', relativePath: () => 'wasm/evb-engine.wasm' },
+        { outputRoot: '.vercel/output/static', relativePath: () => stagedCohortKey('evb-engine.wasm') },
+    ])('refuses a deployed engine whose imports differ from the ABI in $outputRoot', async ({ outputRoot, relativePath }) => {
         const tempRoot = await createTempProject();
         try {
-            // A zero-import module, such as a stale in-memory-only build, lacks the host imports the combiner binds.
-            const combiner = path.join(tempRoot, outputRoot, relativePath);
-            await rm(combiner);
-            await copyFile(path.join(wasmFixtureRoot, 'wasm/evb-raster-io.wasm'), combiner);
+            // A zero-import module, such as evb-pdf-search, lacks the host imports evb-engine binds.
+            const engine = path.join(tempRoot, outputRoot, relativePath());
+            await rm(engine);
+            await copyFile(path.join(wasmFixtureRoot, 'public', 'wasm/evb-pdf-search.wasm'), engine);
             await expect(validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: [outputRoot] })).rejects.toThrow(
-                /evb-pdf-image-combine-host\.wasm: import "evb_host\.evb_host_\w+" kind expected func, got absent/u,
+                /evb-engine\.wasm: import "evb_host\.evb_host_\w+" kind expected func, got absent/u,
             );
         } finally {
             await rm(tempRoot, {

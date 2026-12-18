@@ -10,7 +10,7 @@ import type {
 
 /** A tool's threaded build (`wasm32-wasip1-threads`) and the threads each instance runs. */
 export interface INativeWasmThreadsDescriptor {
-    /** Public path of the threaded module, such as `/wasm/evb-scan-cleanup-threads.wasm`. */
+    /** Public path of the threaded module, such as `/wasm/evb-engine-threads.wasm`. */
     path: string;
     /** Host threads each instance starts; the instance keeps them for life. */
     count: number;
@@ -18,8 +18,6 @@ export interface INativeWasmThreadsDescriptor {
     faultPort?: () => MessagePort;
     /** The shared memory's maximum in 64 KiB pages. */
     maximumMemoryPages?: number;
-    /** Receives live sub-page stage progress relayed by the calling thread's poll loop. */
-    onProgress?: (stage: number, completed: number, total: number) => void;
 }
 
 /**
@@ -179,7 +177,6 @@ export function createNativeWasmThreadedInstances(
                 ...createNativeWasmThreadImports({
                     memory,
                     writeOutput,
-                    onProgress: threads.onProgress,
                     spawnThread: (startArg) => {
                         const worker = idle.shift();
                         if (!worker) {

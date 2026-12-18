@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +10,7 @@ const { assertAndroidBundle }: { assertAndroidBundle: (root: string) => string[]
     pathToFileURL(path.resolve('scripts/android/assertAndroidBundle.mjs')).href
 );
 
-it('requires the exact browser cohorts in the staged directory and ZIP, including threaded cleanup', async () => {
+it('requires the exact six-asset browser cohorts in the staged directory and ZIP, including the threaded engine', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'evb-android-bundle-'));
     const staged = path.join(root, 'assets/public');
     const archive = path.join(root, 'payload.zip');
@@ -23,12 +23,26 @@ it('requires the exact browser cohorts in the staged directory and ZIP, includin
             await mkdir(path.dirname(destination), { recursive: true });
             await copyFile(path.join('public', assetPath), destination);
         }
-        const threaded = assets['evb-scan-cleanup-threads.wasm'].path.slice(1);
-        expect(assertAndroidBundle(staged)).toContain(threaded);
+        const expectedAssets = [
+            assets['evb-djvu.wasm'].path.slice(1),
+            assets['evb-engine.wasm'].path.slice(1),
+            assets['evb-engine-threads.wasm'].path.slice(1),
+            assets['evb-pdf-reader.wasm'].path.slice(1),
+            assets['evb-pdf-search.wasm'].path.slice(1),
+            assets['evb-pdf-tile.wasm'].path.slice(1),
+        ];
+        const threaded = assets['evb-engine-threads.wasm'].path.slice(1);
+        const stagedFiles = assertAndroidBundle(staged);
+        for (const expectedAsset of expectedAssets) {
+            expect(stagedFiles).toContain(expectedAsset);
+        }
         execFileSync('zip', ['-q0r', archive, 'assets'], { cwd: root });
-        expect(assertAndroidBundle(archive)).toContain(threaded);
+        const archivedFiles = assertAndroidBundle(archive);
+        for (const expectedAsset of expectedAssets) {
+            expect(archivedFiles).toContain(expectedAsset);
+        }
 
-        const duplicate = 'assets/public/wasm/evb-scan-cleanup-threads.wasm';
+        const duplicate = 'assets/public/wasm/evb-engine-threads.wasm';
         await copyFile(path.join(staged, threaded), path.join(root, duplicate));
         execFileSync('zip', ['-q0', archive, duplicate], { cwd: root });
         expect(() => assertAndroidBundle(archive)).toThrow('Unexpected or duplicate Android WASM file');
@@ -37,9 +51,11 @@ it('requires the exact browser cohorts in the staged directory and ZIP, includin
         expect(() => assertAndroidBundle(staged)).toThrow('Missing Android WASM files');
         await writeFile(path.join(staged, threaded), 'invalid WASM');
         expect(() => assertAndroidBundle(staged)).toThrow(threaded);
-        const glue = assets['evb-qpdf.mjs'].path;
+        // Append a valid custom section so the binary still passes ABI checks while failing the map SHA-256 check.
+        const search = assets['evb-pdf-search.wasm'].path;
         await copyFile(path.join('public', threaded), path.join(staged, threaded));
-        await writeFile(path.join(staged, glue), 'altered');
+        const originalSearch = await readFile(path.join(staged, search));
+        await writeFile(path.join(staged, search), Buffer.concat([originalSearch, Buffer.from([0, 1, 0])]));
         expect(() => assertAndroidBundle(staged)).toThrow('differs from the browser WASM map');
     } finally {
         await rm(root, { recursive: true, force: true });

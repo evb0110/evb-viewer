@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     assertWasmBinaryAbi,
     inspectWasmBinaryAbi,
+    removeLinkedLibraryExports,
     type IFunctionSignature,
     type IWasmAbiSpec,
     type TValType,
@@ -200,6 +201,29 @@ describe('compiled WASM ABI gate', () => {
         const bytes = makeModule(options);
         expect(WebAssembly.validate(bytes)).toBe(true);
         expect(() => assertWasmBinaryAbi(bytes, expected, 'fixture.wasm')).toThrow(`fixture.wasm: ${error}`);
+    });
+
+    it('strips linked djvu_ and evb_pdf_tile_ function exports while keeping declared exports and linker globals', () => {
+        const typeEntries = [functionType(run)];
+        const exportEntries = [
+            [...name('memory'), 2, 0],
+            [...name('run'), 0, 0],
+            [...name('djvu_decode_page'), 0, 0],
+            [...name('evb_pdf_tile_render'), 0, 0],
+            [...name('__heap_base'), 3, 0],
+        ];
+        const raw = Buffer.from([
+            ...header,
+            ...section(1, typeEntries),
+            ...section(3, [[0]]),
+            ...section(5, [[0, ...u32(1)]]),
+            ...section(6, [[0x7f, 0, 0x41, 0, 0x0b]]),
+            ...section(7, exportEntries),
+            ...section(10, [sized([0, 0x00, 0x0b])]),
+        ]);
+        const stripped = removeLinkedLibraryExports(raw);
+        expect(() => assertWasmBinaryAbi(stripped, spec, 'linked.wasm')).not.toThrow();
+        expect(inspectWasmBinaryAbi(stripped).exports.map((entry) => entry.name)).toEqual(['memory', 'run', '__heap_base']);
     });
 
     it('rejects unsupported recursive types and truncated or invalid module bytes', () => {

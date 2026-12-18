@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { checkStagedWasmImportContracts } from '@scripts/check-wasm-import-contracts.mjs';
+import { assertBrowserWasmImportContract, checkStagedWasmImportContracts } from '@scripts/check-wasm-import-contracts.mjs';
 import { computeWasmBuildIdentity } from '@scripts/ensure-wasm-artifacts.mjs';
 import { getCargoFingerprintEnvironment } from '@scripts/lib/build-environment.mjs';
-import { BROWSER_WASM_ENGINES, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
+import { BROWSER_WASM_ENGINES, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
 
 describe('staged WASM import contracts', () => {
     it('rejects a replaced PDF reader even when the replacement has valid WASM', () => {
@@ -22,6 +22,23 @@ describe('staged WASM import contracts', () => {
         }
     });
 
+    it('enforces pinned digests and ABIs on both D9 reader modules and rejects cross-swaps', () => {
+        expect(PREBUILT_WASM_FILES.map((file) => file.publicRelativePath)).toEqual([
+            'public/wasm/evb-pdf-reader.wasm',
+            'public/wasm/evb-pdf-tile.wasm',
+        ]);
+        const readerBytes = readFileSync(new URL('../../../public/wasm/evb-pdf-reader.wasm', import.meta.url));
+        const tileBytes = readFileSync(new URL('../../../public/wasm/evb-pdf-tile.wasm', import.meta.url));
+        expect(() => assertBrowserWasmImportContract('public/wasm/evb-pdf-reader.wasm', readerBytes)).not.toThrow();
+        expect(() => assertBrowserWasmImportContract('public/wasm/evb-pdf-tile.wasm', tileBytes)).not.toThrow();
+        expect(() => assertBrowserWasmImportContract('public/wasm/evb-pdf-reader.wasm', tileBytes)).toThrow(
+            'evb-pdf-reader.wasm does not match its pinned size and SHA-256',
+        );
+        expect(() => assertBrowserWasmImportContract('public/wasm/evb-pdf-tile.wasm', readerBytes)).toThrow(
+            'evb-pdf-tile.wasm does not match its pinned size and SHA-256',
+        );
+    });
+
     it('declares every staged browser WASM asset key in browserWasmAssets.generated.d.json.ts', () => {
         const declaration = readFileSync(
             new URL('../../../app/platform/browser/browserWasmAssets.generated.d.json.ts', import.meta.url),
@@ -29,6 +46,15 @@ describe('staged WASM import contracts', () => {
         );
         const declaredKeys = [...declaration.matchAll(/'([^']+)':\s*IBrowserWasmAssetEntry/gu)].map((match) => match[1]).sort();
         const manifestKeys = BROWSER_WASM_ENGINES.flatMap(({ members }) => members.map((member) => path.posix.basename(member))).sort();
+        expect(manifestKeys).toEqual([
+            'evb-djvu.wasm',
+            'evb-engine-threads.wasm',
+            'evb-engine.wasm',
+            'evb-pdf-reader.wasm',
+            'evb-pdf-search.wasm',
+            'evb-pdf-tile.wasm',
+        ]);
+        expect(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => path.posix.basename(relativePath)).sort()).toEqual(manifestKeys);
         expect(declaredKeys).toEqual(manifestKeys);
     });
 

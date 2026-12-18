@@ -88,7 +88,7 @@ This release has an [MSRV] of 1.92.
 [#1821]: https://github.com/LaurenzV/hayro/pull/1821
 [#1894]: https://github.com/LaurenzV/hayro/pull/1894
 
-[MSRV]: ../README.md#minimum-supported-rust-version-msrv
+[MSRV]: https://github.com/LaurenzV/hayro#minimum-supported-rust-version-msrv
 
 [Unreleased]: https://github.com/LaurenzV/hayro/compare/hayro-jpeg2000-v0.6.0...HEAD
 [0.6.0]: https://github.com/LaurenzV/hayro/compare/hayro-jpeg2000-v0.5.0...hayro-jpeg2000-v0.6.0

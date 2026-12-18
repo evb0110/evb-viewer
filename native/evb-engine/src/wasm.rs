@@ -7,6 +7,14 @@ use std::{
     io::{self, Write},
 };
 
+// The serial build links this export from evb-pdf-tile. Its standalone
+// WASM bindings are disabled for the threaded WASI target.
+#[cfg(target_os = "wasi")]
+#[no_mangle]
+pub extern "C" fn evb_wasm_request_allocation_abi_version() -> u32 {
+    evb_native_support::wasm_request_allocation::WASM_REQUEST_ALLOCATION_ABI_VERSION
+}
+
 #[link(wasm_import_module = "evb_host")]
 extern "C" {
     fn evb_host_source_len(index: usize) -> f64;

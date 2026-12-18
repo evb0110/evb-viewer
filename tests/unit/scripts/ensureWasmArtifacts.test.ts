@@ -199,7 +199,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-restore-only-wt-'));
         tempRoots.push(emptyCacheDir, tempWorktree);
 
-        for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
+        for (const rel of ['native', 'packages', 'scripts', 'public/fonts']) {
             const target = path.join(process.cwd(), rel);
             const dest = path.join(tempWorktree, rel);
             mkdirSync(path.dirname(dest), { recursive: true });
@@ -217,7 +217,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         delete cacheMissEnv.EVB_CONSUME_WASM_TRANSFER;
         const staleReceipt = JSON.stringify({
             schemaVersion: 1,
-            files: [{ path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64) }],
+            files: [{ path: 'public/wasm/evb-pdf-search.wasm', sha256: '0'.repeat(64) }],
         });
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleReceipt);
 
@@ -236,7 +236,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-stale-transfer-wt-'));
         tempRoots.push(localCacheDir, tempWorktree);
 
-        for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
+        for (const rel of ['native', 'packages', 'scripts', 'public/fonts']) {
             const target = path.join(process.cwd(), rel);
             const dest = path.join(tempWorktree, rel);
             mkdirSync(path.dirname(dest), { recursive: true });
@@ -270,29 +270,34 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
 
         const staleTransferReceipt = JSON.stringify({
             schemaVersion: 1,
-            files: [{ path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64) }],
+            files: [
+                { path: 'public/wasm/evb-pdf-search.wasm', sha256: '0'.repeat(64) },
+                { path: 'public/wasm/evb-djvu.wasm', sha256: '0'.repeat(64) },
+            ],
         });
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
 
         // Case 1: restoring stale artifacts from the local cache invalidates the stale transfer receipt.
-        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe('0'.repeat(64));
+        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe('0'.repeat(64));
+        expect(readDesktopWasmPins(tempWorktree).djvu).toBe('0'.repeat(64));
         await ensureWasmArtifacts({
             env: localEnv,
             restoreOnly: true,
             root: tempWorktree,
         });
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
-        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe(expectedSha256ById.get('pdf-page-ops'));
+        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe(expectedSha256ById.get('pdf-search'));
+        expect(readDesktopWasmPins(tempWorktree).djvu).toBe(expectedSha256ById.get('djvu'));
         expect(
             createHash('sha256')
-                .update(readFileSync(path.join(tempWorktree, 'public/wasm/evb-pdf-page-ops.wasm')))
+                .update(readFileSync(path.join(tempWorktree, 'public/wasm/evb-pdf-search.wasm')))
                 .digest('hex'),
-        ).toBe(expectedSha256ById.get('pdf-page-ops'));
+        ).toBe(expectedSha256ById.get('pdf-search'));
 
         // Already-current files must also pass restore-only with an empty cache.
         rmSync(localCacheDir, { recursive: true });
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
-        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe('0'.repeat(64));
+        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe('0'.repeat(64));
 
         await ensureWasmArtifacts({
             env: localEnv,
@@ -300,7 +305,8 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             root: tempWorktree,
         });
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
-        expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe(expectedSha256ById.get('pdf-page-ops'));
+        expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe(expectedSha256ById.get('pdf-search'));
+        expect(readDesktopWasmPins(tempWorktree).djvu).toBe(expectedSha256ById.get('djvu'));
     });
 
     it('selects every Cargo WASM artifact under --rebuild-all and skips the local cache restore', async () => {
@@ -308,7 +314,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-rebuild-all-wt-'));
         tempRoots.push(localCacheDir, tempWorktree);
 
-        for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
+        for (const rel of ['native', 'packages', 'scripts', 'public/fonts']) {
             const dest = path.join(tempWorktree, rel);
             mkdirSync(path.dirname(dest), { recursive: true });
             symlinkSync(path.join(process.cwd(), rel), dest);
@@ -352,21 +358,20 @@ describe('ensure-wasm-artifacts build lanes', () => {
 
     it('builds each Cargo target directory in its own lane and batches artifacts that share flags', () => {
         const root = '/repo';
-        const lanes = partitionWasmBuildLanes(
-            ['pdf-image-combine-host', 'pdf-page-ops', 'pdf-search', 'evb-raster-io', 'scan-cleanup', 'scan-cleanup-threads'].map(entry),
-            { defaultTargetDirectory: '/repo/native/target', root },
-        );
+        const lanes = partitionWasmBuildLanes(['djvu', 'evb-engine', 'evb-engine-threads', 'pdf-search'].map(entry), {
+            defaultTargetDirectory: '/repo/native/target',
+            root,
+        });
         expect(
             lanes.map(({ groups, targetDirectory }) => [targetDirectory, groups.map((group) => group.map(({ artifact }) => artifact.id))]),
         ).toEqual([
-            ['/repo/native/target/wasm-host', [['pdf-image-combine-host']]],
-            ['/repo/native/target', [['pdf-page-ops', 'pdf-search', 'scan-cleanup'], ['evb-raster-io']]],
-            ['/repo/native/target/wasm-threads', [['scan-cleanup-threads']]],
+            ['/repo/native/target', [['djvu'], ['evb-engine', 'pdf-search']]],
+            ['/repo/native/target/wasm-threads', [['evb-engine-threads']]],
         ]);
     });
 
     it('shares a lane when an explicit target directory resolves to the default one', () => {
-        const explicit = { artifact: { ...entry('evb-raster-io').artifact, cargoTargetDir: 'native/target' } };
+        const explicit = { artifact: { ...entry('djvu').artifact, cargoTargetDir: 'native/target' } };
         const lanes = partitionWasmBuildLanes([entry('pdf-search'), explicit], {
             defaultTargetDirectory: '/repo/native/target',
             root: '/repo',
@@ -375,11 +380,11 @@ describe('ensure-wasm-artifacts build lanes', () => {
     });
 
     it('needs the default target directory only for artifacts without their own', () => {
-        expect(partitionWasmBuildLanes([entry('scan-cleanup-threads')], { defaultTargetDirectory: null, root: '/repo' })).toEqual([
-            { groups: [[entry('scan-cleanup-threads')]], targetDirectory: '/repo/native/target/wasm-threads' },
+        expect(partitionWasmBuildLanes([entry('evb-engine-threads')], { defaultTargetDirectory: null, root: '/repo' })).toEqual([
+            { groups: [[entry('evb-engine-threads')]], targetDirectory: '/repo/native/target/wasm-threads' },
         ]);
-        expect(() => partitionWasmBuildLanes([entry('scan-cleanup')], { defaultTargetDirectory: null, root: '/repo' })).toThrow(
-            'No Cargo target directory for Scan cleanup WASM',
+        expect(() => partitionWasmBuildLanes([entry('evb-engine')], { defaultTargetDirectory: null, root: '/repo' })).toThrow(
+            'No Cargo target directory for Document engine WASM',
         );
     });
 });

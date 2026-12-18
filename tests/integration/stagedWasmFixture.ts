@@ -70,9 +70,7 @@ export function loadStagedWasmFixture(relativePath: string, { testArtifactPath }
     }
     const filePath = testArtifactPath ?? resolve(projectRoot, relativePath);
     try {
-        const source = WASM_ARTIFACTS.find(
-            (artifact) => artifact.publicRelativePath === relativePath || artifact.desktopRelativePath === relativePath,
-        );
+        const source = WASM_ARTIFACTS.find((artifact) => artifact.publicRelativePath === relativePath);
         const digest = source ? readStageDigest(source.id) : requirePrebuiltPin(relativePath).sha256;
         const module = new WebAssembly.Module(readVerifiedBytes(filePath, digest));
         const exports = new Set(WebAssembly.Module.exports(module).map(({ name }) => name));

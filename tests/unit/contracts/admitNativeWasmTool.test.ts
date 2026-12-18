@@ -132,20 +132,27 @@ describe('admitNativeWasmTool', () => {
         });
     });
 
-    it('admits the staged Scan Cleanup reactor before initialization', async () => {
-        const bytes = await readFile(new URL('../../../public/wasm/evb-scan-cleanup-threads.wasm', import.meta.url));
+    it('admits the staged threaded document engine before initialization', async () => {
+        const bytes = await readFile(new URL('../../../public/wasm/evb-engine-threads.wasm', import.meta.url));
         const memory = createNativeWasmThreadMemory();
         const spawnThread = vi.fn(() => -1);
-        const { instance } = await WebAssembly.instantiate(
-            bytes,
-            createNativeWasmThreadImports({ memory, spawnThread, writeOutput: () => undefined }),
-        );
+        const { instance } = await WebAssembly.instantiate(bytes, {
+            ...createNativeWasmThreadImports({ memory, spawnThread, writeOutput: () => undefined }),
+            evb_host: {
+                evb_host_source_len: vi.fn(),
+                evb_host_source_read: vi.fn(),
+                evb_host_open: vi.fn(),
+                evb_host_write: vi.fn(),
+                evb_host_move: vi.fn(),
+                evb_host_progress: vi.fn(),
+            },
+        });
 
         const admitted = admitNativeWasmTool(instance.exports, {
-            prefix: 'evb_scan_cleanup',
+            prefix: 'evb_engine',
             runExport: 'run',
             expectedMemory: memory,
-            extraFunctions: { _initialize: 0, evb_scan_cleanup_start_threads: 1, evb_scan_cleanup_thread_fault_ptr: 0 },
+            extraFunctions: { _initialize: 0, evb_engine_start_threads: 1, evb_engine_thread_fault_ptr: 0 },
         });
         expect(admitted.ok, admitted.ok ? undefined : admitted.reason).toBe(true);
         if (admitted.ok) {

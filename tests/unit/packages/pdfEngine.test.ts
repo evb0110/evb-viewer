@@ -28,7 +28,6 @@ import { openBytes, openFile, openRange } from 'evb-pdf-rs/node';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const READER_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-reader.wasm');
-const LEGACY_PAGE_OPS_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-page-ops.wasm');
 const TILE_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-tile.wasm');
 const TAGGED_FIXTURE_PATH = resolve(REPO_ROOT, 'tests/fixtures/pdf-text/tagged-prose-table.pdf');
 const COMPOUND_PAINT_FIXTURE_PATH = resolve(REPO_ROOT, 'tests/fixtures/viewer/compound-paint.pdf');
@@ -164,7 +163,6 @@ function createInMemoryWorker(): IPdfWorkerLike {
 }
 
 let readerModule: WebAssembly.Module;
-let legacyPageOpsModule: WebAssembly.Module;
 let tileModule: WebAssembly.Module;
 let taggedBytes: Uint8Array;
 let compoundBytes: Uint8Array;
@@ -181,16 +179,14 @@ let sameLengthPathB: string;
 let passwordProtectedPath: string;
 
 beforeAll(async () => {
-    const [compiledReader, compiledLegacy, compiledTile, rawPdfA, rawPdfB, builtMetadataPdf] = await Promise.all([
+    const [compiledReader, compiledTile, rawPdfA, rawPdfB, builtMetadataPdf] = await Promise.all([
         compileWasmBinary(new Uint8Array(readFileSync(READER_WASM_PATH))),
-        compileWasmBinary(new Uint8Array(readFileSync(LEGACY_PAGE_OPS_WASM_PATH))),
         compileWasmBinary(new Uint8Array(readFileSync(TILE_WASM_PATH))),
         createMinimalPdfWithText('ALPHA-SESSION-A', 300, 200),
         createMinimalPdfWithText('BRAVO-SESSION-B', 420, 260),
         createPdfWithMetadata(),
     ]);
     readerModule = compiledReader;
-    legacyPageOpsModule = compiledLegacy;
     tileModule = compiledTile;
 
     taggedBytes = new Uint8Array(readFileSync(TAGGED_FIXTURE_PATH));
@@ -586,23 +582,6 @@ describe('evb-pdf-rs standalone package (evb-pdf-reader.wasm + evb-pdf-tile.wasm
             };
         }
         expect(v.safeParse(PDF_VIEWER_OUTLINE_ITEMS_SCHEMA, [nested]).success).toBe(false);
-    });
-
-    it('preserves backwards compatibility with evb-pdf-page-ops.wasm (encrypted.pdf returns code === "encrypted")', async () => {
-        const attempts = [
-            openDocument({ data: encryptedBytes, readerWasm: legacyPageOpsModule, tileWasm: tileModule }),
-            openFile(ENCRYPTED_FIXTURE_PATH, { readerWasm: legacyPageOpsModule, tileWasm: tileModule }),
-            openDocument({
-                data: encryptedBytes,
-                readerWasm: legacyPageOpsModule,
-                tileWasm: tileModule,
-                workerFactory: createInMemoryWorker,
-            }),
-        ];
-
-        for (const attempt of attempts) {
-            await expect(attempt).rejects.toSatisfy((error: unknown) => error instanceof PdfEngineError && error.code === 'encrypted');
-        }
     });
 
     it('fails cleanly on malformed PDFs without poisoning subsequent opens on the same runner', async () => {

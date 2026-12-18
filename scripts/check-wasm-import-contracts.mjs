@@ -52,7 +52,7 @@ export function checkStagedWasmImportContracts(root = defaultProjectRoot) {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
     try {
         const checked = checkStagedWasmImportContracts();
-        console.log(`WASM import contracts passed for ${checked} staged binaries, including their pinned Emscripten pairs.`);
+        console.log(`WASM import contracts passed for ${checked} staged binaries.`);
     } catch (error) {
         console.error(getCliErrorMessage(error));
         process.exitCode = 1;

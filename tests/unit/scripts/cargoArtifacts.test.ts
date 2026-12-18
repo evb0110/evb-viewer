@@ -7,8 +7,8 @@ import { createNativeToolBuildPlan } from '@scripts/build-native-tool.mjs';
 import { getCargoBuildEnvironment, getCargoRustflags } from '@scripts/lib/build-environment.mjs';
 import { computeNativeBuildId, getNativeExternalBuildInputs } from '@scripts/native-build-id.mjs';
 import { createWasmToolBuildPlan } from '@scripts/build-wasm-tool.mjs';
-import { getGeneratedNativeToolResource } from '@scripts/nativeResourceManifest';
-import { getWasmArtifactsByCrateName } from '@scripts/wasm-artifacts.mjs';
+import { GENERATED_NATIVE_TOOL_RESOURCES, getGeneratedNativeToolResource } from '@scripts/nativeResourceManifest';
+import { BROWSER_WASM_PUBLIC_PATHS, getWasmArtifactsByCrateName, PREBUILT_WASM_FILES } from '@scripts/wasm-artifacts.mjs';
 import { countWasmBulkMemory, lowerWasmBulkMemory } from '@scripts/lib/lower-wasm-bulk-memory.mjs';
 import { existsSync } from 'node:fs';
 
@@ -82,42 +82,39 @@ const { computeCargoInputFingerprint, copyCargoArtifactVerified, discardCargoBui
     (await import(pathToFileURL(path.join(process.cwd(), 'scripts/cargo-artifacts.mjs')).href)) as ICargoArtifactsModule;
 
 describe('Cargo artifact staging', () => {
-    it.each(getNativeExternalBuildInputs('pdf-page-ops'))(
-        'invalidates the native build ID and cache when %s changes',
-        async (inputPath) => {
-            const root = await mkdtemp(path.join(tmpdir(), 'evb-native-build-id-'));
-            const inputs = getNativeExternalBuildInputs('pdf-page-ops');
-            try {
-                for (const relativePath of [
-                    'native/Cargo.toml',
-                    'native/Cargo.lock',
-                    'native/rust-toolchain.toml',
-                    'native/pdf-page-ops/Cargo.toml',
-                    'native/pdf-page-ops/src/lib.rs',
-                    ...inputs,
-                ]) {
-                    await mkdir(path.dirname(path.join(root, relativePath)), { recursive: true });
-                    await writeFile(path.join(root, relativePath), 'original');
-                }
-                const beforeId = computeNativeBuildId(root, 'pdf-page-ops');
-                const options = {
-                    cargoArgs: ['build'],
-                    projectRoot: root,
-                    sourcePaths: getNativeExternalBuildInputs('pdf-page-ops').map((input) => path.join(root, input)),
-                    toolchain: { rustc: 'fixture' },
-                };
-                const beforeCache = await computeCargoInputFingerprint(options);
-                await writeFile(path.join(root, inputPath), 'changed bytes');
-                expect(computeNativeBuildId(root, 'pdf-page-ops')).not.toBe(beforeId);
-                expect((await computeCargoInputFingerprint(options)).fingerprint).not.toBe(beforeCache.fingerprint);
-            } finally {
-                await rm(root, {
-                    force: true,
-                    recursive: true,
-                });
+    it.each(getNativeExternalBuildInputs('evb-engine'))('invalidates the native build ID and cache when %s changes', async (inputPath) => {
+        const root = await mkdtemp(path.join(tmpdir(), 'evb-native-build-id-'));
+        const inputs = getNativeExternalBuildInputs('evb-engine');
+        try {
+            for (const relativePath of [
+                'native/Cargo.toml',
+                'native/Cargo.lock',
+                'native/rust-toolchain.toml',
+                'native/evb-engine/Cargo.toml',
+                'native/evb-engine/src/lib.rs',
+                ...inputs,
+            ]) {
+                await mkdir(path.dirname(path.join(root, relativePath)), { recursive: true });
+                await writeFile(path.join(root, relativePath), 'original');
             }
-        },
-    );
+            const beforeId = computeNativeBuildId(root, 'evb-engine');
+            const options = {
+                cargoArgs: ['build'],
+                projectRoot: root,
+                sourcePaths: getNativeExternalBuildInputs('evb-engine').map((input) => path.join(root, input)),
+                toolchain: { rustc: 'fixture' },
+            };
+            const beforeCache = await computeCargoInputFingerprint(options);
+            await writeFile(path.join(root, inputPath), 'changed bytes');
+            expect(computeNativeBuildId(root, 'evb-engine')).not.toBe(beforeId);
+            expect((await computeCargoInputFingerprint(options)).fingerprint).not.toBe(beforeCache.fingerprint);
+        } finally {
+            await rm(root, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
 
     it('discards a target build compiled under other wrapper flags and keeps one compiled under the same', async () => {
         const targetDirectory = await mkdtemp(path.join(tmpdir(), 'cargo-wrapper-flags-'));
@@ -268,8 +265,8 @@ describe('Cargo artifact staging', () => {
 
     it('proves staged bytes are identical to the Cargo build output', async () => {
         const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-cargo-artifact-'));
-        const sourcePath = path.join(tempRoot, 'native', 'target', 'release', 'evb-pdf-search');
-        const destinationPath = path.join(tempRoot, '.tmp', 'pdf-search', 'darwin-arm64', 'bin', 'evb-pdf-search');
+        const sourcePath = path.join(tempRoot, 'native', 'target', 'release', 'evb-engine');
+        const destinationPath = path.join(tempRoot, '.tmp', 'evb-engine', 'darwin-arm64', 'bin', 'evb-engine');
         const sourceBytes = Buffer.from('fresh-workspace-binary');
 
         try {
@@ -291,6 +288,7 @@ describe('Cargo artifact staging', () => {
     });
 
     it('derives every native and WASM staging plan from artifact manifests', async () => {
+        expect(GENERATED_NATIVE_TOOL_RESOURCES.map((tool) => tool.familyId)).toEqual(['windows-job-launcher', 'evb-engine']);
         for (const toolId of ['windows-job-launcher', 'evb-engine']) {
             const tool = getGeneratedNativeToolResource(toolId);
             const plan = createNativeToolBuildPlan({
@@ -310,7 +308,7 @@ describe('Cargo artifact staging', () => {
             expect(plan.rustTarget).toBe('aarch64-pc-windows-msvc');
         }
 
-        for (const crateName of ['evb-raster-io', 'pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'scan-cleanup']) {
+        for (const crateName of ['evb-djvu', 'evb-engine', 'pdf-search']) {
             for (const artifact of getWasmArtifactsByCrateName(crateName)) {
                 const plan = createWasmToolBuildPlan({
                     artifact,
@@ -324,44 +322,39 @@ describe('Cargo artifact staging', () => {
                 expect(plan.cargoArgs).toContain(artifact.rustTarget);
             }
         }
-        expect(getWasmArtifactsByCrateName('evb-raster-io').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
-            ['public/wasm/evb-raster-io.wasm', 'wasm32-unknown-unknown'],
-        ]);
         expect(
-            getWasmArtifactsByCrateName('pdf-image-combine').map((artifact) => [
+            getWasmArtifactsByCrateName('evb-djvu').map((artifact) => [
                 artifact.publicRelativePath,
-                artifact.desktopRelativePath ?? null,
                 artifact.rustTarget,
                 artifact.cargoFeatures ?? [],
                 artifact.cargoTargetDir ?? null,
             ]),
-        ).toEqual([
-            [
-                'public/wasm/evb-pdf-image-combine-host.wasm',
-                'resources/wasm/evb-pdf-image-combine-host.wasm',
-                'wasm32-unknown-unknown',
-                ['wasm-host-io'],
-                'native/target/wasm-host',
-            ],
-        ]);
+        ).toEqual([['public/wasm/evb-djvu.wasm', 'wasm32-unknown-unknown', ['viewer-wasm'], null]]);
         expect(
-            getWasmArtifactsByCrateName('scan-cleanup').map((artifact) => [
+            getWasmArtifactsByCrateName('evb-engine').map((artifact) => [
                 artifact.publicRelativePath,
                 artifact.rustTarget,
                 artifact.cargoTargetDir ?? null,
+                Boolean(artifact.lowerBulkMemory),
             ]),
         ).toEqual([
-            ['public/wasm/evb-scan-cleanup.wasm', 'wasm32-unknown-unknown', null],
+            ['public/wasm/evb-engine.wasm', 'wasm32-unknown-unknown', null, false],
             // Its own target directory lets it build concurrently with the default one.
-            ['public/wasm/evb-scan-cleanup-threads.wasm', 'wasm32-wasip1-threads', 'native/target/wasm-threads'],
+            ['public/wasm/evb-engine-threads.wasm', 'wasm32-wasip1-threads', 'native/target/wasm-threads', true],
         ]);
-        const [, threads] = getWasmArtifactsByCrateName('scan-cleanup');
+        const [, threads] = getWasmArtifactsByCrateName('evb-engine');
         expect(createWasmToolBuildPlan({ artifact: threads!, env: {}, projectRoot: '/repo' }).cargoArgs).toEqual(
             expect.arrayContaining(['--target-dir', 'native/target/wasm-threads']),
         );
         expect(getWasmArtifactsByCrateName('pdf-search').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
             ['public/wasm/evb-pdf-search.wasm', 'wasm32-unknown-unknown'],
         ]);
+        expect(PREBUILT_WASM_FILES.map((file) => file.publicRelativePath)).toEqual([
+            'public/wasm/evb-pdf-reader.wasm',
+            'public/wasm/evb-pdf-tile.wasm',
+        ]);
+        expect(BROWSER_WASM_PUBLIC_PATHS).toHaveLength(6);
+        expect(() => getWasmArtifactsByCrateName('evb-raster-io')).toThrow('Unknown WASM artifact crate: evb-raster-io');
         expect(() => getWasmArtifactsByCrateName('not-a-crate')).toThrow('Unknown WASM artifact crate: not-a-crate');
     });
 });
