@@ -11,11 +11,10 @@
         </NuxtLink>
 
         <span
-          v-if="releaseData"
           class="home-version"
+          :class="{ 'home-version-pending': loadingInstallers }"
+          >{{ releaseData?.release.tag }}</span
         >
-          {{ releaseData.release.tag }}
-        </span>
       </div>
 
       <TutorialsLink />
@@ -297,11 +296,16 @@
               </div>
             </div>
 
-            <p
-              class="installer-hint"
-              :class="{ 'installer-hint-pending': loadingInstallers && !isMounted }"
-            >
-              {{ installerPlatformHint }}
+            <p class="installer-hint">
+              <template v-if="!isMounted">
+                <span
+                  v-for="platform in installerTabs"
+                  :key="platform"
+                  :style="{ display: `var(--initial-hint-${platform}, none)` }"
+                  >{{ installerPlatformHint(platform) }}</span
+                >
+              </template>
+              <template v-else>{{ installerPlatformHint(selectedInstallerTab) }}</template>
             </p>
             <template v-if="selectedInstallerTab === 'android'">
               <AndroidInstallDetails
@@ -442,6 +446,7 @@
 </template>
 
 <script setup lang="ts">
+import { RELEASE_TAG_PATTERN } from '@contracts/releaseChannels.mjs';
 import { buildUmamiPayload, parseUsageAnalyticsConfig, sendUsageEvent } from '@usageAnalytics';
 import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
 import { GITHUB_REPOSITORY_URL } from '~/constants/githubRepositoryUrl';
@@ -585,6 +590,48 @@ const browserOnlyWebAppHint = computed(() => {
 
 const { data: releaseData, error, refresh, status } = await useLandingRelease();
 
+// Paint only labels before hydration. The live response alone supplies download targets.
+const versionKey = 'evb-landing-version';
+useHead({
+  script: [
+    {
+      key: 'landing-reload-labels',
+      tagPriority: 'critical',
+      innerHTML: `(()=>{
+      const style=document.documentElement.style;
+      const profile=document.cookie.match(/(?:^|;\\s*)${CLIENT_PROFILE_COOKIE_KEY}=(macos|windows|linux|android)-/);
+      if(profile) style.setProperty('--initial-hint-'+profile[1],'block');
+      try {
+        const tag=sessionStorage.getItem('${versionKey}');
+        if(tag && ${RELEASE_TAG_PATTERN}.test(tag)) style.setProperty('--initial-version',JSON.stringify(tag));
+      } catch {}
+    })()`,
+    },
+  ],
+});
+
+if (import.meta.client) {
+  watch(
+    status,
+    (state) => {
+      if (state !== 'success' && state !== 'error') {
+        return;
+      }
+      const tag = releaseData.value?.release.tag;
+      try {
+        if (state === 'success' && tag) {
+          sessionStorage.setItem(versionKey, tag);
+        } else {
+          sessionStorage.removeItem(versionKey);
+        }
+      } catch {
+        // Storage may be disabled. The current response still renders normally.
+      }
+    },
+    { immediate: true },
+  );
+}
+
 const installers = computed(() => releaseData.value?.assets ?? []);
 
 const selectablePlatforms = computed<TReleasePlatform[]>(() =>
@@ -654,29 +701,29 @@ const hasMirrorForSelectedPlatform = computed(() =>
   installersForSelectedPlatform.value.some((installer) => Boolean(installer.mirrorDownloadUrl)),
 );
 
-const installerPlatformHint = computed(() => {
-  if (selectedInstallerTab.value === 'macos') {
+function installerPlatformHint(platform: TInstallerTab) {
+  if (platform === 'macos') {
     return t('home.installers.platformHint.macos');
   }
 
-  if (selectedInstallerTab.value === 'windows') {
+  if (platform === 'windows') {
     return t('home.installers.platformHint.windows');
   }
 
-  if (selectedInstallerTab.value === 'linux') {
+  if (platform === 'linux') {
     return t('home.installers.platformHint.linux');
   }
 
-  if (selectedInstallerTab.value === 'android') {
+  if (platform === 'android') {
     return t('home.installers.platformHint.android');
   }
 
-  if (selectedInstallerTab.value === 'chrome') {
+  if (platform === 'chrome') {
     return t('home.installers.platformHint.chrome');
   }
 
   return t('home.installers.platformHint.default');
-});
+}
 
 const fallbackReleaseUrl = computed(() => releaseData.value?.release.htmlUrl ?? `${GITHUB_REPOSITORY_URL}/releases`);
 const softwareApplicationSchema = computed(() => {

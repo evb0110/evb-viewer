@@ -314,10 +314,16 @@
   }
 
   .home-version {
+    min-width: 8ch;
+    min-height: 1lh;
     font-family: var(--font-mono);
     font-size: 0.82rem;
     color: var(--landing-muted);
     white-space: nowrap;
+  }
+
+  .home-version-pending::before {
+    content: var(--initial-version, '');
   }
 
   .home-topbar {
@@ -575,10 +581,6 @@
 
   .installer-placeholder .installer-item-info span:last-child {
     width: min(75%, 8rem);
-  }
-
-  .installer-hint-pending {
-    visibility: hidden;
   }
 
   .installer-state {

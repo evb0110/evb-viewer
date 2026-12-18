@@ -376,6 +376,64 @@ it('keeps the Russian Mac installer and browse link in place while release data 
     }
 });
 
+it('keeps the Russian version and system requirement painted through a reload', async () => {
+    const context = await browser.newContext({
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
+        viewport: { width: 1440, height: 960 },
+    });
+    const hydration = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+        const page = await context.newPage();
+        await page.goto(origin + '/ru');
+        await page.locator('a[download$=".dmg"]').waitFor();
+        const labels = () =>
+            page.evaluate(async () => {
+                await document.fonts.ready;
+                return ['.home-version', '.installer-hint'].map((selector) => {
+                    const el = document.querySelector<HTMLElement>(selector);
+                    if (!el) {
+                        return null;
+                    }
+                    const box = el.getBoundingClientRect();
+                    const text = el.innerText || getComputedStyle(el, '::before').content.replace(/^"|"$/gu, '');
+                    return [text, getComputedStyle(el).visibility, box.x, box.y, box.height];
+                });
+            });
+        const ready = await labels();
+        expect(ready[0]?.[0]).toBe('v0.1.534');
+        expect(ready[1]?.[0]).toContain('macOS 14');
+        await page.route('**/_nuxt/*.js*', async (route) => {
+            await hydration.promise;
+            await route.continue();
+        });
+        await page.route('**/api/releases/latest', async (route) => {
+            await release.promise;
+            const response = await route.fetch();
+            const json = await response.json();
+            json.release.tag = 'v0.1.535';
+            await route.fulfill({ response, json });
+        });
+        const request = page.waitForRequest('**/api/releases/latest');
+        await page.reload({ waitUntil: 'commit' });
+        await page.locator('#features-title').waitFor();
+        const initial = await labels();
+        hydration.resolve();
+        await request;
+        const pending = await labels();
+        expect(await page.locator('a[download]').count()).toBe(0);
+        release.resolve();
+        await page.getByText('v0.1.535', { exact: true }).waitFor();
+        expect(initial).toEqual(ready);
+        expect(pending).toEqual(ready);
+        expect((await labels())[1]).toEqual(ready[1]);
+    } finally {
+        hydration.resolve();
+        release.resolve();
+        await context.close();
+    }
+});
+
 it('downloads the Android APK through the same-origin redirect without shifting the mobile viewport', async () => {
     const context = await browser.newContext({
         userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
