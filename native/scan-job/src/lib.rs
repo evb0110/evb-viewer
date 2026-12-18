@@ -74,6 +74,9 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub placement_anchors: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub matched_size_review: Option<Value>,
     pub output_mappings: Vec<Value>,
     pub per_page_stream_sizes: Vec<Value>,
 }

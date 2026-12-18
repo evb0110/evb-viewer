@@ -1,6 +1,6 @@
 use crate::{
     policy::num,
-    source::{inspect, raster, Sheet},
+    source::{inspect, raster, CanvasAccumulator, Sheet},
     DetectOptions, Report, Result, WINDOW,
 };
 use evb_native_support::job::Host;
@@ -165,19 +165,28 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         )?;
     }
     file.flush()?;
+    let match_page_size = options.settings["matchPageSize"] == true;
+    let mut canvas_acc = CanvasAccumulator::new();
     let summary = crate::anchors::calibrate(&options.settings, |visit| {
         for i in 0..count {
             let bytes = host
                 .scratch(&format!("record-{i}"))?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
+            if match_page_size {
+                let page =
+                    sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
+                canvas_acc.add(&page, &record);
+            }
             visit(i + 1, &record, None)?;
         }
         Ok(())
     })?;
+    let (_, matched_size_review) = canvas_acc.finish_with_review(true);
     Ok(Report {
         page_count: count,
         placement_anchor_summary: Some(serde_json::to_value(&summary)?),
+        matched_size_review,
         ..Default::default()
     })
 }

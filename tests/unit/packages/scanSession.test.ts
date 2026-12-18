@@ -425,4 +425,240 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         await vi.waitFor(() => expect(states.findLast((s) => s.jobId === second.jobId)?.status).toBe('canceled'));
         gate.resolve();
     });
+
+    it('emits matchedSizeReview with session identity on completed detection and base preview, never detail tiles', async () => {
+        const recordFile = encodeDetectionTable([makeDetectionRecord(1, false), makeDetectionRecord(2, false)]);
+        const rawBytes = new Uint8Array([1, 2, 3, 4]);
+        const cleanedBytes = new Uint8Array([5, 6, 7, 8, 9]);
+        const previewBlob = new Uint8Array(rawBytes.byteLength + cleanedBytes.byteLength);
+        previewBlob.set(rawBytes, 0);
+        previewBlob.set(cleanedBytes, rawBytes.byteLength);
+
+        const rawReview = {
+            appliedPolicy: 'cropped-matched' as const,
+            settled: true,
+            targetWidthPoints: 130,
+            targetHeightPoints: 135,
+            referenceWidthPoints: 100,
+            referenceHeightPoints: 99,
+            entries: [
+                {
+                    pageNumber: 1,
+                    half: 'whole' as const,
+                    axes: 'height' as const,
+                    role: 'sets-size' as const,
+                    widthPoints: 115,
+                    heightPoints: 135,
+                },
+                {
+                    pageNumber: 20,
+                    half: 'whole' as const,
+                    axes: 'width' as const,
+                    role: 'sets-size' as const,
+                    widthPoints: 130,
+                    heightPoints: 125,
+                },
+            ],
+            totalCount: 2,
+        };
+
+        const session = createScanSession<Uint8Array>({
+            async withInput(_request, _signal, use) {
+                return use(new Uint8Array([37, 80, 68, 70]));
+            },
+            async run(job) {
+                if (job.kind === 'scan-detect') {
+                    return {
+                        output: recordFile,
+                        report: {
+                            pageCount: 2,
+                            placementAnchorSummary: {
+                                schemaVersion: 2,
+                                sampleCount: 0,
+                                referenceHeightPoints: 0,
+                                toleranceNormalized: 0,
+                                topEdgeNormalized: 0,
+                                clusters: [],
+                            },
+                            matchedSizeReview: rawReview,
+                        },
+                    };
+                }
+                const isDetail = Boolean((job.options.review as { detail?: unknown } | undefined)?.detail);
+                return {
+                    output: previewBlob,
+                    report: {
+                        pageCount: 2,
+                        preview: makePreviewReport(rawBytes.byteLength, cleanedBytes.byteLength),
+                        ...(isDetail ? {} : { matchedSizeReview: rawReview }),
+                    },
+                };
+            },
+            async read(file, start, end) {
+                return file.subarray(start, end);
+            },
+            async release() {},
+            async reserve() {
+                return '/out.pdf';
+            },
+            async publish() {},
+        });
+
+        const states: TDetectionEvent[] = [];
+        session.api.onDetectionJobState((state) => states.push(state));
+        await session.api.detectAll({
+            sourcePdfPath: requireDocumentRef('/docs/mixed.pdf'),
+            ownerId: 'owner-b4',
+            documentRevision: 'rev-b4',
+            options: DEFAULT_OPTIONS,
+        });
+        await vi.waitFor(() => expect(states.at(-1)?.status).toBe('completed'));
+        const completed = states.at(-1)!;
+        if (completed.status !== 'completed') {
+            throw new Error('Expected completed detection state');
+        }
+        expect(completed.matchedSizeReview).toMatchObject({
+            identity: { ownerId: 'owner-b4', documentRevision: 'rev-b4' },
+            appliedPolicy: 'cropped-matched',
+            settled: true,
+            targetWidthPoints: 130,
+            targetHeightPoints: 135,
+            totalCount: 2,
+        });
+        expect(completed.matchedSizeReview?.entries.map((e) => [e.pageNumber, e.axes, e.role])).toEqual([
+            [1, 'height', 'sets-size'],
+            [20, 'width', 'sets-size'],
+        ]);
+
+        const detectionResultStoreId = completed.detectionResultStoreId;
+        if (!detectionResultStoreId) {
+            throw new Error('Expected detectionResultStoreId');
+        }
+        const base = await session.api.preview({
+            requestId: requireRequestId('b4-base'),
+            sourcePdfPath: requireDocumentRef('/docs/mixed.pdf'),
+            ownerId: 'owner-b4',
+            documentRevision: 'rev-b4',
+            pageNumber: requirePageNumber(1),
+            options: DEFAULT_OPTIONS,
+            detectionResultStoreId,
+            layoutDetectionComplete: true,
+            visible: true,
+        });
+        expect(base.canceled).not.toBe(true);
+        if (base.canceled) {
+            throw new Error('Expected base preview');
+        }
+        expect(base.matchedSizeReview?.identity).toEqual(completed.matchedSizeReview?.identity);
+        expect(base.matchedSizeReview?.entries).toEqual(completed.matchedSizeReview?.entries);
+
+        const detail = await session.api.preview({
+            requestId: requireRequestId('b4-detail'),
+            sourcePdfPath: requireDocumentRef('/docs/mixed.pdf'),
+            ownerId: 'owner-b4',
+            documentRevision: 'rev-b4',
+            pageNumber: requirePageNumber(1),
+            options: DEFAULT_OPTIONS,
+            detail: { basePreviewId: base.basePreviewId!, viewports: HALF_VIEWPORT, outputMode: 'bw' },
+            visible: true,
+        });
+        expect(detail.canceled).not.toBe(true);
+        if (!detail.canceled) {
+            expect(detail.matchedSizeReview).toBeUndefined();
+        }
+        session.close();
+    });
+
+    it('honors Cancel accepted between engine completion and commit without publishing, and refuses Cancel once committing', async () => {
+        const outputPdf = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
+        const postRunCheckEntered = Promise.withResolvers<void>();
+        const releasePostRunCheck = Promise.withResolvers<void>();
+        const publishEntered = Promise.withResolvers<void>();
+        const releasePublish = Promise.withResolvers<void>();
+        const published: string[] = [];
+        const released: Uint8Array[] = [];
+        let runNumber = 0;
+
+        const session = createScanSession<Uint8Array>({
+            async withInput(_request, _signal, use) {
+                const current = ++runNumber;
+                const result = await use(new Uint8Array([1]));
+                if (current === 1) {
+                    postRunCheckEntered.resolve();
+                    await releasePostRunCheck.promise;
+                }
+                return result;
+            },
+            async run(_job, _inputs, _signal, onProgress) {
+                onProgress(1, 1);
+                return {
+                    output: outputPdf,
+                    report: {
+                        pageCount: 1,
+                        summary: {
+                            inputPages: 1,
+                            outputPages: 1,
+                            spreadsSplit: 0,
+                            offcutsDiscarded: 0,
+                            deskewSkipped: 0,
+                            cropSkipped: 0,
+                            excludedPages: 0,
+                            blankPagesSkipped: 0,
+                            warnings: [],
+                            warningEvents: [],
+                        },
+                    },
+                };
+            },
+            async read(file, start, end) {
+                return file.subarray(start, end);
+            },
+            async release(file) {
+                released.push(file);
+            },
+            async reserve() {
+                return '/docs/b5-cleaned.pdf';
+            },
+            async publish(_output, path) {
+                publishEntered.resolve();
+                await releasePublish.promise;
+                published.push(path);
+            },
+        });
+
+        const states: TJobEvent[] = [];
+        session.api.onJobState((state) => states.push(state));
+        const owner = { ownerId: 'owner-b5', documentRevision: 'rev-b5' };
+
+        // Case 1: Cancel during post-engine revision check (before committing) must prevent publish.
+        const first = await session.api.start({
+            sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
+            ...owner,
+            options: DEFAULT_OPTIONS,
+        });
+        expect(first.started).toBe(true);
+        await postRunCheckEntered.promise;
+        await expect(session.api.cancel(first.jobId, owner)).resolves.toBe(true);
+        releasePostRunCheck.resolve();
+
+        await vi.waitFor(() => expect(states.findLast((s) => s.jobId === first.jobId)?.status).toBe('canceled'));
+        const firstStatuses = states.filter((s) => s.jobId === first.jobId).map((s) => s.status);
+        expect(firstStatuses).not.toContain('committing');
+        expect(firstStatuses).not.toContain('completed');
+        expect(published).toEqual([]);
+        expect(released).toEqual([outputPdf]);
+
+        // Case 2: Once committing has begun, Cancel must be refused and publication finishes.
+        const second = await session.api.start({
+            sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
+            ...owner,
+            options: DEFAULT_OPTIONS,
+        });
+        expect(second.started).toBe(true);
+        await publishEntered.promise;
+        await expect(session.api.cancel(second.jobId, owner)).resolves.toBe(false);
+        releasePublish.resolve();
+        await vi.waitFor(() => expect(states.findLast((s) => s.jobId === second.jobId)?.status).toBe('completed'));
+        expect(published).toEqual(['/docs/b5-cleaned.pdf']);
+    });
 });
