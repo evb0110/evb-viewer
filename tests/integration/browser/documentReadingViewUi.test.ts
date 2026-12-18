@@ -122,6 +122,31 @@ describe('browser document lifecycle UI', () => {
             await page.locator('html[data-first-density]').waitFor({ state: 'attached' });
             expect(await page.locator('html').getAttribute('data-animated-paper')).toBeNull();
             expect(Number(await page.locator('html').getAttribute('data-first-density'))).toBeCloseTo(2, 2);
+            // Both endpoints must be included when a page edge reaches the
+            // scroll limit, even if the other axis has no scroll range.
+            const viewer = page.locator('#pdf-viewer');
+            for (const end of [true, false]) {
+                await viewer.evaluate((element, last) => {
+                    element.scrollTop = last ? element.scrollHeight : 0;
+                }, end);
+                await expect
+                    .poll(() =>
+                        viewer.evaluate((element, last) => {
+                            const paper = element.querySelector('.page_container[data-page="1"]')!.getBoundingClientRect();
+                            const y = last ? paper.bottom - 2 : paper.top + 2;
+                            return [...element.querySelectorAll<HTMLCanvasElement>('.page_canvas canvas')].some((canvas) => {
+                                const rect = canvas.getBoundingClientRect();
+                                return (
+                                    rect.top <= y &&
+                                    y < rect.bottom &&
+                                    canvas.width >= rect.width * devicePixelRatio &&
+                                    canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+                                );
+                            });
+                        }, end),
+                    )
+                    .toBe(true);
+            }
         } finally {
             await page.context().close();
         }

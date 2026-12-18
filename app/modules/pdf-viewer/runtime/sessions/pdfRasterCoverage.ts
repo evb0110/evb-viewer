@@ -6,12 +6,7 @@ export function intersects(a: TRegion, b: TRegion) {
     return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 }
 
-/**
- * Return the smallest single paint that fills all holes in a page-space
- * rectangle. A horizontal or vertical pan normally needs just one strip.
- * All cuts use edges of existing regions, already snapped to the page grid.
- */
-export function missingRegion(wanted: TRegion, painted: readonly TRegion[]): TRegion | null {
+function holes(wanted: TRegion, painted: readonly TRegion[]) {
     let remaining = [wanted];
     for (const rect of painted) {
         const next: TRegion[] = [];
@@ -36,14 +31,44 @@ export function missingRegion(wanted: TRegion, painted: readonly TRegion[]): TRe
             }
         }
         if (!next.length) {
-            return null;
+            return next;
         }
         remaining = next;
     }
-    return remaining.reduce((a, b) => ({
-        x0: Math.min(a.x0, b.x0),
-        y0: Math.min(a.y0, b.y0),
-        x1: Math.max(a.x1, b.x1),
-        y1: Math.max(a.y1, b.y1),
-    }));
+    return remaining;
+}
+
+/** The smallest single paint that fills all holes. Usually just one strip. */
+export function missingRegion(wanted: TRegion, painted: readonly TRegion[]): TRegion | null {
+    const remaining = holes(wanted, painted);
+    return remaining.length
+        ? remaining.reduce((a, b) => ({
+              x0: Math.min(a.x0, b.x0),
+              y0: Math.min(a.y0, b.y0),
+              x1: Math.max(a.x1, b.x1),
+              y1: Math.max(a.y1, b.y1),
+          }))
+        : null;
+}
+
+/**
+ * A fully painted rectangle around this view. Exclude each gap on one
+ * axis, so even a diagonal compositor scroll cannot expose a corner hole.
+ */
+export function coveredWindow(visible: TRegion, painted: readonly TRegion[]): TRegion | null {
+    const window = { x0: 0, y0: 0, x1: 1, y1: 1 };
+    for (const gap of holes(window, painted)) {
+        if (gap.x1 <= visible.x0) {
+            window.x0 = Math.max(window.x0, gap.x1);
+        } else if (gap.x0 >= visible.x1) {
+            window.x1 = Math.min(window.x1, gap.x0);
+        } else if (gap.y1 <= visible.y0) {
+            window.y0 = Math.max(window.y0, gap.y1);
+        } else if (gap.y0 >= visible.y1) {
+            window.y1 = Math.min(window.y1, gap.y0);
+        } else {
+            return null;
+        }
+    }
+    return window;
 }

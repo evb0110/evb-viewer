@@ -19,11 +19,9 @@ export function createPdfZoomPresentation() {
     function clear() {
         if (pending) {
             pending.deadline.removeEventListener('abort', clear);
-            for (const { content, regions } of pending.frames) {
+            for (const { content, detail } of pending.frames) {
                 content.style.transform = '';
-                for (const canvas of regions) {
-                    canvas.style.visibility = '';
-                }
+                detail?.classList.remove('page_canvas__detail-layer--held');
             }
             pending = undefined;
         }
@@ -42,9 +40,9 @@ export function createPdfZoomPresentation() {
             }
             // A reduction can expose more of a large sheet than its sharp window
             // covers. Keep just the currently presented canvases in the old frame.
-            const detail = content.querySelector<HTMLElement>('.page_canvas__detail-layer');
-            const regions = detail && detail.style.visibility !== 'hidden' ? Array.from(detail.querySelectorAll('canvas')) : [];
-            return [{ box, content, before, regions, page: Number(box.dataset.page) }];
+            const layer = content.querySelector<HTMLElement>('.page_canvas__detail-layer:not(:empty)');
+            const detail = layer?.style.visibility === 'hidden' ? null : layer;
+            return [{ box, content, before, detail, page: Number(box.dataset.page) }];
         });
         if (!frames.length) {
             return;
@@ -77,12 +75,8 @@ export function createPdfZoomPresentation() {
                     return;
                 }
                 const positions = current.frames.map((frame) => ({ ...frame, after: frame.box.getBoundingClientRect() }));
-                for (const { page, before, after, regions } of positions) {
-                    if (
-                        after.width === before.width ||
-                        (after.width < before.width && !regions.length) ||
-                        !intersects(after, current.clip)
-                    ) {
+                for (const { page, before, after, detail } of positions) {
+                    if (after.width === before.width || (after.width < before.width && !detail) || !intersects(after, current.clip)) {
                         current.waiting.delete(page);
                     }
                 }
@@ -90,10 +84,8 @@ export function createPdfZoomPresentation() {
                     clear();
                     return;
                 }
-                for (const { before, after, content, regions } of positions) {
-                    for (const canvas of regions) {
-                        canvas.style.visibility = 'visible';
-                    }
+                for (const { before, after, content, detail } of positions) {
+                    detail?.classList.add('page_canvas__detail-layer--held');
                     content.style.transform = `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / after.width}, ${before.height / after.height})`;
                 }
             };

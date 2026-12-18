@@ -189,11 +189,6 @@ onBeforeUnmount(() => {
     visibility: hidden;
 }
 
-.page_presentation {
-    height: 100%;
-    transform-origin: 0 0;
-}
-
 .page_selection_layer {
     position: absolute;
     inset: 0;

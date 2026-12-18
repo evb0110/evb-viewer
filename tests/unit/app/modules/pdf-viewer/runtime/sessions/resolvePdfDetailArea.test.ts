@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import { resolvePdfPagePixelGrid } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import { missingRegion } from '@app/modules/pdf-viewer/runtime/sessions/pdfRasterCoverage';
+import { coveredWindow, missingRegion } from '@app/modules/pdf-viewer/runtime/sessions/pdfRasterCoverage';
 import { createPdfDetailRaster, resolvePdfDetailArea } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
 import { createPdfRasterQualityRefineGate } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRasterQualityRefineGate';
 import { createPdfPageResources } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
@@ -427,6 +427,21 @@ describe('resolvePdfDetailArea', () => {
 });
 
 describe('coverage of the visible PDF page', () => {
+    it('allows a native scroll across adjacent strips but stops before an unpainted corner', () => {
+        const center = { x0: 0.25, x1: 0.55, y0: 0.25, y1: 0.55 };
+        const painted = [
+            { x0: 0.1, x1: 0.6, y0: 0.15, y1: 0.85 },
+            { x0: 0.6, x1: 1, y0: 0.15, y1: 0.6 },
+        ];
+        const window = coveredWindow(center, painted)!;
+        expect(missingRegion(window, painted)).toBeNull();
+        expect(missingRegion(center, [window])).toBeNull();
+        const across = { ...center, x0: 0.45, x1: 0.75 };
+        expect(coveredWindow(across, painted)).toEqual({ x0: 0.1, x1: 1, y0: 0.15, y1: 0.6 });
+        expect(coveredWindow({ ...across, y1: 0.61 }, painted)).toBeNull();
+        expect(coveredWindow(center, [])).toBeNull();
+    });
+
     it('keeps painted strips on reversals and fills real gaps between them', () => {
         const first = { x0: 0, x1: 0.4, y0: 0, y1: 0.5 };
         const moved = { ...first, x0: 0.25, x1: 0.65 };

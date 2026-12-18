@@ -77,6 +77,11 @@
     pointer-events: none;
 }
 
+.page_presentation {
+    height: 100%;
+    transform-origin: 0 0;
+}
+
 .page_canvas {
     position: relative;
     width: 100%;
@@ -107,11 +112,53 @@
         position: absolute;
     }
 
+    .page_canvas__detail-layer--held > canvas {
+        visibility: visible;
+    }
+
+    /* Native scrolling can move the page a frame before the scroll event.
+       The two steps switch the whole layer off outside the fully painted
+       scroll range. A discrete zoom hold still shows the previous view. */
+    @supports (animation-timeline: scroll(x)) and (animation-range: 1px 2px) {
+        .page_canvas__detail-layer:not(:empty, .page_canvas__detail-layer--held) {
+            animation:
+                pdf-coverage-x linear both,
+                pdf-coverage-y linear both;
+            animation-timeline: scroll(x), scroll(y);
+        }
+    }
+
     .page_canvas__render-layer > canvas {
         /* stylelint-disable declaration-no-important -- css-important-allow: The page frame controls canvas size even with inline raster dimensions. */
         width: 100% !important;
         height: 100% !important;
         /* stylelint-enable declaration-no-important */
+    }
+}
+
+@keyframes pdf-coverage-x {
+    0%,
+    100% {
+        opacity: 0;
+        animation-timing-function: step-start;
+    }
+
+    50% {
+        opacity: 1;
+        animation-timing-function: step-end;
+    }
+}
+
+@keyframes pdf-coverage-y {
+    0%,
+    100% {
+        scale: 0;
+        animation-timing-function: step-start;
+    }
+
+    50% {
+        scale: 1;
+        animation-timing-function: step-end;
     }
 }
 

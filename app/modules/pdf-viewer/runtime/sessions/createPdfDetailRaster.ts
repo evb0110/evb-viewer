@@ -18,7 +18,7 @@ import type { TPdfPageResources } from '@app/modules/pdf-viewer/runtime/renderin
 import { DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import { resolvePdfPagePixelGrid, resolvePdfRegionPixelDimensions } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import type { IPdfLayerRenderResult } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import { intersects, missingRegion } from './pdfRasterCoverage';
+import { coveredWindow, intersects, missingRegion } from './pdfRasterCoverage';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 const SCALE_RELATIVE_TOLERANCE = 0.000_1;
@@ -66,6 +66,14 @@ interface IShownDetail extends IDetailJob {
 interface IPreparedDetail {
     job: IDetailJob;
     render: TPreparedCanvas;
+}
+
+// A page edge can pass through the viewport without exposing any more
+// paper. Keep endpoint scroll offsets inside the range, including zero.
+function scrollRange(start: number, end: number, origin: number, size: number, viewport: number) {
+    const from = start === 0 ? -1 : origin + start * size - 0.01;
+    const to = end === 1 ? 'calc(100% + 1px)' : `${origin + end * size - viewport + 0.01}px`;
+    return `${from}px ${to}`;
 }
 
 /** Page-grid-aligned paint window, bounded by the useful density and the surface budget. */
@@ -280,15 +288,15 @@ export function createPdfDetailRaster(options: {
 
     // Reveal all the high-density pixels together. A page must never have a
     // sharp island on top of a softer base while the next strip is in flight.
-    function present(pageNumber: TPageNumber, visible: IPdfPageRegion | null) {
+    function present(pageNumber: TPageNumber, visible: ReturnType<typeof readVisibleArea>) {
         const regions = shown.get(pageNumber);
         if (!regions) {
             return;
         }
         const host = options.getMountedTarget(pageNumber)?.detailHost;
-        const complete =
+        const coverage =
             visible &&
-            !missingRegion(
+            coveredWindow(
                 visible,
                 regions.map((entry) => entry.area),
             );
@@ -296,12 +304,17 @@ export function createPdfDetailRaster(options: {
             entry.visible = !!visible && intersects(entry.area, visible);
         }
         if (host) {
-            const visibility = complete ? '' : 'hidden';
+            if (coverage && visible) {
+                const x = scrollRange(coverage.x0, coverage.x1, visible.left, visible.width, visible.clipWidth);
+                const y = scrollRange(coverage.y0, coverage.y1, visible.top, visible.height, visible.clipHeight);
+                host.style.animationRange = `${x}, ${y}`;
+            }
+            const visibility = coverage ? '' : 'hidden';
             if (host.style.visibility !== visibility) {
                 host.style.visibility = visibility;
             }
         }
-        return complete;
+        return !!coverage;
     }
 
     function synchronizeVisibility() {
@@ -512,6 +525,8 @@ export function createPdfDetailRaster(options: {
         top: number;
         right: number;
         bottom: number;
+        scrollLeft: number;
+        scrollTop: number;
     }
 
     function readViewerClipRect(): IViewerClipRect | null {
@@ -527,18 +542,12 @@ export function createPdfDetailRaster(options: {
             top,
             right: left + viewer.clientWidth,
             bottom: top + viewer.clientHeight,
+            scrollLeft: viewer.scrollLeft,
+            scrollTop: viewer.scrollTop,
         };
     }
 
-    function readVisibleArea(
-        pageNumber: TPageNumber,
-        getViewerClipRect: () => IViewerClipRect | null,
-    ):
-        | (IPdfPageRegion & {
-              width: number;
-              height: number;
-          })
-        | null {
+    function readVisibleArea(pageNumber: TPageNumber, getViewerClipRect: () => IViewerClipRect | null) {
         // A discrete zoom may still show the previous reading frame inside
         // this box. Paint for the already placed layout, never its preview.
         const surface = options.getMountedTarget(pageNumber)?.container;
@@ -561,6 +570,10 @@ export function createPdfDetailRaster(options: {
             y1: (bottom - page.top) / page.height,
             width: page.width,
             height: page.height,
+            left: page.left - viewerClip.left + viewerClip.scrollLeft,
+            top: page.top - viewerClip.top + viewerClip.scrollTop,
+            clipWidth: viewerClip.right - viewerClip.left,
+            clipHeight: viewerClip.bottom - viewerClip.top,
         };
     }
 
