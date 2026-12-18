@@ -302,6 +302,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                             expectedWorkingPath: workingPath,
                             expectedDocumentRevisionToken,
                             forbidOverwriteOriginal: true,
+                            preferDirectCopy: true,
                         }),
                 );
             },
@@ -704,6 +705,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                                 stagedOutput,
                                 ...(opts.optimizeLossless ? { optimizeLossless: true } : {}),
                                 ...(forbidOverwriteOriginal ? { forbidOverwriteOriginal: true as const } : {}),
+                                ...(opts.saveMode !== 'save_as_rewrite' ? { preferDirectCopy: true as const } : {}),
                             });
                             if (stagedSaveAsResult.success) {
                                 stagedSaveAsResult = {
@@ -904,6 +906,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             optimizeLossless?: boolean;
             stagedOutput?: ITypedStagedArtifact;
             forbidOverwriteOriginal?: true;
+            preferDirectCopy?: true;
         },
     ): Promise<IPdfPersistResult> {
         const requestedSaveMode = opts?.saveMode ?? 'save_as_rewrite';
@@ -919,6 +922,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                     ...(opts?.forbidOverwriteOriginal === true || state.requiresSaveAsOnFirstSave.value === true
                         ? { forbidOverwriteOriginal: true as const }
                         : {}),
+                    ...(opts?.preferDirectCopy === true ? { preferDirectCopy: true as const } : {}),
                 };
                 const savedPath = await getDocumentFilesCapability().savePdfAs(
                     workingPath,

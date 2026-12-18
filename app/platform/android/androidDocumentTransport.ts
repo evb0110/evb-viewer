@@ -56,6 +56,67 @@ async function writeFrame(channel: IOutputChannel, id: string, sequence: number,
     });
 }
 
+export type TDownloadsSaveOutcome = { status: 'saved'; uri: string; name: string } | { status: 'conflict' };
+
+export async function sendDownloadsDocument(
+    name: string,
+    mime: string,
+    size: number,
+    chunks: AsyncIterable<ArrayBuffer>,
+    options: {
+        signal?: AbortSignal;
+        targetUri?: string;
+        expectedWitness?: string;
+        beforeWrite?: (uri: string) => Promise<void>;
+    } = {},
+): Promise<TDownloadsSaveOutcome> {
+    const channel = window.EvbDocumentOutput;
+    if (!channel) {
+        throw new Error('Binary document transfer is unavailable in this WebView');
+    }
+    options.signal?.throwIfAborted();
+    const begun = await evbShell.beginDocument({
+        name,
+        mime,
+        purpose: 'save-downloads',
+        size,
+        ...(options.targetUri ? { targetUri: options.targetUri } : {}),
+        ...(options.expectedWitness ? { expectedWitness: options.expectedWitness } : {}),
+    });
+    if (begun.conflict) {
+        return { status: 'conflict' };
+    }
+    if (!begun.id || !begun.uri) {
+        throw new Error('Cannot save document to Downloads');
+    }
+    const { id, uri } = begun;
+    try {
+        await options.beforeWrite?.(uri);
+        let sequence = 0;
+        let sent = 0;
+        for await (const bytes of chunks) {
+            options.signal?.throwIfAborted();
+            sent += bytes.byteLength;
+            if (bytes.byteLength > MAX_CHUNK || sent > size) {
+                throw new RangeError('Invalid document chunk');
+            }
+            await writeFrame(channel, id, sequence++, bytes);
+        }
+        if (sent !== size) {
+            throw new RangeError('Incomplete document');
+        }
+        options.signal?.throwIfAborted();
+        const { ok, savedUri, savedName } = await evbShell.finishDocument({ id, abort: false });
+        if (!ok) {
+            throw new Error('The document copy could not be verified');
+        }
+        return { status: 'saved', uri: savedUri ?? uri, name: savedName ?? name };
+    } catch (error) {
+        await evbShell.finishDocument({ id, abort: true }).catch(() => undefined);
+        throw error;
+    }
+}
+
 export async function sendDocument(
     purpose: 'save' | 'print' | 'share',
     name: string,

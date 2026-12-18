@@ -8,6 +8,7 @@ import {
 } from '@app/platform/browser/browserDocumentRefs';
 import { browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
+import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { destinationFileName, handleKeyOf } from '@app/platform/browser/browserPublication';
 import {
     readPersistedBrowserProtectedSignedOriginal,
@@ -79,6 +80,7 @@ export async function buildOrphanBrowserRecoveryTab(
                   .catch(() => null);
     const destination = manifest.destination ?? null;
     const managed = managedPdfSource(destination);
+    const writableExternal = getExternalDocuments()?.isWritableDestination?.(destination) === true;
     const key = handleKeyOf(destination);
     const stored = key === null ? undefined : await fileHandleStore.get(key).catch(() => undefined);
     const protectedOriginal = await readPersistedBrowserProtectedSignedOriginal(id, durable.port);
@@ -94,7 +96,7 @@ export async function buildOrphanBrowserRecoveryTab(
         fileName,
         sourceRef: stored ? createBrowserDocumentRef(stored.name, key!) : (protectedOriginal?.sourceRef ?? managed ?? workingCopyRef),
         workingCopyRef,
-        requiresSaveAsOnFirstSave: (key === null && !managed) || protectedOriginal !== null,
+        requiresSaveAsOnFirstSave: (key === null && !managed && !writableExternal) || protectedOriginal !== null,
         isDirty: true,
     };
 }

@@ -5,22 +5,29 @@ The Android app packages the same workspace and verified WASM artifacts as the b
 ## Saving a PDF
 
 - Opening a shared PDF creates a working snapshot, **not** permission to replace
-  that file. **Save a copy** (after OCR, **Save searchable copy**) opens the
-  system picker with a distinct name. After verification, **Open copy** reads
-  the provider's new file through a short-lived grant and checks its contents.
-  Cancelling or failing the write does not discard the draft.
-- To keep editing the same document, choose **EVB documents → Import PDF into
-  EVB**. **Save in EVB** publishes a new private revision under the same library
-  entry. This is separate from the original. Clearing Recent Files does not
-  delete it. Use the library menu to export or share the last saved revision.
-  These are local working copies, not backups. WebView may reclaim storage
-  under pressure even after a persistence request. Export important edits;
-  uninstalling or clearing app data also removes the copies.
-- Bridge ABI 2 adds an optional verified copy receipt. Storage writer 2 reads
-  both schemas and protects managed source IDs independently of Recent Files.
-  A version-1 shell needs the APK upgrade, not a web-only update. Existing drafts
-  stay readable without bulk migration. A writer-1 bundle must not be activated
-  after writer 2 has used the library.
+  that original file. The first **Save** writes a verified file directly to
+  **Downloads/EVB Viewer** via Android `MediaStore.Downloads` without opening
+  the system picker. Later **Save** actions on the same document (including
+  after reopening from Recent Files or from **Downloads/EVB Viewer**) check the
+  file's content witness and update that same file in place instead of creating
+  duplicate numbered copies. If another app changed the file on disk, EVB
+  refuses to overwrite it and offers **Save As…**.
+- **Save As…** opens the system picker (`ACTION_CREATE_DOCUMENT`) with a
+  compact filename when you want to export a copy to another folder or cloud
+  provider. Cancelling or failing a write never discards the open draft.
+- To keep private revisions inside the app, choose **EVB documents → Import PDF
+  into EVB**. **Save in EVB** publishes a new private revision under the same
+  library entry. Clearing Recent Files does not delete it. Use the library menu
+  to export or share the last saved revision. These are local working copies,
+  not backups. WebView may reclaim storage under pressure even after a
+  persistence request. Export important edits; uninstalling or clearing app data
+  also removes the copies.
+- Bridge ABI 7 adds direct verified **Downloads/EVB Viewer** writes and
+  `statDocument` witness checks for in-place updates and recovery settlement.
+  Storage writer 2 reads both schemas and protects managed source IDs
+  independently of Recent Files. A shell older than ABI 7 needs the APK upgrade,
+  not a web-only update. Existing drafts stay readable without bulk migration.
+  A writer-1 bundle must not be activated after writer 2 has used the library.
 
 ## Sharing a PDF
 

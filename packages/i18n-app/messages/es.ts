@@ -586,6 +586,7 @@ export default {
         saveSearchable: 'Guardar copia con texto buscable',
         saveManaged: 'Guardar en EVB',
         savedCopy: 'Se guardó {name}',
+        savedInDownloads: 'Guardado en Downloads/EVB Viewer',
         savedUnnamed: 'Copia guardada',
         openCopy: 'Abrir copia',
         openFailed: 'No se pudo abrir la copia guardada',

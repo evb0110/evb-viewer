@@ -1,6 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { androidSafPublication, installAndroidDocuments } from '@app/platform/android/androidExternalDocuments';
+import {
+    androidDownloadsDestination,
+    androidDownloadsNewDestination,
+    androidSafPublication,
+    installAndroidDocuments,
+} from '@app/platform/android/androidExternalDocuments';
 import { sendDocument, blobChunks } from '@app/platform/android/androidDocumentTransport';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { BrowserDocumentStore, browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
@@ -9,11 +14,12 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { downloadDestination, handleDestination } from '@app/platform/browser/browserPublication';
 import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapter';
-import { onDocumentNotice, type TDocumentNotice } from '@app/utils/managedDocuments';
+import { onDocumentNotice, onPdfSaved, type ISavedPdf, type TDocumentNotice } from '@app/utils/managedDocuments';
 
 const shell = vi.hoisted(() => ({
     beginDocument: vi.fn(),
     finishDocument: vi.fn(),
+    statDocument: vi.fn(),
     takeDocumentIntent: vi.fn(),
     takeDocumentNotice: vi.fn(),
     pickDocuments: vi.fn(),
@@ -176,6 +182,115 @@ describe('Android SAF publication', () => {
         } finally {
             stop();
             create.mockRestore();
+        }
+    });
+    it('saves once to Downloads/EVB Viewer, updates that URI in place on subsequent saves, and refuses external conflicts', async () => {
+        installAndroidDocuments();
+        const uri = 'content://media/external_primary/downloads/77';
+        const savedEvents: ISavedPdf[] = [];
+        const stop = onPdfSaved((event) => savedEvents.push(event));
+        try {
+            const port = createMemoryStorePort();
+            const file = await port.open('doc');
+            const v1 = new TextEncoder().encode('%PDF-1.7-first');
+            await file.writeAt(0, v1);
+            const w1 = await file.witness(v1.length);
+            channel(() => undefined);
+
+            shell.beginDocument.mockResolvedValueOnce({ id: 'tx-1', uri });
+            shell.finishDocument.mockResolvedValueOnce({ ok: true, savedUri: uri, savedName: 'report.pdf' });
+            const stage1 = vi.fn().mockResolvedValue(undefined);
+            const first = await androidSafPublication.publish(
+                androidDownloadsNewDestination('report.pdf'),
+                { file, path: 'doc', length: v1.length },
+                null,
+                stage1,
+            );
+            expect(first).toEqual({
+                status: 'published',
+                witness: w1,
+                destination: androidDownloadsDestination(uri),
+            });
+            expect(stage1).toHaveBeenCalledExactlyOnceWith(w1, androidDownloadsDestination(uri));
+            expect(shell.beginDocument).toHaveBeenLastCalledWith({
+                name: 'report.pdf',
+                mime: 'application/pdf',
+                purpose: 'save-downloads',
+                size: v1.length,
+            });
+            expect(savedEvents).toEqual([{ name: 'report.pdf', location: 'downloads' }]);
+
+            // Second save updates the same URI in place with baseline witness guard.
+            const v2 = new TextEncoder().encode('%PDF-1.7-second-edit');
+            await file.truncate(0);
+            await file.writeAt(0, v2);
+            const w2 = await file.witness(v2.length);
+            shell.beginDocument.mockResolvedValueOnce({ id: 'tx-2', uri });
+            shell.finishDocument.mockResolvedValueOnce({ ok: true, savedUri: uri, savedName: 'report.pdf' });
+            const stage2 = vi.fn().mockResolvedValue(undefined);
+            const second = await androidSafPublication.publish(
+                androidDownloadsDestination(uri),
+                { file, path: 'doc', length: v2.length },
+                w1,
+                stage2,
+            );
+            expect(second).toEqual({
+                status: 'published',
+                witness: w2,
+                destination: androidDownloadsDestination(uri),
+            });
+            expect(shell.beginDocument).toHaveBeenLastCalledWith({
+                name: 'document.pdf',
+                mime: 'application/pdf',
+                purpose: 'save-downloads',
+                size: v2.length,
+                targetUri: uri,
+                expectedWitness: w1,
+            });
+            expect(savedEvents[1]).toEqual({ name: 'report.pdf', updated: true });
+
+            // External modification conflict must abort without writing or staging.
+            shell.beginDocument.mockResolvedValueOnce({ id: '', conflict: true });
+            const stage3 = vi.fn().mockResolvedValue(undefined);
+            const third = await androidSafPublication.publish(
+                androidDownloadsDestination(uri),
+                { file, path: 'doc', length: v2.length },
+                w2,
+                stage3,
+            );
+            expect(third).toEqual({ status: 'conflict' });
+            expect(stage3).not.toHaveBeenCalled();
+
+            // Witness checks delegate to statDocument.
+            shell.statDocument.mockResolvedValueOnce({ exists: true, witness: w2, name: 'report.pdf' });
+            expect(await androidSafPublication.witness(androidDownloadsDestination(uri))).toBe(w2);
+            shell.statDocument.mockResolvedValueOnce({ exists: false });
+            expect(await androidSafPublication.witness(androidDownloadsDestination(uri))).toBeNull();
+        } finally {
+            stop();
+        }
+    });
+    it('exports via SAF without offering a duplicate-tab Open copy action', async () => {
+        installAndroidDocuments();
+        channel(() => undefined);
+        const savedEvents: ISavedPdf[] = [];
+        const stop = onPdfSaved((event) => savedEvents.push(event));
+        try {
+            const fileReceipt = {
+                id: '7b9c78ca-e3fd-4901-944e-9175dfbfecef',
+                name: 'report – copy.pdf',
+                mime: 'application/pdf',
+                size: 4,
+                persisted: false,
+                modified: 0,
+            };
+            shell.finishDocument.mockResolvedValueOnce({ ok: true, file: fileReceipt });
+            const actualName = await getExternalDocuments()!.exportPdf!('report – copy.pdf', new Blob(['%PDF']));
+            expect(actualName).toBe('report – copy.pdf');
+            expect(savedEvents).toEqual([{ name: 'report – copy.pdf' }]);
+            expect('open' in savedEvents[0]!).toBe(false);
+        } finally {
+            stop();
         }
     });
 });
