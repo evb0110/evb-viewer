@@ -216,7 +216,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             RenderPageTile => {
-                use evb_pdf_tile::{SinglePageSlice, TileBackground};
+                use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_TILE_PIXELS};
 
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -235,6 +235,18 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     return Err("A tile needs a single PDF and a one-based page".into());
                 }
                 let tile: Tile<'_> = serde_json::from_slice(tail)?;
+                // Match PDF_PAGE_IMAGE_REQUEST_SCHEMA. The public viewer region can
+                // span more pixels than the rasterizer allows in a single tile.
+                let (width, height) = (tile.width, tile.height);
+                if width == 0 || height == 0 {
+                    return Err("Empty PDF viewer tile".into());
+                }
+                if width.max(height) > 32_768 || width * height > 16_777_216 {
+                    return Err(domain_error(
+                        NativeErrorCode::TooLarge,
+                        "PDF viewer tile exceeds the page image limit",
+                    ));
+                }
                 let mut session =
                     ViewerSourceSession::request(self.source(0), self.source_len(0)?)?;
                 let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
@@ -248,13 +260,29 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 } else {
                     TileBackground::Transparent
                 };
-                let pixels = SinglePageSlice::open(slice)?.render_tile(
-                    tile.width,
-                    tile.height,
-                    background,
-                    tile.matrix,
-                )?;
-                self.sink().write_all(&pixels).map_err(io_domain_error)?;
+                let mut page = SinglePageSlice::open(slice)?;
+                // Stream whole rows to the sink. With the viewer bounds above,
+                // two half-height strips plus a two-row overlap fit the tile cap.
+                const GUTTER: u32 = 2;
+                let rows = if width * height <= MAX_TILE_PIXELS {
+                    height
+                } else {
+                    height.div_ceil(2)
+                };
+                let stride = width as usize * 4;
+                for y in (0..height).step_by(rows as usize) {
+                    let top = y.saturating_sub(GUTTER);
+                    let end = (y + rows).min(height);
+                    let bottom = (end + GUTTER).min(height);
+                    let mut matrix = tile.matrix;
+                    matrix[5] -= f64::from(top);
+                    let pixels = page.render_tile(width, bottom - top, background, matrix)?;
+                    self.sink()
+                        .write_all(
+                            &pixels[(y - top) as usize * stride..(end - top) as usize * stride],
+                        )
+                        .map_err(io_domain_error)?;
+                }
                 return Ok(written_response(1));
             }
             DecodePageImageFile => return self.decode_page_image_file(pages, tail, source_count),

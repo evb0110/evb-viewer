@@ -278,119 +278,7 @@ describe('handlePdfPageImage', () => {
         expect(mocks.runDesktopEngine).not.toHaveBeenCalled();
     });
 
-    it('subdivides renderPageTile requests above 8.5M pixels into overlapping bounded subtiles and stitches seam pixels', async () => {
-        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
-        const revision = await getWorkingCopyRevision(entry.ref, 7);
-        mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
-
-        interface IRenderedSubtileCall {
-            width: number;
-            height: number;
-            matrix: readonly [number, number, number, number, number, number];
-            outputPath: string;
-        }
-        const recordedCalls: IRenderedSubtileCall[] = [];
-        const baseMatrix: readonly [number, number, number, number, number, number] = [2, 0, 0, -2, 10, 6120];
-
-        const encodeCoords = (gx: number, gy: number) => [gx & 0xff, (gx >> 8) & 0xff, gy & 0xff, ((gy >> 8) & 0xff) | 0x80] as const;
-
-        mocks.runDesktopEngine.mockImplementation(
-            async (job: {
-                options: { payload: { width: number; height: number; matrix: readonly [number, number, number, number, number, number] } };
-            }) => {
-                const { width, height, matrix } = job.options.payload;
-                const left = baseMatrix[4] - matrix[4];
-                const top = baseMatrix[5] - matrix[5];
-                const outputPath = join(directory, `tile-${String(recordedCalls.length)}.rgba`);
-                recordedCalls.push({ width, height, matrix, outputPath });
-                const buf = new Uint8Array(width * height * 4);
-                // Stamp corners and seam-adjacent pixels with global coordinates so gutter cropping is verified.
-                const sampleRows = [0, 1, 2, 3, height - 4, height - 3, height - 2, height - 1].filter((r) => r >= 0 && r < height);
-                const sampleCols = [0, 1, 2, 3, width - 4, width - 3, width - 2, width - 1].filter((c) => c >= 0 && c < width);
-                for (const row of sampleRows) {
-                    for (const col of sampleCols) {
-                        const [r, g, b, a] = encodeCoords(left + col, top + row);
-                        const offset = (row * width + col) * 4;
-                        buf[offset] = r;
-                        buf[offset + 1] = g;
-                        buf[offset + 2] = b;
-                        buf[offset + 3] = a;
-                    }
-                }
-                await writeFile(outputPath, buf);
-                return { output: outputPath, report: { pageCount: 1, bytes: buf.byteLength, appended: false, data: null } };
-            },
-        );
-
-        // Vertical strips (exact Latin Retina canvas size: 2738x6110 = 16,729,180 px).
-        const tall = await handlePdfPageImage({ senderId: 7 }, entry.ref, {
-            expectedDocumentRevisionToken: revision.token,
-            request: {
-                pageNumber: 1,
-                width: 2738,
-                height: 6110,
-                matrix: [...baseMatrix],
-                opaque: true,
-                intent: 'display',
-            },
-        });
-        expect(tall.pixels).not.toBeNull();
-        expect(tall.pixels!.byteLength).toBe(2738 * 6110 * 4);
-        expect(recordedCalls).toHaveLength(2);
-        for (const call of recordedCalls) {
-            expect(call.width * call.height).toBeLessThanOrEqual(8_500_000);
-            await expect(stat(call.outputPath)).rejects.toMatchObject({ code: 'ENOENT' });
-        }
-        // Check seam rows (y = 3054 from strip 0, y = 3055 from strip 1) and outer corners.
-        for (const [gx, gy] of [
-            [0, 0],
-            [2737, 0],
-            [0, 3054],
-            [2737, 3054],
-            [0, 3055],
-            [2737, 3055],
-            [0, 6109],
-            [2737, 6109],
-        ] as const) {
-            const offset = (gy * 2738 + gx) * 4;
-            expect([...tall.pixels!.subarray(offset, offset + 4)]).toEqual([...encodeCoords(gx, gy)]);
-        }
-
-        // Horizontal columns (16384x600 = 9,830,400 px -> 2 columns with horizontal gutter).
-        recordedCalls.length = 0;
-        const wide = await handlePdfPageImage({ senderId: 7 }, entry.ref, {
-            expectedDocumentRevisionToken: revision.token,
-            request: {
-                pageNumber: 1,
-                width: 16_384,
-                height: 600,
-                matrix: [...baseMatrix],
-                opaque: true,
-                intent: 'display',
-            },
-        });
-        expect(wide.pixels).not.toBeNull();
-        expect(wide.pixels!.byteLength).toBe(16_384 * 600 * 4);
-        expect(recordedCalls).toHaveLength(2);
-        for (const call of recordedCalls) {
-            expect(call.width * call.height).toBeLessThanOrEqual(8_500_000);
-            await expect(stat(call.outputPath)).rejects.toMatchObject({ code: 'ENOENT' });
-        }
-        for (const [gx, gy] of [
-            [0, 0],
-            [8191, 0],
-            [8192, 0],
-            [16_383, 0],
-            [8191, 599],
-            [8192, 599],
-            [16_383, 599],
-        ] as const) {
-            const offset = (gy * 16_384 + gx) * 4;
-            expect([...wide.pixels!.subarray(offset, offset + 4)]).toEqual([...encodeCoords(gx, gy)]);
-        }
-    });
-
-    it('stops subtile rendering cleanly when sender navigates between subtiles', async () => {
+    it('discards staged tile pixels when the sender navigates before delivery', async () => {
         const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const revision = await getWorkingCopyRevision(entry.ref, 7);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
@@ -416,6 +304,6 @@ describe('handlePdfPageImage', () => {
             },
         }).catch((caught: unknown) => caught);
         expect(isAbortError(error)).toBe(true);
-        expect(mocks.runDesktopEngine).toHaveBeenCalledTimes(1);
+        await expect(stat(join(directory, 'tile-abort-0.rgba'))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 });

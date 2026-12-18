@@ -528,6 +528,46 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
         }
     });
 
+    it.each([
+        { width: 2738, height: 6110 },
+        { width: 16384, height: 600 },
+    ])('renders a $width × $height viewer tile without a seam at the raster limit', async ({ width, height }) => {
+        // Compare the join with an independent, small render through the diagonal on page 5.
+        const render = async (top: number, rows: number) => {
+            const outputPath = join(scratchDir, `viewer-${width}-${rows}.rgba`);
+            try {
+                await runDesktopEngine(
+                    {
+                        kind: 'pdf-operation',
+                        options: {
+                            operation: 'renderPageTile',
+                            pages: [5],
+                            payload: {
+                                width,
+                                height: rows,
+                                matrix: [4, 0, 0, -4, width / 2 - 600, height / 2 + 600 - top],
+                                opaque: true,
+                                slice: { intent: 'none' },
+                            },
+                        },
+                    },
+                    [geometryPdfPath],
+                    { outputPath },
+                );
+                const pixels = await readFile(outputPath);
+                expect(pixels.byteLength).toBe(width * rows * 4);
+                return pixels;
+            } finally {
+                await rm(outputPath, { force: true });
+            }
+        };
+        const whole = await render(0, height);
+        const top = height / 2 - 16;
+        const strip = await render(top, 32);
+        const offset = top * width * 4;
+        expect(whole.subarray(offset, offset + strip.length).equals(strip)).toBe(true);
+    }, TEST_TIMEOUT_MS);
+
     it(
         'matches independent pdftoppm dimensions and visual fidelity on optimize fixtures (P6 RGB and P5 grayscale)',
         async () => {
