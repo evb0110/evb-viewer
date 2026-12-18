@@ -9,6 +9,22 @@ impl<const N: usize> Drop for RemovePdfFilesOnDrop<N> {
 }
 
 #[test]
+fn long_pasted_note_round_trips_in_a_single_pdf_text_string() {
+    let mut dict = Dictionary::new();
+    let minutes = "Minutes of the meeting, pasted in full. ".repeat(1_500);
+    for text in [minutes.clone(), format!("{minutes}終")] {
+        set_annotation_dict_contents(&mut dict, &text, "D:20260609123456Z");
+        let contents = dict.get(b"Contents").unwrap();
+        assert_eq!(pdf_string_to_text(contents).as_deref(), Some(text.as_str()));
+        if text.is_ascii() {
+            assert_eq!(contents.as_str().unwrap(), text.as_bytes());
+        } else {
+            assert_eq!(contents.as_str().unwrap(), encode_pdf_text_string(&text));
+        }
+    }
+}
+
+#[test]
 fn updates_note_text_on_target_and_popup() {
     let mut document = Document::with_version("1.7");
     let popup_id = document.add_object(dictionary! {

@@ -8,9 +8,9 @@ import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import { renderPdfPageTiles, type TPdfTileReader } from './renderPdfPageTiles';
 
-// Bound the metadata retained for one page, including repeated indirect
-// references. Each response is limited to 1 MiB at the WASM boundary.
-const MAX_ANNOTATION_BATCHES = 32;
+// Sparse reads can hit the input range limit well before a 1 MiB response.
+// Charge actual metadata, including repeated indirect references, per page.
+const MAX_ANNOTATION_BYTES = 32 * 1024 * 1024;
 
 type TPageData = Extract<TPdfViewerData, { kind: 'page' }>;
 
@@ -79,7 +79,8 @@ export function createPdfEngineDocument({ info, controller, read, readTile, onPa
                 }
                 const annotations = new Map<string, TPdfViewerAnnotation>();
                 let startIndex = 0;
-                for (let batch = 0; batch < MAX_ANNOTATION_BATCHES; batch++) {
+                let remaining = MAX_ANNOTATION_BYTES;
+                while (true) {
                     const result = await query({
                         kind: 'annotations',
                         pageNumber,
@@ -89,6 +90,12 @@ export function createPdfEngineDocument({ info, controller, read, readTile, onPa
                     });
                     if (result.kind !== 'annotations') {
                         break;
+                    }
+                    if (startIndex !== 0 || result.nextIndex !== undefined) {
+                        remaining -= new TextEncoder().encode(JSON.stringify(result)).byteLength;
+                        if (remaining < 0) {
+                            break;
+                        }
                     }
                     // The same indirect annotation can occur on both sides of a batch boundary.
                     for (const annotation of result.annotations) {

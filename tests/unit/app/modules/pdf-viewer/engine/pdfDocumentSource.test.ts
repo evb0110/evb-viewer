@@ -178,6 +178,38 @@ describe('createPdfDocumentSourceLoader', () => {
         await document.loadingTask.destroy();
     });
 
+    it('bounds annotation metadata by bytes when sparse reads return many small batches', async () => {
+        const read = mocks.documentFiles.getPdfViewerData;
+        read.mockResolvedValueOnce(documentInfo).mockResolvedValueOnce(pageInfo);
+        const document = (await makeLoader().open(source, 1, revision))!;
+        const page = await document.getPage(1);
+        const notes = Array.from({ length: 81 }, (_, index) => ({
+            id: `${index + 1}R`,
+            subtype: 'Text',
+            contentsObj: { str: 'Minutes of the meeting, pasted in full. '.repeat(1_500) },
+        }));
+        notes.forEach((note, index) =>
+            read.mockResolvedValueOnce({
+                kind: 'annotations',
+                annotations: [note],
+                ...(index + 1 < notes.length ? { nextIndex: index + 1 } : {}),
+            }),
+        );
+        await expect(page.getAnnotations()).resolves.toEqual(notes);
+
+        // Repeated indirect references count towards the limit even if deduplicated.
+        const batch = notes.slice(0, 17);
+        for (let index = 0; index < 34; index++) {
+            read.mockResolvedValueOnce({
+                kind: 'annotations',
+                annotations: batch,
+                ...(index < 33 ? { nextIndex: (index + 1) * batch.length } : {}),
+            });
+        }
+        await expect(page.getAnnotations()).rejects.toThrow('read annotations');
+        await document.loadingTask.destroy();
+    });
+
     it('cancels pending native opens and page operations, including a reader ignoring abort', async () => {
         const loader = makeLoader();
         mocks.documentFiles.getPdfViewerData.mockImplementation(() => new Promise(() => {}));
