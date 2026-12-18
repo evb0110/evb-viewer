@@ -135,12 +135,11 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
                 }
             };
             const allowThreads = !isInstalledAndroidApp();
-            postPrecompiledWasmModules(
-                worker,
-                allowThreads
+            const preloadPaths =
+                allowThreads && job.kind.startsWith('scan-')
                     ? [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]
-                    : [browserWasmPath('evb-engine.wasm')],
-            );
+                    : [browserWasmPath('evb-engine.wasm')];
+            postPrecompiledWasmModules(worker, preloadPaths);
             worker.postMessage({
                 job,
                 inputs,

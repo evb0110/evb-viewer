@@ -3,7 +3,7 @@ import '@app/platform/legacyBrowserBuiltins';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { createNativeWasmToolLoader } from '@app/platform/browser/nativeWasmTool';
 import { NativeWasmThreadStartError } from '@app/platform/browser/nativeWasmThreadedTool';
-import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { flushPrecompiledWasmModuleReports, handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
 import { fillCheckedWasmCryptoRandom } from '@contracts/getCheckedWasmMemoryView';
 import { readEngineEvent } from '@contracts/engine';
@@ -32,6 +32,11 @@ export type TEngineWorkerReply =
 
 function send(reply: TEngineWorkerReply) {
     self.postMessage(reply, reply.type === 'thread' ? [reply.port] : []);
+}
+
+async function sendFinal(reply: TEngineWorkerReply) {
+    await flushPrecompiledWasmModuleReports();
+    send(reply);
 }
 
 function createFiles(inputs: readonly Blob[]) {
@@ -261,7 +266,7 @@ async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorker
         const response = loader.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), { rethrowNonTrapErrors: true });
         if (response.status === 'failed') {
             await files.discard();
-            send({ type: 'error', code: response.error.code, message: response.error.message });
+            await sendFinal({ type: 'error', code: response.error.code, message: response.error.message });
             return;
         }
         const event = readEngineEvent(new TextDecoder().decode(response.output));
@@ -270,10 +275,10 @@ async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorker
             if (!finished.staged) {
                 await files.discard();
             }
-            send({ ...event, output: finished.output, ...(finished.staged ? { staged: true } : {}) });
+            await sendFinal({ ...event, output: finished.output, ...(finished.staged ? { staged: true } : {}) });
         } else {
             await files.discard();
-            send(event);
+            await sendFinal(event);
         }
     } finally {
         await files.discard();
@@ -285,13 +290,13 @@ self.addEventListener('message', (event: MessageEvent<IEngineWorkerRequest>) => 
     if (handlePrecompiledWasmModuleMessage(event.data)) {
         return;
     }
-    void run(event.data).catch((error: unknown) => {
+    void run(event.data).catch(async (error: unknown) => {
         const code =
             error instanceof DOMException && error.name === 'QuotaExceededError'
                 ? 'storage-full'
                 : (error instanceof DOMException || error instanceof Error) && error.name === 'NotReadableError'
                   ? 'NotReadableError'
                   : 'io';
-        send({ type: 'error', code, message: error instanceof Error ? error.message : String(error) });
+        await sendFinal({ type: 'error', code, message: error instanceof Error ? error.message : String(error) });
     });
 });
