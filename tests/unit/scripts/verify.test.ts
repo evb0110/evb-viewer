@@ -183,7 +183,7 @@ describe('verify CLI and plan selection', () => {
         const scopedRustPlan = verifyModule.buildVerifyPlan({
             env: {},
             fileExists: () => true,
-            files: ['native/pdf-search/src/lib.rs'],
+            files: ['native/evb-engine/src/lib.rs'],
             memoryBudgetMb: 16_384,
             mergeBase: 'abc1234',
         });
@@ -192,7 +192,7 @@ describe('verify CLI and plan selection', () => {
         expect(lintRust?.group).toBe('rust');
         expect(testRust?.group).toBe('rust');
         expect(testRust?.command).toBe('node');
-        expect(testRust?.args).toEqual(['scripts/test-rust.mjs', '-p', 'evb-pdf-search']);
+        expect(testRust?.args).toEqual(['scripts/test-rust.mjs', '-p', 'evb-engine']);
 
         const workspaceRustPlan = verifyModule.buildVerifyPlan({
             env: {},

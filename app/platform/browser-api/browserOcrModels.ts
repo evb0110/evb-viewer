@@ -1,7 +1,7 @@
 import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { canStoreBrowserOcrModels } from '@app/utils/browserOcrSupport';
-import { isInstalledAndroidApp } from '@app/utils/platform';
+import { isInstalledAndroidApp } from '@app/platform/androidShell';
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 import {
@@ -126,8 +126,8 @@ function nativeModelUrl(code: TOcrModelCode) {
 }
 
 async function installAndroidModel(code: TOcrModelCode, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
-    const { blobChunks, sendDocument } = await import('@app/platform/android/androidDocumentTransport');
-    await sendDocument('ocr-model', code, 'application/octet-stream', bytes.byteLength, blobChunks(new Blob([bytes])), signal);
+    const { installOcrModel } = await import('@app/platform/android/androidEngine');
+    await installOcrModel(code, bytes, signal);
 }
 
 // Old WebView downloads become native only after ModelStore verifies and

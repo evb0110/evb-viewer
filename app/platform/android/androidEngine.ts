@@ -1,3 +1,4 @@
+import type { TOcrModelCode } from '@contracts/ocrLanguages';
 import type { IEngineOptions } from '@contracts/engine';
 import { assertNever } from '@contracts/assertNever';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -6,7 +7,7 @@ import { blobChunks, sendDocument } from './androidDocumentTransport';
 
 declare global {
     interface WindowEventMap {
-        'evb:open-updates': Event;
+        'evb-open-updates': Event;
     }
 }
 
@@ -161,7 +162,7 @@ let listener: ReturnType<typeof evbShell.onEngineJob> | undefined;
 function listen() {
     listener ??= evbShell.onEngineJob(({ route }) => {
         if (route === 'updates') {
-            window.dispatchEvent(new Event('evb:open-updates'));
+            window.dispatchEvent(new Event('evb-open-updates'));
         } else {
             wake();
         }
@@ -185,6 +186,10 @@ export function observeAndroidEngine(open: (output: Blob) => Promise<void>) {
         }
         detachIfIdle();
     };
+}
+
+export async function installOcrModel(code: TOcrModelCode, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+    await sendDocument('ocr-model', code, 'application/octet-stream', bytes.byteLength, blobChunks(new Blob([bytes])), signal);
 }
 
 export async function runAndroidEngine(

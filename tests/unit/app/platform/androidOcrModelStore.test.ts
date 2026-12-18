@@ -3,7 +3,7 @@ import { ensureBrowserOcrModel } from '@app/platform/browser-api/browserOcrModel
 import { OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
 
 const transfer = vi.hoisted(() => vi.fn());
-vi.mock('@app/utils/platform', () => ({ isInstalledAndroidApp: () => true }));
+vi.mock('@app/platform/androidShell', () => ({ isInstalledAndroidApp: () => true }));
 vi.mock('@app/platform/browser/browserStagedArtifact', () => ({ sha256Hex: async () => OCR_LANGUAGE_MODEL_SHA256.eng }));
 vi.mock('@app/platform/android/androidDocumentTransport', () => ({
     sendDocument: transfer,

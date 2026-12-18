@@ -25,7 +25,6 @@ const CORE_AND_POLICY_BASE_WEIGHT = 90;
 // across shards before Phase 2 applies the core+policy offset to ordinary files.
 const HEAVY_APP_FILE_EXTRA_WEIGHTS = new Map(
     Object.entries({
-        'tests/unit/app/platform/browserPageOpsWasm.test.ts': 11,
         'tests/unit/app/platform/browserDocumentsFileCapability.test.ts': 9,
         'tests/unit/app/platform/browserWindowTabs.test.ts': 6,
         'tests/unit/app/platform/searchCapability.test.ts': 5,
@@ -35,7 +34,6 @@ const HEAVY_APP_FILE_EXTRA_WEIGHTS = new Map(
         'tests/unit/app/platform/browserWorkingCopyService.test.ts': 1.5,
         'tests/unit/app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession.test.ts': 1.5,
         'tests/unit/app/modules/pdf-viewer/engine/pdfPageRasterScheduler.test.ts': 1.2,
-        'tests/unit/app/platform/browserQpdfEngine.test.ts': 1.2,
         'tests/unit/app/modules/workspace-shell/composables/useWorkspacePrintOmittedAnnotations.test.ts': 1.1,
         'tests/unit/app/platform/browserDjvuWorkerClient.test.ts': 1.1,
         'tests/unit/app/platform/browserSearchWorker.test.ts': 1,

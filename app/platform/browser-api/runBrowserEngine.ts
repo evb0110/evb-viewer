@@ -1,4 +1,4 @@
-import { isInstalledAndroidApp } from '@app/utils/platform';
+import { isInstalledAndroidApp } from '@app/platform/androidShell';
 import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
 import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';

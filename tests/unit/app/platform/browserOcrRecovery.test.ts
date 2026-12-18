@@ -13,7 +13,7 @@ const MOCKED_MODULES = [
     '@app/platform/browser-api/runBrowserEngine',
     '@app/platform/browserDocumentStore',
     '@app/platform/browser/browserStagedArtifact',
-    '@app/utils/platform',
+    '@app/platform/androidShell',
 ] as const;
 
 const SOURCE_BYTES = new TextEncoder().encode('%PDF-1.7\nbody\n%%EOF\n');
@@ -108,7 +108,7 @@ function mockBrowserOcrHost(
     );
     const discardAppend = vi.fn(async () => undefined);
 
-    vi.doMock('@app/utils/platform', () => ({
+    vi.doMock('@app/platform/androidShell', () => ({
         isInstalledAndroidApp: () => options.android === true,
     }));
     vi.doMock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine }));

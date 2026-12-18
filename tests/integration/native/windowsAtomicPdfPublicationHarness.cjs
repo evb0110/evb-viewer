@@ -22,7 +22,6 @@ async function main() {
                 ['@contracts', 'packages/contracts'],
                 ['@document-store', 'packages/document-store'],
                 ['@electron', 'electron'],
-                ['@electron-worker-bundles', 'packages/electron-worker-bundles'],
                 ['@node-runtime', 'packages/node-runtime'],
                 ['@pdf-core', 'packages/pdf-core'],
             ].map(([name, path]) => [name, join(process.cwd(), path)]),

@@ -2,13 +2,11 @@ import type { IPlatformApi } from '@contracts/platformApi';
 import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
 import { detectBrowserOnlyPlatform } from '@releaseSelection';
 
-declare const __EVB_ANDROID_SHELL__: boolean;
+import { isInstalledAndroidApp } from '@app/platform/androidShell';
+
+export { isInstalledAndroidApp };
 
 let browserPlatformApi: IPlatformApi | null = null;
-
-export function isInstalledAndroidApp() {
-    return typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__;
-}
 
 export async function loadBrowserPlatformApi() {
     browserPlatformApi ??= isInstalledAndroidApp()

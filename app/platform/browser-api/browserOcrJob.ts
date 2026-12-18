@@ -28,7 +28,7 @@ import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
-import { isInstalledAndroidApp } from '@app/utils/platform';
+import { isInstalledAndroidApp } from '@app/platform/androidShell';
 
 export interface IBrowserOcrJobInput {
     sourceRef: TDocumentRef;

@@ -1195,7 +1195,7 @@ function openUpdatesPage() {
     });
 }
 
-useEventListener('evb:open-updates', openUpdatesPage);
+useEventListener('evb-open-updates', openUpdatesPage);
 
 const compactAppCommands = computed<IBrowserMenuCommandItem[]>(() => {
     const commands: IBrowserMenuCommandItem[] = [{ label: t('toolbar.settings'), icon: 'i-ph-gear', onSelect: openSettingsPage }];

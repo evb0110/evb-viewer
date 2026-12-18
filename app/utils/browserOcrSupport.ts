@@ -1,4 +1,4 @@
-import { isInstalledAndroidApp } from '@app/utils/platform';
+import { isInstalledAndroidApp } from '@app/platform/androidShell';
 
 // The smallest module that uses a SIMD128 instruction; the engine needs SIMD.
 const WASM_SIMD_PROBE = new Uint8Array([

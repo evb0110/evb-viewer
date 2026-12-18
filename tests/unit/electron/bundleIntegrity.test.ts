@@ -70,7 +70,6 @@ const MAIN_FORBIDDEN_CLOSURE_INPUT_SUBSTRINGS = [
     '/electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter.ts',
     '/electron/native-tools/pdfImageCombineHostAdapter.ts',
     '/packages/wasm-runtime/nativeWasmTool.ts',
-    '/packages/electron-worker-bundles/',
 ];
 
 let latestSourceMtimeMs = 0;

@@ -79,10 +79,10 @@ describe('unit-app shards', () => {
         expect(Math.abs(first!.totalWeight - second!.totalWeight)).toBeLessThanOrEqual(2);
 
         const heavyTopFive = [
-            'tests/unit/app/platform/browserPageOpsWasm.test.ts',
-            'tests/unit/app/platform/browserDocumentsFileCapability.test.ts',
-            'tests/unit/app/modules/scan-cleanup/scanCleanupWorkspaceSession.test.ts',
             'tests/unit/app/platform/browserWindowTabs.test.ts',
+            'tests/unit/app/platform/browserDocumentsFileCapability.test.ts',
+            'tests/unit/app/modules/pdf-viewer/runtime/sessions/pdfViewportSessionBehavior.test.ts',
+            'tests/unit/app/platform/browserPdfValidation.test.ts',
             'tests/unit/app/platform/searchCapability.test.ts',
         ];
         const firstHeavy = heavyTopFive.filter((file) => first!.files.includes(file));
@@ -90,7 +90,7 @@ describe('unit-app shards', () => {
         expect(firstHeavy.length + secondHeavy.length).toBe(heavyTopFive.length);
         expect(firstHeavy.length).toBeGreaterThanOrEqual(2);
         expect(secondHeavy.length).toBeGreaterThanOrEqual(2);
-        expect(first!.files.includes('tests/unit/app/platform/browserPageOpsWasm.test.ts')).not.toBe(
+        expect(first!.files.includes('tests/unit/app/platform/browserWindowTabs.test.ts')).not.toBe(
             first!.files.includes('tests/unit/app/platform/browserDocumentsFileCapability.test.ts'),
         );
     });
