@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { promisify } from 'node:util';
 import { runShareSmoke } from './shareSmoke.mjs';
+
+const run = promisify(execFile);
 
 // A direct OPFS createWritable round trip passes on WebView 124 even though
 // worker-owned manifest move() throws. Require an actual workspace import.
@@ -16,26 +19,32 @@ async function openDocument(page, serial, action) {
     const fixture = readFileSync(new URL('../../fixtures/release/packaged-core-smoke.pdf', import.meta.url));
     const name = 'EVB-' + randomUUID() + '.pdf';
     const files = 'content://media/external/file';
-    const adb = (args, input) => execFileSync('adb', ['-s', serial, ...args], { input, timeout: 30_000 });
-    const shell = (command, input) => adb(['shell', command], input).toString();
-    shell(
+    // Playwright pauses new WebView workers until Node handles their DevTools
+    // events. Synchronous ADB polling can deadlock the worker preparing a share.
+    const adb = async (args, input) => {
+        const result = run('adb', ['-s', serial, ...args], { encoding: 'buffer', timeout: 30_000 });
+        result.child.stdin.end(input);
+        return (await result).stdout;
+    };
+    const shell = async (command, input) => (await adb(['shell', command], input)).toString();
+    await shell(
         'content insert --uri ' +
             files +
             ' --bind _display_name:s:' +
             name +
             ' --bind mime_type:s:application/pdf --bind relative_path:s:Download/',
     );
-    const row = shell('content query --uri ' + files + ' --projection _id --where "_display_name=\'' + name + '\'"');
+    const row = await shell('content query --uri ' + files + ' --projection _id --where "_display_name=\'' + name + '\'"');
     const id = /\b_id=(\d+)\b/u.exec(row)?.[1];
     assert.ok(id, 'Cannot stage the emulator MediaStore PDF fixture');
     const uri = files + '/' + id;
     try {
-        shell('content write --uri ' + uri, fixture);
-        assert.deepEqual(adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
+        await shell('content write --uri ' + uri, fixture);
+        assert.deepEqual(await adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
         // Unlike Activity.startActivity, adb shell am doesn't copy EXTRA_STREAM to
         // ClipData. Also pass the same data URI so the system grants read access.
         const stream = action === 'SEND' ? ' --eu android.intent.extra.STREAM ' + uri : '';
-        shell(
+        await shell(
             'am start -W -p com.evbviewer.app -a android.intent.action.' +
                 action +
                 ' -d ' +
@@ -80,9 +89,9 @@ async function openDocument(page, serial, action) {
         if (action === 'SEND') {
             await runShareSmoke(page, adb, name);
         }
-        assert.deepEqual(adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
+        assert.deepEqual(await adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
         console.log('Android ' + action + ' opened the fixture, persisted the document manifest and left the source unchanged.');
     } finally {
-        shell('content delete --uri ' + uri);
+        await shell('content delete --uri ' + uri);
     }
 }
