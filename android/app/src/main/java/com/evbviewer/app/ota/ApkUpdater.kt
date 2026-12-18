@@ -112,12 +112,68 @@ internal fun Activity.canPrompt() = !isFinishing && !isDestroyed &&
 // must flush the workspace and repeat all verification and permission checks.
 internal class InstallDeferred : Exception()
 
+internal data class InstallSession(
+    val sessionId: Int,
+    val appPackageName: String?,
+    val committed: Boolean,
+    val active: Boolean,
+)
+
+internal data class InstallSessionAudit(
+    val pending: Boolean,
+    val staleIds: List<Int>,
+    val clearTracking: Boolean,
+)
+
+internal fun auditInstallSessions(
+    sessions: List<InstallSession>,
+    packageName: String,
+    trackedSessionId: Int,
+    trackedInstallingCode: Int,
+    installedVersionCode: Int,
+    allowTrackedPending: Boolean = true,
+): InstallSessionAudit {
+    val own = sessions.filter { it.appPackageName == packageName }
+    val activePending = if (allowTrackedPending && trackedSessionId >= 0 && trackedInstallingCode > installedVersionCode) {
+        own.firstOrNull { it.sessionId == trackedSessionId && (it.committed || it.active) }
+    } else null
+    val staleIds = own.filter { it.sessionId != activePending?.sessionId }.map { it.sessionId }
+    val clearTracking = activePending == null && trackedInstallingCode != installedVersionCode &&
+        (trackedSessionId >= 0 || trackedInstallingCode >= 0)
+    return InstallSessionAudit(activePending != null, staleIds, clearTracking)
+}
+
 internal class ApkUpdater(private val activity: Activity) {
     private val pm = activity.packageManager
     private val cache = ApkCache(activity)
     fun canInstall() = permissionFailure(pm) == null
 
-    fun hasPendingInstall() = pm.packageInstaller.mySessions.any { it.appPackageName == PACKAGE }
+    private fun reconcileSessions(allowTrackedPending: Boolean): Boolean {
+        val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        val installer = pm.packageInstaller
+        val sessions = installer.mySessions.map {
+            InstallSession(it.sessionId, it.appPackageName, it.isCommitted, it.isActive)
+        }
+        val audit = auditInstallSessions(
+            sessions = sessions,
+            packageName = PACKAGE,
+            trackedSessionId = prefs.getInt("sessionId", -1),
+            trackedInstallingCode = prefs.getInt("installing", -1),
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            allowTrackedPending = allowTrackedPending,
+        )
+        for (id in audit.staleIds) runCatching { installer.abandonSession(id) }
+        if (audit.clearTracking) {
+            prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
+        }
+        return audit.pending
+    }
+
+    fun clearStaleSessions() {
+        reconcileSessions(allowTrackedPending = false)
+    }
+
+    fun hasPendingInstall() = reconcileSessions(allowTrackedPending = true)
 
     fun permission(): Boolean {
         if (!activity.canPrompt()) throw InstallDeferred()
@@ -167,16 +223,19 @@ class InstallReceiver : BroadcastReceiver() {
     @Suppress("DEPRECATION")
     override fun onReceive(context: Context, intent: Intent) {
         val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        val installer = context.packageManager.packageInstaller
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             if (prefs.getInt("installing", -1) == BuildConfig.VERSION_CODE) {
                 prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED)
                     .putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0))
                     .remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
             }
+            installer.mySessions.filter { it.appPackageName == PACKAGE }
+                .forEach { runCatching { installer.abandonSession(it.sessionId) } }
             return
         }
-        if (intent.action != RESULT || intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) !=
-            prefs.getInt("sessionId", -2)) return
+        val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        if (intent.action != RESULT || sessionId != prefs.getInt("sessionId", -2)) return
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_SUCCESS -> return
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -186,6 +245,7 @@ class InstallReceiver : BroadcastReceiver() {
                 }.isSuccess) return
             }
         }
+        runCatching { installer.abandonSession(sessionId) }
         prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch")
             .putString("result", "install-failed").putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0)).apply()
     }

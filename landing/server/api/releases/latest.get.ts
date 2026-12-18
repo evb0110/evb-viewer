@@ -42,6 +42,9 @@ const RECENT_RELEASE_COUNT = 5;
 const CATALOG_PAGE_SIZE = 100;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
 const MIRROR_PROBE_TIMEOUT_MS = 1_200;
+// Nightly witness reads traverse two sequential HTTPS hops (mirror 307 redirect
+// plus signed object GET) and must not share the single-hop HEAD probe budget.
+const NIGHTLY_WITNESS_TIMEOUT_MS = 3_200;
 // Mirror objects are immutable for as long as the tag stays in the retained
 // window, so a hit stays true; a miss is rechecked soon because a mirror copy
 // can land after promotion (the Windows ARM64 installer, or a repaired transfer).
@@ -278,7 +281,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
 
     if (channel === 'nightly') {
         const unavailable = () => createError({ statusCode: 503, statusMessage: 'No nightly release is currently available' });
-        const witness = await readActiveNightlyWitness(releaseMirrorBaseUrl, withdrawnTags, MIRROR_PROBE_TIMEOUT_MS);
+        const witness = await readActiveNightlyWitness(releaseMirrorBaseUrl, withdrawnTags, NIGHTLY_WITNESS_TIMEOUT_MS);
         if (!witness) {
             throw unavailable();
         }
@@ -301,7 +304,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
             !isPublishedGithubRelease(release) ||
             !isEligibleChannelRelease(release, 'nightly', withdrawnTags) ||
             !Array.isArray(release.assets) ||
-            !(await githubAssetsMatchNightlyWitness(release.assets, witness, MIRROR_PROBE_TIMEOUT_MS))
+            !(await githubAssetsMatchNightlyWitness(release.assets, witness, NIGHTLY_WITNESS_TIMEOUT_MS))
         ) {
             throw unavailable();
         }

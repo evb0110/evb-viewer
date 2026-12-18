@@ -253,4 +253,48 @@ class UpdateTrackTest {
         assertEquals(nightly, store.state().selection.track)
         assertEquals(emptySet<String>(), store.state().quarantined)
     }
+
+    @Test fun stalePackageInstallerSessionsArePrunedAndNeverBlockChecks() {
+        val pkg = "com.evbviewer.app"
+        val sessions = listOf(
+            InstallSession(sessionId = 10, appPackageName = "com.other.app", committed = true, active = false),
+            InstallSession(sessionId = 11, appPackageName = pkg, committed = false, active = false),
+            InstallSession(sessionId = 12, appPackageName = pkg, committed = true, active = false),
+        )
+        // Untracked sessions for our package are stale and never block update checks.
+        val untracked = auditInstallSessions(sessions, pkg, trackedSessionId = -1, trackedInstallingCode = -1, installedVersionCode = 106262)
+        assertFalse(untracked.pending)
+        assertEquals(listOf(11, 12), untracked.staleIds)
+        assertFalse(untracked.clearTracking)
+
+        // A tracked committed session for a strictly newer build blocks concurrent actions while pruning unrelated leftovers.
+        val activeTracked = auditInstallSessions(sessions, pkg, trackedSessionId = 12, trackedInstallingCode = 106263, installedVersionCode = 106262)
+        assertTrue(activeTracked.pending)
+        assertEquals(listOf(11), activeTracked.staleIds)
+        assertFalse(activeTracked.clearTracking)
+
+        // An uncommitted tracked session (process killed mid-write) is abandoned and cleared.
+        val crashedWrite = auditInstallSessions(sessions, pkg, trackedSessionId = 11, trackedInstallingCode = 106263, installedVersionCode = 106262)
+        assertFalse(crashedWrite.pending)
+        assertEquals(listOf(11, 12), crashedWrite.staleIds)
+        assertTrue(crashedWrite.clearTracking)
+
+        // Fresh Activity load clears leftover tracked sessions from an earlier dismissed prompt.
+        val relaunched = auditInstallSessions(
+            sessions, pkg, trackedSessionId = 12, trackedInstallingCode = 106263,
+            installedVersionCode = 106262, allowTrackedPending = false,
+        )
+        assertFalse(relaunched.pending)
+        assertEquals(listOf(11, 12), relaunched.staleIds)
+        assertTrue(relaunched.clearTracking)
+
+        // If the replacement already applied, stale sessions are abandoned without erasing the APPLIED marker before BroadcastReceiver consumes it.
+        val upgraded = auditInstallSessions(
+            sessions, pkg, trackedSessionId = 12, trackedInstallingCode = 106262,
+            installedVersionCode = 106262, allowTrackedPending = false,
+        )
+        assertFalse(upgraded.pending)
+        assertEquals(listOf(11, 12), upgraded.staleIds)
+        assertFalse(upgraded.clearTracking)
+    }
 }
