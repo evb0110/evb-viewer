@@ -26,7 +26,7 @@ vi.mock('electron', () => ({ app: { getPath: (name: string) => mocks.paths[name]
 const { cleanupStaleAppTempNamespaces } = await import('@electron/utils/cleanupStaleAppTempNamespaces');
 const { createAppTempNamespace, getAppTempDir, getAppTempDirPath, getAppTempDirPathForUserData, initializeAppTempNamespace } =
     await import('@electron/utils/appTempDir');
-const { createManagedScratchTempDir, recordManagedScratchBackup, recordManagedScratchPublish } =
+const { createManagedScratchTempDir, recordManagedScratchBackup, recordManagedScratchPublish, usingEngineCheckpoint } =
     await import('@electron/utils/managedScratchTemp');
 const { readFileIdentity } = await import('@electron/utils/fileIdentity');
 const { getOwnStartTime } = await import('@electron/utils/processIdentity');
@@ -389,6 +389,70 @@ describe('app temp directory namespace', () => {
                 recursive: true,
             });
             mocks.paths.userData = '/profiles/default';
+            rmSync(tempRoot, {
+                force: true,
+                recursive: true,
+            });
+        }
+    });
+
+    it('keeps a young checkpoint from an aged profile namespace when another profile starts up, then sweeps it once stale', async () => {
+        const previousUserDataPath = mocks.paths.userData ?? '/profiles/default';
+        const tempRoot = mkdtempSync(join(tmpdir(), 'evb-app-temp-checkpoint-'));
+        const staleDate = new Date(Date.now() - 48 * 60 * 60 * 1000);
+        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], { stdio: 'ignore' });
+        const key = 'a'.repeat(64);
+        const profileA = join(tempRoot, 'profile-a');
+        const profileB = join(tempRoot, 'profile-b');
+
+        try {
+            await new Promise<void>((resolve) => deadOwner.once('exit', () => resolve()));
+            vi.stubEnv('EVB_APP_STATE_DIR', tempRoot);
+            vi.stubEnv('TMPDIR', tempRoot);
+            vi.stubEnv('TEMP', tempRoot);
+            vi.stubEnv('TMP', tempRoot);
+
+            const namespaceA = getAppTempDirPathForUserData(profileA, tempRoot);
+            mkdirSync(join(namespaceA, 'engine-checkpoints'), { recursive: true });
+            writeFileSync(
+                join(namespaceA, '.evb-app-temp-owner.json'),
+                `${JSON.stringify({
+                    namespace: createAppTempNamespace(profileA),
+                    userDataPath: profileA,
+                    pid: deadOwner.pid,
+                    startedAt: staleDate.getTime(),
+                })}\n`,
+            );
+            utimesSync(namespaceA, staleDate, staleDate);
+
+            // Profile A creates a young checkpoint inside its already-aged namespace and is interrupted.
+            let slotA = '';
+            await expect(
+                usingEngineCheckpoint(namespaceA, key, async (scratch) => {
+                    slotA = scratch;
+                    writeFileSync(join(scratch, 'page-4'), 'page-4-checkpoint');
+                    throw new Error('interrupted');
+                }),
+            ).rejects.toThrow('interrupted');
+
+            const page4Path = join(slotA, 'page-4');
+            expect(existsSync(page4Path)).toBe(true);
+
+            // Profile B starts up sharing the same state directory with default age thresholds.
+            mocks.paths.userData = profileB;
+            initializeAppTempNamespace(profileB);
+            getAppTempDir();
+            await expect(cleanupStaleAppTempNamespaces()).resolves.toBe(0);
+            expect(existsSync(namespaceA)).toBe(true);
+            expect(existsSync(page4Path)).toBe(true);
+
+            // Once both the checkpoint slot and namespace age past the threshold, cleanup still removes them.
+            utimesSync(slotA, staleDate, staleDate);
+            utimesSync(namespaceA, staleDate, staleDate);
+            await expect(cleanupStaleAppTempNamespaces()).resolves.toBe(1);
+            expect(existsSync(namespaceA)).toBe(false);
+        } finally {
+            mocks.paths.userData = previousUserDataPath;
             rmSync(tempRoot, {
                 force: true,
                 recursive: true,
