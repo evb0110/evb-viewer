@@ -943,4 +943,109 @@ describe('createPdfTextLayer', () => {
             spy.mockRestore();
         }
     });
+
+    it('uses proportional sub-word charWidths for uniform-500 GlyphlessFont OCR layers without altering real monospace fonts', async () => {
+        const { container } = createTextLayerContainer();
+        const seenSpecs: Array<{ ascent: number; descent: number; charWidths: Readonly<Record<string, number>> }> = [];
+        const metricsSpy = vi.spyOn(pdfMetricsFontModule, 'ensurePdfMetricsFont').mockImplementation((_doc, spec) => {
+            seenSpecs.push(spec);
+            const map = new Map<number, number>();
+            for (const [ch, w] of Object.entries(spec.charWidths)) {
+                const cp = ch.codePointAt(0);
+                if (cp !== undefined) {
+                    map.set(cp, w);
+                }
+            }
+            return Promise.resolve({
+                familyName: `mock-metrics-${String(seenSpecs.length)}`,
+                ascender: Math.round(spec.ascent * 1000),
+                descender: Math.round(spec.descent * 1000),
+                spaceAdvance: map.get(0x20) ?? 250,
+                charWidths: map,
+                release: () => undefined,
+            });
+        });
+
+        try {
+            const textContent: IPdfTextContent = {
+                lang: 'de',
+                styles: {
+                    ocr: {
+                        fontFamily: 'monospace',
+                        ascent: 1,
+                        descent: -0.001,
+                        charWidths: { '‘': 500, S: 500, y: 500, r: 500, i: 500, s: 500, c: 500, h: 500, e: 500, m: 500, ' ': 500 },
+                    },
+                    courier: {
+                        fontFamily: 'monospace',
+                        ascent: 0.75,
+                        descent: -0.25,
+                        charWidths: { i: 600, m: 600, ' ': 600 },
+                    },
+                },
+                items: [
+                    {
+                        str: '‘Syrische',
+                        dir: 'ltr',
+                        transform: [10, 0, 0, 10, 100, 500],
+                        width: 48,
+                        height: 10,
+                        fontName: 'ocr',
+                        hasEOL: true,
+                    },
+                    {
+                        str: 'im',
+                        dir: 'ltr',
+                        transform: [10, 0, 0, 10, 100, 470],
+                        width: 12,
+                        height: 10,
+                        fontName: 'courier',
+                        hasEOL: false,
+                    },
+                ],
+            };
+
+            const layer = createPdfTextLayer({
+                textContentSource: textContent,
+                container,
+                viewport: createViewport({ viewBox: [0, 0, 400, 600], scale: 1 }),
+            });
+            await layer.render();
+
+            expect(seenSpecs).toHaveLength(2);
+            const ocrSpec = seenSpecs[0]!;
+            const courierSpec = seenSpecs[1]!;
+
+            // GlyphlessFont OCR receives proportional relative weights (narrow ‘ and i, wide m).
+            expect(ocrSpec.charWidths['‘']).toBeLessThan(300);
+            expect(ocrSpec.charWidths.i).toBeLessThan(350);
+            expect(ocrSpec.charWidths.m).toBeGreaterThan(700);
+            expect(ocrSpec.charWidths.S).toBeGreaterThan(ocrSpec.charWidths.i!);
+
+            // Real monospace Courier stays strictly 600/600 untouched.
+            expect(courierSpec.charWidths.i).toBe(600);
+            expect(courierSpec.charWidths.m).toBe(600);
+
+            // Word span width still scales to exact PDF targetAdvance (48px).
+            const ocrSpan = container.querySelector('span') as HTMLSpanElement;
+            expect(ocrSpan.textContent).toBe('‘Syrische');
+            const scaleX = Number.parseFloat(ocrSpan.style.getPropertyValue('--scale-x'));
+            const measuredProportionalPx =
+                ((ocrSpec.charWidths['‘']! +
+                    ocrSpec.charWidths.S! +
+                    ocrSpec.charWidths.y! +
+                    ocrSpec.charWidths.r! +
+                    ocrSpec.charWidths.i! +
+                    ocrSpec.charWidths.s! +
+                    ocrSpec.charWidths.c! +
+                    ocrSpec.charWidths.h! +
+                    ocrSpec.charWidths.e!) /
+                    1000) *
+                10;
+            expect(measuredProportionalPx * scaleX).toBeCloseTo(48, 2);
+            layer.cancel();
+        } finally {
+            metricsSpy.mockRestore();
+        }
+    });
 });
