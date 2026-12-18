@@ -9,6 +9,7 @@ import { PDFDocument } from 'pdf-lib';
 import puppeteer from 'puppeteer-core';
 import type { Page } from 'puppeteer-core';
 import { APP_LOG_FILE_NAME } from '@contracts/logRecord';
+import type { TDocumentRef } from '@contracts/documentRef';
 import { PACKAGED_STARTUP_READY_MARKER } from '@contracts/packagedStartupReadyMarker';
 import type { IPageOpsMetadataSnapshot } from '@contracts/electronApiPageOps';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
@@ -326,6 +327,7 @@ async function run() {
     let owned: IOwnedPackagedProcess | null = null;
     let browser: TConnectedBrowser | null = null;
     let page: Page | null = null;
+    let rotationCopy: TDocumentRef | null = null;
     let primaryError: Error | null = null;
     const cleanupErrors: Error[] = [];
     const recordCleanupError = (error: unknown): void => {
@@ -444,7 +446,19 @@ async function run() {
         const originalHashBeforeRotation = sha256(await readFile(fixturePath));
 
         phaseTracker.setPhase('rotate pages and verify metadata');
-        const workingCopyPath = await getActiveWorkspaceWorkingCopyPath(page);
+        // This direct IPC mutation bypasses the workspace's revision adoption.
+        // Fork the saved document so the live viewer keeps its pinned revision.
+        const workingCopyPath = await page.evaluate(
+            async (source) => {
+                const copies = (window as IE2EWindow).electronAPI?.documentWorkingCopy;
+                if (!copies?.createWorkingCopyFromPath || !copies.cleanupFile) {
+                    throw new Error('electronAPI working copy capability is unavailable');
+                }
+                return copies.createWorkingCopyFromPath(source);
+            },
+            await getActiveWorkspaceWorkingCopyPath(page),
+        );
+        rotationCopy = workingCopyPath;
         const rotateResult = await rotatePages(page, workingCopyPath, [1], 2, 90, PACKAGED_SMOKE_METADATA);
         if (!rotateResult.success) {
             throw new Error('Packaged smoke page rotation failed');
@@ -641,6 +655,11 @@ async function run() {
         }
     } finally {
         phaseTracker.setPhase('teardown');
+        if (page && rotationCopy) {
+            await page
+                .evaluate((ref) => (window as IE2EWindow).electronAPI?.documentWorkingCopy.cleanupFile(ref), rotationCopy)
+                .catch(recordCleanupError);
+        }
         await quitAppGracefully(page, owned?.exited);
         let launchStopped = true;
         if (owned) {
