@@ -3,11 +3,9 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import esbuild from 'esbuild';
-import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
 import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { parsePnmHeader } from '@ocr-core/ppmRaster';
 import { readJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
 import { resolvePdfPhysicalPageSize } from '@pdf-core/popplerPageGeometry';
 import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
@@ -28,20 +26,27 @@ interface IRgbColor {
     b: number;
 }
 
+interface IProgressEvent {
+    completed: number;
+    total: number;
+}
+
 interface IRunStats {
     htmlCreated: boolean;
     printedPdfExists: boolean;
     printedPdfSize: number | null;
     jpegFiles: string[];
     totalJpegBytes: number;
-    leftoverPpmCount: number;
-    observedRasterDownloads: number;
-    maxPriorPpmBetweenPages: number;
+    leftoverStageFiles: number;
+    leakedScratchDirCount: number;
+    progressEvents: IProgressEvent[];
     durationMs: number;
+    enginesStarted: number;
     rasterWindowsCreated: number;
     pdftoppmInvocations: number;
+    popplerInvocations: number;
     exclusiveFromSiblingViewer: boolean;
-    allRasterRenderersExited: boolean;
+    allEnginesExited: boolean;
     brokerActiveAfter: number;
 }
 
@@ -56,11 +61,15 @@ interface IHarnessOutput {
     cancelResult: {
         cancelTriggered: boolean;
         cancelTriggerEvent: string | null;
-        cancelObservedDownloads: number;
+        cancelObservedCompleted: number;
+        cancelObservedTotal: number;
         rejectedName: string | null;
+        enginesStarted: number;
         rasterWindowsCreated: number;
         pdftoppmInvocations: number;
-        allRasterRenderersExited: boolean;
+        popplerInvocations: number;
+        exclusiveFromSiblingViewer: boolean;
+        allEnginesExited: boolean;
         brokerActiveAfter: number;
         leakedWorkDirCount: number;
     };
@@ -169,8 +178,9 @@ async function buildInheritedRotateRealZeroFixture(outputPath: string) {
  *   - Bottom-left [20..120, 20..120]: /F 36 (NoView=32 | Print=4, print-only!) -> GREEN
  *   - Bottom-right [180..280, 20..120]: /F 2 (Hidden) -> MAGENTA
  * - Page 2 (300x300 pt): Optional Content Groups with /AS /Event /Print vs /View:
- *   - Left [20..130, 90..210]: PrintOnlyLayer (default OFF, PrintState ON, ViewState OFF) -> RED
- *   - Right [170..280, 90..210]: ScreenOnlyLayer (default ON, PrintState OFF, ViewState ON) -> BLUE
+ *   - Top-left [20..130, 170..280]: PrintOnlyLayer (default ON, PrintState ON, ViewState OFF) -> RED
+ *   - Top-right [170..280, 170..280]: ScreenOnlyLayer (default ON, PrintState OFF, ViewState ON) -> BLUE
+ *   - Bottom-left [20..130, 20..130]: DefaultOffPrintAsLayer (default OFF, PrintState ON, ViewState OFF) -> GREEN
  */
 async function buildPrintIntentAnnotationsAndOcgFixture(outputPath: string) {
     const pdf = await PDFDocument.create();
@@ -295,9 +305,9 @@ async function buildPrintIntentAnnotationsAndOcgFixture(outputPath: string) {
 
 /**
  * 2-page fixture mixing one standard page (200x200) and one wide banner page
- * (8200x10 at UserUnit=2 => 41,000x50 px at 180 DPI, above the old 40k pilot
- * cap but within the P2-13 `printRasterFallback` 65,535 px / 64 MP preset) so
- * BOTH pages render cleanly on `pdfRasterHost` with ZERO `pdftoppm` invocations.
+ * (8200x10 at UserUnit=2 => 41,000x50 px at 180 DPI, within the print raster
+ * policy 65,535 px / 64 MP limits) so BOTH pages render cleanly on `evb-engine`
+ * with ZERO Poppler invocations.
  */
 async function buildMixedHostAndFallbackFixture(outputPath: string) {
     const pdf = await PDFDocument.create();
@@ -313,9 +323,9 @@ async function buildMixedHostAndFallbackFixture(outputPath: string) {
 }
 
 /**
- * Oversized page exceeding the 65,535 px `printRasterFallback` dimension cap
+ * Oversized page exceeding the 65,535 px print raster dimension cap
  * (13,200x10 pt at UserUnit=2 => 66,000x50 px at 180 DPI), proving Print refuses
- * cleanly (`null`) with ZERO `pdftoppm` invocations.
+ * cleanly (`null`) with ZERO Poppler invocations.
  */
 async function buildOversizedPrintRefusalFixture(outputPath: string) {
     const pdf = await PDFDocument.create();
@@ -333,17 +343,34 @@ function renderPdfPageWithPdftoppm(pdfPath: string, pageNumber: number, outPrefi
 }
 
 function parseNetpbm(bytes: Uint8Array) {
-    const header = parsePnmHeader(bytes);
-    if (!header) {
+    const probeLength = Math.min(bytes.byteLength, 64);
+    const decoded = new TextDecoder('latin1').decode(bytes.subarray(0, probeLength));
+    const match = /^(P[56])\n([1-9]\d*) ([1-9]\d*)\n255\n/u.exec(decoded);
+    if (!match) {
         throw new Error('Failed to parse binary Netpbm header');
     }
+    const format = match[1] as 'P5' | 'P6';
+    const channels: 1 | 3 = format === 'P5' ? 1 : 3;
+    const width = Number(match[2]);
+    const height = Number(match[3]);
+    const headerBytes = match[0].length;
+    const expectedTotalBytes = headerBytes + width * height * channels;
+    if (
+        !Number.isSafeInteger(width) ||
+        !Number.isSafeInteger(height) ||
+        !Number.isSafeInteger(expectedTotalBytes) ||
+        bytes.byteLength < expectedTotalBytes
+    ) {
+        throw new Error('Truncated or invalid binary Netpbm payload');
+    }
+    const header = { format, channels, width, height, headerBytes, expectedTotalBytes };
     const sample = (x: number, y: number): IRgbColor => {
         const px = Math.max(0, Math.min(header.width - 1, Math.floor(x)));
         const py = Math.max(0, Math.min(header.height - 1, Math.floor(y)));
         const offset = header.headerBytes + (py * header.width + px) * header.channels;
         if (header.channels === 1) {
-            const v = bytes[offset]!;
-            return { r: v, g: v, b: v };
+            const value = bytes[offset]!;
+            return { r: value, g: value, b: value };
         }
         return { r: bytes[offset]!, g: bytes[offset + 1]!, b: bytes[offset + 2]! };
     };
@@ -397,21 +424,30 @@ async function readAllPageSizes(pdfPath: string) {
     return v.parse(PAGE_GEOMETRY_TABLE_SCHEMA, report.data).pages;
 }
 
+function assertCleanEnginePrintRun(run: IRunStats, expectedPageCount: number) {
+    expect(run.htmlCreated).toBe(true);
+    expect(run.printedPdfExists).toBe(true);
+    expect(run.enginesStarted).toBe(1);
+    expect(run.rasterWindowsCreated).toBe(0);
+    expect(run.pdftoppmInvocations).toBe(0);
+    expect(run.popplerInvocations).toBe(0);
+    expect(run.leftoverStageFiles).toBe(0);
+    expect(run.leakedScratchDirCount).toBe(0);
+    expect(run.exclusiveFromSiblingViewer).toBe(true);
+    expect(run.allEnginesExited).toBe(true);
+    expect(run.brokerActiveAfter).toBe(0);
+    expect(run.jpegFiles).toHaveLength(expectedPageCount);
+    expect(run.progressEvents.at(-1)).toEqual({ completed: expectedPageCount, total: expectedPageCount });
+}
+
 let workRoot = '';
 let outputsDir = '';
 let harnessResult: IHarnessOutput;
 
 const NOLDEKE_SCAN_FIXTURE = join(REPO_ROOT, 'landing', 'recorder', 'documents', 'noldeke-1880-raw-scan.pdf');
 
-describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron parity and print-intent gate', () => {
+describe('Desktop Print Raster Fallback (evb-engine image-export print mode) hidden-Electron parity and print-intent gate', () => {
     beforeAll(async () => {
-        if (!existsSync(join(REPO_ROOT, 'dist-electron', 'pdf-raster', 'entry.js'))) {
-            execFileSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['run', 'build:electron'], {
-                cwd: REPO_ROOT,
-                stdio: 'inherit',
-            });
-        }
-
         const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
         await mkdir(devkitTmp, { recursive: true });
         workRoot = await mkdtemp(join(devkitTmp, 'w05-print-cutover-'));
@@ -486,9 +522,8 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
         await writeFile(inputJsonPath, JSON.stringify(inputSpec), 'utf8');
 
         const bundledHarnessPath = join(workRoot, 'harness-main.mjs');
-        const runNativeToolCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeToolCommand.ts');
-        const pdfRasterHostPath = join(REPO_ROOT, 'electron', 'pdf', 'pdfRasterHost.ts');
-        await copyBuiltImageCombineWorkers(REPO_ROOT, workRoot);
+        const nativeChildPath = join(REPO_ROOT, 'electron', 'utils', 'nativeChildProcess.ts');
+        const desktopEnginePath = join(REPO_ROOT, 'electron', 'engine.ts');
         await esbuild.build({
             entryPoints: [HARNESS_ENTRY],
             bundle: true,
@@ -499,42 +534,43 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
             external: ['electron'],
             plugins: [
                 {
-                    name: 'observe-print-pdftoppm',
+                    name: 'observe-print-engine',
                     setup(build) {
-                        build.onResolve({ filter: /runNativeToolCommand(\.ts)?$/ }, (resolveArgs) => {
-                            if (resolveArgs.namespace === 'observe-print-pdftoppm') {
-                                return { path: runNativeToolCommandPath };
+                        build.onResolve({ filter: /nativeChildProcess(\.ts)?$/ }, (resolveArgs) => {
+                            if (resolveArgs.namespace === 'observe-print-child') {
+                                return { path: nativeChildPath };
                             }
-                            return { path: runNativeToolCommandPath, namespace: 'observe-print-pdftoppm' };
+                            return { path: nativeChildPath, namespace: 'observe-print-child' };
                         });
-                        build.onLoad({ filter: /.*/, namespace: 'observe-print-pdftoppm' }, () => ({
+                        build.onLoad({ filter: /.*/, namespace: 'observe-print-child' }, () => ({
                             contents: `
-                                import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
-                                export * from ${JSON.stringify(runNativeToolCommandPath)};
-                                export async function runNativeToolCommand(command, args, options) {
-                                    globalThis.__evbPrintHarnessOnNativeToolCommand?.(command, args, options);
-                                    return actual.runNativeToolCommand(command, args, options);
+                                import * as actual from ${JSON.stringify(nativeChildPath)};
+                                export * from ${JSON.stringify(nativeChildPath)};
+                                export function spawnNativeChildProcess(command, ...args) {
+                                    const child = actual.spawnNativeChildProcess(command, ...args);
+                                    globalThis.__evbObservePrintChild?.(command, child.pid);
+                                    return child;
                                 }
                             `,
                             resolveDir: REPO_ROOT,
                             loader: 'js',
                         }));
-                        build.onResolve({ filter: /pdfRasterHost(\.ts)?$/ }, (resolveArgs) => {
-                            if (resolveArgs.namespace === 'observe-print-raster-host') {
-                                return { path: pdfRasterHostPath };
+                        build.onResolve({ filter: /(?:^@electron\/engine$|[/\\]electron[/\\]engine(?:\.ts)?$)/ }, (resolveArgs) => {
+                            if (resolveArgs.namespace === 'observe-print-engine') {
+                                return { path: desktopEnginePath };
                             }
-                            return { path: pdfRasterHostPath, namespace: 'observe-print-raster-host' };
+                            return { path: desktopEnginePath, namespace: 'observe-print-engine' };
                         });
-                        build.onLoad({ filter: /.*/, namespace: 'observe-print-raster-host' }, () => ({
+                        build.onLoad({ filter: /.*/, namespace: 'observe-print-engine' }, () => ({
                             contents: `
-                                import * as actual from ${JSON.stringify(pdfRasterHostPath)};
-                                export * from ${JSON.stringify(pdfRasterHostPath)};
-                                export async function openPdfRasterJob(options) {
-                                    return actual.openPdfRasterJob({
+                                import * as actual from ${JSON.stringify(desktopEnginePath)};
+                                export * from ${JSON.stringify(desktopEnginePath)};
+                                export function runDesktopEngine(job, inputs, options) {
+                                    return actual.runDesktopEngine(job, inputs, {
                                         ...options,
-                                        onPageTileWritten: (info) => {
-                                            options?.onPageTileWritten?.(info);
-                                            globalThis.__evbPrintHarnessOnTileWritten?.(info);
+                                        onProgress: (completed, total) => {
+                                            options?.onProgress?.(completed, total);
+                                            globalThis.__evbPrintHarnessOnProgress?.(completed, total);
                                         },
                                     });
                                 }
@@ -604,21 +640,11 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
         }
     });
 
-    it('renders first, middle, and last printed sheets accurately (UserUnit, CropBox, Real /Rotate, fractional CropBox, disjoint CropBox) with zero pdftoppm calls', async () => {
+    it('renders first, middle, and last printed sheets accurately (UserUnit, CropBox, Real /Rotate, fractional CropBox, disjoint CropBox) with zero Poppler calls', async () => {
         const entry = harnessResult.cases.find((c) => c.id === 'multi-page-geometry')!;
-        expect(entry.candidate.htmlCreated).toBe(true);
-        expect(entry.candidate.printedPdfExists).toBe(true);
-        expect(entry.candidate.rasterWindowsCreated).toBeGreaterThanOrEqual(1);
-        expect(entry.candidate.pdftoppmInvocations).toBe(0);
-        expect(entry.candidate.leftoverPpmCount).toBe(0);
-        expect(entry.candidate.observedRasterDownloads).toBe(6);
-        expect(entry.candidate.maxPriorPpmBetweenPages).toBe(0);
-        expect(entry.candidate.exclusiveFromSiblingViewer).toBe(true);
-        expect(entry.candidate.allRasterRenderersExited).toBe(true);
-        expect(entry.candidate.brokerActiveAfter).toBe(0);
-        expect(entry.candidate.jpegFiles).toHaveLength(6);
+        assertCleanEnginePrintRun(entry.candidate, 6);
 
-        // Verify Wasm-encoded JPEGs carry valid JFIF 180 DPI metadata!
+        // Verify evb-engine encoded JPEGs carry valid JFIF 180 DPI metadata!
         for (const jpegName of entry.candidate.jpegFiles) {
             const jpegBytes = await readFile(join(outputsDir, 'multi-page-geometry.candidate-jpegs', jpegName));
             expect(readJpegJfifDensity(jpegBytes)).toEqual({ xDpi: 180, yDpi: 180 });
@@ -685,10 +711,9 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
 
         // Inherited integer /Rotate 90 overridden by leaf Real /Rotate 0.0 -> canonical landscape!
         const rzEntry = harnessResult.cases.find((c) => c.id === 'inherited-rot90-real0')!;
-        expect(rzEntry.candidate.rasterWindowsCreated).toBe(1);
-        expect(rzEntry.candidate.pdftoppmInvocations).toBe(0);
-        expect(rzEntry.candidate.leftoverPpmCount).toBe(0);
-        expect(rzEntry.candidate.allRasterRenderersExited).toBe(true);
+        assertCleanEnginePrintRun(rzEntry.candidate, 1);
+        const rzJpeg = await readFile(join(outputsDir, 'inherited-rot90-real0.candidate-jpegs', rzEntry.candidate.jpegFiles[0]!));
+        expect(readJpegJfifDensity(rzJpeg)).toEqual({ xDpi: 180, yDpi: 180 });
         const rzCandPpm = await readFile(
             renderPdfPageWithPdftoppm(join(outputsDir, 'inherited-rot90-real0.candidate.pdf'), 1, join(workRoot, 'rz-cand'), 72),
         );
@@ -697,4 +722,75 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
         expectDominantColor(rzParsed.sample(rzParsed.header.width * 0.16, rzParsed.header.height * 0.25), 'red');
     });
 
+    it('honors PDF print-intent annotation flags (/F 4 Print, /F 0 display-only, /F 36 NoView+Print, /F 2 Hidden) and print-intent OCGs with zero Poppler calls', async () => {
+        const entry = harnessResult.cases.find((c) => c.id === 'print-intent-annots-ocg')!;
+        assertCleanEnginePrintRun(entry.candidate, 2);
+
+        for (const jpegName of entry.candidate.jpegFiles) {
+            const jpegBytes = await readFile(join(outputsDir, 'print-intent-annots-ocg.candidate-jpegs', jpegName));
+            expect(readJpegJfifDensity(jpegBytes)).toEqual({ xDpi: 180, yDpi: 180 });
+        }
+
+        const candPdf = join(outputsDir, 'print-intent-annots-ocg.candidate.pdf');
+
+        // Page 1: Annotation flag matrix
+        const candP1 = parseNetpbm(await readFile(renderPdfPageWithPdftoppm(candPdf, 1, join(workRoot, 'pi-cand-p1'), 72)));
+        expectDominantColor(candP1.sample(candP1.header.width * 0.23, candP1.header.height * 0.23), 'red'); // /F 4 PRINTED
+        expectDominantColor(candP1.sample(candP1.header.width * 0.77, candP1.header.height * 0.23), 'white'); // /F 0 OMITTED on print
+        expectDominantColor(candP1.sample(candP1.header.width * 0.23, candP1.header.height * 0.77), 'green'); // /F 36 PRINTED (print-only!)
+        expectDominantColor(candP1.sample(candP1.header.width * 0.77, candP1.header.height * 0.77), 'white'); // /F 2 HIDDEN
+
+        // Page 2: Optional Content Groups (OCG) Print-only vs Screen-only vs Default-OFF
+        const candP2 = parseNetpbm(await readFile(renderPdfPageWithPdftoppm(candPdf, 2, join(workRoot, 'pi-cand-p2'), 72)));
+        expectDominantColor(candP2.sample(candP2.header.width * 0.25, candP2.header.height * 0.25), 'red');
+        expectDominantColor(candP2.sample(candP2.header.width * 0.75, candP2.header.height * 0.25), 'white');
+        expectDominantColor(candP2.sample(candP2.header.width * 0.25, candP2.header.height * 0.75), 'white');
+    });
+
+    it('renders 41,000x50 banner pages on evb-engine, refuses >65,535 px pages cleanly, and cancels mid-run via onProgress with OS child exit and zero Poppler calls', async () => {
+        const mixed = harnessResult.cases.find((c) => c.id === 'mixed-host-and-fallback')!;
+        assertCleanEnginePrintRun(mixed.candidate, 2);
+        for (const jpegName of mixed.candidate.jpegFiles) {
+            const jpegBytes = await readFile(join(outputsDir, 'mixed-host-and-fallback.candidate-jpegs', jpegName));
+            expect(readJpegJfifDensity(jpegBytes)).toEqual({ xDpi: 180, yDpi: 180 });
+        }
+        const mixedP1 = parseNetpbm(
+            await readFile(
+                renderPdfPageWithPdftoppm(
+                    join(outputsDir, 'mixed-host-and-fallback.candidate.pdf'),
+                    1,
+                    join(workRoot, 'mixed-cand-p1'),
+                    72,
+                ),
+            ),
+        );
+        expectDominantColor(mixedP1.sample(mixedP1.header.width * 0.2, mixedP1.header.height * 0.2), 'red');
+
+        const oversized = harnessResult.cases.find((c) => c.id === 'oversized-print-refused')!;
+        expect(oversized.candidate.htmlCreated).toBe(false);
+        expect(oversized.candidate.printedPdfExists).toBe(false);
+        expect(oversized.candidate.enginesStarted).toBe(1);
+        expect(oversized.candidate.rasterWindowsCreated).toBe(0);
+        expect(oversized.candidate.pdftoppmInvocations).toBe(0);
+        expect(oversized.candidate.popplerInvocations).toBe(0);
+        expect(oversized.candidate.exclusiveFromSiblingViewer).toBe(true);
+        expect(oversized.candidate.allEnginesExited).toBe(true);
+        expect(oversized.candidate.leakedScratchDirCount).toBe(0);
+        expect(oversized.candidate.brokerActiveAfter).toBe(0);
+
+        expect(harnessResult.cancelResult.cancelTriggered).toBe(true);
+        expect(harnessResult.cancelResult.cancelTriggerEvent).toBe('onProgress');
+        expect(harnessResult.cancelResult.cancelObservedCompleted).toBeGreaterThanOrEqual(1);
+        expect(harnessResult.cancelResult.cancelObservedTotal).toBeGreaterThanOrEqual(4);
+        expect(harnessResult.cancelResult.rejectedName).toBe('AbortError');
+        expect(harnessResult.cancelResult.enginesStarted).toBe(1);
+        expect(harnessResult.cancelResult.rasterWindowsCreated).toBe(0);
+        expect(harnessResult.cancelResult.pdftoppmInvocations).toBe(0);
+        expect(harnessResult.cancelResult.popplerInvocations).toBe(0);
+        expect(harnessResult.cancelResult.exclusiveFromSiblingViewer).toBe(true);
+        expect(harnessResult.cancelResult.allEnginesExited).toBe(true);
+        expect(harnessResult.cancelResult.brokerActiveAfter).toBe(0);
+        expect(harnessResult.cancelResult.leakedWorkDirCount).toBe(0);
+        expect(harnessResult.finalBrokerActive).toBe(0);
+    });
 });

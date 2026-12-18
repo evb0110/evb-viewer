@@ -3,13 +3,12 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { shutdownDesktopEngine } from '@electron/engine';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 
 const TIMEOUT_MS = 180_000;
 const FIXTURES_ROOT = resolve('tests/fixtures');
-const DAMAGED_PAGE_TREE_FIXTURES = new Set(['public-malformed-viewport.pdf']);
 
 async function listPdfFixtures(dir: string): Promise<string[]> {
     const entries = await readdir(dir, { withFileTypes: true });
@@ -79,7 +78,7 @@ describe('getPdfPageCount parity with independent external PDF oracles', () => {
     });
 
     it(
-        'matches external oracles across all valid fixtures and strictly rejects damaged page trees',
+        'matches the external page count across all fixtures, including encrypted PDFs and damaged page trees',
         async () => {
             tempRoot = await mkdtemp(join(tmpdir(), 'pdf-page-count-parity-'));
             const inputs = await listPdfFixtures(FIXTURES_ROOT);
@@ -89,10 +88,6 @@ describe('getPdfPageCount parity with independent external PDF oracles', () => {
             const mismatches: string[] = [];
             for (const input of inputs) {
                 const rel = relative(FIXTURES_ROOT, input).replace(/\\/gu, '/');
-                if (DAMAGED_PAGE_TREE_FIXTURES.has(rel)) {
-                    await expect(getPdfPageCount(input), `${rel} has a damaged page tree`).rejects.toThrow(/page tree is damaged/iu);
-                    continue;
-                }
                 const current = await getPdfPageCount(input);
                 const oracle = readExternalOraclePageCount(input);
                 if (current !== oracle) {
@@ -111,8 +106,13 @@ describe('getPdfPageCount parity with independent external PDF oracles', () => {
                 writeFile(understatesPath, pageTreePdf(2, 3)),
             ]);
             expect(await getPdfPageCount(validTreePath)).toBe(3);
-            await expect(getPdfPageCount(overstatesPath)).rejects.toThrow(/page tree is damaged/iu);
-            await expect(getPdfPageCount(understatesPath)).rejects.toThrow(/declared 2 pages but contains 3/iu);
+            // As in the original desktop reader, page count reports the declared value.
+            // The separate mutation admission step must still reject these trees.
+            expect(await getPdfPageCount(overstatesPath)).toBe(5);
+            expect(await getPdfPageCount(understatesPath)).toBe(2);
+            for (const input of [overstatesPath, understatesPath]) {
+                await expect(runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [input])).rejects.toThrow(/page tree is damaged/iu);
+            }
         },
         TIMEOUT_MS,
     );

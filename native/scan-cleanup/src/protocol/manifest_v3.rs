@@ -250,8 +250,10 @@ mod tests {
 
     #[test]
     fn page_options_validation_enforces_guardrails_and_preview_only_render_crop() {
-        let mut oversized = CleanupOptions::default();
-        oversized.max_pixels = crate::DEFAULT_MAX_PIXELS + 1;
+        let oversized = CleanupOptions {
+            max_pixels: crate::DEFAULT_MAX_PIXELS + 1,
+            ..CleanupOptions::default()
+        };
         let error = validate_page_options(&oversized, 0, true).unwrap_err();
         assert_eq!(error.code, NativeErrorCode::TooLarge);
         assert!(error.message.contains("raster guardrails"));

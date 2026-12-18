@@ -286,7 +286,7 @@ async function runHarness() {
                     },
                     log: () => undefined,
                     prepareLanguageModels: async (languages) => {
-                        await ensureStagedModels(withOcrModelSublanguages(languages));
+                        await ensureStagedModels(withOcrModelSublanguages(filterValidOcrModelCodes(languages)));
                     },
                     prepareEarlyPrintModels: async (codes) => {
                         await ensureStagedModels(codes);

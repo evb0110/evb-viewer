@@ -264,8 +264,8 @@ fn padded_chunk_len(data_len: u64) -> Option<u64> {
 }
 
 fn build_indirect_index(dirm_data: &[u8], navm_chunk: Option<&[u8]>) -> Result<Vec<u8>> {
-    let dirm_padded = padded_chunk_len(dirm_data.len() as u64)
-        .ok_or("DjVu DIRM length overflow")? as usize;
+    let dirm_padded =
+        padded_chunk_len(dirm_data.len() as u64).ok_or("DjVu DIRM length overflow")? as usize;
     let navm_len = navm_chunk.map_or(0, <[u8]>::len);
     let form_data_len = 4usize
         .checked_add(dirm_padded)
@@ -534,9 +534,9 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
         let host = self.host;
         let components = self.components;
         let layout = &self.layout;
-        let page = self
-            .doc
-            .page(page_number, |id| read_component_with(host, components, layout, id))?;
+        let page = self.doc.page(page_number, |id| {
+            read_component_with(host, components, layout, id)
+        })?;
         let info = evb_djvu::page_info(page);
         Ok(DjvuPageSizeReport {
             width: u32::try_from(info.width)?,
@@ -705,7 +705,7 @@ fn build_page_components(doc: &Document) -> Result<BTreeMap<String, u32>> {
 }
 
 fn write_fill(writer: &mut impl Write, total_bytes: usize, byte: u8) -> std::io::Result<()> {
-    let chunk_size = total_bytes.min(1 << 20).max(1);
+    let chunk_size = total_bytes.clamp(1, 1 << 20);
     let fill = vec![byte; chunk_size];
     let mut remaining = total_bytes;
     while remaining > 0 {
@@ -761,7 +761,8 @@ fn write_rendered_output(
             }
         }
         DjvuRenderFormat::Png => {
-            let mut encoder = png::Encoder::new(&mut out, u32::try_from(width)?, u32::try_from(height)?);
+            let mut encoder =
+                png::Encoder::new(&mut out, u32::try_from(width)?, u32::try_from(height)?);
             encoder.set_color(png::ColorType::Rgb);
             encoder.set_depth(png::BitDepth::Eight);
             encoder.set_filter(png::Filter::Up);
@@ -848,7 +849,9 @@ pub fn run(host: &impl Host, options: &DjvuReadOptions, inputs: usize) -> Result
             let raw = convert_bookmarks(&source.doc.outline);
             let serialized_len = serde_json::to_vec(&raw)?.len();
             if serialized_len > MAX_OUTLINE_BYTES {
-                return Err(format!("DjVu outline metadata exceeded {MAX_OUTLINE_BYTES} bytes").into());
+                return Err(
+                    format!("DjVu outline metadata exceeded {MAX_OUTLINE_BYTES} bytes").into(),
+                );
             }
             let page_components = build_page_components(&source.doc)?;
             Ok(DjvuReadReport::Outline(DjvuOutlineReport {
@@ -987,17 +990,26 @@ mod tests {
     #[test]
     fn reads_bundled_indirect_outline_text_and_renders_staged_bytes() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let scratch = std::env::temp_dir().join(format!("evb-djvu-read-test-{}", std::process::id()));
+        let scratch =
+            std::env::temp_dir().join(format!("evb-djvu-read-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
 
         // Bundled searchable fixture
         let searchable = root.join("tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu");
-        let doc_info = run_read(&[&searchable], &scratch, json!({ "task": { "op": "doc-info" } }));
+        let doc_info = run_read(
+            &[&searchable],
+            &scratch,
+            json!({ "task": { "op": "doc-info" } }),
+        );
         assert_eq!(doc_info["type"], "result", "{doc_info}");
         assert_eq!(doc_info["result"]["report"]["value"]["pageCount"], 2);
         assert_eq!(doc_info["result"]["report"]["value"]["docType"], "bundled");
 
-        let has_text = run_read(&[&searchable], &scratch, json!({ "task": { "op": "has-text" } }));
+        let has_text = run_read(
+            &[&searchable],
+            &scratch,
+            json!({ "task": { "op": "has-text" } }),
+        );
         assert_eq!(has_text["result"]["report"]["value"], true);
 
         let text = run_read(
@@ -1015,9 +1027,16 @@ mod tests {
 
         // Bookmark component IDs fixture
         let bookmarked = root.join("tests/fixtures/djvu/sources/bookmark-component-ids.djvu");
-        let outline = run_read(&[&bookmarked], &scratch, json!({ "task": { "op": "outline" } }));
+        let outline = run_read(
+            &[&bookmarked],
+            &scratch,
+            json!({ "task": { "op": "outline" } }),
+        );
         assert_eq!(outline["type"], "result", "{outline}");
-        assert!(!outline["result"]["report"]["value"]["raw"].as_array().unwrap().is_empty());
+        assert!(!outline["result"]["report"]["value"]["raw"]
+            .as_array()
+            .unwrap()
+            .is_empty());
 
         // Indirect fixture with component inputs
         let indirect_dir = root.join("tests/fixtures/djvu/sources/indirect");
@@ -1061,7 +1080,8 @@ mod tests {
             rendered_png["result"]["report"]["value"],
             json!({ "width": 13, "height": 7, "present": true })
         );
-        let png_bytes = fs::read(scratch.join(rendered_png["result"]["output"].as_str().unwrap())).unwrap();
+        let png_bytes =
+            fs::read(scratch.join(rendered_png["result"]["output"].as_str().unwrap())).unwrap();
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         // Missing mask renders white fill with present = false
@@ -1085,8 +1105,12 @@ mod tests {
             missing_pbm["result"]["report"]["value"],
             json!({ "width": 13, "height": 7, "present": false })
         );
-        let pbm_bytes = fs::read(scratch.join(missing_pbm["result"]["output"].as_str().unwrap())).unwrap();
-        assert_eq!(pbm_bytes, [b"P4\n13 7\n".as_slice(), &[0u8; 2 * 7]].concat());
+        let pbm_bytes =
+            fs::read(scratch.join(missing_pbm["result"]["output"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            pbm_bytes,
+            [b"P4\n13 7\n".as_slice(), &[0u8; 2 * 7]].concat()
+        );
 
         fs::remove_dir_all(&scratch).unwrap();
     }

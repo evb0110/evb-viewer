@@ -232,7 +232,15 @@ describe('scanned text OCR assembly', () => {
         expect(resumed.report.recognizedPages).toBe(1);
         expect(resumed.output).not.toBeNull();
         expect((await stat(checkpointPath)).mtimeMs).toBe(firstCheckpointMtime);
-        expect(await sha256File(resumed.output!)).toBe(await sha256File(first.output!));
+        // Each new incremental revision mints a fresh trailer ID, including
+        // when the input has no permanent ID. Every other byte must match.
+        const withoutNewId = async (path: string) => {
+            const pdf = await readFile(path, 'latin1');
+            const ids = /\/ID\s*\[\s*<([a-f0-9]{32})>\s*<\1>\s*\]/iu;
+            expect(pdf).toMatch(ids);
+            return pdf.replace(ids, '/ID');
+        };
+        expect(await withoutNewId(resumed.output!)).toBe(await withoutNewId(first.output!));
         expect(await assertOcrPdfSemanticOutput(resumed.output!, SCANNED_TEXT)).toBe(SCANNED_TEXT);
     });
 });

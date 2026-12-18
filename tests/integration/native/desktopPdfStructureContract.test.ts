@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream, StandardFonts, rgb } from 'pdf-lib';
@@ -194,6 +194,29 @@ describe('desktop evb-engine PDF structure contract', () => {
         },
         TIMEOUT_MS,
     );
+
+    it.runIf(process.platform !== 'win32')('preserves line breaks in a source path and its symlink without opening a space-named sibling', async () => {
+        tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-structure-path-'));
+        const input = join(tempRoot, 'source\nname.pdf');
+        const link = join(tempRoot, 'link\nsource.pdf');
+        await createMultiPagePdf(input, 1, [[410, 592]]);
+        await createMultiPagePdf(join(tempRoot, 'source name.pdf'), 2);
+        await symlink(input, link);
+        const expected = await readPages(input);
+        for (const [index, source] of [input, link].entries()) {
+            const outputPath = join(tempRoot, `output-${index}.pdf`);
+            await runDesktopEngine(
+                {
+                    kind: 'pdf-structure',
+                    options: { kind: 'assemble-pages', primary: 0, selections: [{ input: 0, range: null }], coalesce: false },
+                },
+                [source],
+                { outputPath },
+            );
+            expect(await readPages(outputPath)).toEqual(expected);
+            checkWithExternalQpdf(outputPath);
+        }
+    });
 
     it(
         'matches external qpdf page-subset oracle on Unicode paths and preserves multi-file assembly ordering',

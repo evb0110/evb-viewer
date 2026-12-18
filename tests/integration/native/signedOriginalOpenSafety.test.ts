@@ -135,6 +135,7 @@ async function buildPdfFixture(
         certPath?: string;
     },
 ): Promise<Uint8Array> {
+    const content = 'BT /F1 12 Tf 72 720 Td (Signed test PDF) Tj ET\n';
     const sigPlaceholderHexLen = 8192;
     const byteRangePlaceholder = '[0 0000000000 0000000000 0000000000]';
     const objs = new Map<number, string>([
@@ -152,7 +153,7 @@ async function buildPdfFixture(
             } >>`,
         ],
         [4, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'],
-        [5, '<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (Signed test PDF) Tj ET\nendstream'],
+        [5, `<< /Length ${String(Buffer.byteLength(content))} >>\nstream\n${content}endstream`],
     ]);
     if (options.signed) {
         objs.set(6, '<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [20 20 180 60] /P 3 0 R /F 4 /V 7 0 R >>');

@@ -168,17 +168,41 @@ fn page_count_indexed<S: ByteSource>(source: &S, len: u64) -> Result<u32> {
     let reader = Reader::new(&cached, len)?;
     let index = reader.index()?;
     let mut target = TargetedLoader::new(&reader, &index);
-    if is_encrypted_trailer(&target.document.trailer) {
-        return Err(encrypted_error());
-    }
-    target.load_page_tree_all(false)?;
-    let tree = PageTreeResolver::validated(&target.document)?;
-    let pages = tree.validated_pages().ok_or("Missing page tree")?;
-    if pages.is_empty() {
+    // A read may authenticate the empty user password. Mutations still
+    // require a plaintext base, even when the reader can open it.
+    let document = if is_encrypted_trailer(&target.document.trailer) {
+        let doc = load_pdf_bytes_bounded(&read_eager(source, len)?, Some(""))?;
+        if doc.is_encrypted() {
+            return Err(domain_error(
+                NativeErrorCode::NeedsPassword,
+                "The encrypted PDF requires a password",
+            ));
+        }
+        doc
+    } else {
+        // A count query has the same semantics as qpdf --show-npages.
+        // Do not descend into malformed leaves or load every page of a book.
+        // Inspection and editing separately validate the reachable tree.
+        let catalog = target.document.trailer.get(b"Root")?.as_reference()?;
+        target.ensure_object(catalog)?;
+        let pages = target.document.catalog()?.get(b"Pages")?.as_reference()?;
+        target.ensure_object(pages)?;
+        if let Ok(count) = target
+            .document
+            .get_dictionary(pages)?
+            .get(b"Count")?
+            .as_reference()
+        {
+            target.ensure_object(count)?;
+        }
+        target.document
+    };
+    let count = PageTreeResolver::new(&document)?.page_count();
+    if count == 0 {
         return Err(no_pages_error());
     }
-    check_page_count_ceiling(pages.len())?;
-    Ok(u32::try_from(pages.len())?)
+    check_page_count_ceiling(count as usize)?;
+    Ok(count)
 }
 
 fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
