@@ -396,9 +396,16 @@ Recorded on 2026-12-18. [PR #2450](https://github.com/evb0110/evb-viewer/pull/24
 | F08.2 | Declined. DjVu conversion may need repeating after destination storage fills, with the source safe. |
 | F08.3 | Declined. A retained PDF blocks new jobs while storage is exhausted and frees up on recovery when space is available. |
 | F08.5 | Declined. Recents wording is inaccurate only after a service timeout. Paused work remains resumable. |
-| F12.3 | Declined. Exceeds a soft search budget by 0.6 percent. |
-| F12.4 | Declined. Cold query is slower by tens of milliseconds, while repeated searches are several times faster. |
+| F12.3 | Declined. Exceeds a soft search budget by 0.62% on the tested 13,000-page index, growing with page count (24 bytes per page record are not charged). |
+| F12.4 | Declined. On #2469's repeated 14-query batch (Apple silicon: 1,000-page and 2,500-page indexes), batch medians dropped from 78.2–79.0 to 9.6–10.0 ms and 179.1–185.5 to 13.7–15.5 ms; on F12's 1,600-page repetitive ASCII kernel (3,392,058 B serialized), cold rare/absent paid up-front cost while warm first common hit stayed in the baseline range. |
 | F13 | Declined. No demonstrated failure from the address-space ceiling or two desktop jobs sizing independently (separate from recognition thread count). |
 | F14-2 | Declined. Only a developer diagnostic mask is lost after an injected write failure. |
 | F14-4 | Declined. Failure can cost at most three completed neighboring pages of recomputation, with the source unchanged. |
 | F15 | Declined. The developer CLI `--detection-cache` already documents that it takes a directory, not a file. |
+| R02 | Declined. Lanes above 1 share a process-wide Rayon pool (8 busy threads at 3 workers), with no measured slowdown or failure, and Android drops to 1. |
+| R04-1 | Declined. A 9 KB text-box appearance PDF string crosses into the tile worker twice, with no measured lag. |
+| R05 | Declined. Comment bytes count against the JB2 record allowance, with no affected document found. |
+| R07-2 | Declined. A stale Android 'Scan ready for review' notification on renderer replacement predates #2473, and the dialog now explains it. |
+| R12 | Declined. A one-axis image target is accepted by TypeScript but rejected by the engine; the painter always sends both axes. |
+| R12-B1 | Declined. Cancelling during the #2481 digest wait leaves one private OPFS stage until the next staged job sweeps it. |
+| R15 | Declined. The `djvu-jb2` manifest names an unvendored test file that is never built in the workspace. |
