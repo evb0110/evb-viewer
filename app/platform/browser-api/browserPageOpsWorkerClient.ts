@@ -6,6 +6,8 @@ import {
     runBrowserPdfOperation,
     toBrowserPageOpsFailure,
 } from '@app/platform/browser-api/browserPdfOperation';
+import { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
+import { canUseBrowserWorker } from '@app/platform/browser-api/browserWorkerClient';
 import {
     isTileRenderSource,
     releaseTileRender,
@@ -168,6 +170,9 @@ export async function runBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWo
     options: IRunBrowserPageOpsWorkerRequestOptions = {},
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
     options.signal?.throwIfAborted();
+    if (options.requireWorker && !canUseBrowserWorker()) {
+        throw new BrowserPageOpsWorkerUnavailableError('Browser PDF worker is unavailable');
+    }
     if (isHostFileWriterType(type)) {
         releaseTileRender();
         return (await runHostFileWriterRequest(
@@ -204,6 +209,7 @@ export async function runBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWo
         tileRenderId,
         viewerSourceId,
         options.signal,
+        options.requireWorker,
     );
     if (throwsOnFailure(type) && isBrowserPageOpsWasmFailure(result)) {
         throw Object.assign(new Error(result.error.message), { code: result.error.code });
