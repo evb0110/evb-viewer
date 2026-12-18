@@ -75,7 +75,6 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     let cachedViewportBox: {
         container: HTMLElement;
         clientWidth: number;
-        clientHeight: number;
     } | null = null;
 
     function refreshCachedViewportBox(container: HTMLElement | null) {
@@ -86,7 +85,6 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         cachedViewportBox = {
             container,
             clientWidth: container.clientWidth,
-            clientHeight: container.clientHeight,
         };
     }
 
@@ -98,13 +96,6 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         return cachedViewportBox?.clientWidth ?? 0;
     }
 
-    function readCachedViewportHeight(container: HTMLElement) {
-        if (cachedViewportBox?.container === container && cachedViewportBox.clientHeight > 0) {
-            return cachedViewportBox.clientHeight;
-        }
-        refreshCachedViewportBox(container);
-        return cachedViewportBox?.clientHeight ?? 0;
-    }
     let lastHorizontalClampCache: {
         container: HTMLElement;
         key: string;
@@ -269,7 +260,6 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         cachedViewportBox = {
             container,
             clientWidth: viewportWidth,
-            clientHeight: viewportHeight,
         };
         return {
             docTop: options.physicalScrollOrigin.value + container.scrollTop,
@@ -376,31 +366,11 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         return (renderedSpreadBounds.value?.width ?? 0) + options.scaledMargin.value * 2;
     });
 
-    // Chromium includes empty gutters in its scrollLeft limit. Extend only
-    // the spacer by the mirror gutter, or both gutters without a vertical bar.
-    const scrollEndGutter = computed(() => {
-        void viewportDimensionVersion.value;
-        const container = options.viewerContainer.value;
-        if (!container?.clientLeft || virtualScrollWidth.value <= readCachedViewportWidth(container)) {
-            return 0;
-        }
-        const layout = virtualization.pageLayout.value;
-        const row = options.continuousScroll.value ? undefined : layout?.base.pageRowIndices[options.currentPage.value - 1];
-        const height =
-            !layout || row === undefined
-                ? virtualization.virtualScrollHeight.value
-                : getLayoutRowHeight(layout, row) + layout.paddingTop + layout.paddingBottom;
-        return container.clientLeft * (Math.round(height) > readCachedViewportHeight(container) ? 1 : 2);
-    });
-
-    const scrollTrackExtent = computed(() => virtualScrollWidth.value + scrollEndGutter.value);
-
     const containerStyle = computed(() => ({
         ...options.scaleContainerStyle.value,
         ...(options.selectionMarkupStyle.value ?? {}),
         '--pdf-virtual-scroll-height': `${virtualization.virtualScrollHeight.value}px`,
         '--pdf-virtual-scroll-width': `${virtualScrollWidth.value}px`,
-        '--pdf-scroll-extent': `${scrollTrackExtent.value}px`,
     }));
 
     // Output 1 (§5.2): classic horizontal scrollbar height reservation (decided
@@ -669,7 +639,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     return {
         ...virtualization,
         containerStyle,
-        scrollTrackExtent,
+        scrollTrackExtent: virtualScrollWidth,
         viewerClass,
         isActiveSpreadHorizontalScrollLocked,
         isHorizontalScrollLocked,

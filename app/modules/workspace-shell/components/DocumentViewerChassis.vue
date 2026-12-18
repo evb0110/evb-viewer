@@ -121,6 +121,7 @@ import {
     createDocumentOpeningPageFrame,
     resolveDocumentPinchZoomDeltaPx,
 } from '@app/modules/document-viewer/public/viewerRuntime';
+import { readScrollbarGutterThickness } from '@app/modules/document-viewer/public';
 import { observeDocumentViewportWheelInteraction } from '@app/modules/document-viewer/public/viewportWritePort';
 import type { TDocumentPageSourceKind } from '@app/modules/document-viewer/public/pageSource';
 import type { IDocumentWheelInteraction } from '@app/modules/document-viewer/public/viewerRuntime';
@@ -300,7 +301,10 @@ const openingFrameResizeTargets = computed(() => {
     const layoutHost = viewport.closest<HTMLElement>('.workspace-viewer-host');
     return layoutHost ? [viewport, layoutHost] : [viewport];
 });
+const scrollbarWidth = ref(0);
 useResizeObserver(openingFrameResizeTargets, () => {
+    const viewport = chassisAuthority.viewportElement.value;
+    scrollbarWidth.value = viewport ? readScrollbarGutterThickness(viewport) : 0;
     openingFrameLayoutRevision.value += 1;
 });
 watch(
@@ -355,15 +359,18 @@ watch(
 );
 const chassisViewportStyle = computed(() => {
     const policy = resolveDocumentOpenSurfaceViewportPolicy(chassisAuthority.openSurface.snapshot.value);
+    const locked = policy.overflow === 'hidden' || chassisAuthority.viewportWritePort.userScrollSuppressed.value;
+    // Chromium gives the compositor and scrollLeft different right limits for
+    // empty stable gutters. Keep the mirror outside the scroll range and reserve
+    // one real scrollbar even when a wide, short page fits vertically.
+    const mirror = rendererKind === 'pdf' && !locked ? scrollbarWidth.value : 0;
     return [
         chassisAuthority.viewportStyle.value,
         {
-            // The opening shell may suppress scrolling, but once ready the
-            // renderer owns axis overflow (including fit-width scrollbar lock).
-            // Residue of a superseded wheel gesture must not move the viewport.
-            // The stable gutter keeps this from changing the layout width.
-            overflow: policy.overflow === 'hidden' || chassisAuthority.viewportWritePort.userScrollSuppressed.value ? 'hidden' : undefined,
-            scrollbarGutter: policy.scrollbarGutter,
+            overflowX: locked ? 'hidden' : undefined,
+            overflowY: locked ? 'hidden' : mirror ? 'scroll' : undefined,
+            scrollbarGutter: mirror ? 'stable' : policy.scrollbarGutter,
+            borderInlineStart: mirror ? `${mirror}px solid transparent` : undefined,
             '--document-open-surface-margin': policy.committedMargin === null ? undefined : `${String(policy.committedMargin)}px`,
         },
     ];

@@ -21,7 +21,6 @@
 
     /* Block track-level scroll-extent custom properties from cascading into
        page containers and thousands of text-layer spans on viewport resize. */
-    --pdf-scroll-extent: 0px;
     --pdf-virtual-scroll-width: 0px;
     --pdf-virtual-scroll-height: 0px;
 
@@ -687,7 +686,7 @@
         position: absolute;
         top: 0;
         left: 0;
-        width: max(100%, var(--pdf-scroll-extent, 0px));
+        width: max(100%, var(--pdf-virtual-scroll-width, 0px));
         height: max(1px, var(--pdf-virtual-scroll-height, 0px));
         pointer-events: none;
     }
