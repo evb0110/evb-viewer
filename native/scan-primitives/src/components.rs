@@ -2,6 +2,7 @@ use crate::distance::{
     extract_peaks_from_maxima, is_border_maximum, squared_euclidean_distance, transform_1d,
     TransformScratch,
 };
+use crate::parallel::prelude::*;
 use crate::{BinaryImage, GrayImage};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,58 +53,88 @@ impl ComponentMap {
     pub fn from_binary(image: &BinaryImage) -> Self {
         let width_u32 =
             u32::try_from(image.width()).expect("component map width exceeds u32 coordinates");
-        let initial_cap = image.height().saturating_mul(4);
-        let mut runs = Vec::with_capacity(initial_cap);
-        let mut row_offsets = Vec::with_capacity(image.height().saturating_add(1));
-        let mut parents = Vec::<u32>::with_capacity(initial_cap);
-        row_offsets.push(0);
-
-        for y in 0..image.height() {
-            let word_start = y * image.words_per_line();
-            let words = &image.words()[word_start..word_start + image.words_per_line()];
-            let row_start = runs.len();
-            extract_row_runs(words, width_u32, &mut runs);
-            let added = runs.len() - row_start;
-            let base_node = parents.len();
-            let end_node = u32::try_from(base_node.saturating_add(added))
-                .expect("component map contains more than u32::MAX runs");
-            let mut node = base_node as u32;
-            parents.reserve(added);
-            for run in &mut runs[row_start..] {
-                parents.push(node);
-                run.label = node.wrapping_add(1);
-                node = node.wrapping_add(1);
-            }
-            debug_assert_eq!(node, end_node);
-
-            if y > 0 {
-                let previous_start = row_offsets[y - 1];
-                let previous_end = row_offsets[y];
-                if previous_start < previous_end {
-                    let mut previous = previous_start;
-                    for current in row_start..runs.len() {
-                        let cur_start = runs[current].start;
-                        let cur_end = runs[current].end;
-                        let cur_node = runs[current].label.wrapping_sub(1);
-                        // Half-open [a, b) and [c, d) runs are 8-connected across
-                        // adjacent rows when c <= b and a <= d. Equality is the
-                        // one-pixel horizontal offset of a diagonal contact.
-                        while previous < previous_end && runs[previous].end < cur_start {
-                            previous = previous.wrapping_add(1);
+        let height = image.height();
+        let wpl = image.words_per_line();
+        let all_words = image.words();
+        let (mut runs, row_offsets) =
+            if height >= 512 && image.width().saturating_mul(height) >= 4_000_000 {
+                const BAND_ROWS: usize = 128;
+                let bands: Vec<(Vec<usize>, Vec<Run>)> = (0..height.div_ceil(BAND_ROWS))
+                    .into_par_iter()
+                    .map(|band| {
+                        let y0 = band * BAND_ROWS;
+                        let y1 = (y0 + BAND_ROWS).min(height);
+                        let mut counts = Vec::with_capacity(y1 - y0);
+                        let mut local_runs = Vec::with_capacity((y1 - y0) * 4);
+                        for y in y0..y1 {
+                            let start = local_runs.len();
+                            let ws = y * wpl;
+                            extract_row_runs(&all_words[ws..ws + wpl], width_u32, &mut local_runs);
+                            counts.push(local_runs.len() - start);
                         }
-                        let mut candidate = previous;
-                        while candidate < previous_end && runs[candidate].start <= cur_end {
-                            union(
-                                &mut parents,
-                                cur_node,
-                                runs[candidate].label.wrapping_sub(1),
-                            );
-                            candidate = candidate.wrapping_add(1);
-                        }
+                        (counts, local_runs)
+                    })
+                    .collect();
+                let total_runs: usize = bands.iter().map(|(_, r)| r.len()).sum();
+                let mut runs = Vec::with_capacity(total_runs);
+                let mut row_offsets = Vec::with_capacity(height.saturating_add(1));
+                row_offsets.push(0);
+                let mut offset = 0usize;
+                for (counts, local_runs) in bands {
+                    for c in counts {
+                        offset += c;
+                        row_offsets.push(offset);
+                    }
+                    runs.extend_from_slice(&local_runs);
+                }
+                (runs, row_offsets)
+            } else {
+                let mut runs = Vec::with_capacity(height.saturating_mul(4));
+                let mut row_offsets = Vec::with_capacity(height.saturating_add(1));
+                row_offsets.push(0);
+                for y in 0..height {
+                    let ws = y * wpl;
+                    extract_row_runs(&all_words[ws..ws + wpl], width_u32, &mut runs);
+                    row_offsets.push(runs.len());
+                }
+                (runs, row_offsets)
+            };
+
+        let total_runs = runs.len();
+        let _ = u32::try_from(total_runs).expect("component map contains more than u32::MAX runs");
+        let mut parents: Vec<u32> = (0..total_runs as u32).collect();
+        for (idx, run) in runs.iter_mut().enumerate() {
+            run.label = (idx as u32).wrapping_add(1);
+        }
+
+        for y in 1..height {
+            let previous_start = row_offsets[y - 1];
+            let previous_end = row_offsets[y];
+            let row_start = row_offsets[y];
+            let row_end = row_offsets[y + 1];
+            if previous_start < previous_end && row_start < row_end {
+                let mut previous = previous_start;
+                for current in row_start..row_end {
+                    let cur_start = runs[current].start;
+                    let cur_end = runs[current].end;
+                    let cur_node = runs[current].label.wrapping_sub(1);
+                    // Half-open [a, b) and [c, d) runs are 8-connected across
+                    // adjacent rows when c <= b and a <= d. Equality is the
+                    // one-pixel horizontal offset of a diagonal contact.
+                    while previous < previous_end && runs[previous].end < cur_start {
+                        previous = previous.wrapping_add(1);
+                    }
+                    let mut candidate = previous;
+                    while candidate < previous_end && runs[candidate].start <= cur_end {
+                        union(
+                            &mut parents,
+                            cur_node,
+                            runs[candidate].label.wrapping_sub(1),
+                        );
+                        candidate = candidate.wrapping_add(1);
                     }
                 }
             }
-            row_offsets.push(runs.len());
         }
 
         let mut root_labels = vec![0u32; parents.len()];

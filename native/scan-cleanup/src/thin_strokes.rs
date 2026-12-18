@@ -18,7 +18,11 @@
 //! its darkness between them; the sum measures it the same either way.
 
 use crate::{bw::paper_reference, calibration::PageCalibration};
-use scan_primitives::{morphology::erode_gray, BinaryImage, ComponentMap, GrayImage};
+use scan_primitives::parallel::{self, prelude::*};
+use scan_primitives::{
+    morphology::{rectangular_gray_band_into, BandedGrayScratch},
+    BinaryImage, ComponentMap, GrayImage,
+};
 
 /// Paper minus ink core below which a page has no print to complete.
 const MIN_PAGE_DEPTH: u8 = 48;
@@ -96,109 +100,172 @@ fn restored_thin_strokes(
     restored_thin_strokes_with_capture_contrast(binary, raw, calibration, false)
 }
 
+#[cfg(test)]
 pub(crate) fn restored_thin_strokes_with_capture_contrast(
     binary: &BinaryImage,
     raw: &GrayImage,
     calibration: PageCalibration,
     capture_detail: bool,
 ) -> BinaryImage {
+    restored_thin_strokes_with_paper(binary, raw, calibration, capture_detail, None)
+}
+
+pub(crate) fn restored_thin_strokes_with_paper(
+    binary: &BinaryImage,
+    raw: &GrayImage,
+    calibration: PageCalibration,
+    capture_detail: bool,
+    raw_paper_reference: Option<&mut Option<u8>>,
+) -> BinaryImage {
     let none = || BinaryImage::new(binary.width(), binary.height());
-    if (binary.width(), binary.height()) != (raw.width(), raw.height()) || binary.count_black() == 0
-    {
+    let width = raw.width();
+    let height = raw.height();
+    if (binary.width(), binary.height()) != (width, height) || binary.count_black() == 0 {
         return none();
     }
-    let Some(contrast) = valley_contrast(binary, raw, paper_reference(raw), capture_detail) else {
+    let page_paper = match raw_paper_reference {
+        Some(slot) => *slot.get_or_insert_with(|| paper_reference(raw)),
+        None => paper_reference(raw),
+    };
+    let Some(contrast) = valley_contrast(binary, raw, page_paper, capture_detail) else {
         return none();
     };
     let scale = ValleyScale::from_calibration(calibration);
-    let local_paper = erode_gray(raw, scale.paper_radius, scale.paper_radius);
     // `2 * (paper - raw) >= contrast.depth` <=> `paper - raw >= ceil(contrast.depth / 2)`
     // (when `contrast.depth > 0`, which is guaranteed since `MIN_VALLEY_DEPTH == 40`).
     let min_delta = ((contrast.depth.max(0) + 1) / 2).min(255) as u8;
-    let valleys = BinaryImage::from_row_words(raw.width(), raw.height(), |y, out_row| {
-        let raw_row = raw.row(y);
-        let lp_row = local_paper.row(y);
-        let bin_words = binary.row_words(y);
-        let width = raw_row.len();
+    // Stream `local_paper` per horizontal band in L2-resident scratch instead of
+    // allocating a full-resolution `erode_gray` image (~35 MiB at 600 DPI).
+    let mut valleys = BinaryImage::new(width, height);
+    let wpl = valleys.words_per_line();
+    let clamped_pr = scale.paper_radius.min(height.saturating_sub(1));
+    let block_len = clamped_pr * 2 + 1;
+    let parallel_run = width.saturating_mul(height) >= 65_536;
+    let band_rows = if parallel_run {
+        height
+            .div_ceil(parallel::current_num_threads().saturating_mul(2).max(1))
+            .max(block_len.saturating_mul(2))
+            .max(64)
+            .min(height)
+    } else {
+        height
+    };
+    #[derive(Default)]
+    struct ThinBandScratch {
+        morph: BandedGrayScratch,
+        local_paper: Vec<u8>,
+    }
+    let process_band = |scratch: &mut ThinBandScratch, (band, out_words): (usize, &mut [u32])| {
+        let first_y = band * band_rows;
+        let count = out_words.len() / wpl;
+        let end_y = first_y + count;
+        scratch.local_paper.resize(count * width, 0);
+        rectangular_gray_band_into(
+            raw,
+            first_y,
+            end_y,
+            scale.paper_radius,
+            scale.paper_radius,
+            true,
+            &mut scratch.local_paper,
+            &mut scratch.morph,
+        );
         let full_words = width / 32;
-        for wi in 0..full_words {
-            let bw = bin_words[wi];
-            if bw == u32::MAX {
-                continue;
-            }
-            let base = wi * 32;
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            let mut candidates = {
-                use core::arch::wasm32::{
-                    i8x16_bitmask, u8x16_ge, u8x16_splat, u8x16_sub_sat, v128, v128_load,
-                };
-                let v_min = u8x16_splat(min_delta);
-                let rp = raw_row.as_ptr();
-                let lp = lp_row.as_ptr();
-                let (m0, m1) = unsafe {
-                    let r0 = v128_load(rp.add(base).cast::<v128>());
-                    let r1 = v128_load(rp.add(base + 16).cast::<v128>());
-                    let p0 = v128_load(lp.add(base).cast::<v128>());
-                    let p1 = v128_load(lp.add(base + 16).cast::<v128>());
-                    (
-                        i8x16_bitmask(u8x16_ge(u8x16_sub_sat(p0, r0), v_min)),
-                        i8x16_bitmask(u8x16_ge(u8x16_sub_sat(p1, r1), v_min)),
-                    )
-                };
-                let mask = (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits());
-                mask & !bw
-            };
-            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-            let mut candidates = {
-                let mut mask = 0u32;
-                let not_bw = !bw;
-                let mut rem = not_bw;
-                while rem != 0 {
-                    let bit = rem.leading_zeros() as usize;
-                    let bm = 1u32 << (31 - bit);
-                    rem &= !bm;
-                    let x = base + bit;
-                    if lp_row[x].saturating_sub(raw_row[x]) >= min_delta {
-                        mask |= bm;
-                    }
-                }
-                mask
-            };
-            if candidates == 0 {
-                continue;
-            }
-            let mut word = 0u32;
-            while candidates != 0 {
-                let bit = candidates.leading_zeros() as usize;
-                let bm = 1u32 << (31 - bit);
-                candidates &= !bm;
-                let x = base + bit;
-                if is_valley(raw, i16::from(lp_row[x]), x, y, scale.radius, contrast) {
-                    word |= bm;
-                }
-            }
-            out_row[wi] = word;
-        }
         let rem_base = full_words * 32;
-        if rem_base < width {
-            let bw = bin_words[full_words];
-            let mut word = 0u32;
-            for bit in 0..(width - rem_base) {
-                let bm = 1u32 << (31 - bit);
-                if bw & bm != 0 {
+        for local_y in 0..count {
+            let y = first_y + local_y;
+            let raw_row = raw.row(y);
+            let lp_row = &scratch.local_paper[local_y * width..(local_y + 1) * width];
+            let bin_words = binary.row_words(y);
+            let out_row = &mut out_words[local_y * wpl..(local_y + 1) * wpl];
+            for wi in 0..full_words {
+                let bw = bin_words[wi];
+                if bw == u32::MAX {
                     continue;
                 }
-                let x = rem_base + bit;
-                let paper = i16::from(lp_row[x]);
-                if 2 * (paper - i16::from(raw_row[x])) >= contrast.depth
-                    && is_valley(raw, paper, x, y, scale.radius, contrast)
-                {
-                    word |= bm;
+                let base = wi * 32;
+                #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                let mut candidates = {
+                    use core::arch::wasm32::{
+                        i8x16_bitmask, u8x16_ge, u8x16_splat, u8x16_sub_sat, v128, v128_load,
+                    };
+                    let v_min = u8x16_splat(min_delta);
+                    let rp = raw_row.as_ptr();
+                    let lp = lp_row.as_ptr();
+                    let (m0, m1) = unsafe {
+                        let r0 = v128_load(rp.add(base).cast::<v128>());
+                        let r1 = v128_load(rp.add(base + 16).cast::<v128>());
+                        let p0 = v128_load(lp.add(base).cast::<v128>());
+                        let p1 = v128_load(lp.add(base + 16).cast::<v128>());
+                        (
+                            i8x16_bitmask(u8x16_ge(u8x16_sub_sat(p0, r0), v_min)),
+                            i8x16_bitmask(u8x16_ge(u8x16_sub_sat(p1, r1), v_min)),
+                        )
+                    };
+                    let mask = (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits());
+                    mask & !bw
+                };
+                #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                let mut candidates = {
+                    let lp_chunk = &lp_row[base..base + 32];
+                    let raw_chunk = &raw_row[base..base + 32];
+                    let mut mask = 0u32;
+                    for bit in 0..32 {
+                        mask |=
+                            u32::from(lp_chunk[bit].saturating_sub(raw_chunk[bit]) >= min_delta)
+                                << (31 - bit);
+                    }
+                    mask & !bw
+                };
+                if candidates == 0 {
+                    continue;
                 }
+                let mut word = 0u32;
+                while candidates != 0 {
+                    let bit = candidates.leading_zeros() as usize;
+                    let bm = 1u32 << (31 - bit);
+                    candidates &= !bm;
+                    let x = base + bit;
+                    if is_valley(raw, i16::from(lp_row[x]), x, y, scale.radius, contrast) {
+                        word |= bm;
+                    }
+                }
+                out_row[wi] = word;
             }
-            out_row[full_words] = word;
+            if rem_base < width {
+                let bw = bin_words[full_words];
+                let mut word = 0u32;
+                for bit in 0..(width - rem_base) {
+                    let bm = 1u32 << (31 - bit);
+                    if bw & bm != 0 {
+                        continue;
+                    }
+                    let x = rem_base + bit;
+                    let paper = i16::from(lp_row[x]);
+                    if 2 * (paper - i16::from(raw_row[x])) >= contrast.depth
+                        && is_valley(raw, paper, x, y, scale.radius, contrast)
+                    {
+                        word |= bm;
+                    }
+                }
+                out_row[full_words] = word;
+            }
         }
-    });
+    };
+    if parallel_run {
+        valleys
+            .words_mut()
+            .par_chunks_mut(wpl * band_rows)
+            .enumerate()
+            .for_each_init(ThinBandScratch::default, process_band);
+    } else {
+        let mut scratch = ThinBandScratch::default();
+        valleys
+            .words_mut()
+            .chunks_mut(wpl * band_rows)
+            .enumerate()
+            .for_each(|item| process_band(&mut scratch, item));
+    }
     if valleys.count_black() == 0 {
         return none();
     }
@@ -213,9 +280,9 @@ fn valley_contrast(
     page_paper: u8,
     capture_detail: bool,
 ) -> Option<ValleyContrast> {
-    let mut ink = [0usize; 256];
     let width = raw.width();
-    for y in 0..raw.height() {
+    let height = raw.height();
+    let accum_row = |ink: &mut [usize; 256], y: usize| {
         let row = raw.row(y);
         for (wi, &word) in binary.row_words(y).iter().enumerate() {
             let mut bits = word;
@@ -232,7 +299,36 @@ fn valley_contrast(
                 }
             }
         }
-    }
+    };
+    let ink = if width.saturating_mul(height) >= 262_144 {
+        const STRIP: usize = 64;
+        (0..height.div_ceil(STRIP))
+            .into_par_iter()
+            .map(|strip| {
+                let mut local = [0usize; 256];
+                let y0 = strip * STRIP;
+                let y1 = (y0 + STRIP).min(height);
+                for y in y0..y1 {
+                    accum_row(&mut local, y);
+                }
+                local
+            })
+            .reduce(
+                || [0usize; 256],
+                |mut a, b| {
+                    for i in 0..256 {
+                        a[i] += b[i];
+                    }
+                    a
+                },
+            )
+    } else {
+        let mut local = [0usize; 256];
+        for y in 0..height {
+            accum_row(&mut local, y);
+        }
+        local
+    };
     let ink_core = histogram_quantile(&ink, 0.1)?;
     let page_depth = page_paper.checked_sub(ink_core)?;
     let fraction = |value: f64| (f64::from(page_depth) * value).round() as i16;
@@ -332,46 +428,49 @@ fn bridging_valleys(
         right: usize,
         bottom: usize,
     }
-    let ink = ComponentMap::from_binary(binary);
-    let valley_map = ComponentMap::from_binary(valleys);
+    let (ink, valley_map) = parallel::join(
+        || ComponentMap::from_binary(binary),
+        || ComponentMap::from_binary(valleys),
+    );
     let mut contacts: Vec<Option<Contact>> = vec![None; valley_map.components().len() + 1];
-    for component in valley_map.components() {
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                if valley_map.label_at(x, y) != component.label {
-                    continue;
-                }
-                for ny in y.saturating_sub(1)..=(y + 1).min(binary.height() - 1) {
-                    for nx in x.saturating_sub(1)..=(x + 1).min(binary.width() - 1) {
-                        if !binary.get(nx, ny) {
-                            continue;
+    let max_x = binary.width().saturating_sub(1);
+    let max_y = binary.height().saturating_sub(1);
+    valley_map.for_each_run(|y, x0, x1, label| {
+        let ny_lo = y.saturating_sub(1);
+        let ny_hi = (y + 1).min(max_y);
+        let entry = &mut contacts[label as usize];
+        for x in x0..x1 {
+            let nx_lo = x.saturating_sub(1);
+            let nx_hi = (x + 1).min(max_x);
+            for ny in ny_lo..=ny_hi {
+                for nx in nx_lo..=nx_hi {
+                    if !binary.get(nx, ny) {
+                        continue;
+                    }
+                    let ink_label = ink.label_at(nx, ny);
+                    match entry {
+                        None => {
+                            *entry = Some(Contact {
+                                ink_label,
+                                bridges: false,
+                                left: nx,
+                                top: ny,
+                                right: nx,
+                                bottom: ny,
+                            });
                         }
-                        let ink_label = ink.label_at(nx, ny);
-                        let entry = &mut contacts[component.label as usize];
-                        match entry {
-                            None => {
-                                *entry = Some(Contact {
-                                    ink_label,
-                                    bridges: false,
-                                    left: nx,
-                                    top: ny,
-                                    right: nx,
-                                    bottom: ny,
-                                });
-                            }
-                            Some(contact) => {
-                                contact.bridges |= contact.ink_label != ink_label;
-                                contact.left = contact.left.min(nx);
-                                contact.top = contact.top.min(ny);
-                                contact.right = contact.right.max(nx);
-                                contact.bottom = contact.bottom.max(ny);
-                            }
+                        Some(contact) => {
+                            contact.bridges |= contact.ink_label != ink_label;
+                            contact.left = contact.left.min(nx);
+                            contact.top = contact.top.min(ny);
+                            contact.right = contact.right.max(nx);
+                            contact.bottom = contact.bottom.max(ny);
                         }
                     }
                 }
             }
         }
-    }
+    });
     let separate_contacts = 2 * scale.radius + 2;
     valley_map.retain(|component| {
         contacts[component.label as usize].is_some_and(|contact| {

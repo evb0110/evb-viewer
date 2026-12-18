@@ -95,7 +95,7 @@ impl BinaryImage {
         &self.words
     }
 
-    pub(crate) fn words_mut(&mut self) -> &mut [u32] {
+    pub fn words_mut(&mut self) -> &mut [u32] {
         &mut self.words
     }
 

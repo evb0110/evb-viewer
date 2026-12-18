@@ -15,7 +15,6 @@ fn analysis_stage_preserves_synthetic_page_dimensions() {
         render_policy: PageRenderPolicy::COMPLETE,
         document_prior: None,
         calibration_config: CalibrationConfig::default(),
-        cache: None,
         trusted_mrc_background: None,
         timings: &mut PageStageTimings::default(),
     })
@@ -107,7 +106,6 @@ fn identical_analysis_planes_share_one_allocation() {
     .expect("synthetic raster dimensions must be valid");
     let analyze = |source: &GrayImage, dpi: f64, normalize_illumination: bool| {
         build_analysis_artifact(ArtifactInput {
-            cache_key: None,
             source,
             color_source: None,
             options: &CleanupOptions {
@@ -119,7 +117,6 @@ fn identical_analysis_planes_share_one_allocation() {
             render_policy: PageRenderPolicy::COMPLETE,
             document_prior: None,
             calibration_config: CalibrationConfig::default(),
-            cache: None,
             trusted_mrc_background: None,
             timings: &mut PageStageTimings::default(),
         })
@@ -368,7 +365,6 @@ fn a_single_page_artifact_is_unchanged() {
             ..CleanupOptions::default()
         };
         let artifact = build_analysis_artifact(ArtifactInput {
-            cache_key: None,
             source: &gray,
             color_source: Some(&rgb),
             options: &options,
@@ -376,7 +372,6 @@ fn a_single_page_artifact_is_unchanged() {
             render_policy: PageRenderPolicy::COMPLETE,
             document_prior: None,
             calibration_config: CalibrationConfig::default(),
-            cache: None,
             trusted_mrc_background: None,
             timings: &mut PageStageTimings::default(),
         });
@@ -461,7 +456,6 @@ fn analyze_auto_spread(gray: &GrayImage, rgb: Option<&RgbImage>) -> PreparedAnal
         render_policy: PageRenderPolicy::COMPLETE,
         document_prior: None,
         calibration_config: CalibrationConfig::default(),
-        cache: None,
         trusted_mrc_background: None,
         timings: &mut PageStageTimings::default(),
     })
@@ -654,7 +648,6 @@ fn a_cohort_cut_keeps_its_verified_leaf_edges_through_page_planning() {
         render_policy: PageRenderPolicy::COMPLETE,
         document_prior: Some(prior),
         calibration_config: CalibrationConfig::default(),
-        cache: None,
         trusted_mrc_background: None,
         timings: &mut PageStageTimings::default(),
     })

@@ -76,6 +76,7 @@ fn capture_render(fixture: &Value, page: &Value) -> Result<()> {
                 foreground_alpha: !output["foregroundAlphaOutputPath"].is_null(),
                 picture_mask: !output["pictureMaskOutputPath"].is_null(),
                 tone_preservation_alpha: !output["tonePreservationAlphaOutputPath"].is_null(),
+                raw_composite: false,
             }
         })
         .collect::<Vec<_>>();

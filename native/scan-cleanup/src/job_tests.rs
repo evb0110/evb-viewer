@@ -73,6 +73,7 @@ fn output_planes(background: BackgroundFile) -> OutputPlanes {
         foreground_alpha: true,
         picture_mask: true,
         tone_preservation_alpha: true,
+        raw_composite: false,
     }
 }
 
@@ -476,9 +477,9 @@ fn detail_render_uses_the_base_preview() {
             canvas_scope: CanvasScope::Page,
             final_render: false,
             layer_destinations: false,
+            tone_alpha_destination: false,
             page_ink_consistency: None,
         },
-        &page_cache(0),
         &RUNNING,
     )
     .unwrap();
@@ -511,7 +512,6 @@ fn analyze_returns_a_page_and_reconciliation_candidate() {
         None,
         true,
         true,
-        &page_cache(0),
         &RUNNING,
     )
     .unwrap();
@@ -652,7 +652,6 @@ fn reconciliation_restore_refuses_candidate_from_another_page() {
         None,
         true,
         true,
-        &page_cache(0),
         &RUNNING,
     )
     .unwrap();
@@ -1357,9 +1356,11 @@ fn l7_ocr_clean_parity_scenarios() {
                 canvas_scope: case.canvas_scope,
                 final_render: case.final_render,
                 layer_destinations: OutputPlanes::take_layers(declared),
+                tone_alpha_destination: declared
+                    .iter()
+                    .any(|planes| planes.tone_preservation_alpha),
                 page_ink_consistency: None,
             },
-            &page_cache(0),
             &RUNNING,
         )
         .unwrap();

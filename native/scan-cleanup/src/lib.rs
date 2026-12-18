@@ -1,7 +1,6 @@
 pub mod auto_dewarp;
 pub mod background;
 pub mod bw;
-mod cache;
 #[doc(hidden)]
 pub mod calibration;
 mod clock;

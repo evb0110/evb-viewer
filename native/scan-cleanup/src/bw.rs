@@ -2,12 +2,15 @@ use crate::clock::Instant;
 use crate::{
     background::{normalize_illumination, smooth_for_binarization},
     calibration::{CalibrationConfig, PageCalibration},
-    thin_strokes::restored_thin_strokes_with_capture_contrast,
+    thin_strokes::restored_thin_strokes_with_paper,
     BinarizationMode, CleanupOptions, DespeckleLevel,
 };
-use scan_primitives::parallel::{self, prelude::*};
+use scan_primitives::parallel::prelude::*;
 use scan_primitives::{
-    morphology::{dilate, dilate_gray, erode_gray},
+    morphology::{
+        dilate, erode_gray, morphological_gradient_gray, rectangular_gray_band_into,
+        BandedGrayScratch,
+    },
     threshold::{
         otsu_from_histogram, otsu_threshold, threshold_global, threshold_global_biased,
         threshold_local, threshold_local_biased, threshold_local_biased_excluding,
@@ -223,7 +226,10 @@ impl LineStrokeBudget {
         if source.width() == 0 || source.height() == 0 {
             return None;
         }
-        let map = ComponentMap::from_binary(source);
+        Self::analyze_binary_with_map(ComponentMap::from_binary(source), dpi)
+    }
+
+    fn analyze_binary_with_map(map: ComponentMap, dpi: f64) -> Option<StrokeBudgetAnalysis> {
         let runs = map.runs_by_component();
         let eligibility = stroke_budget_eligibility(dpi);
         let (sums_x, sums_y) = map.coordinate_sums_by_component();
@@ -970,15 +976,22 @@ impl RidgeField {
     }
 }
 
-fn establish_line_stroke_budget(
+fn establish_line_stroke_budget_with_map(
     source: &BinaryImage,
+    map: Option<ComponentMap>,
     dpi: f64,
 ) -> (
     BinaryImage,
     Option<LineStrokeBudget>,
     LineStrokeBudgetInterventions,
 ) {
-    let Some(analysis) = LineStrokeBudget::analyze_binary(source, dpi) else {
+    let analysis = match map {
+        Some(m) if source.width() > 0 && source.height() > 0 => {
+            LineStrokeBudget::analyze_binary_with_map(m, dpi)
+        }
+        _ => LineStrokeBudget::analyze_binary(source, dpi),
+    };
+    let Some(analysis) = analysis else {
         let interventions = LineStrokeBudgetInterventions {
             raster_width: source.width(),
             raster_height: source.height(),
@@ -1084,6 +1097,11 @@ fn inactive_line_stroke_budget_interventions(
     }
 }
 
+struct Pass1RescueReuse {
+    retained: BinaryImage,
+    additions: Option<(BinaryImage, BinaryImage)>,
+}
+
 #[derive(Default)]
 struct FaintRescueCache {
     local_paper: Option<GrayImage>,
@@ -1091,6 +1109,7 @@ struct FaintRescueCache {
     candidates_empty: Option<bool>,
     components: Option<(ComponentMap, scan_primitives::ComponentRuns)>,
     row_signal: Option<Option<BinaryImage>>,
+    pass1_rescue: Option<Pass1RescueReuse>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1112,15 +1131,18 @@ fn finish_thresholded_with_line_budget(
     raw_paper_reference: Option<&mut Option<u8>>,
     capture_detail: bool,
 ) -> (BinaryImage, bool, LineStrokeBudgetInterventions) {
+    let mut local_paper_reference = None;
+    let paper_slot = raw_paper_reference.unwrap_or(&mut local_paper_reference);
     // The midpoint cut still drops the faintest hairlines. Restore them
     // before despeckling, so a glyph's stems and joins stay one component.
     // The local thresholds keep such hairlines themselves.
     let completed = (selected_mode == BinarizationMode::Otsu).then(|| {
-        thresholded.or(&restored_thin_strokes_with_capture_contrast(
+        thresholded.or(&restored_thin_strokes_with_paper(
             thresholded,
             raw_source,
             calibration,
             capture_detail,
+            Some(paper_slot),
         ))
     });
     let thresholded = completed.as_ref().unwrap_or(thresholded);
@@ -1128,12 +1150,11 @@ fn finish_thresholded_with_line_budget(
     let picture_slot = picture_owner_slot.unwrap_or(&mut local_picture_owner);
     let mut local_gradient_bounds = None;
     let gradient_slot = raw_gradient_bounds.unwrap_or(&mut local_gradient_bounds);
-    let mut local_paper_reference = None;
-    let paper_slot = raw_paper_reference.unwrap_or(&mut local_paper_reference);
     let mut rescue_cache = FaintRescueCache::default();
     let mut preview_interventions = inactive_line_stroke_budget_interventions(thresholded);
     // Shadowed bindings would stay alive to the end of the function, so each
     // dead stage is moved out or dropped before the next one allocates.
+    let mut reuse_pass1 = PostprocessReuse::default();
     let (postprocessed, preview_fallback) = postprocess_binary_with_diagnostics_and_raw_budgeted(
         thresholded,
         Some(normalized),
@@ -1143,6 +1164,7 @@ fn finish_thresholded_with_line_budget(
         None,
         &mut preview_interventions,
         Some(paper_slot),
+        Some(&mut reuse_pass1),
     );
     let rescued = rescue_component_scoped_faint_strokes_budgeted(
         &postprocessed,
@@ -1170,40 +1192,95 @@ fn finish_thresholded_with_line_budget(
     }
     drop(preview);
 
-    let (source, budget, mut interventions) =
-        establish_line_stroke_budget(thresholded, options.dpi);
-    let (postprocessed, fallback) = postprocess_binary_with_diagnostics_and_raw_budgeted(
-        &source,
-        Some(normalized),
-        Some(raw_source),
-        options,
-        calibration,
-        budget.as_ref(),
-        &mut interventions,
-        Some(paper_slot),
-    );
-    drop(source);
-    let rescued = rescue_component_scoped_faint_strokes_budgeted(
-        &postprocessed,
-        raw_source,
-        picture_mask,
-        precomputed_picture_owner,
-        Some(picture_slot),
-        text_vicinity,
-        None,
-        requested_mode,
-        selected_mode,
+    let (source, budget, mut interventions) = establish_line_stroke_budget_with_map(
+        thresholded,
+        reuse_pass1.source_components.take(),
         options.dpi,
-        spread_fallback,
-        budget.as_ref(),
-        false,
-        &mut interventions,
-        Some(gradient_slot),
-        Some(paper_slot),
-        Some(&mut rescue_cache),
     );
-    drop(postprocessed);
-    drop(rescue_cache);
+    let (postprocessed, fallback) = if interventions.source_components_normalized == 0
+        && reuse_pass1.smoothed_candidate.is_some()
+    {
+        drop(source);
+        let despeckled = reuse_pass1.despeckled.take();
+        let despeckled_ref = despeckled.as_ref().unwrap_or(thresholded);
+        let smoothed_candidate = reuse_pass1.smoothed_candidate.take().unwrap();
+        let preserved_rules = reuse_pass1.preserved_rules.take();
+        let smoothed = cap_added_ink_to_stroke_budget(
+            despeckled_ref,
+            smoothed_candidate,
+            None,
+            budget.as_ref(),
+            StrokeBudgetAdditionStage::Smoothing,
+            &mut interventions,
+        );
+        drop(despeckled);
+        let output = match preserved_rules {
+            Some(rules) => smoothed.or(&rules),
+            None => smoothed,
+        };
+        (output, preview_fallback)
+    } else {
+        drop(reuse_pass1);
+        let res = postprocess_binary_with_diagnostics_and_raw_budgeted(
+            &source,
+            Some(normalized),
+            Some(raw_source),
+            options,
+            calibration,
+            budget.as_ref(),
+            &mut interventions,
+            Some(paper_slot),
+            None,
+        );
+        drop(source);
+        res
+    };
+    let can_reuse_pass1_rescue = interventions.source_components_normalized == 0
+        && interventions.smoothing_pixels_suppressed == 0
+        && rescue_cache.pass1_rescue.is_some();
+    let rescued = if can_reuse_pass1_rescue {
+        drop(postprocessed);
+        let pass1 = rescue_cache.pass1_rescue.take().unwrap();
+        drop(rescue_cache);
+        match pass1.additions {
+            Some((rescued, source_supported_rescued)) => {
+                let candidate = pass1.retained.or(&rescued);
+                cap_added_ink_to_stroke_budget(
+                    &pass1.retained,
+                    candidate,
+                    Some(&source_supported_rescued),
+                    budget.as_ref(),
+                    StrokeBudgetAdditionStage::Rescue,
+                    &mut interventions,
+                )
+            }
+            None => pass1.retained,
+        }
+    } else {
+        rescue_cache.pass1_rescue = None;
+        let res = rescue_component_scoped_faint_strokes_budgeted(
+            &postprocessed,
+            raw_source,
+            picture_mask,
+            precomputed_picture_owner,
+            Some(picture_slot),
+            text_vicinity,
+            None,
+            requested_mode,
+            selected_mode,
+            options.dpi,
+            spread_fallback,
+            budget.as_ref(),
+            false,
+            &mut interventions,
+            Some(gradient_slot),
+            Some(paper_slot),
+            Some(&mut rescue_cache),
+        );
+        drop(postprocessed);
+        drop(rescue_cache);
+        res
+    };
     let mut output = without_exclusion(rescued, output_exclusion);
     if let Some(final_analysis) = LineStrokeBudget::analyze_binary(&output, options.dpi) {
         if let Some(final_budget) = final_analysis.budget {
@@ -1830,8 +1907,7 @@ pub(crate) struct BinarizationInput<'a> {
 }
 
 pub(crate) struct RawGradientBounds {
-    pub raw_max: GrayImage,
-    pub raw_min: GrayImage,
+    pub gradient: GrayImage,
 }
 
 pub(crate) fn raw_gradient_radius(dpi: f64) -> usize {
@@ -1840,11 +1916,9 @@ pub(crate) fn raw_gradient_radius(dpi: f64) -> usize {
 
 pub(crate) fn compute_raw_gradient_bounds(raw: &GrayImage, dpi: f64) -> RawGradientBounds {
     let radius = raw_gradient_radius(dpi);
-    let (raw_max, raw_min) = parallel::join(
-        || erode_gray(raw, radius, radius),
-        || dilate_gray(raw, radius, radius),
-    );
-    RawGradientBounds { raw_max, raw_min }
+    RawGradientBounds {
+        gradient: morphological_gradient_gray(raw, radius, radius),
+    }
 }
 
 #[cfg(test)]
@@ -2058,7 +2132,8 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
             )
         });
     timings.preparation_ms += capture_detail_started.elapsed().as_secs_f64() * 1_000.0;
-    diagnostics.capture_detail_applied = detail.is_some();
+    let detail_applied = detail.is_some();
+    diagnostics.capture_detail_applied = detail_applied;
     let binary = dark_background_mask.unwrap_or_else(|| {
         let threshold_input = (diagnostics.route != BinarizationMode::Otsu).then(|| {
             let prep_started = Instant::now();
@@ -2085,6 +2160,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
         timings.thresholding_ms += thresholding_started.elapsed().as_secs_f64() * 1_000.0;
         binary
     });
+    drop(detail);
     let postprocess_started = Instant::now();
     let (binary, despeckle_fallback, _) = if dark_background {
         let interventions = inactive_line_stroke_budget_interventions(&binary);
@@ -2106,7 +2182,7 @@ pub(crate) fn binarize_normalized_with_diagnostics_shared(
             None,
             raw_gradient_bounds,
             raw_paper_reference,
-            detail.is_some(),
+            detail_applied,
         )
     };
     timings.postprocess_ms += postprocess_started.elapsed().as_secs_f64() * 1_000.0;
@@ -2657,20 +2733,20 @@ fn threshold_local_midpoint(
             Cow::Owned(image)
         }
     };
-    let paper = erode_gray(&neutral(0), radius, radius);
+    let width = source.width();
+    let height = source.height();
+    if width == 0 || height == 0 {
+        return BinaryImage::new(width, height);
+    }
+    let paper_source = neutral(0);
     // A mark's own core sets its cut: a light dash printed beside dark digits
     // keeps its stroke instead of falling under theirs. The paper window stays
     // wide enough to see past a large glyph's interior.
     let ink_radius = (radius / 3).max(LOCAL_INK_MIN_RADIUS);
     let ink_source = neutral(255);
-    let ink = dilate_gray(&ink_source, ink_radius, ink_radius);
     // A hairline beside a heavy stem peaks far below that stem's core, so its
     // own core, measured across the hairline alone, keeps it from breaking.
     let own_radius = ((dpi * OWN_INK_RADIUS_MM / 25.4).round() as usize).max(1);
-    let own_ink = dilate_gray(&ink_source, own_radius, own_radius);
-    // Only the three extreme fields and the source feed the cut.
-    drop(ink_source);
-    drop(smoothed);
     // Only enforce the shallow-pixel veto on normal-contrast pages where
     // page_depth >= minimum_depth; faint-only pages (e.g. paper 240, ink 224)
     // must fall through to `page_threshold` so their faint print stays intact.
@@ -2692,55 +2768,141 @@ fn threshold_local_midpoint(
         own_cut_lut[d] = f32::from(d as u8) * OWN_CUT_DEPTH_FRACTION;
     }
     let page_threshold_clamped = (i16::from(page_threshold) + bias).clamp(0, 255);
-    let output = BinaryImage::from_row_words(source.width(), source.height(), |y, out_row| {
-        let src_row = source.row(y);
-        let paper_row = paper.row(y);
-        let ink_row = ink.row(y);
-        let own_row = own_ink.row(y);
-        let illum_row = illuminated_paper.map(|(plane, floor)| (plane.row(y), floor));
-        let width = src_row.len();
-        let eval = |x: usize| -> bool {
-            if let Some((irow, floor)) = illum_row {
-                if i16::from(irow[x]) >= floor {
+    // Stream paper, ink, and own_ink extremes per horizontal band in L2-resident
+    // scratch instead of materializing three full-page GrayImages (~105 MiB at 600 DPI).
+    let mut output = BinaryImage::new(width, height);
+    let wpl = output.words_per_line();
+    let max_r = radius.max(ink_radius).max(own_radius).min(height - 1);
+    let block_len = max_r * 2 + 1;
+    let parallel = width.saturating_mul(height) >= 65_536;
+    let band_rows = if parallel {
+        height
+            .div_ceil(
+                scan_primitives::parallel::current_num_threads()
+                    .saturating_mul(2)
+                    .max(1),
+            )
+            .max(block_len.saturating_mul(2))
+            .max(64)
+            .min(height)
+    } else {
+        height
+    };
+    #[derive(Default)]
+    struct MidpointBandScratch {
+        morph: BandedGrayScratch,
+        paper_band: Vec<u8>,
+        ink_band: Vec<u8>,
+        own_band: Vec<u8>,
+    }
+    let process_band = |scratch: &mut MidpointBandScratch,
+                        (band, out_words): (usize, &mut [u32])| {
+        let first_y = band * band_rows;
+        let count = out_words.len() / wpl;
+        let end_y = first_y + count;
+        let pixels = count * width;
+        scratch.paper_band.resize(pixels, 0);
+        scratch.ink_band.resize(pixels, 0);
+        scratch.own_band.resize(pixels, 0);
+        rectangular_gray_band_into(
+            &paper_source,
+            first_y,
+            end_y,
+            radius,
+            radius,
+            true,
+            &mut scratch.paper_band,
+            &mut scratch.morph,
+        );
+        rectangular_gray_band_into(
+            &ink_source,
+            first_y,
+            end_y,
+            ink_radius,
+            ink_radius,
+            false,
+            &mut scratch.ink_band,
+            &mut scratch.morph,
+        );
+        rectangular_gray_band_into(
+            &ink_source,
+            first_y,
+            end_y,
+            own_radius,
+            own_radius,
+            false,
+            &mut scratch.own_band,
+            &mut scratch.morph,
+        );
+        let full_words = width / 32;
+        let rem_base = full_words * 32;
+        for local_y in 0..count {
+            let y = first_y + local_y;
+            let row_off = local_y * width;
+            let src_row = source.row(y);
+            let paper_row = &scratch.paper_band[row_off..row_off + width];
+            let ink_row = &scratch.ink_band[row_off..row_off + width];
+            let own_row = &scratch.own_band[row_off..row_off + width];
+            let illum_row = illuminated_paper.map(|(plane, floor)| (plane.row(y), floor));
+            let out_row = &mut out_words[local_y * wpl..(local_y + 1) * wpl];
+            let eval = |x: usize| -> bool {
+                if let Some((irow, floor)) = illum_row {
+                    if i16::from(irow[x]) >= floor {
+                        return false;
+                    }
+                }
+                let local_paper = i16::from(paper_row[x].min(max_local_paper));
+                let src_val = i16::from(src_row[x]);
+                if pixel_depth_floor > 0 && (local_paper - src_val) < min_pixel_drop {
                     return false;
                 }
-            }
-            let local_paper = i16::from(paper_row[x].min(max_local_paper));
-            let src_val = i16::from(src_row[x]);
-            if pixel_depth_floor > 0 && (local_paper - src_val) < min_pixel_drop {
-                return false;
-            }
-            let local_depth_i = local_paper - i16::from(ink_row[x]);
-            let threshold_clamped = if local_depth_i >= minimum_depth {
-                let mut cut = local_cut_lut[local_depth_i as usize];
-                let own_i = local_paper - i16::from(own_row[x]);
-                if own_i >= minimum_depth {
-                    cut = cut.min(own_cut_lut[own_i as usize]);
-                }
-                (local_paper - cut.round() as i16 + bias).clamp(0, 255)
-            } else {
-                page_threshold_clamped
+                let local_depth_i = local_paper - i16::from(ink_row[x]);
+                let threshold_clamped = if local_depth_i >= minimum_depth {
+                    let mut cut = local_cut_lut[local_depth_i as usize];
+                    let own_i = local_paper - i16::from(own_row[x]);
+                    if own_i >= minimum_depth {
+                        cut = cut.min(own_cut_lut[own_i as usize]);
+                    }
+                    (local_paper - cut.round() as i16 + bias).clamp(0, 255)
+                } else {
+                    page_threshold_clamped
+                };
+                src_val < threshold_clamped
             };
-            src_val < threshold_clamped
-        };
-        let full_words = width / 32;
-        for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
-            let base = wi * 32;
-            let mut word = 0u32;
-            for bit in 0..32 {
-                word |= u32::from(eval(base + bit)) << (31 - bit);
+            for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+                let base = wi * 32;
+                let mut word = 0u32;
+                for bit in 0..32 {
+                    word |= u32::from(eval(base + bit)) << (31 - bit);
+                }
+                *target = word;
             }
-            *target = word;
-        }
-        let rem_base = full_words * 32;
-        if rem_base < width {
-            let mut word = 0u32;
-            for bit in 0..(width - rem_base) {
-                word |= u32::from(eval(rem_base + bit)) << (31 - bit);
+            if rem_base < width {
+                let mut word = 0u32;
+                for bit in 0..(width - rem_base) {
+                    word |= u32::from(eval(rem_base + bit)) << (31 - bit);
+                }
+                out_row[full_words] = word;
             }
-            out_row[full_words] = word;
         }
-    });
+    };
+    if parallel {
+        output
+            .words_mut()
+            .par_chunks_mut(wpl * band_rows)
+            .enumerate()
+            .for_each_init(MidpointBandScratch::default, process_band);
+    } else {
+        let mut scratch = MidpointBandScratch::default();
+        output
+            .words_mut()
+            .chunks_mut(wpl * band_rows)
+            .enumerate()
+            .for_each(|item| process_band(&mut scratch, item));
+    }
+    drop(ink_source);
+    drop(paper_source);
+    drop(smoothed);
     match exclusion {
         Some(mask) => output.into_subtract(mask),
         None => output,
@@ -2881,7 +3043,16 @@ fn postprocess_binary_with_diagnostics_and_raw(
         None,
         &mut interventions,
         None,
+        None,
     )
+}
+
+#[derive(Default)]
+struct PostprocessReuse {
+    source_components: Option<ComponentMap>,
+    despeckled: Option<BinaryImage>,
+    smoothed_candidate: Option<BinaryImage>,
+    preserved_rules: Option<BinaryImage>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2894,6 +3065,7 @@ fn postprocess_binary_with_diagnostics_and_raw_budgeted(
     budget: Option<&LineStrokeBudget>,
     interventions: &mut LineStrokeBudgetInterventions,
     raw_paper_reference: Option<&mut Option<u8>>,
+    mut reuse_out: Option<&mut PostprocessReuse>,
 ) -> (BinaryImage, bool) {
     let level = options.effective_despeckle_level();
     let matching_raw =
@@ -2936,8 +3108,26 @@ fn postprocess_binary_with_diagnostics_and_raw_budgeted(
                 .retain(|component| flags[component.label as usize])
         })
     });
-    drop(shared_components);
+    if let Some(reuse) = reuse_out.as_deref_mut() {
+        reuse.source_components = shared_components;
+    } else {
+        drop(shared_components);
+    }
     let smoothed_candidate = smooth_edges_for_page(&despeckled, options.dpi);
+    if let Some(reuse) = reuse_out {
+        debug_assert!(budget.is_none());
+        reuse.despeckled = match despeckled {
+            Cow::Owned(img) => Some(img),
+            Cow::Borrowed(_) => None,
+        };
+        reuse.smoothed_candidate = Some(smoothed_candidate.clone());
+        reuse.preserved_rules = preserved_rules.clone();
+        let output = match preserved_rules {
+            Some(rules) => smoothed_candidate.or(&rules),
+            None => smoothed_candidate,
+        };
+        return (output, despeckle_fallback);
+    }
     let smoothed = cap_added_ink_to_stroke_budget(
         &despeckled,
         smoothed_candidate,
@@ -3731,8 +3921,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
             &local_gradient_bounds
         }
     };
-    let raw_max = &gradient_bounds.raw_max;
-    let raw_min = &gradient_bounds.raw_min;
+    let raw_gradient = &gradient_bounds.gradient;
     // The crispness window is intentionally small, but depth must see past a
     // complete glyph interior to the nearby paper. A wider local paper field
     // does that for text while leaving a broad shadow's interior shallow.
@@ -3745,13 +3934,15 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     let owned_row_signal;
     let local_paper_owned;
     let independent_row_profile_owned;
+    let record_pass1 = budget.is_none() && !compute_lazy_budget;
+    let mut rescue_cache = rescue_cache;
     let (components, component_runs, row_signal, local_paper, independent_row_profile): (
         &ComponentMap,
         &scan_primitives::ComponentRuns,
         Option<&BinaryImage>,
         &GrayImage,
         Option<&[usize]>,
-    ) = if let Some(cache) = rescue_cache {
+    ) = if let Some(cache) = rescue_cache.as_deref_mut() {
         if cache.candidates_empty == Some(true) {
             return damaged.clone();
         }
@@ -3782,8 +3973,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
                     raw,
                     picture_owner,
                     row_evidence_exclusion,
-                    raw_max,
-                    raw_min,
+                    raw_gradient,
                     paper,
                     dpi,
                 )
@@ -3813,8 +4003,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
                 raw,
                 picture_owner,
                 row_evidence_exclusion,
-                raw_max,
-                raw_min,
+                raw_gradient,
                 paper,
                 dpi,
             );
@@ -3831,241 +4020,331 @@ fn rescue_component_scoped_faint_strokes_budgeted(
         )
     };
     let minimum_independent_row_support = (dpi * 0.30 / 25.4).round().max(4.0) as usize;
-    let mut rescued = BinaryImage::new(damaged.width(), damaged.height());
-    let mut source_supported_rescued = BinaryImage::new(damaged.width(), damaged.height());
     let mut retained = damaged.clone();
-    let mut captured_raw = Vec::<u8>::new();
-    let mut component_rows = Vec::<usize>::new();
+    let candidate_cutoff = paper.saturating_sub(RESCUE_CANDIDATE_DEPTH);
 
     if selected_mode == BinarizationMode::Wolf {
         let damaged_components = ComponentMap::from_binary(damaged);
         let damaged_runs = damaged_components.runs_by_component();
-        let candidate_cutoff = paper.saturating_sub(RESCUE_CANDIDATE_DEPTH);
-        for component in damaged_components.components() {
-            if !is_text_like_rescue_component(component, dpi, RescueAdmission::HaloStrip) {
-                continue;
-            }
-            let comp_runs = damaged_runs.runs_for(component.label);
-            captured_raw.clear();
-            let comp_h = component.bottom - component.top + 1;
-            component_rows.clear();
-            component_rows.resize(comp_h, 0);
-            let mut row_aligned = false;
-            let mut touches_picture_owner = false;
-            for &(ry, rx0, rx1) in comp_runs {
-                let y = ry as usize;
-                let x0 = rx0 as usize;
-                let x1 = rx1 as usize;
-                let raw_row = raw.row(y);
-                captured_raw.extend_from_slice(&raw_row[x0..x1]);
-                component_rows[y - component.top] += x1 - x0;
-                if let Some(owner) = picture_owner {
-                    if !touches_picture_owner && (x0..x1).any(|x| owner.get(x, y)) {
-                        touches_picture_owner = true;
+        let removals: Vec<Vec<(usize, usize)>> = damaged_components
+            .components()
+            .par_chunks(64)
+            .map_init(
+                || (Vec::<u8>::new(), Vec::<usize>::new()),
+                |(captured_raw, component_rows), chunk| {
+                    let mut local_remove = Vec::new();
+                    for component in chunk {
+                        if !is_text_like_rescue_component(
+                            component,
+                            dpi,
+                            RescueAdmission::HaloStrip,
+                        ) {
+                            continue;
+                        }
+                        let comp_runs = damaged_runs.runs_for(component.label);
+                        captured_raw.clear();
+                        let comp_h = component.bottom - component.top + 1;
+                        component_rows.clear();
+                        component_rows.resize(comp_h, 0);
+                        let mut row_aligned = false;
+                        let mut touches_picture_owner = false;
+                        for &(ry, rx0, rx1) in comp_runs {
+                            let y = ry as usize;
+                            let x0 = rx0 as usize;
+                            let x1 = rx1 as usize;
+                            let raw_row = raw.row(y);
+                            captured_raw.extend_from_slice(&raw_row[x0..x1]);
+                            component_rows[y - component.top] += x1 - x0;
+                            if let Some(owner) = picture_owner {
+                                if !touches_picture_owner && (x0..x1).any(|x| owner.get(x, y)) {
+                                    touches_picture_owner = true;
+                                }
+                            }
+                            if let Some(signal) = row_signal.as_ref() {
+                                if !row_aligned && (x0..x1).any(|x| signal.get(x, y)) {
+                                    row_aligned = true;
+                                }
+                            }
+                        }
+                        if touches_picture_owner {
+                            continue;
+                        }
+                        if let Some(profile) = independent_row_profile.as_ref() {
+                            row_aligned |= (component.top..=component.bottom).any(|y| {
+                                profile[y]
+                                    >= minimum_independent_row_support
+                                        + component_rows[y - component.top]
+                            });
+                        }
+                        if !row_aligned {
+                            continue;
+                        }
+                        let captured_median_raw = median_u8_in_place(captured_raw);
+                        if captured_median_raw
+                            .is_none_or(|median| median > RESCUE_SOLID_CAPTURED_MEDIAN)
+                        {
+                            continue;
+                        }
+                        let left = component.left.saturating_sub(gradient_radius);
+                        let right = component
+                            .right
+                            .saturating_add(gradient_radius)
+                            .min(raw.width() - 1);
+                        let top = component.top.saturating_sub(gradient_radius);
+                        let bottom = component
+                            .bottom
+                            .saturating_add(gradient_radius)
+                            .min(raw.height() - 1);
+                        let mut missing = 0usize;
+                        let mut deep_missing = 0usize;
+                        for y in top..=bottom {
+                            let raw_row = raw.row(y);
+                            let lp_row = local_paper.row(y);
+                            let dmg_words = damaged.row_words(y);
+                            let pic_words = picture_owner.map(|owner| owner.row_words(y));
+                            for x in left..=right {
+                                let sample = raw_row[x];
+                                if sample > candidate_cutoff
+                                    || ((dmg_words[x >> 5] >> (31 - (x & 31))) & 1 != 0)
+                                    || pic_words
+                                        .is_some_and(|pw| (pw[x >> 5] >> (31 - (x & 31))) & 1 != 0)
+                                {
+                                    continue;
+                                }
+                                missing += 1;
+                                if sample <= lp_row[x].saturating_sub(RESCUE_SOLID_DEPTH) {
+                                    deep_missing += 1;
+                                }
+                            }
+                        }
+                        if missing > 0
+                            && deep_missing
+                                .saturating_mul(WOLF_SOLID_MAXIMUM_DEEP_MISSING_DENOMINATOR)
+                                >= missing
+                        {
+                            continue;
+                        }
+                        for &(ry, rx0, rx1) in comp_runs {
+                            let y = ry as usize;
+                            let raw_row = raw.row(y);
+                            for (x, &raw_px) in raw_row
+                                .iter()
+                                .enumerate()
+                                .take(rx1 as usize)
+                                .skip(rx0 as usize)
+                            {
+                                if raw_px >= WOLF_SOLID_STROKE_CEILING
+                                    && has_adjacent_damaged_core(damaged, raw, x, y)
+                                    && !has_coherent_damaged_noncore_run(damaged, raw, x, y)
+                                {
+                                    local_remove.push((x, y));
+                                }
+                            }
+                        }
                     }
-                }
-                if let Some(signal) = row_signal.as_ref() {
-                    if !row_aligned && (x0..x1).any(|x| signal.get(x, y)) {
-                        row_aligned = true;
-                    }
-                }
-            }
-            if touches_picture_owner {
-                continue;
-            }
-            if let Some(profile) = independent_row_profile.as_ref() {
-                row_aligned |= (component.top..=component.bottom).any(|y| {
-                    profile[y]
-                        >= minimum_independent_row_support + component_rows[y - component.top]
-                });
-            }
-            if !row_aligned {
-                continue;
-            }
-            let captured_median_raw = median_u8_in_place(&mut captured_raw);
-            if captured_median_raw.is_none_or(|median| median > RESCUE_SOLID_CAPTURED_MEDIAN) {
-                continue;
-            }
-            let left = component.left.saturating_sub(gradient_radius);
-            let right = component
-                .right
-                .saturating_add(gradient_radius)
-                .min(raw.width() - 1);
-            let top = component.top.saturating_sub(gradient_radius);
-            let bottom = component
-                .bottom
-                .saturating_add(gradient_radius)
-                .min(raw.height() - 1);
-            let mut missing = 0usize;
-            let mut deep_missing = 0usize;
-            for y in top..=bottom {
-                let raw_row = raw.row(y);
-                let lp_row = local_paper.row(y);
-                let dmg_words = damaged.row_words(y);
-                let pic_words = picture_owner.map(|owner| owner.row_words(y));
-                for x in left..=right {
-                    let sample = raw_row[x];
-                    if sample > candidate_cutoff
-                        || ((dmg_words[x >> 5] >> (31 - (x & 31))) & 1 != 0)
-                        || pic_words.is_some_and(|pw| (pw[x >> 5] >> (31 - (x & 31))) & 1 != 0)
-                    {
-                        continue;
-                    }
-                    missing += 1;
-                    if sample <= lp_row[x].saturating_sub(RESCUE_SOLID_DEPTH) {
-                        deep_missing += 1;
-                    }
-                }
-            }
-            if missing > 0
-                && deep_missing.saturating_mul(WOLF_SOLID_MAXIMUM_DEEP_MISSING_DENOMINATOR)
-                    >= missing
-            {
-                continue;
-            }
-            // In an 8-connected component map built from `damaged`, any 8-neighbor
-            // (or contiguous 8-connected chain) of a component pixel that is set in
-            // `damaged` necessarily belongs to the same component label, avoiding
-            // binary searches in `label_at`.
-            for &(ry, rx0, rx1) in comp_runs {
-                let y = ry as usize;
-                let raw_row = raw.row(y);
-                for (x, &raw_px) in raw_row
-                    .iter()
-                    .enumerate()
-                    .take(rx1 as usize)
-                    .skip(rx0 as usize)
-                {
-                    if raw_px >= WOLF_SOLID_STROKE_CEILING
-                        && has_adjacent_damaged_core(damaged, raw, x, y)
-                        && !has_coherent_damaged_noncore_run(damaged, raw, x, y)
-                    {
-                        retained.set(x, y, false);
-                    }
-                }
+                    local_remove
+                },
+            )
+            .filter_map(|v| (!v.is_empty()).then_some(v))
+            .collect();
+        for batch in removals {
+            for (x, y) in batch {
+                retained.set(x, y, false);
             }
         }
     }
 
     if !faint_rescue_enabled {
-        return retained;
-    }
-
-    let mut missing_samples = Vec::<(usize, usize, u8, u8)>::new();
-    for component in components.components() {
-        if !is_text_like_rescue_component(component, dpi, RescueAdmission::Additive) {
-            continue;
-        }
-        let comp_runs = component_runs.runs_for(component.label);
-        let mut missing = 0usize;
-        let mut qualifying_missing = 0usize;
-        captured_raw.clear();
-        missing_samples.clear();
-        let comp_h = component.bottom - component.top + 1;
-        component_rows.clear();
-        component_rows.resize(comp_h, 0);
-        let mut row_aligned = false;
-        for &(ry, rx0, rx1) in comp_runs {
-            let y = ry as usize;
-            let x0 = rx0 as usize;
-            let x1 = rx1 as usize;
-            let raw_row = raw.row(y);
-            let lp_row = local_paper.row(y);
-            let max_row = raw_max.row(y);
-            let min_row = raw_min.row(y);
-            let damaged_words = damaged.row_words(y);
-            let signal_words = row_signal.map(|s| s.row_words(y));
-            component_rows[y - component.top] += x1 - x0;
-            for x in x0..x1 {
-                if !row_aligned {
-                    if let Some(sw) = signal_words {
-                        if (sw[x >> 5] >> (31 - (x & 31))) & 1 != 0 {
-                            row_aligned = true;
-                        }
-                    }
-                }
-                let sample = raw_row[x];
-                if (damaged_words[x >> 5] >> (31 - (x & 31))) & 1 != 0 {
-                    captured_raw.push(sample);
-                    continue;
-                }
-                missing += 1;
-                let lp = lp_row[x];
-                missing_samples.push((x, y, sample, lp));
-                let gradient = max_row[x].saturating_sub(min_row[x]);
-                if is_crisp_or_deep_sample(sample, lp, gradient) {
-                    qualifying_missing += 1;
-                }
-            }
-        }
-        if missing == 0 || qualifying_missing < 2 || qualifying_missing.saturating_mul(4) < missing
-        {
-            continue;
-        }
-        if row_signal.is_none() {
-            if let Some(profile) = independent_row_profile.as_ref() {
-                row_aligned = (component.top..=component.bottom).any(|y| {
-                    profile[y]
-                        >= minimum_independent_row_support + component_rows[y - component.top]
+        if record_pass1 {
+            if let Some(cache) = rescue_cache {
+                cache.pass1_rescue = Some(Pass1RescueReuse {
+                    retained: retained.clone(),
+                    additions: None,
                 });
             }
         }
-        if !row_aligned {
-            continue;
-        }
-        captured_raw.sort_unstable();
-        let captured_median_raw = median_u8(&captured_raw);
-        let solid_core_already_captured = captured_median_raw.is_some_and(|median| {
-            median <= RESCUE_SOLID_CAPTURED_MEDIAN
-                && if selected_mode == BinarizationMode::Wolf {
-                    missing_samples
-                        .iter()
-                        .filter(|&&(_, _, sample, sample_paper)| {
-                            sample <= sample_paper.saturating_sub(RESCUE_SOLID_DEPTH)
-                        })
-                        .count()
-                        .saturating_mul(WOLF_SOLID_MAXIMUM_DEEP_MISSING_DENOMINATOR)
-                        < missing
-                } else {
-                    !missing_samples.iter().any(|&(x, y, sample, sample_paper)| {
-                        is_component_relative_deep_missing(sample, sample_paper, median)
-                            || is_structural_deep_missing(
-                                components,
-                                component.label,
-                                damaged,
-                                x,
-                                y,
-                                sample,
-                                sample_paper,
-                            )
-                    })
+        return retained;
+    }
+
+    let additions: Vec<Vec<(usize, usize, bool)>> = components
+        .components()
+        .par_chunks(64)
+        .map_init(
+            || {
+                (
+                    Vec::<u8>::new(),
+                    Vec::<usize>::new(),
+                    Vec::<(usize, usize, u8, u8, bool)>::new(),
+                )
+            },
+            |(captured_raw, component_rows, missing_samples), chunk| {
+                let mut local_add = Vec::new();
+                for component in chunk {
+                    if !is_text_like_rescue_component(component, dpi, RescueAdmission::Additive) {
+                        continue;
+                    }
+                    let comp_runs = component_runs.runs_for(component.label);
+                    let mut missing = 0usize;
+                    let mut qualifying_missing = 0usize;
+                    captured_raw.clear();
+                    missing_samples.clear();
+                    let comp_h = component.bottom - component.top + 1;
+                    component_rows.clear();
+                    component_rows.resize(comp_h, 0);
+                    let mut row_aligned = false;
+                    for &(ry, rx0, rx1) in comp_runs {
+                        let y = ry as usize;
+                        let x0 = rx0 as usize;
+                        let x1 = rx1 as usize;
+                        let raw_row = raw.row(y);
+                        let lp_row = local_paper.row(y);
+                        let grad_row = raw_gradient.row(y);
+                        let damaged_words = damaged.row_words(y);
+                        let signal_words = row_signal.map(|s| s.row_words(y));
+                        component_rows[y - component.top] += x1 - x0;
+                        for x in x0..x1 {
+                            if !row_aligned {
+                                if let Some(sw) = signal_words {
+                                    if (sw[x >> 5] >> (31 - (x & 31))) & 1 != 0 {
+                                        row_aligned = true;
+                                    }
+                                }
+                            }
+                            let sample = raw_row[x];
+                            if (damaged_words[x >> 5] >> (31 - (x & 31))) & 1 != 0 {
+                                captured_raw.push(sample);
+                                continue;
+                            }
+                            missing += 1;
+                            let lp = lp_row[x];
+                            let crisp_or_deep = is_crisp_or_deep_sample(sample, lp, grad_row[x]);
+                            missing_samples.push((x, y, sample, lp, crisp_or_deep));
+                            if crisp_or_deep {
+                                qualifying_missing += 1;
+                            }
+                        }
+                    }
+                    if missing == 0
+                        || qualifying_missing < 2
+                        || qualifying_missing.saturating_mul(4) < missing
+                    {
+                        continue;
+                    }
+                    if row_signal.is_none() {
+                        if let Some(profile) = independent_row_profile.as_ref() {
+                            row_aligned = (component.top..=component.bottom).any(|y| {
+                                profile[y]
+                                    >= minimum_independent_row_support
+                                        + component_rows[y - component.top]
+                            });
+                        }
+                    }
+                    if !row_aligned {
+                        continue;
+                    }
+                    let captured_median_raw = median_u8_in_place(captured_raw);
+                    let solid_core_already_captured = captured_median_raw.is_some_and(|median| {
+                        median <= RESCUE_SOLID_CAPTURED_MEDIAN
+                            && if selected_mode == BinarizationMode::Wolf {
+                                missing_samples
+                                    .iter()
+                                    .filter(|&&(_, _, sample, sample_paper, _)| {
+                                        sample <= sample_paper.saturating_sub(RESCUE_SOLID_DEPTH)
+                                    })
+                                    .count()
+                                    .saturating_mul(WOLF_SOLID_MAXIMUM_DEEP_MISSING_DENOMINATOR)
+                                    < missing
+                            } else {
+                                !missing_samples
+                                    .iter()
+                                    .any(|&(x, y, sample, sample_paper, _)| {
+                                        is_component_relative_deep_missing(
+                                            sample,
+                                            sample_paper,
+                                            median,
+                                        ) || is_structural_deep_missing(
+                                            raw,
+                                            candidate_cutoff,
+                                            picture_owner,
+                                            damaged,
+                                            x,
+                                            y,
+                                            sample,
+                                            sample_paper,
+                                        )
+                                    })
+                            }
+                    });
+                    if solid_core_already_captured {
+                        continue;
+                    }
+                    local_add.reserve(qualifying_missing);
+                    for &(x, y, sample, lp, crisp_or_deep) in missing_samples.iter() {
+                        if crisp_or_deep {
+                            local_add.push((x, y, sample < lp.saturating_sub(BLEED_SHALLOW_DEPTH)));
+                        }
+                    }
                 }
-        });
-        if solid_core_already_captured {
-            continue;
-        }
-        for &(x, y, sample, lp) in &missing_samples {
-            if picture_owner.is_some_and(|owner| owner.get(x, y)) {
-                continue;
+                local_add
+            },
+        )
+        .filter_map(|v| (!v.is_empty()).then_some(v))
+        .collect();
+    if additions.is_empty() {
+        if record_pass1 {
+            if let Some(cache) = rescue_cache {
+                cache.pass1_rescue = Some(Pass1RescueReuse {
+                    retained: retained.clone(),
+                    additions: None,
+                });
             }
-            let gradient = raw_max.get(x, y).saturating_sub(raw_min.get(x, y));
-            if is_crisp_or_deep_sample(sample, lp, gradient) {
-                rescued.set(x, y, true);
-                if sample < lp.saturating_sub(BLEED_SHALLOW_DEPTH) {
-                    source_supported_rescued.set(x, y, true);
-                }
+        }
+        return retained;
+    }
+    let mut rescued = BinaryImage::new(damaged.width(), damaged.height());
+    let mut source_supported_rescued = BinaryImage::new(damaged.width(), damaged.height());
+    for batch in additions {
+        for (x, y, supported) in batch {
+            rescued.set(x, y, true);
+            if supported {
+                source_supported_rescued.set(x, y, true);
             }
         }
     }
     if rescued.count_black() == 0 {
+        if record_pass1 {
+            if let Some(cache) = rescue_cache {
+                cache.pass1_rescue = Some(Pass1RescueReuse {
+                    retained: retained.clone(),
+                    additions: None,
+                });
+            }
+        }
         return retained;
     }
     let rescued = drop_boundary_accretion_clusters(&rescued, &retained, dpi);
     if rescued.count_black() == 0 {
+        if record_pass1 {
+            if let Some(cache) = rescue_cache {
+                cache.pass1_rescue = Some(Pass1RescueReuse {
+                    retained: retained.clone(),
+                    additions: None,
+                });
+            }
+        }
         return retained;
     }
     let source_supported_rescued = source_supported_rescued.and(&rescued);
     let candidate = retained.or(&rescued);
+    if record_pass1 {
+        if let Some(cache) = rescue_cache {
+            cache.pass1_rescue = Some(Pass1RescueReuse {
+                retained,
+                additions: Some((rescued, source_supported_rescued)),
+            });
+        }
+        return candidate;
+    }
     let lazy_budget = (budget.is_none() && compute_lazy_budget)
         .then(|| LineStrokeBudget::from_binary(damaged, dpi).map(|(b, _, _)| b))
         .flatten();
@@ -4195,9 +4474,11 @@ fn is_component_relative_deep_missing(raw: u8, local_paper: u8, captured_median:
         || (local_paper <= 240 && u16::from(raw) + faded_relative_depth <= u16::from(local_paper))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn is_structural_deep_missing(
-    components: &ComponentMap,
-    label: u32,
+    raw_img: &GrayImage,
+    candidate_cutoff: u8,
+    picture_owner: Option<&BinaryImage>,
     damaged: &BinaryImage,
     x: usize,
     y: usize,
@@ -4211,11 +4492,15 @@ fn is_structural_deep_missing(
     let right = x.saturating_add(1).min(damaged.width() - 1);
     let top = y.saturating_sub(1);
     let bottom = y.saturating_add(1).min(damaged.height() - 1);
+    // `(x, y)` is in the 8-connected candidate component, so any 8-neighbor in
+    // `candidates` (`raw <= candidate_cutoff && !picture_owner`) shares its label.
     !(top..=bottom).any(|sample_y| {
+        let raw_row = raw_img.row(sample_y);
         (left..=right).any(|sample_x| {
             (sample_x != x || sample_y != y)
                 && damaged.get(sample_x, sample_y)
-                && components.label_at(sample_x, sample_y) == label
+                && raw_row[sample_x] <= candidate_cutoff
+                && picture_owner.is_none_or(|o| !o.get(sample_x, sample_y))
         })
     })
 }
@@ -4235,23 +4520,10 @@ fn median_u8_in_place(values: &mut [u8]) -> Option<u8> {
     })
 }
 
-fn median_u8(values: &[u8]) -> Option<u8> {
-    if values.is_empty() {
-        return None;
-    }
-    let middle = values.len() / 2;
-    Some(if values.len().is_multiple_of(2) {
-        ((u16::from(values[middle - 1]) + u16::from(values[middle])) / 2) as u8
-    } else {
-        values[middle]
-    })
-}
-
 #[inline]
 fn count_raw_text_signals_slice(
     raw: &[u8],
-    raw_max: &[u8],
-    raw_min: &[u8],
+    raw_gradient: &[u8],
     depth_threshold: u8,
     crisp_threshold: u8,
 ) -> usize {
@@ -4265,18 +4537,16 @@ fn count_raw_text_signals_slice(
         let v_crisp = u8x16_splat(crisp_threshold);
         while i + 16 <= len {
             let r = unsafe { v128_load(raw.as_ptr().add(i) as *const v128) };
-            let mx = unsafe { v128_load(raw_max.as_ptr().add(i) as *const v128) };
-            let mn = unsafe { v128_load(raw_min.as_ptr().add(i) as *const v128) };
+            let g = unsafe { v128_load(raw_gradient.as_ptr().add(i) as *const v128) };
             let dark = u8x16_le(r, v_depth);
-            let crisp = u8x16_ge(u8x16_sub_sat(mx, mn), v_crisp);
+            let crisp = u8x16_ge(g, v_crisp);
             let hit = v128_or(dark, crisp);
             count += (u8x16_bitmask(hit) as u32).count_ones() as usize;
             i += 16;
         }
     }
     while i < len {
-        let gradient = raw_max[i].saturating_sub(raw_min[i]);
-        if raw[i] <= depth_threshold || gradient >= crisp_threshold {
+        if raw[i] <= depth_threshold || raw_gradient[i] >= crisp_threshold {
             count += 1;
         }
         i += 1;
@@ -4288,8 +4558,7 @@ fn raw_text_row_profile(
     raw: &GrayImage,
     picture_owner: Option<&BinaryImage>,
     row_evidence_exclusion: Option<&BinaryImage>,
-    raw_max: &GrayImage,
-    raw_min: &GrayImage,
+    raw_gradient: &GrayImage,
     paper: u8,
     dpi: f64,
 ) -> Vec<usize> {
@@ -4302,8 +4571,7 @@ fn raw_text_row_profile(
             for (y, row_count) in profile.iter_mut().enumerate() {
                 *row_count = count_raw_text_signals_slice(
                     raw.row(y),
-                    raw_max.row(y),
-                    raw_min.row(y),
+                    raw_gradient.row(y),
                     depth_threshold,
                     crisp_threshold,
                 );
@@ -4317,8 +4585,7 @@ fn raw_text_row_profile(
             let excl_words = row_evidence_exclusion.map(BinaryImage::words);
             for (y, row_count) in profile.iter_mut().enumerate() {
                 let raw_row = raw.row(y);
-                let max_row = raw_max.row(y);
-                let min_row = raw_min.row(y);
+                let grad_row = raw_gradient.row(y);
                 let row_word_offset = y * wpl;
                 let mut count = 0usize;
                 for word_idx in 0..wpl {
@@ -4332,8 +4599,7 @@ fn raw_text_row_profile(
                     if excluded_word == 0 {
                         count += count_raw_text_signals_slice(
                             &raw_row[x0..x1],
-                            &max_row[x0..x1],
-                            &min_row[x0..x1],
+                            &grad_row[x0..x1],
                             depth_threshold,
                             crisp_threshold,
                         );
@@ -4348,8 +4614,7 @@ fn raw_text_row_profile(
                         while active != 0 {
                             let bit = active.leading_zeros() as usize;
                             let x = x0 + bit;
-                            let gradient = max_row[x].saturating_sub(min_row[x]);
-                            if raw_row[x] <= depth_threshold || gradient >= crisp_threshold {
+                            if raw_row[x] <= depth_threshold || grad_row[x] >= crisp_threshold {
                                 count += 1;
                             }
                             active &= !(1u32 << (31 - bit));
@@ -4695,16 +4960,52 @@ fn smoothing_exceeds_edge_growth_limit(source: &BinaryImage, smoothed: &BinaryIm
 }
 
 fn binary_edge_length(source: &BinaryImage) -> usize {
+    let width = source.width();
+    let height = source.height();
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let wpl = source.words_per_line();
+    let words = source.words();
+    let tail_bits = width % 32;
+    let tail_mask = if tail_bits == 0 {
+        u32::MAX
+    } else {
+        !0u32 << (32 - tail_bits)
+    };
     let mut edges = 0usize;
-    for y in 0..source.height() {
-        for x in 0..source.width() {
-            let ink = source.get(x, y);
-            edges += usize::from(x == 0 && ink);
-            edges += usize::from(y == 0 && ink);
-            edges += usize::from(x + 1 == source.width() && ink);
-            edges += usize::from(y + 1 == source.height() && ink);
-            edges += usize::from(x + 1 < source.width() && ink != source.get(x + 1, y));
-            edges += usize::from(y + 1 < source.height() && ink != source.get(x, y + 1));
+    for y in 0..height {
+        let row = &words[y * wpl..(y + 1) * wpl];
+        if y == 0 {
+            edges += row.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+        }
+        if y + 1 == height {
+            edges += row.iter().map(|w| w.count_ones() as usize).sum::<usize>();
+        } else {
+            let next_row = &words[(y + 1) * wpl..(y + 2) * wpl];
+            for (&a, &b) in row.iter().zip(next_row) {
+                edges += (a ^ b).count_ones() as usize;
+            }
+        }
+        edges += usize::from((row[0] >> 31) != 0);
+        let right_bit = if tail_bits == 0 { 0 } else { 32 - tail_bits };
+        edges += usize::from(((row[wpl - 1] >> right_bit) & 1) != 0);
+        for wx in 0..wpl {
+            let cur = row[wx];
+            let next_msb = if wx + 1 < wpl { row[wx + 1] >> 31 } else { 0 };
+            let shifted = (cur << 1) | next_msb;
+            let mask = if wx + 1 == wpl {
+                if tail_bits == 0 {
+                    !1u32
+                } else if tail_bits == 1 {
+                    0u32
+                } else {
+                    tail_mask & !(1u32 << right_bit)
+                }
+            } else {
+                u32::MAX
+            };
+            edges += ((cur ^ shifted) & mask).count_ones() as usize;
         }
     }
     edges
@@ -5955,7 +6256,8 @@ mod tests {
             }
         }
         for (name, source) in [("plain", plain), ("counter", counter)] {
-            let (normalized, budget, _) = establish_line_stroke_budget(&source, 300.0);
+            let (normalized, budget, _) =
+                establish_line_stroke_budget_with_map(&source, None, 300.0);
             assert!(budget.is_some(), "{name}");
             assert_ne!(
                 normalized, source,
@@ -6278,6 +6580,7 @@ mod tests {
                 calibration,
                 None,
                 &mut LineStrokeBudgetInterventions::default(),
+                None,
                 None,
             );
             assert!(!damaged.get(38, 40));
@@ -6832,11 +7135,12 @@ mod tests {
         // Production completes Otsu output with restored thin strokes before
         // the preview pipeline runs, so the reference starts from the same raster.
         let completed = if mode == BinarizationMode::Otsu {
-            thresholded.or(&restored_thin_strokes_with_capture_contrast(
+            thresholded.or(&restored_thin_strokes_with_paper(
                 &thresholded,
                 &raw,
                 calibration,
                 false,
+                None,
             ))
         } else {
             thresholded.clone()
@@ -6850,6 +7154,7 @@ mod tests {
             calibration,
             None,
             &mut expected_interventions,
+            None,
             None,
         );
         let expected = rescue_component_scoped_faint_strokes_budgeted(

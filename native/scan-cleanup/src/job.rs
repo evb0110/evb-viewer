@@ -1,6 +1,5 @@
 //! In-process entry points for document jobs. Rasters live for one page.
 //! Reconciliation retains only metadata and the measured candidate.
-use crate::cache::{PageCache, SourceFingerprint};
 use crate::engine::render::CleanupMetadata;
 use crate::engine::{
     batch_reconciliation::ReconciliationCandidate,
@@ -8,7 +7,6 @@ use crate::engine::{
     lossless_placement::{plan_lossless_page, record_source_preservation_json, PdfPageGeometry},
     page_statistics::*,
     page_workflow::*,
-    resource_planning::request_cache,
 };
 use crate::ink_consistency::{DocumentInkPrior, DocumentInkSample, PageInkConsistencyContext};
 use crate::protocol::manifest_v3::{
@@ -18,6 +16,7 @@ use crate::{io::raster, CleanupOptions};
 use evb_native_support::{
     bounded_io::deserialize_json_slice, job::Host, NativeError, NativeErrorCode,
 };
+use scan_primitives::parallel::prelude::*;
 use scan_primitives::GrayImage;
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
@@ -92,34 +91,83 @@ pub fn analyze(
                     .collect()
             }
             AnalysisStep::Analyze(jobs) => {
-                for job in jobs {
-                    let page = &pages[job.index];
-                    let alternate = job.view == AnalysisView::Alternate;
-                    let options = if alternate {
-                        &page
-                            .alternate
-                            .as_ref()
-                            .ok_or("Missing alternate view")?
-                            .options
-                    } else {
-                        &page.options
-                    };
-                    validate_page_options(options, page.index, false)?;
-                    let key = format!(
-                        "analysis-{}-{}-{}-{}",
-                        canvas.is_some(),
-                        page.index,
-                        alternate,
-                        job.rerun
-                    );
-                    let metadata = if let Some(bytes) = host.scratch(&key)? {
-                        let (mut m, candidate): (PageResultMetadata, ReconciliationCandidate) =
-                            serde_json::from_slice(&bytes)?;
-                        candidate.restore(&mut m)?;
-                        Some(m)
-                    } else {
-                        match raster(page, alternate) {
-                            Ok(input) => {
+                let concurrency = host.workers().clamp(1, 8);
+                let mut iter = jobs.into_iter().peekable();
+                while iter.peek().is_some() {
+                    let batch: Vec<_> = iter.by_ref().take(concurrency).collect();
+                    enum Prepared {
+                        Ready(Option<Box<PageResultMetadata>>),
+                        Classify {
+                            key: String,
+                            page_index: usize,
+                            alternate: bool,
+                            document_prior: Option<crate::split::DocumentPrior>,
+                            input: Vec<u8>,
+                        },
+                    }
+                    let mut prepared = Vec::with_capacity(batch.len());
+                    for job in &batch {
+                        let page = &pages[job.index];
+                        let alternate = job.view == AnalysisView::Alternate;
+                        let options = if alternate {
+                            &page
+                                .alternate
+                                .as_ref()
+                                .ok_or("Missing alternate view")?
+                                .options
+                        } else {
+                            &page.options
+                        };
+                        validate_page_options(options, page.index, false)?;
+                        let key = format!(
+                            "analysis-{}-{}-{}-{}",
+                            canvas.is_some(),
+                            page.index,
+                            alternate,
+                            job.rerun
+                        );
+                        if let Some(bytes) = host.scratch(&key)? {
+                            let (mut m, candidate): (PageResultMetadata, ReconciliationCandidate) =
+                                serde_json::from_slice(&bytes)?;
+                            candidate.restore(&mut m)?;
+                            prepared.push(Prepared::Ready(Some(Box::new(m))));
+                        } else {
+                            match raster(page, alternate) {
+                                Ok(input) => prepared.push(Prepared::Classify {
+                                    key,
+                                    page_index: job.index,
+                                    alternate,
+                                    document_prior: job.document_prior,
+                                    input,
+                                }),
+                                Err(_) if alternate => prepared.push(Prepared::Ready(None)),
+                                Err(error) => return Err(error),
+                            }
+                        }
+                    }
+                    let classify_one = |item: Prepared| -> Result<
+                        (Option<String>, Option<PageResultMetadata>),
+                        String,
+                    > {
+                        match item {
+                            Prepared::Ready(m) => Ok((None, m.map(|m| *m))),
+                            Prepared::Classify {
+                                key,
+                                page_index,
+                                alternate,
+                                document_prior,
+                                input,
+                            } => {
+                                let page = &pages[page_index];
+                                let options = if alternate {
+                                    &page
+                                        .alternate
+                                        .as_ref()
+                                        .ok_or_else(|| "Missing alternate view".to_string())?
+                                        .options
+                                } else {
+                                    &page.options
+                                };
                                 let rasters = Rasters {
                                     input: &input,
                                     analysis: None,
@@ -131,27 +179,37 @@ pub fn analyze(
                                     options,
                                     page.index,
                                     CanvasScope::Document,
-                                    job.document_prior,
+                                    document_prior,
                                     true,
                                     true,
-                                    &page_cache(page.index),
                                     &RUNNING,
-                                )?;
-                                host.checkpoint(
-                                    &key,
-                                    &serde_json::to_vec(&(&m, ReconciliationCandidate::of(&m)))?,
-                                )?;
-                                Some(m)
+                                )
+                                .map_err(|e| e.to_string())?;
+                                Ok((Some(key), Some(m)))
                             }
-                            Err(_) if alternate => None,
-                            Err(error) => return Err(error),
                         }
                     };
-                    analyses.push(PageAnalysis { job, metadata });
-                    if !alternate && !job.rerun {
-                        completed += 1;
+                    let results: Vec<_> = if prepared.len() > 1 {
+                        prepared.into_par_iter().map(classify_one).collect()
+                    } else {
+                        prepared.into_iter().map(classify_one).collect()
+                    };
+                    for (job, outcome) in batch.into_iter().zip(results) {
+                        let (checkpoint_key, metadata) = outcome?;
+                        if let (Some(key), Some(m)) = (checkpoint_key, metadata.as_ref()) {
+                            host.checkpoint(
+                                &key,
+                                &serde_json::to_vec(&(m, ReconciliationCandidate::of(m)))?,
+                            )?;
+                        }
+                        let alternate = job.view == AnalysisView::Alternate;
+                        let rerun = job.rerun;
+                        analyses.push(PageAnalysis { job, metadata });
+                        if !alternate && !rerun {
+                            completed += 1;
+                        }
+                        progress(completed)?;
                     }
-                    progress(completed)?;
                 }
             }
         }
@@ -237,9 +295,9 @@ pub fn render(
             canvas_scope: CanvasScope::Document,
             final_render: !preview,
             layer_destinations: destination == Destination::Pdf,
+            tone_alpha_destination: false,
             page_ink_consistency: ink,
         },
-        &page_cache(page.index),
         &RUNNING,
     )?;
     let planes = vec![
@@ -249,9 +307,10 @@ pub fn render(
             OutputPlanes {
                 allow_pdf_placement: true,
                 bilevel: true,
-                background: Some(BackgroundFile::Ppm),
+                background: Some(BackgroundFile::Netpbm),
                 foreground_mask: true,
                 foreground_alpha: true,
+                raw_composite: true,
                 ..Default::default()
             }
         };
@@ -282,6 +341,23 @@ pub fn render(
     }
     Ok((serde_json::to_value(metadata)?, result))
 }
+/// Executes `op` over `items` on the shared parallel pool (or sequentially on
+/// single-threaded targets / single-item batches) while preserving item order.
+pub fn par_map_results<T, R, E, F>(items: Vec<T>, op: F) -> Result<Vec<R>, E>
+where
+    T: Send,
+    R: Send,
+    E: Send,
+    F: Fn(T) -> Result<R, E> + Sync + Send,
+{
+    let outcomes: Vec<Result<R, E>> = if items.len() > 1 {
+        items.into_par_iter().map(op).collect()
+    } else {
+        items.into_iter().map(op).collect()
+    };
+    outcomes.into_iter().collect()
+}
+
 fn invalid(message: impl Into<String>) -> NativeError {
     NativeError::new(NativeErrorCode::InvalidRequest, message)
 }
@@ -446,15 +522,6 @@ impl PageRasterSource for RequestRasters<'_> {
     }
 }
 
-pub(crate) fn page_cache(source_page_index: usize) -> PageCache {
-    // One request is one page, so its cache only ever holds that page's
-    // stages; the render budget bounds it as it bounds a render manifest's.
-    PageCache::new(
-        request_cache(),
-        SourceFingerprint::in_memory(source_page_index),
-    )
-}
-
 pub use crate::engine::page_workflow::{BackgroundFile, OutputPlanes};
 
 pub struct RenderPlan<'a> {
@@ -492,9 +559,12 @@ pub fn render_planes(plan: RenderPlan<'_>) -> ResultJob<(Value, Vec<Output>)> {
             canvas_scope: plan.canvas_scope,
             final_render: plan.final_render,
             layer_destinations: OutputPlanes::take_layers(&plan.outputs),
+            tone_alpha_destination: plan
+                .outputs
+                .iter()
+                .any(|planes| planes.tone_preservation_alpha),
             page_ink_consistency: plan.ink,
         },
-        &page_cache(plan.source_page_index),
         &RUNNING,
     )?;
     let output_count = rendered.outputs.len();
@@ -612,7 +682,6 @@ pub fn analyze_pages(
                             job.document_prior,
                             true,
                             page_plan,
-                            &page_cache(page.source_page_index),
                             &RUNNING,
                         )?;
                         Some(m)

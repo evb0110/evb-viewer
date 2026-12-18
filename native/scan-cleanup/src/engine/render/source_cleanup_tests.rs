@@ -384,7 +384,6 @@ fn bw_detail_zoom_replays_the_base_leafs_owned_rail() {
         0,
         CalibrationConfig::default(),
         None,
-        None,
         PageRenderPolicy {
             enlarge_bilevel: false,
             ..PageRenderPolicy::COMPLETE

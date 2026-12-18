@@ -25,20 +25,13 @@ pub(super) fn render_source_gray(
         );
     }
     if render_plan.has_dewarp() {
-        let render = |image: &GrayImage| {
-            rasterize_inverse_area_with(image, width, height, |point| {
-                render_plan.output_to_source(point)
-            })
-        };
-        let mut gray = render(source);
-        // White wherever the output lies past the scan, in proportion.
-        let beyond = render(&GrayImage::new(source.width(), source.height(), 0));
-        let paper_shortfall = u16::from(255 - paper_reference(source));
-        for (value, &outside) in gray.data_mut().iter_mut().zip(beyond.data()) {
-            *value =
-                value.saturating_sub(((u16::from(outside) * paper_shortfall + 127) / 255) as u8);
-        }
-        return gray;
+        return crate::dewarp::rasterize_inverse_area_with_fill(
+            source,
+            paper_reference(source),
+            width,
+            height,
+            |point| render_plan.output_to_source(point),
+        );
     }
     let paper_shortfall = u16::from(255 - paper_reference(source));
     if paper_shortfall == 0 {

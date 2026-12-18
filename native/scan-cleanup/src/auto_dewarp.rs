@@ -1,4 +1,5 @@
 use crate::{dewarp::DewarpModel, DewarpOptions};
+use scan_primitives::parallel::prelude::*;
 use scan_primitives::{
     blur::gaussian_blur_f32,
     distance::{find_peaks, squared_euclidean_distance},
@@ -573,32 +574,39 @@ fn directional_sobel(
     tangent: (f64, f64),
 ) -> Vec<f32> {
     let mut output = vec![0.0; source.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let point = (x as f64, y as f64);
-            let mut derivative = 0.0;
-            for (offset, weight) in [(-1.0, 1.0f32), (0.0, 2.0), (1.0, 1.0)] {
-                let center_x = point.0 + tangent.0 * offset;
-                let center_y = point.1 + tangent.1 * offset;
-                let positive = sample_field(
-                    source,
-                    width,
-                    height,
-                    center_x + normal.0,
-                    center_y + normal.1,
-                );
-                let negative = sample_field(
-                    source,
-                    width,
-                    height,
-                    center_x - normal.0,
-                    center_y - normal.1,
-                );
-                derivative += (positive - negative) * weight;
-            }
-            output[y * width + x] = derivative * 0.125;
-        }
+    if width == 0 || height == 0 {
+        return output;
     }
+    output
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let yf = y as f64;
+            for (x, slot) in out_row.iter_mut().enumerate() {
+                let xf = x as f64;
+                let mut derivative = 0.0;
+                for (offset, weight) in [(-1.0, 1.0f32), (0.0, 2.0), (1.0, 1.0)] {
+                    let center_x = xf + tangent.0 * offset;
+                    let center_y = yf + tangent.1 * offset;
+                    let positive = sample_field(
+                        source,
+                        width,
+                        height,
+                        center_x + normal.0,
+                        center_y + normal.1,
+                    );
+                    let negative = sample_field(
+                        source,
+                        width,
+                        height,
+                        center_x - normal.0,
+                        center_y - normal.1,
+                    );
+                    derivative += (positive - negative) * weight;
+                }
+                *slot = derivative * 0.125;
+            }
+        });
     output
 }
 
@@ -609,25 +617,23 @@ fn directional_derivative(
     direction: (f64, f64),
 ) -> Vec<f32> {
     let mut output = vec![0.0; source.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let positive = sample_field(
-                source,
-                width,
-                height,
-                x as f64 + direction.0,
-                y as f64 + direction.1,
-            );
-            let negative = sample_field(
-                source,
-                width,
-                height,
-                x as f64 - direction.0,
-                y as f64 - direction.1,
-            );
-            output[y * width + x] = (positive - negative) * 0.5;
-        }
+    if width == 0 || height == 0 {
+        return output;
     }
+    output
+        .par_chunks_mut(width)
+        .enumerate()
+        .for_each(|(y, out_row)| {
+            let yf = y as f64;
+            for (x, slot) in out_row.iter_mut().enumerate() {
+                let xf = x as f64;
+                let positive =
+                    sample_field(source, width, height, xf + direction.0, yf + direction.1);
+                let negative =
+                    sample_field(source, width, height, xf - direction.0, yf - direction.1);
+                *slot = (positive - negative) * 0.5;
+            }
+        });
     output
 }
 
