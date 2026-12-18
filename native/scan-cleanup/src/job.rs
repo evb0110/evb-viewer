@@ -16,7 +16,7 @@ use crate::{io::raster, CleanupOptions};
 use evb_native_support::{
     bounded_io::deserialize_json_slice, job::Host, NativeError, NativeErrorCode,
 };
-use scan_primitives::parallel::prelude::*;
+use scan_primitives::parallel::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use scan_primitives::GrayImage;
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
@@ -82,7 +82,7 @@ pub fn analyze(
     };
     let mut analyses = Vec::new();
     let mut completed = 0;
-    let mut single_thread = SingleThreadPool::default();
+    let mut pool = PagePool::default();
     loop {
         match next_analysis_step(&doc, &analyses)? {
             AnalysisStep::Finished(results) => {
@@ -190,17 +190,9 @@ pub fn analyze(
                             }
                         }
                     };
-                    let results: Vec<_> = if concurrency == 1
-                        && prepared
-                            .iter()
-                            .any(|item| matches!(item, Prepared::Classify { .. }))
-                    {
-                        single_thread.run(|| prepared.into_iter().map(classify_one).collect())?
-                    } else if prepared.len() > 1 {
-                        prepared.into_par_iter().map(classify_one).collect()
-                    } else {
-                        prepared.into_iter().map(classify_one).collect()
-                    };
+                    let single_worker = concurrency == 1
+                        && matches!(prepared.first(), Some(Prepared::Classify { .. }));
+                    let results = pool.map(prepared, single_worker, classify_one)?;
                     for (job, outcome) in batch.into_iter().zip(results) {
                         let (checkpoint_key, metadata) = outcome?;
                         if let (Some(key), Some(m)) = (checkpoint_key, metadata.as_ref()) {
@@ -348,52 +340,37 @@ pub fn render(
     }
     Ok((serde_json::to_value(metadata)?, result))
 }
-/// Single-thread Rayon pool used when the host allows only one worker so
-/// inner data-parallel loops do not fan out onto the process-wide pool.
-/// Built lazily and reused across single-worker calls within a job.
-#[derive(Default)]
-pub struct SingleThreadPool {
-    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-    pool: Option<scan_primitives::parallel::ThreadPool>,
-}
 
-impl SingleThreadPool {
-    pub fn run<R: Send>(&mut self, op: impl FnOnce() -> R + Send) -> ResultJob<R> {
-        #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
-        {
-            let pool = match &self.pool {
+/// A page can start parallel image operations even when it runs alone.
+/// Isolate those operations only when the host limits the job to one worker.
+#[derive(Default)]
+pub struct PagePool(Option<ThreadPool>);
+
+impl PagePool {
+    pub fn map<T: Send, R: Send>(
+        &mut self,
+        items: Vec<T>,
+        single_worker: bool,
+        op: impl Fn(T) -> R + Sync + Send,
+    ) -> ResultJob<Vec<R>> {
+        if single_worker {
+            let pool = match &self.0 {
                 Some(pool) => pool,
-                None => self.pool.insert(
-                    scan_primitives::parallel::ThreadPoolBuilder::new()
+                None => self.0.insert(
+                    ThreadPoolBuilder::new()
                         .num_threads(1)
-                        .thread_name(|index| format!("evb-scan-one-{index}"))
+                        .thread_name(|_| "evb-scan-one".into())
                         .build()?,
                 ),
             };
-            Ok(pool.install(op))
+            return Ok(pool.install(|| items.into_iter().map(op).collect()));
         }
-        #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-        {
-            Ok(op())
+        if items.len() > 1 {
+            Ok(items.into_par_iter().map(op).collect())
+        } else {
+            Ok(items.into_iter().map(op).collect())
         }
     }
-}
-
-/// Executes `op` over `items` on the shared parallel pool (or sequentially on
-/// single-threaded targets / single-item batches) while preserving item order.
-pub fn par_map_results<T, R, E, F>(items: Vec<T>, op: F) -> Result<Vec<R>, E>
-where
-    T: Send,
-    R: Send,
-    E: Send,
-    F: Fn(T) -> Result<R, E> + Sync + Send,
-{
-    let outcomes: Vec<Result<R, E>> = if items.len() > 1 {
-        items.into_par_iter().map(op).collect()
-    } else {
-        items.into_iter().map(op).collect()
-    };
-    outcomes.into_iter().collect()
 }
 
 fn invalid(message: impl Into<String>) -> NativeError {
