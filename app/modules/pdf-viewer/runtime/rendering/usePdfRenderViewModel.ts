@@ -2,7 +2,7 @@ import type { TFitMode, TZoomMode } from '@contracts/shared';
 import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 import type { ComputedRef, Ref, ShallowRef } from 'vue';
 import { usePdfViewerLoadingState } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
-import type { IContentInsets, TPdfSource } from '@app/types/pdfUi';
+import type { TPdfSource } from '@app/types/pdfUi';
 import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public/openSurface';
 
 interface IUsePdfRenderViewModelOptions {
@@ -12,7 +12,7 @@ interface IUsePdfRenderViewModelOptions {
     getPage: (pageNumber: number) => Promise<IPdfPage>;
     openSurface: Pick<IDocumentOpenSurfaceSession, 'snapshot'>;
     isVisualReloadTransitionActive: Ref<boolean>;
-    skeletonContentInsets: Readonly<Ref<IContentInsets | null>>;
+    hasPageDimensions: Readonly<Ref<boolean>>;
     isPageBuffered: (page: number) => boolean;
     isPageRenderedForClass: (page: number) => boolean;
     isPageRenderFailed: (page: number) => boolean;
@@ -42,7 +42,7 @@ export const usePdfRenderViewModel = (options: IUsePdfRenderViewModelOptions) =>
             Boolean(options.pdfDocument.value) &&
             isViewerLoadingOverlayVisible.value &&
             options.openSurface.snapshot.value.phase !== 'ready' &&
-            options.skeletonContentInsets.value === null,
+            !options.hasPageDimensions.value,
     );
 
     function shouldShowPageSkeleton(page: number) {

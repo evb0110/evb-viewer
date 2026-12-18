@@ -497,7 +497,7 @@ describe('usePdfViewportViewModel', () => {
             // Before mount, the 827.44px raw page snaps to 824px. With gutters it fits exactly.
             expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
             expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(true);
-            expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('864px');
+            expect(viewModel.scrollTrackExtent.value).toBe(864);
             outputScale.value = 1.5;
             expect(viewModel.getPagePlaceholderStyle(1 as never)).toMatchObject({
                 width: '826px',
@@ -506,12 +506,12 @@ describe('usePdfViewportViewModel', () => {
                 '--scale-round-y': '2px',
             });
             expect(viewModel.containerStyle.value['--pdf-virtual-scroll-width']).toBe('866px');
-            expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('881px');
+            expect(viewModel.scrollTrackExtent.value).toBe(866);
             expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
-            // A taller viewport needs no vertical scrollbar, leaving both gutters empty.
+            // A disappearing scrollbar cannot change the width of the page track.
             Object.defineProperty(container, 'clientHeight', { value: 1210 });
             ResizeObserverDouble.instances[0]!.trigger();
-            expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('896px');
+            expect(viewModel.scrollTrackExtent.value).toBe(866);
         } finally {
             scope.stop();
         }
@@ -623,7 +623,7 @@ describe('usePdfViewportViewModel', () => {
             currentClientHeight = 900;
             ResizeObserverDouble.instances[0]!.trigger();
             expect(clientWidthReads).toBe(1);
-            expect(clientHeightReads).toBe(1);
+            expect(clientHeightReads).toBe(0);
             isResizing.value = false;
             await nextTick();
             expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);

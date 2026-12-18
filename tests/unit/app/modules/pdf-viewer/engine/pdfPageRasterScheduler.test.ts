@@ -100,6 +100,32 @@ describe('PdfPageRasterScheduler', () => {
         resetCoordinatedPdfPageRendersForTest();
     });
 
+    it('charges retained strips independently, evicting only offscreen pixels before a reversal', async () => {
+        const { scheduler, target } = createHarness({ surfaceBudgetBytes: 1_200 });
+        const release = vi.fn();
+        const onScreen = new Set<string>();
+        target.release = release;
+        target.regionRetention = (demand) => (onScreen.has(demand.renderKey) ? 'visible' : 'cached');
+        const page = requirePageNumber(1);
+        const paint = (generation: number) => {
+            const demand = createDemand(page, 'viewport-detail', generation);
+            onScreen.add(demand.renderKey);
+            return scheduler.request({ sourceId: 'detail', target, demand });
+        };
+        await paint(1);
+        await paint(2);
+        await paint(3);
+        expect(scheduler.snapshot().reservedPixels).toBe(300);
+        expect(release).not.toHaveBeenCalled();
+        onScreen.delete('2:1');
+        scheduler.surfaceBudget!.setBudget({ maxBytes: 800, pressureLevel: 'none' });
+        expect(release).toHaveBeenCalledExactlyOnceWith(page, 'surface-budget-eviction', '2:1');
+        expect(scheduler.snapshot().reservedPixels).toBe(200);
+        scheduler.invalidate({ pages: [page], reason: 'content-changed' });
+        expect(scheduler.snapshot().reservedPixels).toBe(0);
+        await scheduler.dispose();
+    });
+
     it('acknowledges a raster only after its complete page commit settles', async () => {
         const harness = createHarness();
         let finish!: () => void;

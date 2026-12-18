@@ -40,6 +40,7 @@ const tile = v.strictObject({
     height: dimension,
     matrix: v.strictTuple([scalar, scalar, scalar, scalar, scalar, scalar]),
     opaque: v.boolean(),
+    acceptPixelRuns: v.optional(v.literal(true)),
     intent: v.picklist(['display', 'print', 'none']),
     layerPolicy: v.optional(v.picklist(PDF_RASTER_LAYER_POLICIES)),
     layerIntent: v.optional(v.picklist(['display', 'print'])),
@@ -102,6 +103,7 @@ export const PDF_PAGE_IMAGE_REPORT_SCHEMA = v.variant('status', [
 export type TPdfPageImageReport = v.InferOutput<typeof PDF_PAGE_IMAGE_REPORT_SCHEMA>;
 
 export const PDF_PAGE_IMAGE_RESULT_SCHEMA = v.strictObject({
+    encoding: v.optional(v.literal('rgba-rle')),
     pixels: v.nullable(
         v.custom<Uint8Array>(
             (value) =>

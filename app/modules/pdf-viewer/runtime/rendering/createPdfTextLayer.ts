@@ -2,7 +2,7 @@ import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/mo
 import type { IPdfMarkedContent, IPdfTextContent, IPdfTextItem, IPdfTextStyle, IPdfViewport } from '@app/types/pdfDocument';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
-import { buildOcrTextLayerBands, OCR_BAND_ASCENT } from '@app/modules/pdf-viewer/runtime/rendering/ocrTextLayerBands';
+import { buildOcrTextLayerBands, joinOcrWords, OCR_BAND_ASCENT } from '@app/modules/pdf-viewer/runtime/rendering/ocrTextLayerBands';
 import { isUniformGlyphlessOcrStyle } from '@pdf-core/pdfTextItems';
 import {
     ensurePdfMetricsFont,
@@ -563,9 +563,7 @@ function lookupProportionalOcrWidth(ch: string, fallback: number): number {
 
 /**
  * Tesseract / EVB invisible GlyphlessFont declares a uniform 500-unit advance
- * for every glyph. Since each OCR word span is independently scaled to its
- * exact PDF word box (`scaleX = targetAdvance / metricsMeasuredWidth`), using
- * proportional relative weights keeps word boundaries exact while aligning
+ * for every glyph. Fit proportional advances to the PDF boxes to align
  * sub-word search highlights and selections (e.g. `'Syrische`, `syrischer`).
  */
 function buildProportionalOcrCharWidths(charWidths: Readonly<Record<string, number>>): Record<string, number> {
@@ -666,7 +664,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 container.dataset.textLayerBaseHeight = String(bounds.pageHeight);
                 container.style.width = `${String(bounds.pageWidth)}px`;
                 container.style.height = `${String(bounds.pageHeight)}px`;
-                const parent = container.parentElement;
+                const parent = container.closest<HTMLElement>('.page_container') ?? container.parentElement;
                 const displayWidth = parsePositivePx(parent?.style.width) ?? viewport.width;
                 const displayHeight = parsePositivePx(parent?.style.height) ?? viewport.height;
                 syncPdfTextLayerTransform(container, displayWidth, displayHeight);
@@ -779,7 +777,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 if (cancelled) {
                     return;
                 }
-                const rawItem = items[index]!;
+                let rawItem = items[index]!;
 
                 if (isMarkedContentItem(rawItem)) {
                     if (rawItem.type === 'beginMarkedContent' || rawItem.type === 'beginMarkedContentProps') {
@@ -806,6 +804,15 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                     continue;
                 }
 
+                const bandHeight = ocrBands.get(rawItem);
+                const ocrFont = bandHeight !== undefined && rawItem.fontName ? metricsFontsByName.get(rawItem.fontName) : null;
+                if (ocrFont) {
+                    const run = joinOcrWords(items, index, end, rawItem, ocrFont);
+                    if (run) {
+                        rawItem = run.item;
+                        index = run.last;
+                    }
+                }
                 const text = rawItem.str;
                 const span = doc.createElement('span');
                 textContentItemsStr.push(text);
@@ -829,7 +836,6 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                     const tx = multiplyMatrices(pageMatrix, itemTransform);
                     const [m0, m1, m2, m3, m4, m5] = tx;
                     const horizScale = Math.hypot(m0, m1);
-                    const bandHeight = ocrBands.get(rawItem);
                     const fontHeight = bandHeight ?? (Math.hypot(m2, m3) || horizScale);
 
                     if (fontHeight > 0) {

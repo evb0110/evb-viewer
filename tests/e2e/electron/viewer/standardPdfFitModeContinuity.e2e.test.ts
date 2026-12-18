@@ -1199,4 +1199,49 @@ describe('standard PDF.js fit-mode continuity', () => {
             totalPages: DEEP_PDF_PAGE_COUNT,
         });
     });
+
+    it('keeps the right edge of a zoomed page at the native wheel limit', async () => {
+        const { page } = sessionFixture.getSession();
+        await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 2 });
+        await openPdfInApp(page, await createMultiPageTextFixturePdf(`pan-to-edge-${Date.now()}.pdf`, 1), OPEN_TIMEOUT_MS);
+        await clickVisibleToolbarButton(page, 'Fit Width');
+        await clickVisibleToolbarButton(page, 'Zoom In');
+        await waitForFunctionInPage(page, () => {
+            const viewport = document.querySelector<HTMLElement>(
+                '.editor-pane.is-active .workspace-host[data-workspace-active="true"] #pdf-viewer',
+            );
+            return viewport && viewport.scrollWidth > viewport.clientWidth + 20 && viewport.querySelector('[data-page-raster="current"]');
+        });
+        const read = () =>
+            evaluateInPage(page, () => {
+                const view = document.querySelector<HTMLElement>(
+                    '.editor-pane.is-active .workspace-host[data-workspace-active="true"] #pdf-viewer',
+                )!;
+                const bounds = view.getBoundingClientRect();
+                const paper = view.querySelector('.page_container[data-page="1"]')!.getBoundingClientRect();
+                const left = bounds.left + view.clientLeft;
+                return {
+                    x: left + view.clientWidth / 2,
+                    y: bounds.top + view.clientHeight / 2,
+                    offset: view.scrollLeft,
+                    limit: view.scrollWidth - view.clientWidth,
+                    leftMargin: paper.left - left,
+                    rightMargin: left + view.clientWidth - paper.right,
+                };
+            });
+        const start = await read();
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.wheel({ deltaX: -start.limit * 2 });
+        await waitForAnimationFrames(page, 5);
+        const left = await read();
+        await page.mouse.wheel({ deltaX: start.limit * 2 });
+        await waitForAnimationFrames(page, 5);
+        const right = await read();
+        // The compositor can stay past the DOM position until a raster swap.
+        // Both must have the same limit, even on classic-scrollbar systems.
+        expect(left.offset).toBeLessThanOrEqual(1);
+        expect(left.leftMargin).toBeGreaterThan(0);
+        expect(Math.abs(right.offset - right.limit)).toBeLessThanOrEqual(1);
+        expect(Math.abs(right.rightMargin - left.leftMargin)).toBeLessThanOrEqual(1);
+    });
 });

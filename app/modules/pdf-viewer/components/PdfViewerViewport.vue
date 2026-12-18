@@ -137,7 +137,6 @@ let releaseViewportFeature: (() => void) | null = null;
 interface IPdfViewerPageBindings {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
-    deferSkeleton: boolean;
     paintMode: TDocumentLivePagePaintMode;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel: string;
@@ -231,22 +230,12 @@ const groupedVirtualPageItems = computed(() =>
     }),
 );
 
-// Defer the skeleton only when the open surface explicitly asks for a
-// deferred placeholder (quick opens and first ticket navigations leaving a
-// painted page). During active free scrolling, mounted unrendered pages show
-// their placeholder immediately so every page shell shares one coherent state.
-const deferPageSkeleton = computed(() => {
-    const visual = chassisAuthority?.openSurface.viewportSession.value.visual;
-    return visual?.kind === 'page' && visual.presentation === 'skeleton' && visual.deferSkeleton === true;
-});
-
 const pagePaintMode = computed<TDocumentLivePagePaintMode>(() => chassisAuthority?.livePagePaintMode.value ?? 'visible');
 
 function buildPageProps(page: TPageNumber): IPdfViewerPageBindings {
     return {
         page,
         shouldShowSkeleton,
-        deferSkeleton: deferPageSkeleton.value,
         paintMode: pagePaintMode.value,
         isPageRenderFailed,
         renderErrorLabel: pageRenderErrorLabel,

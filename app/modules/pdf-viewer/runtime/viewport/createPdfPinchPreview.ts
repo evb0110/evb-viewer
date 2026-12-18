@@ -10,7 +10,7 @@ import {
     type IPdfSemanticAnchor,
 } from '@app/modules/document-viewer/public';
 import { resolveDocumentWheelZoomTarget, type IDocumentWheelInteraction } from '@app/modules/document-viewer/public/viewerRuntime';
-import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { findPdfPageContainer, pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 
 interface IPdfPinchStart {
     readonly container: HTMLElement;
@@ -20,6 +20,27 @@ interface IPdfPinchStart {
     readonly clientY: number;
     readonly captureAnchor: (point: { x: number; y: number }) => IPdfSemanticAnchor | null;
     readonly getPageScale: (page: TPageNumber) => number;
+}
+
+// Only compositor transforms change during a gesture. Setting an inline
+// transform on each packet invalidates the layer tree of dense OCR pages.
+function projectSurface(element: HTMLElement, from: DOMRect, origin: string) {
+    element.style.transformOrigin = origin;
+    element.style.willChange = 'transform';
+    const effect = new KeyframeEffect(element, [], { fill: 'both' });
+    const animation = new Animation(effect);
+    animation.currentTime = 0;
+    return {
+        move(x: number, y: number, scale: number) {
+            const transform = `translate3d(${x - from.left}px, ${y - from.top}px, 0) scale(${scale})`;
+            effect.setKeyframes({ transform: [transform, transform] });
+        },
+        clear() {
+            animation.cancel();
+            element.style.transformOrigin = '';
+            element.style.willChange = '';
+        },
+    };
 }
 
 /**
@@ -59,34 +80,53 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
     let scale = startScale;
     let targetAnchor = anchor;
 
+    // Fit Height can start each row at a different scale. Custom zoom uses
+    // one absolute scale and keeps the gaps fixed. Project the mounted pages
+    // independently only across that transition, including all their layers.
+    const mixedRows = continuous && layout.rowScaleMode === 'fit-height' && base.minRowHeight !== base.maxRowHeight;
+    const boxes = mixedRows
+        ? Array.from(track.querySelectorAll<HTMLElement>(pdfViewerDomSelectors.pageContainer), (element) => {
+              const number = requirePageNumber(Number(element.dataset.page));
+              return { number, start: getPageScale(number), element, from: element.getBoundingClientRect(), origin: '0 0' };
+          })
+        : [
+              {
+                  number: page,
+                  start: startScale,
+                  element: track,
+                  from: painted,
+                  origin: `${painted.left - bounds.left}px ${painted.top - bounds.top}px`,
+              },
+          ];
+
     // Transformed overflow can otherwise enlarge, then shrink, the native
     // scroll range. WebView treats its own scroll clamp as fresh user input.
     host.style.width = `${scrollWidth}px`;
     host.style.height = `${scrollHeight}px`;
     host.style.overflow = 'clip';
-    track.style.transformOrigin = `${painted.left - bounds.left}px ${painted.top - bounds.top}px`;
-    track.style.willChange = 'transform';
+    const surfaces = boxes.map(({ number, start, element, from, origin }) => ({
+        number,
+        start,
+        surface: projectSurface(element, from, origin),
+    }));
 
-    // Keep a single transform on the compositor. Rewriting inline transforms
-    // makes Blink rebuild the layer tree for thousands of OCR spans per move.
-    // The fingers supply every position, so the animation never plays.
-    const effect = new KeyframeEffect(track, [], { fill: 'both' });
-    const animation = new Animation(effect);
-    animation.currentTime = 0;
-
-    function projectPage() {
+    function projectPages() {
         // The base has indexed row prefixes. A custom zoom is uniform, so it
         // needs neither a new page array nor the previous scale's rounding.
-        const metrics = { base, gap, paddingTop, paddingBottom, scale };
+        const metrics = mixedRows && scale === startScale ? layout : { base, gap, paddingTop, paddingBottom, scale };
         const origin = resolveLayoutPhysicalScrollOrigin(metrics, getLayoutRowTop(metrics, rowIndex), height, null);
         const geometry = createPdfViewportGeometryFromLayout(metrics, viewport, 0, origin);
-        const box = geometry.pageRects[page - 1]!;
         if (continuous) {
             const scroll = resolveScrollForAnchor(geometry, targetAnchor);
-            return { x: box.left - scroll.left, y: box.top - origin - scroll.top };
+            for (const { number, start, surface } of surfaces) {
+                const rect = geometry.pageRects[number - 1]!;
+                surface.move(left + rect.left - scroll.left, top + rect.top - origin - scroll.top, metrics === layout ? 1 : scale / start);
+            }
+            return;
         }
         // Paged mode exposes just the active spread, even when a different
         // row sets the document's maximum width.
+        const box = geometry.pageRects[page - 1]!;
         const row = geometry.rows[rowIndex]!.rect;
         const spreadWidth = Math.max(width, row.width + 2 * gap);
         const spreadBox = { ...box, left: (spreadWidth - row.width) / 2 + box.left - row.left, top: inset + paddingTop };
@@ -100,7 +140,7 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
             },
             paddingTop,
         );
-        return { x: spreadBox.left - scroll.left, y: spreadBox.top - scroll.top };
+        surfaces[0]!.surface.move(left + spreadBox.left - scroll.left, top + spreadBox.top - scroll.top, scale / startScale);
     }
 
     return {
@@ -115,11 +155,7 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
                 viewportXFraction: clamp((event.clientX - left) / width, 0, 1),
                 viewportYFraction: clamp((event.clientY - top) / height, 0, 1),
             };
-            const position = projectPage();
-            const dx = position.x - (painted.left - left);
-            const dy = position.y - (painted.top - top);
-            const transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scale / startScale})`;
-            effect.setKeyframes({ transform: [transform, transform] });
+            projectPages();
         },
         get anchor() {
             return targetAnchor;
@@ -128,12 +164,12 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
             return scale === startScale ? null : scale;
         },
         clear() {
-            animation.cancel();
+            for (const { surface } of surfaces) {
+                surface.clear();
+            }
             host.style.overflow = '';
             host.style.width = '';
             host.style.height = '';
-            track.style.transformOrigin = '';
-            track.style.willChange = '';
         },
     };
 }

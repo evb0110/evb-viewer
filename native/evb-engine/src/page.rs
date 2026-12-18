@@ -27,6 +27,11 @@ impl Stage<'_> {
 }
 
 impl FileRequestIo for &Stage<'_> {
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn tile_source(&self) -> Option<(&str, std::time::SystemTime)> {
+        self.files.tile_source()
+    }
+
     fn source_len(&self, index: u32) -> io::Result<u64> {
         self.files.input_len(index as usize)
     }

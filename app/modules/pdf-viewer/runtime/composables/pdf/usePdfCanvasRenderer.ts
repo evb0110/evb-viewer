@@ -153,18 +153,19 @@ export interface IPdfPageRegion {
 
 interface IRenderCanvasOptions {
     /**
-     * Paints only this part of the page, repeating the annotation state of the
-     * committed whole-page raster it lies on.
+     * Reuse the base annotation state when one is available. A visible
+     * region painted first prepares annotations like a whole page.
      */
     region?:
         | {
               area: IPdfPageRegion;
-              base: IPdfLayerRenderResult;
+              base: IPdfLayerRenderResult | undefined;
           }
         | undefined;
     annotationInput?: IPdfAnnotationRenderInput | (() => Promise<IPdfAnnotationRenderInput>);
     /** The committed raster, checked by the session for content and zoom-dependent annotations. */
     reuseCanvasOf?: IPdfLayerRenderResult | undefined;
+    restoreCanvas?: (width: number, height: number) => HTMLCanvasElement | null;
     downsampleCanvasOf?: IPdfLayerRenderResult | undefined;
     maxCanvasPixels?: number;
     maxCanvasDimension?: number;
@@ -327,7 +328,7 @@ export const usePdfCanvasRenderer = (deps: {
     }
 
     async function createAnnotationRenderOptions(pdfPage: IPdfPage, options?: IRenderCanvasOptions) {
-        if (options?.region) {
+        if (options?.region?.base) {
             const { annotationInput } = options.region.base;
             const excludedIds = annotationInput?.excludedIds ?? toValue(options.hiddenAnnotationIds);
             return {
@@ -498,7 +499,15 @@ export const usePdfCanvasRenderer = (deps: {
         if (options?.reserveSurface && !surfaceReservation) {
             throw new RangeError(`PDF page ${pdfPage.pageNumber} canvas exceeds the available workspace surface budget`);
         }
-        const canvas = document.createElement('canvas');
+        const retained =
+            !region && !pixelSize.wasClamped && !annotationOptions.annotationInput?.nativeAnnotationAppearance
+                ? options?.restoreCanvas?.(pixelSize.pixelWidth, pixelSize.pixelHeight)
+                : null;
+        const restored = retained && !isCanvasContextLost(retained);
+        if (retained && !restored) {
+            cleanupCanvas(retained);
+        }
+        const canvas = restored ? retained : document.createElement('canvas');
         // Context attributes are fixed on first acquisition. Let the page
         // painter choose them once it has the display list.
         const context = deps.paintPage ? undefined : canvas.getContext('2d', { alpha: false });
@@ -519,9 +528,11 @@ export const usePdfCanvasRenderer = (deps: {
             }
             return null;
         }
-        canvasContextWatchers.set(canvas, watchCanvasContextLoss(canvas));
         try {
-            setupCanvas(canvas, pixelSize, region);
+            if (!restored) {
+                canvasContextWatchers.set(canvas, watchCanvasContextLoss(canvas));
+                setupCanvas(canvas, pixelSize, region);
+            }
         } catch (error) {
             cleanupCanvas(canvas);
             surfaceReservation?.release();
@@ -553,7 +564,7 @@ export const usePdfCanvasRenderer = (deps: {
             preferDetail: largeBackdrop,
             viewport,
             annotationInput: annotationOptions.annotationInput,
-            paintCompleted: false,
+            paintCompleted: Boolean(restored),
             // Captured input, encoded request and worker transfer buffers.
             additionalResourceBytes:
                 3 *

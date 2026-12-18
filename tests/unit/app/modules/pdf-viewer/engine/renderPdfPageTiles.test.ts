@@ -977,6 +977,22 @@ describe('renderPdfPageTiles', () => {
             }
         });
 
+        it('rejects an incomplete or oversized run before exposing any of the tile', async () => {
+            for (const words of [[-4], [-3, -1], [-5, -1], [4, 1, 2, 3], [0, -4, 1]]) {
+                const fixture = createCanvasFixture(2, 2);
+                const pixels = new Uint8Array(new Int32Array(words).buffer);
+                await expect(
+                    renderPdfPageTiles(
+                        1,
+                        { canvas: fixture.canvas, canvasContext: fixture.context, viewport },
+                        async () => ({ pixels, encoding: 'rgba-rle' }),
+                        new AbortController().signal,
+                    ).promise,
+                ).rejects.toThrow(/PDF (page )?tile/u);
+                expect(fixture.putImageData).not.toHaveBeenCalled();
+            }
+        });
+
         it('stops a multi-tile render immediately when a later tile is incomplete or fails', async () => {
             const fixture = createCanvasFixture(40_000, 600, { retainPixels: false });
             const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);

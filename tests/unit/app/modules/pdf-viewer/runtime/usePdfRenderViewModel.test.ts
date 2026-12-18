@@ -2,7 +2,7 @@ import type { IPdfDocument } from '@app/types/pdfDocument';
 import { describe, expect, it, vi } from 'vitest';
 import { computed, effectScope, ref, shallowRef } from 'vue';
 import { usePdfRenderViewModel } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
-import type { IContentInsets, TPdfSource } from '@app/types/pdfUi';
+import type { TPdfSource } from '@app/types/pdfUi';
 import { cast } from '@tests/helpers/cast';
 import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 
@@ -19,7 +19,7 @@ function createHarness(options?: {
     const src = shallowRef<TPdfSource | null>(null);
     const openSurface = createDocumentOpenSurfaceSession();
     const isVisualReloadTransitionActive = ref(false);
-    const skeletonContentInsets = ref<IContentInsets | null>(null);
+    const hasPageDimensions = ref(false);
     const visibleRange = ref({
         start: 1,
         end: 1,
@@ -33,7 +33,7 @@ function createHarness(options?: {
             getPage: vi.fn(async () => cast({})),
             openSurface,
             isVisualReloadTransitionActive,
-            skeletonContentInsets,
+            hasPageDimensions,
             isPageBuffered: options?.isPageBuffered ?? vi.fn(() => false),
             isPageRenderedForClass: options?.isPageRenderedForClass ?? vi.fn(() => false),
             isPageRenderFailed: options?.isPageRenderFailed ?? vi.fn(() => false),
@@ -52,7 +52,7 @@ function createHarness(options?: {
         src,
         openSurface,
         isVisualReloadTransitionActive,
-        skeletonContentInsets,
+        hasPageDimensions,
         viewModel,
     };
 }
@@ -107,12 +107,7 @@ describe('usePdfRenderViewModel', () => {
             expect(harness.viewModel.isViewerLoadingOverlayVisible.value).toBe(true);
             expect(harness.viewModel.shouldShowPageSkeleton(3)).toBe(true);
             expect(harness.viewModel.shouldShowPageSkeleton(2)).toBe(false);
-            harness.skeletonContentInsets.value = {
-                top: 20,
-                right: 20,
-                bottom: 20,
-                left: 20,
-            };
+            harness.hasPageDimensions.value = true;
             expect(harness.viewModel.shouldShowPageSkeleton(3)).toBe(true);
             expect(harness.viewModel.shouldShowPageSkeleton(2)).toBe(false);
         } finally {

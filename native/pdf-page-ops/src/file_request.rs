@@ -3,6 +3,10 @@ use super::*;
 use std::{cell::Cell, io};
 use FileOperation::*;
 
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[path = "tile_runs.rs"]
+mod tile_runs;
+
 /// Operations that take positionally readable sources and an optional sink.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -64,10 +68,32 @@ pub struct FileRequest<'a> {
 /// Positional file I/O for the shared file request executor. Sources remain
 /// readable for the duration of a request, including page-copy verification.
 pub trait FileRequestIo: Clone {
+    /// Only file hosts with a revision-fenced viewer may retain a prepared page.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn tile_source(&self) -> Option<(&str, std::time::SystemTime)> {
+        None
+    }
+
     fn source_len(&self, source: u32) -> io::Result<u64>;
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()>;
     fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[derive(PartialEq)]
+struct TileKey {
+    path: String,
+    modified: std::time::SystemTime,
+    len: u64,
+    revision: String,
+    page: u32,
+    options: String,
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+thread_local! {
+    static PREPARED_PAGE: Cell<Option<(TileKey, evb_pdf_tile::SinglePageSlice)>> = const { Cell::new(None) };
 }
 
 struct HostSource<H> {
@@ -225,6 +251,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     height: u32,
                     opaque: bool,
                     matrix: [f64; 6],
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    revision: Option<String>,
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    #[serde(default, rename = "pixelRuns")]
+                    pixel_runs: bool,
                     #[serde(borrow)]
                     slice: &'a serde_json::value::RawValue,
                 }
@@ -247,20 +278,55 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         "PDF viewer tile exceeds the page image limit",
                     ));
                 }
-                let mut session =
-                    ViewerSourceSession::request(self.source(0), self.source_len(0)?)?;
-                let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
-                    &mut session,
-                    *page,
-                    tile.slice.get().as_bytes(),
-                    0,
-                )?;
+                let len = self.source_len(0)?;
+                let options = tile.slice.get();
+                let prepare = || -> Result<SinglePageSlice> {
+                    let mut session = ViewerSourceSession::request(self.source(0), len)?;
+                    let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                        &mut session,
+                        *page,
+                        options.as_bytes(),
+                        0,
+                    )?;
+                    Ok(SinglePageSlice::open(slice)?)
+                };
+                #[cfg(any(target_family = "wasm", target_os = "android"))]
+                let mut page = prepare()?;
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let (key, mut page) = {
+                    // A pan only changes the output matrix. Reuse the parsed PDF,
+                    // compiled drawing and bounded raster scratch across requests.
+                    // Drop the previous page before opening another, including on
+                    // an unversioned request or a failed render.
+                    let key = tile.revision.and_then(|revision| {
+                        let (path, modified) = self.host.tile_source()?;
+                        (!revision.is_empty()
+                            && revision.len() + path.len() + options.len() <= 65536)
+                            .then(|| TileKey {
+                                path: path.to_owned(),
+                                modified,
+                                len,
+                                revision,
+                                page: *page,
+                                options: options.to_owned(),
+                            })
+                    });
+                    let cached = PREPARED_PAGE
+                        .take()
+                        .filter(|(old, _)| Some(old) == key.as_ref());
+                    (
+                        key,
+                        match cached {
+                            Some((_, raster)) => raster,
+                            None => prepare()?,
+                        },
+                    )
+                };
                 let background = if tile.opaque {
                     TileBackground::OpaqueWhite
                 } else {
                     TileBackground::Transparent
                 };
-                let mut page = SinglePageSlice::open(slice)?;
                 // Stream whole rows to the sink. With the viewer bounds above,
                 // two half-height strips plus a two-row overlap fit the tile cap.
                 const GUTTER: u32 = 2;
@@ -270,18 +336,46 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     height.div_ceil(2)
                 };
                 let stride = width as usize * 4;
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let mut runs = tile.pixel_runs;
                 for y in (0..height).step_by(rows as usize) {
                     let top = y.saturating_sub(GUTTER);
                     let end = (y + rows).min(height);
                     let bottom = (end + GUTTER).min(height);
                     let mut matrix = tile.matrix;
                     matrix[5] -= f64::from(top);
-                    let pixels = page.render_tile(width, bottom - top, background, matrix)?;
-                    self.sink()
-                        .write_all(
-                            &pixels[(y - top) as usize * stride..(end - top) as usize * stride],
-                        )
-                        .map_err(io_domain_error)?;
+                    let mut pixels = page.render_tile(width, bottom - top, background, matrix)?;
+                    let strip =
+                        &mut pixels[(y - top) as usize * stride..(end - top) as usize * stride];
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    if runs {
+                        if let Some(size) = tile_runs::encode(strip) {
+                            self.sink()
+                                .write_all(&strip[..size])
+                                .map_err(io_domain_error)?;
+                            continue;
+                        }
+                        if y == 0 {
+                            runs = false;
+                        } else {
+                            // A second strip without repeats is one literal run.
+                            let count = (strip.len() / 4) as u32;
+                            self.sink()
+                                .write_all(&count.to_le_bytes())
+                                .map_err(io_domain_error)?;
+                        }
+                    }
+                    self.sink().write_all(strip).map_err(io_domain_error)?;
+                }
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                {
+                    PREPARED_PAGE.set(key.map(|key| (key, page)));
+                    if runs {
+                        return Ok(FileReport {
+                            page_count: 1,
+                            data: br#""rgba-rle""#.to_vec(),
+                        });
+                    }
                 }
                 return Ok(written_response(1));
             }

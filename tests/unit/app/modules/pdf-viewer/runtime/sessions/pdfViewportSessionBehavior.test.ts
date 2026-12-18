@@ -3649,7 +3649,8 @@ describe('PdfViewportSession layout placement receipt', () => {
                 const detailHost = document.createElement('div');
                 detailHost.className = 'page_canvas__detail-layer';
                 pageCanvas.append(canvasHost, detailHost);
-                pageCanvas.getBoundingClientRect = () => new DOMRect(0, top, 400 * zoom.value, 600 * zoom.value);
+                pageBox.getBoundingClientRect = () => new DOMRect(0, top, 400 * zoom.value, 600 * zoom.value);
+                pageCanvas.getBoundingClientRect = pageBox.getBoundingClientRect;
                 pageBox.append(pageCanvas);
                 fixture.viewport.markPageMounted(requirePageNumber(pageNumber));
                 return canvasHost;
@@ -4275,28 +4276,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
-    it('captures a compact snapshot on eviction and restores it synchronously on scroll-back before full render commits', async () => {
-        const closedBitmaps: Array<{ close: ReturnType<typeof vi.fn> }> = [];
-        vi.stubGlobal(
-            'OffscreenCanvas',
-            class {
-                readonly width: number;
-                readonly height: number;
-                constructor(width: number, height: number) {
-                    this.width = width;
-                    this.height = height;
-                }
-                getContext() {
-                    return { drawImage: vi.fn() };
-                }
-                transferToImageBitmap() {
-                    const bitmap = { width: this.width, height: this.height, close: vi.fn() };
-                    closedBitmaps.push(bitmap);
-                    return bitmap;
-                }
-            },
-        );
-        let holdSecondRender: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+    it('restores the original pixels on scroll-back without repainting or presenting a thumbnail', async () => {
         let renderCount = 0;
         const demand = ref<IPdfViewportDemand>({
             revision: 1,
@@ -4333,7 +4313,7 @@ describe('PdfViewportSession layout placement receipt', () => {
                         renderCount += 1;
                         return {
                             cancel() {},
-                            promise: renderCount === 2 && holdSecondRender ? holdSecondRender.promise : Promise.resolve(),
+                            promise: Promise.resolve(),
                         };
                     },
                 }),
@@ -4361,45 +4341,31 @@ describe('PdfViewportSession layout placement receipt', () => {
             page1.dataset.page = '1';
             const canvasHost1 = document.createElement('div');
             canvasHost1.className = 'page_canvas__render-layer';
-            const skeleton1 = document.createElement('div');
-            skeleton1.className = 'document-page-skeleton';
-            page1.append(canvasHost1, skeleton1);
+            page1.append(canvasHost1);
             fixture.container.append(page1);
 
             demand.value = { ...demand.value, revision: 2 };
             await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
 
-            // Evict page 1 (simulating scrolling far away): captures compact snapshot and clears live canvas.
+            const original = canvasHost1.querySelector('canvas');
+            expect(original).not.toBeNull();
+            const originalSize = [original?.width, original?.height];
             fixture.rendering!.releaseUnmountedPage(requirePageNumber(1));
             expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
-            expect(closedBitmaps).toHaveLength(1);
-            expect(skeleton1.style.display).toBe('');
-
-            // Scroll back to page 1 while its authoritative render is still in flight.
-            holdSecondRender = Promise.withResolvers<void>();
+            expect(canvasHost1.childElementCount).toBe(0);
+            expect(budget.getSnapshot().reclaimableBytes).toBeGreaterThan(0);
             demand.value = { ...demand.value, revision: 3 };
-
-            await expect
-                .poll(() => canvasHost1.querySelector<HTMLCanvasElement>('canvas[data-pdf-snapshot-preview="true"]'), {
-                    timeout: 2_000,
-                })
-                .not.toBeNull();
-            // Skeleton is hidden immediately by the snapshot preview while authoritative render is still pending.
-            expect(skeleton1.style.display).toBe('none');
-            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
-
-            // Authoritative render finishes: snapshot preview is removed and replaced cleanly by the real canvas.
-            holdSecondRender.resolve();
             await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
-            expect(canvasHost1.querySelector('canvas[data-pdf-snapshot-preview="true"]')).toBeNull();
+            expect(canvasHost1.querySelector('canvas')).toBe(original);
+            expect([original?.width, original?.height]).toEqual(originalSize);
+            expect(renderCount).toBe(1);
             expect(canvasHost1.querySelectorAll('canvas')).toHaveLength(1);
         } finally {
-            holdSecondRender?.resolve();
             await fixture.dispose();
             await scheduler.dispose();
             fixture.container.remove();
             context.mockRestore();
-            vi.unstubAllGlobals();
         }
+        expect(budget.getSnapshot().reservedBytes).toBe(0);
     });
 });

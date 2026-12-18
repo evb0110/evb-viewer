@@ -529,7 +529,7 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
                 readTile: (request, active) =>
                     observe(
                         files.getPdfPageImage(path, {
-                            request,
+                            request: request.opaque && request.intent === 'display' ? { ...request, acceptPixelRuns: true } : request,
                             expectedDocumentRevisionToken: revision,
                             signal: active,
                         }),

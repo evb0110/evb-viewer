@@ -12,7 +12,6 @@ export type TTextLayerRun =
     | {
           kind: 'span';
           span: HTMLSpanElement;
-          textNode: Text | null;
           text: string;
           startOffset: number;
           endOffset: number;
@@ -198,11 +197,9 @@ function buildTextLayerIndex(textLayerDiv: HTMLElement): {
         if (element.tagName === 'SPAN' && (element.children.length === 0 || mappedTextBySpan?.has(element))) {
             const span = element;
             const text = mappedTextBySpan?.get(span) ?? span.textContent;
-            const textNode = span.firstChild && span.firstChild.nodeType === Node.TEXT_NODE ? (span.firstChild as Text) : null;
             runs.push({
                 kind: 'span',
                 span,
-                textNode,
                 text,
                 startOffset: offset,
                 endOffset: offset + text.length,
@@ -227,21 +224,10 @@ function buildTextLayerIndex(textLayerDiv: HTMLElement): {
     };
 }
 
-function refreshTextLayerRunTextNodes(runs: TTextLayerRun[]) {
-    for (const run of runs) {
-        if (run.kind !== 'span') {
-            continue;
-        }
-
-        run.textNode = run.span.firstChild && run.span.firstChild.nodeType === Node.TEXT_NODE ? (run.span.firstChild as Text) : null;
-    }
-}
-
 export function getCachedTextLayerIndex(textLayerDiv: HTMLElement): ITextLayerIndexCacheEntry {
     const cachedEntry = textLayerIndexCache.get(textLayerDiv);
 
     if (cachedEntry) {
-        refreshTextLayerRunTextNodes(cachedEntry.runs);
         return cachedEntry;
     }
 
@@ -643,22 +629,6 @@ export function clearTextLayerTextMapping(textLayerDiv: HTMLElement) {
     clearTextLayerIndexCache(textLayerDiv);
 }
 
-export function resetTextLayerMappedText(textLayerDiv: HTMLElement) {
-    const mapping = textLayerTextMappingCache.get(textLayerDiv);
-    if (!mapping) {
-        return false;
-    }
-
-    mapping.textDivs.forEach((span, index) => {
-        const text = mapping.textContentItemsStr[index];
-        if (text !== undefined && span.textContent !== text) {
-            span.textContent = text;
-        }
-    });
-    clearTextLayerIndexCache(textLayerDiv);
-    return true;
-}
-
 export function buildRunMatchOverlaps(runs: TTextLayerRun[], matches: IHighlightMatchRange[]): IHighlightMatchRange[][] {
     const overlaps = Array.from({ length: runs.length }, () => [] as IHighlightMatchRange[]);
 
@@ -787,37 +757,6 @@ export function highlightTextRun(
 
     appendPlainText(text.length);
     run.span.replaceChildren(fragmentNode);
-    run.textNode = run.span.firstChild && run.span.firstChild.nodeType === Node.TEXT_NODE ? (run.span.firstChild as Text) : null;
 
     return highlightElements;
-}
-
-export function clearDomHighlights(container: HTMLElement, highlightClass: string) {
-    const highlights = container.getElementsByClassName(highlightClass);
-    if (highlights.length === 0) {
-        return;
-    }
-
-    const parentsToNormalize = new Set<Node>();
-
-    while (highlights.length > 0) {
-        const el = highlights[0];
-        if (!el) {
-            break;
-        }
-
-        const parent = el.parentNode;
-        if (!parent) {
-            el.remove();
-            continue;
-        }
-
-        while (el.firstChild) {
-            parent.insertBefore(el.firstChild, el);
-        }
-        parent.removeChild(el);
-        parentsToNormalize.add(parent);
-    }
-
-    parentsToNormalize.forEach((parent) => parent.normalize());
 }

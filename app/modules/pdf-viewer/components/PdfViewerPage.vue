@@ -18,48 +18,45 @@
         :style="[placeholderStyle ?? undefined, pageScaleStyle]"
         @click="handlePageClick"
     >
-        <div
-            class="page_canvas"
-            :class="{ 'page_canvas--shell-owned': paintMode === 'shell-owned' }"
-        >
+        <div class="page_presentation">
             <div
-                class="page_canvas__render-layer canvasWrapper"
-                :class="{ 'document-page-visual--committed': raster !== null }"
-            ></div>
-            <div class="page_canvas__detail-layer"></div>
-            <div
-                class="page_selection_layer"
-                aria-hidden="true"
-            ></div>
-            <DocumentPageSkeleton
-                v-if="showSkeleton && raster === null && !renderFailed"
-                :deferred="deferSkeleton"
-                :padding="pageSkeletonPadding"
-                :content-height="pageSkeletonContentHeight"
-            />
-            <div
-                v-else-if="renderFailed"
-                class="pdf-page-render-error"
-                role="alert"
+                class="page_canvas"
+                :class="{ 'page_canvas--shell-owned': paintMode === 'shell-owned' }"
             >
-                {{ renderErrorLabel }}
+                <DocumentPageSkeleton v-if="showSkeleton && raster === null && !renderFailed" />
+                <div
+                    class="page_canvas__render-layer canvasWrapper"
+                    :class="{ 'document-page-visual--committed': raster !== null }"
+                ></div>
+                <div class="page_canvas__detail-layer"></div>
+                <div
+                    class="page_selection_layer"
+                    aria-hidden="true"
+                ></div>
+                <div
+                    v-if="renderFailed"
+                    class="pdf-page-render-error"
+                    role="alert"
+                >
+                    {{ renderErrorLabel }}
+                </div>
             </div>
+            <div class="text-layer"></div>
+            <div class="annotation-layer"></div>
+            <PdfAnnotationEditorLayer
+                v-if="shouldMountAnnotationEditorLayer"
+                :page-index="page - 1"
+                :equalize-page-widths="equalizePageWidths"
+            />
+            <PdfImagePlacementOverlay
+                :placement="placedImage"
+                :busy="placedImageBusy"
+                :equalize-page-widths="equalizePageWidths"
+                @update-rect="emit('update-placed-image-rect', $event)"
+                @finalize="emit('finalize-placed-image')"
+                @cancel="emit('cancel-placed-image')"
+            />
         </div>
-        <div class="text-layer"></div>
-        <div class="annotation-layer"></div>
-        <PdfAnnotationEditorLayer
-            v-if="shouldMountAnnotationEditorLayer"
-            :page-index="page - 1"
-            :equalize-page-widths="equalizePageWidths"
-        />
-        <PdfImagePlacementOverlay
-            :placement="placedImage"
-            :busy="placedImageBusy"
-            :equalize-page-widths="equalizePageWidths"
-            @update-rect="emit('update-placed-image-rect', $event)"
-            @finalize="emit('finalize-placed-image')"
-            @cancel="emit('cancel-placed-image')"
-        />
     </div>
 </template>
 
@@ -69,7 +66,6 @@ import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnno
 import PdfImagePlacementOverlay from '@app/modules/pdf-viewer/components/PdfImagePlacementOverlay.vue';
 import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import { shouldClearPdfPageSelection } from '@app/modules/pdf-viewer/engine/annotations/shouldClearPdfPageSelection';
-import { usePdfSkeletonContext } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
 import type { TPageNumber } from '@contracts/pageNumbers';
 import type { TDocumentLivePagePaintMode } from '@app/modules/document-viewer/public/viewerRuntime';
@@ -80,7 +76,6 @@ import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/anno
 interface IProps {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
-    deferSkeleton?: boolean;
     paintMode?: TDocumentLivePagePaintMode;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel?: string;
@@ -101,7 +96,6 @@ interface IProps {
 const {
     page,
     shouldShowSkeleton,
-    deferSkeleton = false,
     paintMode = 'visible',
     isPageRenderFailed,
     renderErrorLabel = '',
@@ -145,11 +139,6 @@ watch(
     },
     { flush: 'post' },
 );
-
-const { scaledSkeletonPadding, scaledPageHeight, resolvePageSkeletonMetrics } = usePdfSkeletonContext();
-const pageSkeletonMetrics = computed(() => resolvePageSkeletonMetrics(page));
-const pageSkeletonPadding = computed(() => pageSkeletonMetrics.value?.padding ?? scaledSkeletonPadding.value ?? undefined);
-const pageSkeletonContentHeight = computed(() => pageSkeletonMetrics.value?.height ?? scaledPageHeight.value ?? 760);
 
 const annotationEditorSurface = inject(annotationEditorSurfaceKey, null);
 const shouldMountAnnotationEditorLayer = computed(() => {
