@@ -360,7 +360,6 @@ importers:
 
   packages/document-store: {}
 
-  packages/electron-worker-bundles: {}
 
   packages/i18n-app: {}
 

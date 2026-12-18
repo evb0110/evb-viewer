@@ -704,7 +704,7 @@ describe('fallback search CropBox intersections', () => {
 
 describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser search', () => {
     const mockedModules = [
-        '@app/platform/browser-api/browserPageOpsWorkerClient',
+        '@app/platform/browser-api/runBrowserEngine',
         '@app/platform/browser-api/loadBrowserPdfDocument',
         '@app/platform/browserDocumentStore',
         '@app/utils/yieldToBrowser',
@@ -738,46 +738,77 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
             getTextContent,
             cleanup: vi.fn(),
         }));
-        const pageOps = vi.fn(async (type: string, payload: { pages?: number[] }) => {
-            if (type === 'ocrTextVisibility') {
+        const engineRun = vi.fn(async (job: { kind: string; options?: { operation?: string; pages?: number[] } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'ocrTextVisibility') {
                 return {
-                    format: 'evb-pdf-ocr-text-visibility',
-                    schemaVersion: 3,
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        evbOcrLayer: true,
-                        paintedText: false,
-                        // Page 5 carries a mixed non-EVB hidden text stream and MUST NOT bypass positioned extraction.
-                        hiddenText: pageNumber === 5,
-                        uncertain: null,
-                        unsupported: null,
-                        evbOcrLines: [
-                            {
-                                block: 0,
-                                text: pageNumber === 4 ? 'CROPPED EVB FULL LINE' : `שלום ${pageNumber}`,
-                                left: 0,
-                                right: 100,
-                                baseline: 100,
-                                size: 12,
-                            },
-                        ],
-                    })),
+                    output: null,
+                    report: {
+                        pageCount: 5,
+                        bytes: 0,
+                        appended: false,
+                        data: {
+                            format: 'evb-pdf-ocr-text-visibility',
+                            schemaVersion: 5,
+                            pages: (job.options.pages ?? []).map((pageNumber) => ({
+                                pageNumber,
+                                evbOcrLayer: true,
+                                paintedText: false,
+                                // Page 5 carries a mixed non-EVB hidden text stream and MUST NOT bypass positioned extraction.
+                                hiddenText: pageNumber === 5,
+                                uncertain: null,
+                                unsupported: null,
+                                imageCoverage: 0,
+                                bitonalImageCoverage: 0,
+                                rotation: 0,
+                                evbOcrLines: [
+                                    {
+                                        block: 0,
+                                        text: pageNumber === 4 ? 'CROPPED EVB FULL LINE' : `שלום ${pageNumber}`,
+                                        left: 0,
+                                        right: 100,
+                                        baseline: 100,
+                                        size: 12,
+                                    },
+                                ],
+                            })),
+                        },
+                    },
                 };
             }
-            if (type === 'readPageCropStatuses') {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'readPageSizesSidecar') {
+                const sidecar = [
+                    JSON.stringify({ format: 'evb-pdf-page-sizes', version: 1 }),
+                    JSON.stringify({
+                        pages: [1, 2, 3, 4, 5].map((pageNumber) => ({
+                            pageNumber,
+                            mediaXPoints: 0,
+                            mediaYPoints: 0,
+                            mediaWidthPoints: 612,
+                            mediaHeightPoints: 792,
+                            cropXPoints: pageNumber === 4 ? 20 : 0,
+                            cropYPoints: pageNumber === 4 ? 20 : 0,
+                            cropWidthPoints: pageNumber === 4 ? 500 : 612,
+                            cropHeightPoints: pageNumber === 4 ? 700 : 792,
+                        })),
+                    }),
+                ].join('\n');
+                const sidecarBytes = new TextEncoder().encode(`${sidecar}\n`);
                 return {
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        cropStatus: pageNumber === 4 ? 'cropped' : 'uncropped',
-                    })),
+                    output: new Blob([sidecarBytes]),
+                    report: {
+                        pageCount: 5,
+                        bytes: sidecarBytes.byteLength,
+                        appended: false,
+                        data: null,
+                    },
                 };
             }
-            throw new Error(`Unexpected page-ops request: ${type}`);
+            throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
         });
 
         vi.resetModules();
-        vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-            runBrowserPageOpsWorkerRequest: pageOps,
+        vi.doMock('@app/platform/browser-api/runBrowserEngine', () => ({
+            runBrowserEngine: engineRun,
         }));
         vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
             loadBrowserPdfDocument: vi.fn(async () => ({
@@ -817,9 +848,13 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
             { pageNumber: 2, text: 'שלום 2', words: undefined },
             { pageNumber: 3, text: 'שלום 3', words: undefined },
         ]);
-        // (b) Crop geometry was queried once for the document, never once per page or per window.
-        expect(pageOps.mock.calls.filter(([type]) => type === 'readPageCropStatuses')).toHaveLength(1);
-        expect(pageOps.mock.calls.filter(([type]) => type === 'getPageGeometry')).toHaveLength(0);
+        // (b) Crop geometry was queried once for the document via sidecar, never once per page.
+        expect(
+            engineRun.mock.calls.filter(([job]) => job.kind === 'pdf-operation' && job.options?.operation === 'readPageSizesSidecar'),
+        ).toHaveLength(1);
+        expect(
+            engineRun.mock.calls.filter(([job]) => job.kind === 'pdf-operation' && job.options?.operation === 'getPageGeometry'),
+        ).toHaveLength(0);
         // (c) Page 4 (cropped pure-EVB) and page 5 (uncropped mixed hiddenText: true) both ran positioned extraction
         //     without attaching word boxes during background text-only streaming.
         expect(extracted[3]).toEqual({ pageNumber: 4, text: 'CLIPPED VISIBLE', words: undefined });

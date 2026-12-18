@@ -249,10 +249,9 @@ boundaryRules.push(
             // App-to-electron is already covered by the global app boundary.
             path: pathsPattern([
                 'native',
-                'packages/electron-worker-bundles',
                 'packages/node-runtime',
                 /^packages\/document-store\/nodeStorePort\.ts$/u,
-                /(?:^|\/)node_modules\/(?:electron|@evb\/electron-worker-bundles)(?:\/|$)/u,
+                /(?:^|\/)node_modules\/electron(?:\/|$)/u,
             ]),
         },
     },

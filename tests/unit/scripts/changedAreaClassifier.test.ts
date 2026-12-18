@@ -602,7 +602,6 @@ describe('changed-area classifier', () => {
         { file: 'scripts/native-build-id.mjs', jobs: ALL_JOBS },
         { file: '.tmp/wasm-build-ids.json', jobs: ALL_JOBS },
         { file: 'native/windows-job-launcher/src/windows.rs', jobs: NATIVE_RUNTIME_JOBS },
-        { file: 'packages/electron-worker-bundles/electronWorkerBundles.js', jobs: PRODUCT_JOBS },
         { file: 'scripts/build-electron.mjs', jobs: PRODUCT_JOBS },
         { file: 'scripts/check-electron-builder-asar-unpack.mjs', jobs: PRODUCT_JOBS },
         { file: 'patches/@electron__asar@3.4.1.patch', jobs: ALL_JOBS },
@@ -629,18 +628,11 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it('keeps electron/native-tools/qpdfWasmWorkerClient.ts broad on desktop lanes while scoping browser specs to @electron/ importers', () => {
-        const expectedElectronImportingBrowserSpecs = [
-            'tests/integration/browser/browserAnnotationSaveAcceptance.test.ts',
-            'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
-            'tests/integration/browser/browserScanCleanupUi.test.ts',
-            'tests/integration/browser/browserSearchCanonicalParityUi.test.ts',
-            'tests/integration/browser/documentOptimizeSaveUi.test.ts',
-        ];
-        const selection = classifyChangedFiles(['electron/native-tools/qpdfWasmWorkerClient.ts'], RUST_PR);
+    it('keeps electron/engine.ts broad on desktop lanes while scoping browser specs to @electron/ importers', () => {
+        const selection = classifyChangedFiles(['electron/engine.ts'], RUST_PR);
         expect(selection.selected).toEqual(PRODUCT_JOBS);
         expect(selection.lanes).toEqual(ALL_LANES);
-        expect(selection.browser_specs).toEqual(expectedElectronImportingBrowserSpecs);
+        expect(selection.browser_specs).toEqual(['tests/integration/browser/browserAnnotationSaveAcceptance.test.ts']);
     });
 
     it.concurrent.each(['public/wasm', 'resources/wasm'])(
@@ -723,7 +715,6 @@ describe('changed-area classifier', () => {
         'electron-builder.yml',
         'electron/pdf/pdfRasterHost.ts',
         'electron/features/search/pdfTextExtraction.ts',
-        'packages/electron-worker-bundles/electronWorkerBundles.js',
         'app/platform/browser-api/rangePdf.worker.ts',
         'app/platform/pdf-raster/entry.ts',
         'scripts/run-build-strict.mjs',

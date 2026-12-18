@@ -167,13 +167,7 @@ const PRODUCT_PATTERNS = Object.freeze([
 
 // Browser integration specs that directly or transitively import `@electron/*`.
 // Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
-export const ELECTRON_IMPORTING_BROWSER_SPECS = Object.freeze([
-    'tests/integration/browser/browserAnnotationSaveAcceptance.test.ts',
-    'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
-    'tests/integration/browser/browserScanCleanupUi.test.ts',
-    'tests/integration/browser/browserSearchCanonicalParityUi.test.ts',
-    'tests/integration/browser/documentOptimizeSaveUi.test.ts',
-]);
+export const ELECTRON_IMPORTING_BROWSER_SPECS = Object.freeze(['tests/integration/browser/browserAnnotationSaveAcceptance.test.ts']);
 
 export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
     'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
@@ -208,44 +202,31 @@ export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
 // Electron modules transitively imported by app/, landing/, or tests/integration/browser/.
 // Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
 const BROWSER_IMPORTED_ELECTRON_FILES = new Set([
-    'electron/features/page-ops/main/readNativePdfCatalog.ts',
-    'electron/features/page-ops/main/resolveNativePageOpsPath.ts',
-    'electron/features/page-ops/public/nativePageOpsPath.ts',
-    'electron/features/search/pageText.ts',
+    'electron/engine.ts',
     'electron/file-access/assertNoSymlinkPathSegments.ts',
     'electron/file-access/originalPathSaveWitness.ts',
     'electron/file-access/originalPathSnapshot.ts',
     'electron/file-access/readFileChunk.ts',
     'electron/file-access/workingCopyMutationCommitSignal.ts',
-    'electron/native-tools/commandCancellationScope.ts',
-    'electron/native-tools/desktopWasmWorkerPool.ts',
-    'electron/native-tools/pdfPageOpsWorkerClient.ts',
-    'electron/native-tools/qpdfWasmWorkerClient.ts',
     'electron/native-tools/resolveNativeResourcesBase.ts',
     'electron/native-tools/resolveNativeToolsBase.ts',
-    'electron/pdf/pdfPageCount.ts',
     'electron/platform-ipc/coreContract.ts',
-    'electron/resources/hostMemoryPressureMonitor.ts',
-    'electron/resources/jobBroker.ts',
-    'electron/resources/systemMemoryInfo.ts',
     'electron/runtimeConfig.ts',
-    'electron/utils/abort.ts',
     'electron/utils/appTempDir.ts',
     'electron/utils/atomicReplace.ts',
     'electron/utils/boundedPathComponent.ts',
     'electron/utils/captureMainFailure.ts',
     'electron/utils/createLogger.ts',
-    'electron/utils/desktopEngineHostClient.ts',
-    'electron/utils/desktopEngineHostProtocol.ts',
     'electron/utils/error.ts',
     'electron/utils/fileIdentity.ts',
     'electron/utils/fsyncPath.ts',
     'electron/utils/isNoHardLinkError.ts',
     'electron/utils/managedScratchTemp.ts',
+    'electron/utils/nativeChildProcess.ts',
     'electron/utils/nativeTerminationProof.ts',
     'electron/utils/platformArch.ts',
     'electron/utils/processIdentity.ts',
-    'electron/utils/workerTask.ts',
+    'electron/utils/processTree.ts',
 ]);
 
 // Fuzz crates declare their own [workspace] outside native/Cargo.toml and run only in nightly.
@@ -388,7 +369,6 @@ const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron/features/search/rustPdfViewerSource.ts',
     'app/platform/pdf-raster/**',
     'app/platform/browser-api/rangePdf.worker.ts',
-    'packages/electron-worker-bundles/**',
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',

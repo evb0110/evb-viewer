@@ -158,14 +158,19 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
             ],
         });
 
-        // Pre-aborted signal rejects before invoking the engine.
-        engineRun.mockClear();
+        // The engine client owns cancellation. Exercise its real queue before a worker can start.
+        const { runBrowserEngine } = await vi.importActual<typeof import('@app/platform/browser-api/runBrowserEngine')>(
+            '@app/platform/browser-api/runBrowserEngine',
+        );
+        engineRun.mockImplementationOnce(runBrowserEngine);
+        const worker = vi.fn();
+        vi.stubGlobal('Worker', worker);
         const aborted = new AbortController();
         aborted.abort(new DOMException('canceled', 'AbortError'));
         await expect(runBrowserPdfOperation({ operation: 'readCatalog' }, [source], { signal: aborted.signal })).rejects.toMatchObject({
             name: 'AbortError',
         });
-        expect(engineRun).not.toHaveBeenCalled();
+        expect(worker).not.toHaveBeenCalled();
     });
 
     it('stages incremental mutations, handles no-op appends, appearance sources, placed images, and engine errors', async () => {
@@ -402,7 +407,7 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
         });
         expect(appearance.data).toEqual(outBytes);
         expect(appearance.textBoxes).toHaveLength(1);
-        expect(engineRun.mock.calls.at(-1)).toEqual([
+        expect(engineRun.mock.calls.at(-1)?.slice(0, 2)).toEqual([
             {
                 kind: 'pdf-operation',
                 options: {

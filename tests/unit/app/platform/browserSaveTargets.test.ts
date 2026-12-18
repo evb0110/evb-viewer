@@ -385,8 +385,10 @@ describe('browser save target publication facts', () => {
         ).resolves.toBe(adoptedRef);
 
         expect(arrayBufferSpy).not.toHaveBeenCalled();
-        expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-structure', options: { kind: 'check' } }, [inputBlob], expect.any(Object));
-        expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 0 } }, [inputBlob]);
+        expect(engineRun.mock.calls.map(([job, inputs]) => [job, inputs])).toEqual([
+            [{ kind: 'pdf-structure', options: { kind: 'check' } }, [inputBlob]],
+            [{ kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 0 } }, [inputBlob]],
+        ]);
         expect(writtenChunks).toEqual([inputBlob]);
     });
 

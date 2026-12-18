@@ -337,13 +337,17 @@ afterAll(async () => {
     await Promise.all(storeRoots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
-describe('createBrowserDocumentsFileCapability', () => {
-    beforeEach(() => {
-        vi.unstubAllGlobals();
-        engineRun.mockReset();
-        engineRun.mockImplementation(defaultEngineMock);
-    });
+function expectEngineJobCall(job: unknown, inputs: readonly unknown[]) {
+    expect(engineRun.mock.calls.map(([calledJob, calledInputs]) => [calledJob, calledInputs])).toContainEqual([job, inputs]);
+}
 
+beforeEach(() => {
+    vi.unstubAllGlobals();
+    engineRun.mockReset();
+    engineRun.mockImplementation(defaultEngineMock);
+});
+
+describe('createBrowserDocumentsFileCapability', () => {
     it.each(['commit', 'cancel', 'denied', 'large-download'])('preserves native Save bytes through %s', async (outcome) => {
         const original =
             outcome === 'large-download' ? new Uint8Array(FORMER_DOWNLOAD_FALLBACK_MAX_BYTES + 1) : Uint8Array.of(37, 80, 68, 70, 1);
@@ -549,9 +553,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 },
             ],
         });
-        expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-operation', options: { operation: 'parseAnnotationsToSink' } }, [
-            expect.any(Blob),
-        ]);
+        expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'parseAnnotationsToSink' } }, [expect.any(Blob)]);
     });
 
     it('reads page labels whatever happened to the outline, and reports their own failure', async () => {
@@ -625,7 +627,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 startNumber: 3,
             },
         ]);
-        expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [expect.any(Blob)]);
+        expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [expect.any(Blob)]);
     });
 
     // PDFs are merged by range and have no such budget.
@@ -1942,7 +1944,7 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
             },
         ],
     });
-    expect(engineRun).toHaveBeenCalledWith({ kind: 'pdf-operation', options: { operation: 'readPageSizes' } }, [expect.any(Blob)]);
+    expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'readPageSizes' } }, [expect.any(Blob)]);
 
     // Stale revision token before read is rejected.
     await expect(
@@ -2013,10 +2015,9 @@ it('reads PDF page display lists through evb-engine with revision fencing and Ab
             pageNumber: 2,
         }),
     ).resolves.toEqual({ commands: sampleCommands });
-    expect(engineRun).toHaveBeenCalledWith(
-        { kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [2], afterPage: 0 } },
-        [expect.any(Blob)],
-    );
+    expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [2], afterPage: 0 } }, [
+        expect.any(Blob),
+    ]);
 
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
@@ -2158,7 +2159,7 @@ it('decodes PDF page images through evb-engine with revision fencing and AbortSi
             request: sampleRequest,
         }),
     ).resolves.toEqual({ pixels: samplePixels });
-    expect(engineRun).toHaveBeenCalledWith(
+    expectEngineJobCall(
         {
             kind: 'pdf-operation',
             options: { operation: 'decodePageImageFile', afterPage: 0, payload: { pageNumber: 2, resource: 'Im0', maxPixels: 4 } },
