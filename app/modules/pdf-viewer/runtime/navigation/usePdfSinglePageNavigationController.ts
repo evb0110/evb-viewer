@@ -724,8 +724,9 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     }
 
     /**
-     * Captures the document point under a viewport point before a layout
-     * change, to be placed at the same fraction of the viewport afterwards.
+     * Captures the document point under a viewport point, or the page edge
+     * nearest a point in a gap, before a layout change, to be placed at the
+     * same fraction of the viewport afterwards.
      * Reuse the last placement while the pointer is over the same document
      * point so a burst of zoom steps cannot accumulate scroll rounding.
      */
@@ -748,17 +749,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         ) {
             return held.anchor;
         }
-        const anchor = captureCurrentSemanticAnchor({
-            x,
-            y,
-        });
-        return (
-            anchor && {
-                ...anchor,
-                viewportXFraction,
-                viewportYFraction,
-            }
-        );
+        return captureCurrentSemanticAnchor({ x, y });
     }
 
     /**

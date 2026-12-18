@@ -31,8 +31,10 @@ function projectSurface(element: HTMLElement, from: DOMRect) {
     const animation = new Animation(effect);
     animation.currentTime = 0;
     return {
-        move(x: number, y: number, scale: number) {
-            const transform = `translate3d(${x - from.left}px, ${y - from.top}px, 0) scale(${scale})`;
+        // The painted page has the rounded size of its start layout; the
+        // projected box has the exact size, so each edge lands on its box.
+        move(box: { left: number; top: number; width: number; height: number }) {
+            const transform = `translate3d(${box.left - from.left}px, ${box.top - from.top}px, 0) scale(${box.width / from.width}, ${box.height / from.height})`;
             effect.setKeyframes({ transform: [transform, transform] });
         },
         clear() {
@@ -71,7 +73,7 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
         track.querySelectorAll<HTMLElement>(`${pdfViewerDomSelectors.pageContainer}:not(.page_container--buffered)`),
         (element) => {
             const number = requirePageNumber(Number(element.dataset.page));
-            return { number, start: getPageScale(number), element, from: element.getBoundingClientRect() };
+            return { number, element, from: element.getBoundingClientRect() };
         },
     );
     const painted = boxes.find(({ number }) => number === page)?.from;
@@ -99,7 +101,7 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
     host.style.width = `${scrollWidth}px`;
     host.style.height = `${scrollHeight}px`;
     host.style.overflow = 'clip';
-    const surfaces = boxes.map(({ number, start, element, from }) => ({ number, start, surface: projectSurface(element, from) }));
+    const surfaces = boxes.map(({ number, element, from }) => ({ number, surface: projectSurface(element, from) }));
 
     // Offset from layout coordinates to the scrolled viewport.
     function resolveShift(geometry: ReturnType<typeof createPdfViewportGeometryFromLayout>, origin: number) {
@@ -133,9 +135,9 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
         const origin = resolveLayoutPhysicalScrollOrigin(metrics, getLayoutRowTop(metrics, rowIndex), height, null);
         const geometry = createPdfViewportGeometryFromLayout(metrics, viewport, 0, origin);
         const shift = resolveShift(geometry, origin);
-        for (const { number, start, surface } of surfaces) {
+        for (const { number, surface } of surfaces) {
             const box = geometry.pageRects[number - 1]!;
-            surface.move(left + box.left + shift.x, top + box.top + shift.y, metrics === layout ? 1 : scale / start);
+            surface.move({ ...box, left: left + box.left + shift.x, top: top + box.top + shift.y });
         }
     }
 
