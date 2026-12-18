@@ -10,16 +10,22 @@ import type { Event, Job, Request } from '@contracts/engine.generated';
 
 declare const self: DedicatedWorkerGlobalScope;
 
+export interface IEngineWorkerOutputStage {
+    path: string;
+    stageDir: string;
+    stageName: string;
+}
+
 export interface IEngineWorkerRequest {
     job: Job;
     inputs: readonly Blob[];
     scratch: string;
-    outputPath?: string | undefined;
+    output?: IEngineWorkerOutputStage | undefined;
 }
 
 export type TEngineWorkerReply =
     | { type: 'thread'; port: MessagePort }
-    | { type: 'result'; result: Extract<Event, { type: 'result' }>['result']; output: Blob | null }
+    | { type: 'result'; result: Extract<Event, { type: 'result' }>['result']; output: Blob | null; staged?: boolean }
     | Exclude<Event, { type: 'result' }>;
 
 function send(reply: TEngineWorkerReply) {
@@ -32,6 +38,8 @@ function createFiles(inputs: readonly Blob[]) {
     const handles = new Map<string, number>();
     const files = new Map<number, Blob[]>();
     let stage: FileSystemSyncAccessHandle | undefined;
+    let stageDir: FileSystemDirectoryHandle | undefined;
+    let stageName: string | undefined;
     let stageIndex = -1;
     let position = 0;
     let next = inputs.length;
@@ -142,22 +150,40 @@ function createFiles(inputs: readonly Blob[]) {
     }
     return {
         imports,
-        async prepare(path: string) {
-            stage = await (await opfsFileHandle(path, true)).createSyncAccessHandle();
+        async prepare({ path, stageDir: dirName, stageName: name }: IEngineWorkerOutputStage) {
+            // Create the destination entry without taking a sync access handle on it.
+            // Only the private stage file is locked by this worker, so terminating it on
+            // cancel never leaves the caller's output path locked.
+            await opfsFileHandle(path, true);
+            const root = await navigator.storage.getDirectory();
+            const dir = await root.getDirectoryHandle(dirName, { create: true });
+            const handle = await dir.getFileHandle(name, { create: true });
+            stageDir = dir;
+            stageName = name;
+            stage = await handle.createSyncAccessHandle();
         },
-        close() {
+        async discard() {
             const handle = stage;
             stage = undefined;
+            const dir = stageDir;
+            const name = stageName;
+            stageDir = undefined;
+            stageName = undefined;
             if (handle) {
                 try {
                     handle.truncate(0);
                     handle.flush();
+                } catch {
+                    // Best-effort reclaim before closing and removing the private stage file.
                 } finally {
                     handle.close();
                 }
             }
+            if (dir && name) {
+                await dir.removeEntry(name).catch(() => undefined);
+            }
         },
-        result(path: string) {
+        result(path: string): { output: Blob | null; staged: boolean } {
             const index = handles.get(path);
             if (stage && index === stageIndex) {
                 stage.flush();
@@ -166,18 +192,20 @@ function createFiles(inputs: readonly Blob[]) {
                 }
                 stage.close();
                 stage = undefined;
-                return null;
+                stageDir = undefined;
+                stageName = undefined;
+                return { output: null, staged: true };
             }
             const blob = get(index ?? -1);
             if (!blob) {
                 throw new Error('The engine did not finish its output file');
             }
-            return blob;
+            return { output: blob, staged: false };
         },
     };
 }
 
-async function run({ inputs, scratch, job, outputPath }: IEngineWorkerRequest) {
+async function run({ inputs, scratch, job, output }: IEngineWorkerRequest) {
     const files = createFiles(inputs);
     const cores = navigator.hardwareConcurrency || 1;
     const threaded = self.crossOriginIsolated && typeof SharedArrayBuffer === 'function' && cores > 1 && job.kind.startsWith('scan-');
@@ -206,22 +234,28 @@ async function run({ inputs, scratch, job, outputPath }: IEngineWorkerRequest) {
     const request: Request = { inputs: inputs.map((_, i) => String(i)), scratch, job, cores: threaded ? cores : 1 };
     try {
         const tool = await loader.load();
-        if (outputPath) {
-            await files.prepare(outputPath);
+        if (output) {
+            await files.prepare(output);
         }
         const response = loader.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), { rethrowNonTrapErrors: true });
         if (response.status === 'failed') {
+            await files.discard();
             send({ type: 'error', code: response.error.code, message: response.error.message });
             return;
         }
         const event = readEngineEvent(new TextDecoder().decode(response.output));
         if (event.type === 'result') {
-            send({ ...event, output: event.result.output === null ? null : files.result(event.result.output) });
+            const finished = event.result.output === null ? { output: null, staged: false } : files.result(event.result.output);
+            if (!finished.staged) {
+                await files.discard();
+            }
+            send({ ...event, output: finished.output, ...(finished.staged ? { staged: true } : {}) });
         } else {
+            await files.discard();
             send(event);
         }
     } finally {
-        files.close();
+        await files.discard();
         loader.discard();
     }
 }

@@ -12,42 +12,148 @@ interface IBrowserOptions extends IEngineOptions {
     outputPath?: string | undefined;
 }
 
+const ENGINE_STAGE_DIR = 'engine-stage';
+const stageLockName = (name: string) => `evb-engine-stage:${name}`;
+
+type TMovableOpfsFileHandle = FileSystemFileHandle & {
+    move?: (destinationDirectory: FileSystemDirectoryHandle, newName: string) => Promise<void>;
+};
+
+type TKeyedDirectoryHandle = FileSystemDirectoryHandle & {
+    keys(): AsyncIterable<string>;
+};
+
+function withStageLock<T>(stageName: string, run: () => Promise<T>): Promise<T> {
+    if (typeof navigator === 'undefined' || !navigator.locks) {
+        return run();
+    }
+    return navigator.locks.request(stageLockName(stageName), run);
+}
+
+async function opfsParentDirectory(path: string) {
+    const segments = path.split('/');
+    let dir = await navigator.storage.getDirectory();
+    for (const name of segments.slice(0, -1)) {
+        dir = await dir.getDirectoryHandle(name);
+    }
+    return { dir, name: segments.at(-1)! };
+}
+
+async function sweepEngineStage() {
+    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) {
+        return;
+    }
+    let stageDir: FileSystemDirectoryHandle;
+    try {
+        stageDir = await (await navigator.storage.getDirectory()).getDirectoryHandle(ENGINE_STAGE_DIR);
+    } catch {
+        return;
+    }
+    for await (const name of (stageDir as TKeyedDirectoryHandle).keys()) {
+        const drop = () => stageDir.removeEntry(name).catch(() => undefined);
+        if (navigator.locks) {
+            await navigator.locks
+                .request(stageLockName(name), { ifAvailable: true }, (lock) => (lock ? drop() : undefined))
+                .catch(() => undefined);
+        } else {
+            await drop();
+        }
+    }
+}
+
+async function removeStageFile(stageName: string) {
+    try {
+        const stageDir = await (await navigator.storage.getDirectory()).getDirectoryHandle(ENGINE_STAGE_DIR);
+        await stageDir.removeEntry(stageName);
+    } catch {
+        // Already moved or removed.
+    }
+}
+
+async function publishStage(stageName: string, outputPath: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const stageDir = await (await navigator.storage.getDirectory()).getDirectoryHandle(ENGINE_STAGE_DIR);
+    const stageHandle: TMovableOpfsFileHandle = await stageDir.getFileHandle(stageName);
+    const { dir, name } = await opfsParentDirectory(outputPath);
+    if (typeof stageHandle.move === 'function') {
+        try {
+            await stageHandle.move(dir, name);
+            return;
+        } catch (error) {
+            // Older Android WebViews deny FileSystemFileHandle.move even on OPFS; stream instead.
+            if (!(error instanceof DOMException && error.name === 'NotAllowedError')) {
+                throw error;
+            }
+        }
+    }
+    const target = await dir.getFileHandle(name, { create: true });
+    await (await stageHandle.getFile()).stream().pipeTo(await target.createWritable(), signal ? { signal } : {});
+    await stageDir.removeEntry(stageName).catch(() => undefined);
+}
+
 async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOptions) {
     options.signal?.throwIfAborted();
-    stopPrefetchingBrowserPdfOpenEngines();
-    const worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
-    const ports: MessagePort[] = [];
-    const { promise, resolve, reject } = Promise.withResolvers<IEngineResult<Job['kind'], Blob>>();
-    const abort = () => reject(options.signal?.reason);
-    options.signal?.addEventListener('abort', abort, { once: true });
-    try {
-        worker.onerror = (event) => reject(new Error(event.message || 'The document engine stopped'));
-        worker.onmessageerror = () => reject(new Error('Could not read the document engine response'));
-        worker.onmessage = ({ data }: MessageEvent<TEngineWorkerReply>) => {
-            if (handlePrecompiledWasmModuleMessage(data)) {
-                return;
-            }
-            if (data.type === 'thread') {
-                ports.push(data.port);
-                data.port.onmessage = (fault: MessageEvent<string>) => reject(new Error(fault.data));
-            } else if (data.type === 'error') {
-                reject(data.code === 'storage-full' ? new DOMException(data.message, 'QuotaExceededError') : engineError(data));
-            } else if (data.type === 'progress') {
-                options.onProgress?.(data.completed, data.total);
-            } else {
-                resolve({ output: data.output, report: data.result.report });
-            }
-        };
-        postPrecompiledWasmModules(worker, [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]);
-        worker.postMessage({ job, inputs, outputPath: options.outputPath, scratch: options.scratch ?? '' } satisfies IEngineWorkerRequest);
-        return await promise;
-    } finally {
-        options.signal?.removeEventListener('abort', abort);
-        for (const port of ports) {
-            port.close();
+    const stageName = options.outputPath ? crypto.randomUUID() : undefined;
+    const execute = async () => {
+        if (stageName) {
+            await sweepEngineStage();
+            options.signal?.throwIfAborted();
         }
-        worker.terminate();
-    }
+        stopPrefetchingBrowserPdfOpenEngines();
+        const worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
+        const ports: MessagePort[] = [];
+        const { promise, resolve, reject } = Promise.withResolvers<{
+            output: Blob | null;
+            report: IEngineResult<Job['kind'], Blob>['report'];
+            staged: boolean;
+        }>();
+        const abort = () => reject(options.signal?.reason);
+        options.signal?.addEventListener('abort', abort, { once: true });
+        let settled: { output: Blob | null; report: IEngineResult<Job['kind'], Blob>['report']; staged: boolean };
+        try {
+            worker.onerror = (event) => reject(new Error(event.message || 'The document engine stopped'));
+            worker.onmessageerror = () => reject(new Error('Could not read the document engine response'));
+            worker.onmessage = ({ data }: MessageEvent<TEngineWorkerReply>) => {
+                if (handlePrecompiledWasmModuleMessage(data)) {
+                    return;
+                }
+                if (data.type === 'thread') {
+                    ports.push(data.port);
+                    data.port.onmessage = (fault: MessageEvent<string>) => reject(new Error(fault.data));
+                } else if (data.type === 'error') {
+                    reject(data.code === 'storage-full' ? new DOMException(data.message, 'QuotaExceededError') : engineError(data));
+                } else if (data.type === 'progress') {
+                    options.onProgress?.(data.completed, data.total);
+                } else {
+                    resolve({ output: data.output, report: data.result.report, staged: data.staged === true });
+                }
+            };
+            postPrecompiledWasmModules(worker, [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]);
+            worker.postMessage({
+                job,
+                inputs,
+                scratch: options.scratch ?? '',
+                ...(options.outputPath && stageName ? { output: { path: options.outputPath, stageDir: ENGINE_STAGE_DIR, stageName } } : {}),
+            } satisfies IEngineWorkerRequest);
+            settled = await promise;
+        } finally {
+            options.signal?.removeEventListener('abort', abort);
+            for (const port of ports) {
+                port.close();
+            }
+            worker.terminate();
+        }
+        if (settled.staged && options.outputPath && stageName) {
+            try {
+                await publishStage(stageName, options.outputPath, options.signal);
+            } catch (error) {
+                await removeStageFile(stageName);
+                throw error;
+            }
+        }
+        return { output: settled.output, report: settled.report };
+    };
+    return stageName ? withStageLock(stageName, execute) : execute();
 }
 
 // The Android service owns jobs that can outlive the Activity. Interactive PDF
