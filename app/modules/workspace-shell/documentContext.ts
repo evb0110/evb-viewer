@@ -205,6 +205,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         documentRevisionToken: file.documentRevisionToken,
         markDirty: file.markDirty,
         setWorkspaceCommandSink: file.setWorkspaceCommandSink,
+        preservesSavedSource: () => pdfDocumentSessionSlot.running()?.intent === 'adopt-preserved',
     });
     const pdfDocumentAnnotations = createPdfDocumentAnnotations({
         workingCopyPath: file.workingCopyPath,
