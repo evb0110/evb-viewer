@@ -26,6 +26,7 @@ import { findFreePort, isProcessAlive } from '@scripts/electron-run/electronRunP
 import { capturePackagedCorePdfFailureArtifacts } from '@tests/e2e/electron/helpers/capturePackagedCorePdfFailureArtifacts';
 import {
     assertOcrPdfSemanticOutput,
+    extractPdfDocumentTextInApp,
     getActiveWorkspaceWorkingCopyPath,
     readDocumentBytes,
     runOcrSearchablePdf,
@@ -569,7 +570,7 @@ async function run() {
         if (!ocr.success || !ocr.pdfPath) {
             throw new Error(`Packaged smoke OCR failed: ${ocr.errors.join('; ')}`);
         }
-        await assertOcrPdfSemanticOutput(ocr.pdfPath, 'lantern');
+        await assertOcrPdfSemanticOutput(ocr.pdfPath, 'lantern', page);
 
         // Run scan-cleanup detection and preview against the 1-page scanned PDF
         // while it is active so evb-engine, the UI surface, and preview
@@ -605,7 +606,10 @@ async function run() {
         if (hybridOcr.errors.length > 0) {
             throw new Error(`Packaged smoke hybrid OCR reported warnings: ${hybridOcr.errors.join('; ')}`);
         }
-        const hybridWords = await readHybridScannedFolioWordCounts(hybridOcr.pdfPath);
+        const activePage = page;
+        const hybridWords = await readHybridScannedFolioWordCounts(hybridOcr.pdfPath, (pdfPath) =>
+            extractPdfDocumentTextInApp(activePage, pdfPath),
+        );
         if (Object.values(hybridWords.counts).some((count) => count !== 1)) {
             throw new Error(
                 `Packaged smoke hybrid OCR did not keep painted text exactly once: ${JSON.stringify(hybridWords.counts)} ${JSON.stringify(hybridWords.pages)}`,
