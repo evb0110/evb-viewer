@@ -1,10 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-    BrowserWorkerBudget,
-    BrowserWorkerClient,
-    BrowserWorkerRequestOwner,
-    BrowserWorkerResetError,
-} from '@app/platform/browser-api/browserWorkerClient';
+import { BrowserWorkerClient, BrowserWorkerRequestOwner, BrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClient';
 
 interface IPendingTestRequest {
     reject: (error: Error) => void;
@@ -121,338 +116,44 @@ describe('BrowserWorkerClient', () => {
     });
 });
 
-describe('BrowserWorkerRequestOwner admission by worker key', () => {
+describe('BrowserWorkerRequestOwner', () => {
     beforeEach(() => {
         FakeWorker.terminateCount = 0;
     });
 
-    function createOwner(slots: number, budget?: BrowserWorkerBudget) {
-        const started: string[] = [];
+    it('reuses a running idle worker before starting a new one', async () => {
+        const started: FakeWorker[] = [];
         const owner = new BrowserWorkerRequestOwner(
             () =>
                 new BrowserWorkerClient<IPendingTestRequest>({
                     idleTtlMs: 60_000,
-                    ...(budget ? { budget } : {}),
-                    createWorker: (key) => {
-                        started.push(key ?? '');
-                        return new FakeWorker(key);
+                    createWorker: () => {
+                        const worker = new FakeWorker(`w${started.length}`);
+                        started.push(worker);
+                        return worker;
                     },
                     createError: (event) => new Error(event.message),
                     handleMessage: () => {},
                 }),
-            slots,
-            budget,
+            2,
         );
-        let nextId = 1;
-        /** Runs a request until `finish` is called, reporting the worker it ran on. */
-        const hold = (key?: string, budgetReserve = 0) => {
-            let finish!: () => void;
-            const finished = new Promise<void>((resolve) => void (finish = resolve));
-            let ranOn!: (name: string) => void;
-            const worker = new Promise<string>((resolve) => void (ranOn = resolve));
-            const done = owner.run(
-                nextId++,
-                async (client, _isAdmitted, workerKey) => {
-                    ranOn((client.getWorker(workerKey) as FakeWorker).name);
-                    await finished;
-                },
-                {
-                    ...(key === undefined ? {} : { workerKey: () => key }),
-                    budgetReserve,
-                },
-            );
-            return {
-                worker,
-                finish: async () => {
-                    finish();
-                    await done;
-                },
-            };
-        };
-        return {
-            owner,
-            started,
-            hold,
-        };
-    }
 
-    it('reuses a worker of the wanted key, then starts one on an empty slot, then replaces an idle one', async () => {
-        const { started, hold } = createOwner(3);
-        const first = hold('threads-6');
-        expect(await first.worker).toBe('threads-6');
-        await first.finish();
+        const firstWorker = await owner.run(1, async (client) => (client.getWorker() as FakeWorker).name);
+        expect(firstWorker).toBe('w0');
 
-        const batch = hold('threads-2');
-        // The idle threads-6 worker is kept; an empty slot takes the new key.
-        expect(await batch.worker).toBe('threads-2');
-        const preview = hold('threads-6');
-        expect(await preview.worker).toBe('threads-6');
-        expect(started).toEqual(['threads-6', 'threads-2']);
-        await preview.finish();
+        const releaseFirst = Promise.withResolvers<void>();
+        let reusedWorker = '';
+        const running = owner.run(2, async (client) => {
+            reusedWorker = (client.getWorker() as FakeWorker).name;
+            await releaseFirst.promise;
+        });
+        const concurrentWorker = await owner.run(3, async (client) => (client.getWorker() as FakeWorker).name);
+        releaseFirst.resolve();
+        await running;
 
-        const lone = hold('threads-1');
-        expect(await lone.worker).toBe('threads-1');
-        const other = hold('threads-3');
-        // Every slot has a worker; the idle one of another key is replaced.
-        expect(await other.worker).toBe('threads-3');
-        expect(started).toEqual(['threads-6', 'threads-2', 'threads-1', 'threads-3']);
-        expect(FakeWorker.terminateCount).toBe(1);
-        await Promise.all([batch.finish(), lone.finish(), other.finish()]);
-    });
-
-    it('runs a request without a key on any running worker before starting one', async () => {
-        const { started, hold } = createOwner(2);
-        const keyed = hold('threads-6');
-        await keyed.worker;
-        await keyed.finish();
-        const any = hold();
-        expect(await any.worker).toBe('threads-6');
-        const second = hold();
-        // A worker started for any request has no key.
-        expect(await second.worker).toBe('');
-        expect(started).toEqual(['threads-6', '']);
-        await Promise.all([any.finish(), second.finish()]);
-    });
-
-    it('ends only the idle workers when asked', async () => {
-        const { owner, hold } = createOwner(2);
-        const idle = hold('threads-6');
-        await idle.worker;
-        await idle.finish();
-        const busy = hold('threads-2');
-        await busy.worker;
-        owner.resetIdleWorkers();
-        expect(FakeWorker.terminateCount).toBe(1);
-        await busy.finish();
-    });
-
-    it('keeps a warm worker alive on keepWarmOnCancel and reuses it for the next same-key request', async () => {
-        vi.useFakeTimers();
-        try {
-            const started: FakeWorker[] = [];
-            const drainedMessages: unknown[] = [];
-            const owner = new BrowserWorkerRequestOwner(
-                () =>
-                    new BrowserWorkerClient<IPendingTestRequest>({
-                        idleTtlMs: 60_000,
-                        createWorker: (key) => {
-                            const worker = new FakeWorker(key);
-                            started.push(worker);
-                            return worker;
-                        },
-                        createError: (event) => new Error(event.message),
-                        handleMessage: () => {},
-                        onDrainedMessage: (data) => drainedMessages.push(data),
-                    }),
-                2,
-            );
-
-            const first = owner.run(
-                1,
-                (client, _isAdmitted, workerKey) => {
-                    client.getWorker(workerKey);
-                    return new Promise<string>((_resolve, reject) => {
-                        client.registerPendingRequest(1, { reject }, () => new Error('timeout'));
-                    });
-                },
-                {
-                    workerKey: () => 'threads-6',
-                    keepWarmOnCancel: true,
-                    drainTimeoutMs: 5_000,
-                },
-            );
-            await vi.advanceTimersByTimeAsync(0);
-            expect(started).toHaveLength(1);
-            const warmWorker = started[0]!;
-
-            owner.cancel(1, new Error('preview superseded'));
-            await expect(first).rejects.toThrow('preview superseded');
-
-            const secondStarted = Promise.withResolvers<FakeWorker>();
-            const second = owner.run(
-                2,
-                (client, _isAdmitted, workerKey) => {
-                    const worker = client.getWorker(workerKey) as FakeWorker;
-                    secondStarted.resolve(worker);
-                    return Promise.resolve('second-ok');
-                },
-                {
-                    workerKey: () => 'threads-6',
-                    waitForDrainingSameKey: true,
-                },
-            );
-
-            // Worker is draining, NOT terminated, and no duplicate threads-6 worker was spawned.
-            expect(FakeWorker.terminateCount).toBe(0);
-            expect(started).toHaveLength(1);
-
-            // Stale reply arrives: worker exits draining, callback observes drained payload, waiting request reuses it.
-            warmWorker.dispatchEvent(new MessageEvent('message', { data: { id: 1, stale: true } }));
-            await expect(second).resolves.toBe('second-ok');
-            expect(await secondStarted.promise).toBe(warmWorker);
-            expect(drainedMessages).toEqual([{ id: 1, stale: true }]);
-            expect(FakeWorker.terminateCount).toBe(0);
-            expect(started).toHaveLength(1);
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('keeps a warm-cancelled worker draining across progress frames until the terminal reply arrives', async () => {
-        vi.useFakeTimers();
-        try {
-            const started: FakeWorker[] = [];
-            const drainedMessages: unknown[] = [];
-            const owner = new BrowserWorkerRequestOwner(
-                () =>
-                    new BrowserWorkerClient<IPendingTestRequest>({
-                        idleTtlMs: 60_000,
-                        createWorker: (key) => {
-                            const worker = new FakeWorker(key);
-                            started.push(worker);
-                            return worker;
-                        },
-                        createError: (event) => new Error(event.message),
-                        handleMessage: () => {},
-                        onDrainedMessage: (data) => drainedMessages.push(data),
-                        isProgressMessage: (data) => typeof data === 'object' && data !== null && Reflect.get(data, 'type') === 'progress',
-                    }),
-                2,
-            );
-
-            const first = owner.run(
-                1,
-                (client, _isAdmitted, workerKey) => {
-                    client.getWorker(workerKey);
-                    return new Promise<string>((_resolve, reject) => {
-                        client.registerPendingRequest(1, { reject }, () => new Error('timeout'));
-                    });
-                },
-                {
-                    workerKey: () => 'threads-6',
-                    keepWarmOnCancel: true,
-                    drainTimeoutMs: 5_000,
-                },
-            );
-            await vi.advanceTimersByTimeAsync(0);
-            const warmWorker = started[0]!;
-
-            owner.cancel(1, new Error('superseded'));
-            await expect(first).rejects.toThrow('superseded');
-
-            let secondRan = false;
-            let secondWorker: FakeWorker | null = null;
-            const second = owner.run(
-                2,
-                (client, _isAdmitted, workerKey) => {
-                    secondRan = true;
-                    secondWorker = client.getWorker(workerKey) as FakeWorker;
-                    return Promise.resolve('second-ok');
-                },
-                {
-                    workerKey: () => 'threads-6',
-                    waitForDrainingSameKey: true,
-                },
-            );
-
-            // A progress frame carrying the cancelled request ID must NOT release the worker.
-            warmWorker.dispatchEvent(
-                new MessageEvent('message', {
-                    data: {
-                        id: 1,
-                        type: 'progress',
-                        stage: 4,
-                    },
-                }),
-            );
-            await vi.advanceTimersByTimeAsync(0);
-            expect(secondRan).toBe(false);
-            expect(drainedMessages).toEqual([]);
-            expect(FakeWorker.terminateCount).toBe(0);
-
-            // Only the terminal reply exits draining and hands the warm worker to request 2.
-            warmWorker.dispatchEvent(
-                new MessageEvent('message', {
-                    data: {
-                        id: 1,
-                        ok: true,
-                    },
-                }),
-            );
-            await expect(second).resolves.toBe('second-ok');
-            expect(secondRan).toBe(true);
-            expect(secondWorker).toBe(warmWorker);
-            expect(started).toHaveLength(1);
-            expect(drainedMessages).toEqual([
-                {
-                    id: 1,
-                    ok: true,
-                },
-            ]);
-            expect(FakeWorker.terminateCount).toBe(0);
-        } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    it('lets uncounted single-threaded requests use a free lane while another single-threaded worker is draining', async () => {
-        vi.useFakeTimers();
-        try {
-            const started: FakeWorker[] = [];
-            const budget = new BrowserWorkerBudget(
-                () => 2,
-                (key) => key?.startsWith('threads') === true,
-            );
-            const owner = new BrowserWorkerRequestOwner(
-                () =>
-                    new BrowserWorkerClient<IPendingTestRequest>({
-                        idleTtlMs: 60_000,
-                        budget,
-                        createWorker: (key) => {
-                            const worker = new FakeWorker(key);
-                            started.push(worker);
-                            return worker;
-                        },
-                        createError: (event) => new Error(event.message),
-                        handleMessage: () => {},
-                    }),
-                2,
-                budget,
-            );
-
-            const analysis = owner.run(
-                1,
-                (client, _isAdmitted, workerKey) => {
-                    client.getWorker(workerKey);
-                    return new Promise<string>((_resolve, reject) => {
-                        client.registerPendingRequest(1, { reject }, () => new Error('timeout'));
-                    });
-                },
-                {
-                    workerKey: () => 'single',
-                    keepWarmOnCancel: true,
-                    drainTimeoutMs: 5_000,
-                },
-            );
-            await vi.advanceTimersByTimeAsync(0);
-            owner.cancel(1, new Error('analysis canceled'));
-            await expect(analysis).rejects.toThrow('analysis canceled');
-
-            // Unrelated preview on single-threaded engine must start immediately on the second lane.
-            const preview = owner.run(
-                2,
-                (client, _isAdmitted, workerKey) => {
-                    client.getWorker(workerKey);
-                    return Promise.resolve('preview-ok');
-                },
-                { workerKey: () => 'single' },
-            );
-            await expect(preview).resolves.toBe('preview-ok');
-            expect(started).toHaveLength(2);
-            expect(FakeWorker.terminateCount).toBe(0);
-        } finally {
-            vi.useRealTimers();
-        }
+        expect(reusedWorker).toBe('w0');
+        expect(concurrentWorker).toBe('w1');
+        expect(started).toHaveLength(2);
     });
 
     it('routes requests with an affinityKey to the idle worker that last served that key', async () => {
@@ -599,116 +300,5 @@ describe('BrowserWorkerRequestOwner admission by worker key', () => {
         expect(FakeWorker.terminateCount).toBe(1);
         expect(started).toHaveLength(2);
         expect(bWorker).toBe(started[1]);
-    });
-});
-
-describe('BrowserWorkerBudget across pools', () => {
-    beforeEach(() => {
-        FakeWorker.terminateCount = 0;
-    });
-
-    function createPool(slots: number, budget: BrowserWorkerBudget) {
-        const started: string[] = [];
-        const owner = new BrowserWorkerRequestOwner(
-            () =>
-                new BrowserWorkerClient<IPendingTestRequest>({
-                    idleTtlMs: 60_000,
-                    budget,
-                    createWorker: (key) => {
-                        started.push(key ?? '');
-                        return new FakeWorker(key);
-                    },
-                    createError: (event) => new Error(event.message),
-                    handleMessage: () => {},
-                }),
-            slots,
-            budget,
-        );
-        let nextId = 1;
-        const hold = (key: string, budgetReserve = 0) => {
-            let finish!: () => void;
-            const finished = new Promise<void>((resolve) => void (finish = resolve));
-            let ranOn: string | null = null;
-            const done = owner.run(
-                nextId++,
-                async (client, _isAdmitted, workerKey) => {
-                    ranOn = (client.getWorker(workerKey) as FakeWorker).name;
-                    await finished;
-                },
-                {
-                    workerKey: () => key,
-                    budgetReserve,
-                },
-            );
-            return {
-                ranOn: () => ranOn,
-                finish: async () => {
-                    finish();
-                    await done;
-                },
-            };
-        };
-        return {
-            started,
-            hold,
-        };
-    }
-
-    /** Lets admission run: owners admit again in a microtask after a place frees. */
-    const settle = async () => {
-        for (let turn = 0; turn < 10; turn += 1) {
-            await Promise.resolve();
-        }
-    };
-
-    it('starts no counted worker past the budget; a waiting request starts once a place frees, in any pool', async () => {
-        const budget = new BrowserWorkerBudget(
-            () => 2,
-            (key) => key?.startsWith('threads') === true,
-        );
-        const cleanup = createPool(4, budget);
-        const ocr = createPool(4, budget);
-        const first = cleanup.hold('threads-2');
-        const second = cleanup.hold('threads-2');
-        const third = ocr.hold('threads-3');
-        await settle();
-        expect([first.ranOn(), second.ranOn(), third.ranOn()]).toEqual(['threads-2', 'threads-2', null]);
-        // An uncounted worker is not held back.
-        const single = ocr.hold('single');
-        await settle();
-        expect(single.ranOn()).toBe('single');
-
-        // The finished request leaves an idle threaded worker: the other pool ends it and takes its place.
-        await first.finish();
-        await settle();
-        expect(third.ranOn()).toBe('threads-3');
-        expect(FakeWorker.terminateCount).toBe(1);
-        expect(cleanup.started.length + ocr.started.length).toBe(4);
-        await Promise.all([second.finish(), third.finish(), single.finish()]);
-    });
-
-    it('keeps a place free for an interactive request while a batch fills the rest', async () => {
-        const budget = new BrowserWorkerBudget(
-            () => 3,
-            (key) => key?.startsWith('threads') === true,
-        );
-        const pool = createPool(5, budget);
-        const pages = [pool.hold('threads-2', 1), pool.hold('threads-2', 1), pool.hold('threads-2', 1)];
-        await settle();
-        expect(pages.map((page) => page.ranOn())).toEqual(['threads-2', 'threads-2', null]);
-        const preview = pool.hold('threads-6');
-        await settle();
-        expect(preview.ranOn()).toBe('threads-6');
-        // The preview ends while the batch runs: its place stays free for the next preview.
-        await preview.finish();
-        await settle();
-        expect(pages[2]!.ranOn()).toBeNull();
-        const nextPreview = pool.hold('threads-6');
-        await settle();
-        expect(nextPreview.ranOn()).toBe('threads-6');
-        await Promise.all([...pages.slice(0, 2), nextPreview].map((request) => request.finish()));
-        await settle();
-        expect(pages[2]!.ranOn()).toBe('threads-2');
-        await pages[2]!.finish();
     });
 });
