@@ -67,13 +67,19 @@ interface IPreparedDetail {
     render: TPreparedCanvas;
 }
 
+// Chromium treats a scroll offset within about 0.1px of a range end as the
+// end itself, where the coverage keyframes hide the layer.
+const SCROLL_RANGE_SLACK = 0.25;
+
 // A page edge can pass through the viewport without exposing any more
 // paper. Keep endpoint scroll offsets inside the range, including zero.
 function scrollRange(start: number, end: number, origin: number, size: number, viewport: number) {
-    const from = start === 0 ? -1 : origin + start * size - 0.01;
-    const to = end === 1 ? 'calc(100% + 1px)' : `${origin + end * size - viewport + 0.01}px`;
+    const from = start === 0 ? -1 : origin + start * size - SCROLL_RANGE_SLACK;
+    const to = end === 1 ? 'calc(100% + 1px)' : `${origin + end * size - viewport + SCROLL_RANGE_SLACK}px`;
     return `${from}px ${to}`;
 }
+
+const UNGATED_SCROLL_RANGE = scrollRange(0, 1, 0, 0, 0);
 
 /** Page-grid-aligned paint window, bounded by the useful density and the surface budget. */
 export function resolvePdfDetailArea(input: {
@@ -290,12 +296,14 @@ export function createPdfDetailRaster(options: {
 
     // Reveal all the high-density pixels together. A page must never have a
     // sharp island on top of a softer base while the next strip is in flight.
+    // Without any page raster underneath, sharp pixels beat bare paper.
     function present(pageNumber: TPageNumber, visible: ReturnType<typeof readVisibleArea>) {
         const regions = shown.get(pageNumber);
         if (!regions) {
             return;
         }
         const host = options.getMountedTarget(pageNumber)?.detailHost;
+        const hasBase = !!options.pageResources.get(pageNumber).shown;
         const coverage =
             visible &&
             coveredWindow(
@@ -306,12 +314,14 @@ export function createPdfDetailRaster(options: {
             entry.visible = !!visible && intersects(entry.area, visible);
         }
         if (host) {
-            if (coverage && visible) {
+            if (!hasBase) {
+                host.style.animationRange = `${UNGATED_SCROLL_RANGE}, ${UNGATED_SCROLL_RANGE}`;
+            } else if (coverage && visible) {
                 const x = scrollRange(coverage.x0, coverage.x1, visible.left, visible.width, visible.clipWidth);
                 const y = scrollRange(coverage.y0, coverage.y1, visible.top, visible.height, visible.clipHeight);
                 host.style.animationRange = `${x}, ${y}`;
             }
-            const visibility = coverage ? '' : 'hidden';
+            const visibility = coverage || !hasBase ? '' : 'hidden';
             if (host.style.visibility !== visibility) {
                 host.style.visibility = visibility;
             }
@@ -862,6 +872,9 @@ export function createPdfDetailRaster(options: {
                 [shown.get(pageNumber)?.[0], jobs.get(pageNumber)].some((detail) => detail && !isSameContent(detail.content, content))
             ) {
                 clear(pageNumber);
+            } else {
+                // The new base is what an uncovered pan reveals from now on.
+                present(pageNumber, readVisibleArea(pageNumber, readViewerClipRect));
             }
         },
         cancel(cancelOptions?: { demoteResidents?: boolean }) {
