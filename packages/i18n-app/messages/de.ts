@@ -625,6 +625,8 @@ export default {
         alertChannel: 'Dokumente und Updates',
         engineFinished: 'Dokument verarbeitet',
         engineReview: 'Scan zur Prüfung bereit',
+        engineReviewUnavailable:
+            'Die Prüfung der Scanbereinigung konnte nicht wiederhergestellt werden. Ihre PDF ist unverändert. Öffnen Sie die Scanbereinigung, um sie erneut zu analysieren.',
         engineFailed: 'Verarbeitung fehlgeschlagen',
         enginePaused: 'Verarbeitung pausiert',
         engineInterrupted: 'Verarbeitung unterbrochen. Prüfen Sie bei erneutem Auftreten die Akkubeschränkungen für EVB Viewer in Android.',

@@ -619,6 +619,8 @@ export default {
         alertChannel: 'Documenti e aggiornamenti',
         engineFinished: 'Elaborazione completata',
         engineReview: 'Scansione da verificare',
+        engineReviewUnavailable:
+            'Impossibile ripristinare la verifica della pulizia delle scansioni. Il PDF non è stato modificato. Apri Pulizia delle scansioni per analizzarlo di nuovo.',
         engineFailed: 'Elaborazione non riuscita',
         enginePaused: 'Elaborazione in pausa',
         engineInterrupted: 'Elaborazione interrotta. Se si ripete, controlla le restrizioni della batteria per EVB Viewer in Android.',

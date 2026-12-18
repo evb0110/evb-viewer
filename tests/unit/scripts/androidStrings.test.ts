@@ -15,6 +15,9 @@ it('generates Android resources for every app locale, including regional qualifi
             const xml = readFileSync(join(directory, folder, 'strings.xml'), 'utf8');
             expect(xml).toContain(LOCALE_MESSAGES[code].androidShell.engineChannel);
             expect(xml).toContain('name="unsupported_webview"');
+            const { engineReview, engineReviewUnavailable } = LOCALE_MESSAGES[code].androidShell;
+            expect(xml).toContain('name="engine_review_unavailable"');
+            expect(engineReviewUnavailable).not.toBe(engineReview);
             expect(xml).toContain(LOCALE_MESSAGES[code].updates.downloadingTitle);
             expect(xml.match(/<string /gu)).toHaveLength(Object.keys(LOCALE_MESSAGES[code].androidShell).length + 2);
         }

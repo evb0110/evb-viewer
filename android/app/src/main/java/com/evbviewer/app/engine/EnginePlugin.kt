@@ -213,7 +213,7 @@ abstract class EnginePlugin : UpdaterPlugin() {
             "visibility" -> R.string.engine_visibility
             "timeout" -> R.string.engine_timeout
             "failed" -> R.string.engine_failed
-            "review" -> R.string.engine_review
+            "review" -> R.string.engine_review_unavailable
             "complete" -> R.string.engine_finished
             else -> R.string.engine_paused
         }

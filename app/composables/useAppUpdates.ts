@@ -534,8 +534,9 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         closeDialog();
     }
 
+    // A manual check takes over a pending automatic one.
     const isCheckInProgress = computed(() => {
-        return savingChannel.value || status.value.phase === 'checking';
+        return savingChannel.value || (status.value.phase === 'checking' && status.value.origin === 'manual');
     });
 
     const isUpdateSupported = computed(() => isUpdatesCapabilitySupported(status.value));

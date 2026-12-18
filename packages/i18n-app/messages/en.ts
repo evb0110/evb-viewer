@@ -61,6 +61,8 @@ export default {
         alertChannel: 'Document and update alerts',
         engineFinished: 'Document processing finished',
         engineReview: 'Scan ready for review',
+        engineReviewUnavailable:
+            'The scan cleanup review could not be restored. Your PDF is unchanged. Open Scan cleanup to analyze it again.',
         engineFailed: 'Document processing failed',
         enginePaused: 'Document processing paused',
         engineInterrupted:
