@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use djvu_rs::{
     bzz::bzz_decode,
-    iff::{parse_form, partial_emit, EmitPart},
+    iff::{parse_form, parse_form_body, partial_emit, EmitPart},
     DjVuBookmark, DjVuDocument, DjVuPage,
 };
 use serde::Serialize;
@@ -28,6 +28,7 @@ pub struct Document {
     pub page_count: usize,
     pub doc_type: &'static str,
     pages: Vec<usize>,
+    shared_metadata: Vec<([u8; 4], Vec<u8>)>,
     source: Option<DjVuDocument>,
     current: Option<(usize, DjVuDocument)>,
 }
@@ -255,6 +256,7 @@ impl Document {
             page_count: pages.len(),
             pages,
             legacy,
+            shared_metadata: vec![],
             source: None,
             current: None,
             outline: vec![],
@@ -299,11 +301,32 @@ impl Document {
         } else {
             chunk(b"NAVM").map(outline).transpose()?.unwrap_or_default()
         };
+        let mut shared_metadata = Vec::new();
+        for c in &form.chunks {
+            if matches!(&c.id, b"METa" | b"METz" | b"ANTa" | b"ANTz") {
+                shared_metadata.push((c.id, c.data.to_vec()));
+            }
+        }
+        if doc_type == "bundled" {
+            for (file, sub_form) in files
+                .iter()
+                .zip(form.chunks.iter().filter(|c| &c.id == b"FORM"))
+            {
+                if file.kind == "shared-anno" && sub_form.data.get(..4) == Some(b"DJVI") {
+                    for c in parse_form_body(&sub_form.data[4..])? {
+                        if matches!(&c.id, b"METa" | b"METz" | b"ANTa" | b"ANTz") {
+                            shared_metadata.push((c.id, c.data.to_vec()));
+                        }
+                    }
+                }
+            }
+        }
         Ok(Self {
             legacy: BTreeMap::new(),
             files,
             pages,
             doc_type,
+            shared_metadata,
             source,
             current: None,
             page_count,
@@ -405,23 +428,24 @@ impl Document {
         mut read: impl FnMut(&str) -> Result<Vec<u8>>,
     ) -> Result<BTreeMap<String, String>> {
         let mut values = BTreeMap::new();
-        if let Some(source) = &self.source {
-            if let Some(meta) = source.metadata()? {
-                merge_metadata(&mut values, meta);
-            }
-        } else if let Some(file) = self.files.iter().find(|f| f.kind == "shared-anno") {
-            let bytes = read(&file.id)?;
-            let form = parse_form(&bytes)?;
-            if &form.form_type != b"DJVI" {
-                return Err(Error::Invalid("Invalid shared annotation"));
-            }
-            for chunk in form.chunks {
-                merge_annotation(&mut values, &chunk.id, chunk.data)?;
+        for (id, raw) in &self.shared_metadata {
+            merge_annotation(&mut values, id, raw)?;
+        }
+        if self.source.is_none() {
+            if let Some(file) = self.files.iter().find(|f| f.kind == "shared-anno") {
+                let bytes = read(&file.id)?;
+                let form = parse_form(&bytes)?;
+                if &form.form_type != b"DJVI" {
+                    return Err(Error::Invalid("Invalid shared annotation"));
+                }
+                for chunk in form.chunks {
+                    merge_annotation(&mut values, &chunk.id, chunk.data)?;
+                }
             }
         }
         if self.doc_type != "single" {
             let page = self.page(1, read)?;
-            for id in [b"ANTa", b"ANTz", b"METa", b"METz"] {
+            for id in [b"METa", b"METz", b"ANTa", b"ANTz"] {
                 for raw in page.all_chunks(id) {
                     merge_annotation(&mut values, id, raw)?;
                 }
@@ -441,24 +465,218 @@ fn merge_annotation(values: &mut BTreeMap<String, String>, id: &[u8; 4], raw: &[
         }
         _ => return Ok(()),
     };
-    let meta = djvu_rs::metadata::parse_metadata(payload)
-        .map_err(|_| Error::Invalid("Invalid DjVu metadata"))?;
-    merge_metadata(values, meta);
+    merge_metadata(values, payload);
     Ok(())
 }
 
-fn merge_metadata(values: &mut BTreeMap<String, String>, m: djvu_rs::metadata::DjVuMetadata) {
-    values.extend(m.extra);
-    for (key, value) in [
-        ("Title", m.title),
-        ("Author", m.author),
-        ("Subject", m.subject),
-        ("Publisher", m.publisher),
-        ("Year", m.year),
-        ("Keywords", m.keywords),
-    ] {
-        if let Some(v) = value {
-            values.insert(key.into(), v);
+fn decode_lenient_text(bytes: &[u8]) -> String {
+    const CP1252_C1: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    out.push_str(std::str::from_utf8(&rest[..valid_len]).unwrap_or_default());
+                }
+                let after = &rest[valid_len..];
+                let bad_len = error.error_len().unwrap_or(after.len()).min(after.len());
+                for &b in &after[..bad_len] {
+                    out.push(if (0x80..=0x9F).contains(&b) {
+                        CP1252_C1[(b - 0x80) as usize]
+                    } else {
+                        b as char
+                    });
+                }
+                rest = &after[bad_len..];
+            }
+        }
+    }
+    out
+}
+
+enum SExpr {
+    Text(String),
+    List(Vec<SExpr>),
+}
+
+impl SExpr {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::List(_) => None,
+        }
+    }
+}
+
+enum Token {
+    LParen,
+    RParen,
+    Text(String),
+}
+
+fn tokenize_sexpr(bytes: &[u8]) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => {
+                tokens.push(Token::LParen);
+                i += 1;
+            }
+            b')' => {
+                tokens.push(Token::RParen);
+                i += 1;
+            }
+            b'"' => {
+                i += 1;
+                let mut raw = Vec::new();
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' if i + 1 < bytes.len() => {
+                            i += 1;
+                            let esc = bytes[i];
+                            if (b'0'..=b'7').contains(&esc) {
+                                let mut value = u32::from(esc - b'0');
+                                i += 1;
+                                for _ in 0..2 {
+                                    if i < bytes.len() && (b'0'..=b'7').contains(&bytes[i]) {
+                                        value = (value << 3) | u32::from(bytes[i] - b'0');
+                                        i += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                raw.push((value & 0xFF) as u8);
+                            } else {
+                                raw.push(match esc {
+                                    b'a' => 0x07,
+                                    b'b' => 0x08,
+                                    b'f' => 0x0C,
+                                    b'n' => b'\n',
+                                    b'r' => b'\r',
+                                    b't' => b'\t',
+                                    b'v' => 0x0B,
+                                    other => other,
+                                });
+                                i += 1;
+                            }
+                        }
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        byte => {
+                            raw.push(byte);
+                            i += 1;
+                        }
+                    }
+                }
+                tokens.push(Token::Text(decode_lenient_text(&raw)));
+            }
+            b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C => {
+                i += 1;
+            }
+            b';' => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            _ => {
+                let start = i;
+                while i < bytes.len()
+                    && !matches!(
+                        bytes[i],
+                        b'(' | b')' | b'"' | b';' | b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C
+                    )
+                {
+                    i += 1;
+                }
+                if i > start {
+                    tokens.push(Token::Text(decode_lenient_text(&bytes[start..i])));
+                }
+            }
+        }
+    }
+    tokens
+}
+
+fn parse_sexpr(tokens: &[Token], pos: &mut usize, depth: usize) -> Option<SExpr> {
+    const MAX_DEPTH: usize = 64;
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    match tokens.get(*pos) {
+        Some(Token::LParen) => {
+            *pos += 1;
+            let mut items = Vec::new();
+            loop {
+                match tokens.get(*pos) {
+                    Some(Token::RParen) => {
+                        *pos += 1;
+                        break;
+                    }
+                    None => break,
+                    _ => {
+                        if let Some(child) = parse_sexpr(tokens, pos, depth + 1) {
+                            items.push(child);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(SExpr::List(items))
+        }
+        Some(Token::RParen) => {
+            *pos += 1;
+            None
+        }
+        Some(Token::Text(text)) => {
+            *pos += 1;
+            Some(SExpr::Text(text.clone()))
+        }
+        None => None,
+    }
+}
+
+fn merge_metadata(values: &mut BTreeMap<String, String>, payload: &[u8]) {
+    let tokens = tokenize_sexpr(payload);
+    let mut pos = 0;
+    while pos < tokens.len() {
+        let Some(SExpr::List(items)) = parse_sexpr(&tokens, &mut pos, 0) else {
+            continue;
+        };
+        if !items
+            .first()
+            .and_then(SExpr::text)
+            .is_some_and(|head| head.eq_ignore_ascii_case("metadata"))
+        {
+            continue;
+        }
+        for item in &items[1..] {
+            if let SExpr::List(pair) = item {
+                if let (Some(key), Some(val)) = (
+                    pair.first().and_then(SExpr::text),
+                    pair.get(1).and_then(SExpr::text),
+                ) {
+                    values.insert(key.to_owned(), val.to_owned());
+                }
+            }
         }
     }
 }

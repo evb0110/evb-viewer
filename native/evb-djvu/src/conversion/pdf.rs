@@ -233,6 +233,31 @@ impl<W: Write> Pdf<W> {
                 info.set(key.as_bytes(), text_string(value));
             }
         }
+        let find_metadata = |target: &str| {
+            metadata.get(target).or_else(|| {
+                metadata
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(target))
+                    .map(|(_, value)| value)
+            })
+        };
+        for (pdf_key, value) in [
+            ("Title", find_metadata("Title")),
+            ("Author", find_metadata("Author")),
+            (
+                "Subject",
+                find_metadata("Subject").or_else(|| find_metadata("Description")),
+            ),
+            (
+                "Keywords",
+                find_metadata("Keywords").or_else(|| find_metadata("Keyword")),
+            ),
+            ("Creator", find_metadata("Creator")),
+        ] {
+            if let Some(value) = value {
+                info.set(pdf_key, text_string(value));
+            }
+        }
         info.set("Producer", text_string("EVB Viewer"));
         let info = self.add(info)?;
         let xref = self.dst.position;
