@@ -201,6 +201,10 @@ struct TextContentResponse {
     items: Vec<serde_json::Value>,
     #[serde(default)]
     styles: BTreeMap<String, TextStyleResponse>,
+    #[serde(default)]
+    has_unsupported_actual_text: bool,
+    #[serde(default)]
+    has_unmapped_text: bool,
 }
 
 #[derive(Deserialize)]
@@ -308,8 +312,9 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     }
 
     /// Extracts whole-page OCR classification text (`TextBox::Media`,
-    /// annotation text, `/ActualText`). Pages whose probe fails or returns
-    /// `null` are omitted (distinct from `Some("")` for an empty page).
+    /// annotation text, `/ActualText`). Pages whose probe fails, returns
+    /// `null`, or reports unsupported `/ActualText` or unmapped text are
+    /// omitted (distinct from `Some("")` for an empty page).
     pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, String>> {
         let options = TextOptions {
             text_box: TextBox::Media,
@@ -337,7 +342,9 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                 continue;
             };
             if let Some(content) = parse_text_content(&bytes) {
-                texts.insert(page_number, concat_text_items(&content));
+                if !content.has_unsupported_actual_text && !content.has_unmapped_text {
+                    texts.insert(page_number, concat_text_items(&content));
+                }
             }
         }
         Ok(texts)

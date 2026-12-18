@@ -1,7 +1,7 @@
 use crate::{protocol::ImageOptions, Result};
 use evb_native_support::job::Host;
 use evb_pdf_image_combine::job::write_images;
-use evb_pdf_page_ops::structure::{self, Operation, Report, Selection};
+use evb_pdf_page_ops::structure::{self, Operation, Report};
 use evb_pdf_reader::pdf_source::ByteSource;
 use std::{
     io::{self, Write},
@@ -128,15 +128,8 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
             parts.push((CombinePart::Memory(part), len));
         }
     }
-    let op = Operation::AssemblePages {
-        primary: Some(0),
-        selections: (0..parts.len())
-            .map(|input| Selection { input, range: None })
-            .collect(),
-        coalesce: false,
-    };
     let mut output = LazyOutput { host, file: None };
-    let report = structure::execute_sources(&op, &parts, &mut output)?;
+    let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;
-    Ok(report.page_count as usize)
+    Ok(page_count as usize)
 }
