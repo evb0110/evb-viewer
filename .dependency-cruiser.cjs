@@ -89,16 +89,7 @@ for (const [source, allowed] of [
     ['packages/scan-cleanup', ['scan-cleanup', 'contracts']],
     ['packages/chrome-extension', ['chrome-extension', 'contracts']],
     ['packages/document-store', ['document-store', 'contracts']],
-    [
-        'packages/node-runtime',
-        [
-            'node-runtime',
-            'contracts',
-            'pdf-core/iterateDecodedTiffFrames.ts',
-            'pdf-core/rasterImageMetadata.ts',
-            'wasm-runtime/wasmJobTelemetry.ts',
-        ],
-    ],
+    ['packages/node-runtime', ['node-runtime']],
 ]) {
     addZone(
         source,
@@ -117,7 +108,6 @@ addZone(
         'release-selection',
         'scan-cleanup',
         'chrome-extension',
-        'node-runtime',
     ]),
     'packages/contracts',
 );
@@ -337,7 +327,7 @@ boundaryRules.push(
         from: {
             path: '^(app|electron|landing|packages|scripts|server)/',
             pathNot:
-                '^(?:packages/wasm-runtime/|packages/djvu-core/djvuEngine\\.ts$|app/platform/browser/nativeWasmTool\\.ts$|packages/node-runtime/pdfPageOpsWasmRunner\\.ts$|app/platform/browser-api/(?:tryRunBrowserPageOpsWithWasm|rangePdf\\.worker)\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
+                '^(?:packages/wasm-runtime/|packages/djvu-core/djvuEngine\\.ts$|app/platform/browser/nativeWasmTool\\.ts$|app/platform/browser-api/tryRunBrowserPageOpsWithWasm\\.ts$)',
         },
         // Every WASM host owner keeps its own local job telemetry.
         to: { path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$' },

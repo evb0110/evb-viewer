@@ -179,23 +179,8 @@ export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
 // (by DjVu, OCR, electron/pdf, or printHandoff). All other files under
 // packages/scan-cleanup/** are scan-cleanup-only. Verified by import-graph test.
 export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
-    'packages/scan-cleanup/core/createArrayBackedPdfPageSizeStore.ts',
-    'packages/scan-cleanup/core/errors.ts',
-    'packages/scan-cleanup/core/pageBatches.ts',
-    'packages/scan-cleanup/core/pageScope.ts',
-    'packages/scan-cleanup/core/pdfMrcLayerSelection.ts',
     'packages/scan-cleanup/core/pdfPageSizes.ts',
-    'packages/scan-cleanup/core/policy/assembleNativeScanCleanupManifest.ts',
-    'packages/scan-cleanup/core/policy/effectiveOptions.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupManifestPagePolicy.ts',
     'packages/scan-cleanup/core/policy/scanCleanupPagePolicy.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupPaperCohort.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupRasterPolicy.ts',
-    'packages/scan-cleanup/core/rasterLayerDimensions.ts',
-    'packages/scan-cleanup/core/resolveRasterHandoff.ts',
-    'packages/scan-cleanup/core/sourceDpiDetection.ts',
-    'packages/scan-cleanup/core/sourceRasterFacts.ts',
-    'packages/scan-cleanup/core/streamingRasterHandoff.ts',
     'packages/scan-cleanup/core/types.ts',
 ]);
 
@@ -253,7 +238,6 @@ const RUST_EXTERNAL_INPUT_PATTERNS = Object.freeze([
     'scripts/fixtures/**',
     'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
     'scripts/lib/cli-error.mjs',
-    'resources/qpdf/**',
 ]);
 
 const SCAN_CLEANUP_PATTERNS = Object.freeze([
@@ -337,7 +321,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/lib/local-artifact-policy.mjs',
     'scripts/lib/python.mjs',
     'scripts/lib/release-version.*',
-    'scripts/lib/sha256-file.mjs',
 ]);
 
 const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
@@ -366,8 +349,7 @@ const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron-builder.yml',
     'electron/pdf/**',
     'electron/features/search/pdfTextExtraction.ts',
-    'electron/features/search/rustPdfViewerSource.ts',
-    'app/platform/pdf-raster/**',
+    'app/platform/browser-api/engine.worker.ts',
     'app/platform/browser-api/rangePdf.worker.ts',
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
@@ -430,8 +412,6 @@ const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'packages/wasm-runtime/**',
     'packages/djvu-core/**',
     'packages/contracts/**',
-    'packages/pdf-core/qpdfCommands.ts',
-    'packages/pdf-core/qpdfPositionalFileSystem.ts',
     'electron/native-tools/**',
     'electron/image/**',
     'electron/pdf/**',

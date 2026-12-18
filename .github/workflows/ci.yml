@@ -1168,8 +1168,8 @@ jobs:
           tests/unit/electron/atomicReplace.test.ts
           tests/unit/electron/atomicReplaceRealFilesystem.test.ts
           tests/unit/electron/documentStore.test.ts
-          tests/unit/electron/pdfImageCombineWindowsPublication.test.ts
-          tests/unit/electron/pdfPageOpsWasmRunnerReadCache.test.ts
+          tests/unit/electron/pageOpsInsert.test.ts
+          tests/unit/electron/pageOpsRecovery.test.ts
           tests/unit/electron/utils/nativeChildProcess.test.ts
           tests/unit/packages/appTempNamespace.test.ts
           tests/unit/packages/documentStore.test.ts

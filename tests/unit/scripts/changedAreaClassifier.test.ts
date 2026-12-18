@@ -713,25 +713,23 @@ describe('changed-area classifier', () => {
 
     it.each([
         'electron-builder.yml',
-        'electron/pdf/pdfRasterHost.ts',
+        'electron/pdf/pdfPageSizes.ts',
         'electron/features/search/pdfTextExtraction.ts',
         'app/platform/browser-api/rangePdf.worker.ts',
-        'app/platform/pdf-raster/entry.ts',
+        'app/platform/browser-api/engine.worker.ts',
         'scripts/run-build-strict.mjs',
         'scripts/build-electron.mjs',
         'scripts/check-build-warnings.mjs',
         'scripts/build-warning-allowlist.json',
         'scripts/prune-build-artifacts.mjs',
         'scripts/generateBuildArtifacts.ts',
-        'electron/features/search/rustPdfViewerSource.ts',
         'scripts/verify-pdfjs-provenance.mjs',
         'scripts/upload-sentry-sourcemaps.mjs',
         'scripts/check-electron-builder-asar-unpack.mjs',
         'scripts/check-electron-install.mjs',
     ])('selects the product gates and full real-app selection for %s', (file) => {
         expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
-            selected:
-                file === 'app/platform/browser-api/rangePdf.worker.ts' ? [...PRODUCT_JOBS, 'android_build', 'android_e2e'] : PRODUCT_JOBS,
+            selected: file.startsWith('app/platform/browser-api/') ? [...PRODUCT_JOBS, 'android_build', 'android_e2e'] : PRODUCT_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
             packaged_smoke: true,
@@ -767,7 +765,7 @@ describe('changed-area classifier', () => {
     });
 
     it('requests packaged smoke only for PR gates with packaging changes or an unavailable diff', () => {
-        const packaging = 'app/platform/pdf-raster/entry.ts';
+        const packaging = 'app/platform/browser-api/engine.worker.ts';
         const pullRequest = { event: 'pull_request' };
         expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
             selected: DESKTOP_PRODUCT_JOBS,
@@ -990,7 +988,9 @@ describe('changed-area classifier', () => {
         }
 
         // 4. Scan-cleanup-only files under packages/scan-cleanup/ stay scoped to scan-cleanup lanes, specs, and oracles.
-        const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/detection.ts'], { event: 'pull_request' });
+        const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/formatScanCleanupOutputName.ts'], {
+            event: 'pull_request',
+        });
         expect(scanCleanupOnly.selected).toEqual([
             ...BASE_JOBS,
             'strict_build',

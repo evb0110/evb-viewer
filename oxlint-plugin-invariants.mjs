@@ -760,12 +760,7 @@ const architectureRules = {
     'top-level-pdf-composable': makeArchitectureRule('Keep PDF composables in feature modules', (context) => ({
         Program() {
             const fileName = toRepoPath(context.filename);
-            if (
-                fileName.startsWith('app/composables/usePdf') &&
-                fileName.endsWith('.ts') &&
-                !fileName.endsWith('.d.ts') &&
-                fileName !== 'app/composables/usePdfFile.ts'
-            ) {
+            if (fileName.startsWith('app/composables/usePdf') && fileName.endsWith('.ts') && !fileName.endsWith('.d.ts')) {
                 context.report({
                     node: context.sourceCode.ast,
                     message: 'Top-level app/composables/usePdf*.ts files are blocked; keep PDF composables in feature modules.',

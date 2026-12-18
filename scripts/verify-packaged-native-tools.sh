@@ -280,7 +280,7 @@ assert_retired_native_family_absent() {
   fi
 }
 
-for retired_family in poppler scan-cleanup pdf-image-combine; do
+for retired_family in poppler qpdf scan-cleanup pdf-image-combine; do
   assert_retired_native_family_absent "$retired_family"
 done
 
@@ -288,7 +288,7 @@ retired_exe_suffix=""
 if [ "$platform" = "win" ]; then
   retired_exe_suffix=".exe"
 fi
-for retired_bin in pdftoppm pdftotext pdfinfo pdfimages pdftocairo evb-scan-cleanup evb-pdf-image-combine; do
+for retired_bin in qpdf pdftoppm pdftotext pdfinfo pdfimages pdftocairo evb-scan-cleanup evb-pdf-image-combine; do
   retired_name="${retired_bin}${retired_exe_suffix}"
   if find "$native_tool_root" -name "$retired_name" -print -quit 2>/dev/null | grep -q .; then
     echo "Error: Retired $retired_name executable must not be packaged under $native_tool_root"

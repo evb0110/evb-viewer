@@ -372,8 +372,7 @@ const EARLY_PRINT_FORBIDDEN_MISREADS = /ufque|Pafchz|Ecclefix|Defun&torum|San&to
 const EARLY_PRINT_MIN_WORD_ACCURACY = 0.92;
 
 /**
- * Share of the ground-truth transcription's words present in `reading`, in order
- * (matching `tests/unit/electron/longSRecognition.test.ts`).
+ * Share of the ground-truth transcription's words present in `reading`, in order.
  */
 export function wordsReadRight(transcription, reading) {
     const tokenize = (text) => text.replace(/-\n/gu, '').match(/[\p{L}&]+/gu) ?? [];

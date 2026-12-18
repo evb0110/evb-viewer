@@ -299,8 +299,6 @@ export default defineNuxtConfig({
     devServer: { port: 3235 },
 
     ignore: [
-        'resources/poppler/**',
-        'resources/qpdf/**',
         'resources/tesseract/**',
         // Client shells send no web analytics; exclude the client plugin and omit
         // the analytics endpoint and website ID from their runtime config.

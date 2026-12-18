@@ -334,7 +334,7 @@ describe('verify CLI and plan selection', () => {
             ),
         ).toBe(true);
         // unit-core test calling vi.mock / vi.stubGlobal must be isolated.
-        expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/contracts/pdfImageCombineHostCodecs.test.ts'))).toBe(true);
+        expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/packages/contentWitness.test.ts'))).toBe(true);
         // Test calling vi.stubGlobal/vi.unstubAllGlobals must be isolated.
         expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/app/utils/appVersion.test.ts'))).toBe(true);
     });
