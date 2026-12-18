@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { PRECOMPILED_WASM_MODULE_MESSAGE_TYPE } from '@contracts/precompiledWasmModule';
+import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
 
 describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6/R06-2)', () => {
     afterEach(() => {
+        vi.doUnmock('@app/platform/browser/loadWasmWithDeadline');
+        vi.doUnmock('@app/platform/browser/nativeWasmTool');
+        vi.doUnmock('@app/platform/browser/browserWasmAssets');
         vi.unstubAllGlobals();
         vi.resetModules();
         vi.restoreAllMocks();
@@ -30,6 +36,7 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
             stopPrefetchingBrowserPdfOpenEngines: () => undefined,
         }));
         vi.doMock('@app/platform/browser/loadWasmWithDeadline', () => ({
+            flushPrecompiledWasmModuleReports: () => Promise.resolve(),
             handlePrecompiledWasmModuleMessage: () => false,
             postPrecompiledWasmModules: () => undefined,
         }));
@@ -90,6 +97,7 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
             stopPrefetchingBrowserPdfOpenEngines: () => undefined,
         }));
         vi.doMock('@app/platform/browser/loadWasmWithDeadline', () => ({
+            flushPrecompiledWasmModuleReports: () => Promise.resolve(),
             handlePrecompiledWasmModuleMessage: () => false,
             postPrecompiledWasmModules: () => undefined,
         }));
@@ -198,6 +206,7 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
         let threadedBehavior: 'ok' | 'start-error' | 'post-start-error' = 'start-error';
 
         vi.doMock('@app/platform/browser/loadWasmWithDeadline', () => ({
+            flushPrecompiledWasmModuleReports: () => Promise.resolve(),
             handlePrecompiledWasmModuleMessage: () => false,
         }));
         vi.doMock('@app/platform/browser/nativeWasmTool', () => ({
@@ -287,5 +296,228 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
         expect(replies[2]).toMatchObject({ type: 'error', code: 'io', message: 'Post-start I/O failure' });
         expect(loadedDescriptors).toEqual([{ hasThreads: true }]);
         expect(requestCores).toEqual([4]);
+    });
+
+    it('hands off a cold-compiled engine module before terminating its worker even when SHA-256 finishes after job execution', async () => {
+        const EMPTY_WASM = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+        const expectedDigest = createHash('sha256').update(EMPTY_WASM).digest('hex');
+        let currentEngineWasmPath = '/wasm/by-content/test-rev-1/evb-engine.wasm';
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        const resultPayload = new TextEncoder().encode(
+            JSON.stringify({
+                type: 'result',
+                result: { output: null, kind: 'fingerprint', report: { bytes: 5, sha256: 'b'.repeat(64) } },
+            }),
+        );
+        const toolExports = {
+            memory,
+            evb_wasm_request_allocation_abi_version: () => WASM_REQUEST_ALLOCATION_ABI_VERSION,
+            evb_engine_alloc: (_byteLength: number) => 16,
+            evb_engine_free: (_pointer: number, _byteLength: number) => undefined,
+            evb_engine_run: (_pointer: number, _byteLength: number) => {
+                new Uint8Array(memory.buffer, 128, resultPayload.byteLength).set(resultPayload);
+                return 0;
+            },
+            evb_engine_output_ptr: () => 128,
+            evb_engine_output_len: () => resultPayload.byteLength,
+            evb_engine_error_ptr: () => 0,
+            evb_engine_error_len: () => 0,
+        } as unknown as WebAssembly.Exports;
+
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
+        vi.stubGlobal('FileReaderSync', class {});
+        vi.doMock('@app/platform/androidShell', () => ({ isInstalledAndroidApp: () => false }));
+        vi.doMock('@app/platform/browser-api/warmBrowserPdfOpenEngines', () => ({
+            stopPrefetchingBrowserPdfOpenEngines: () => undefined,
+        }));
+        vi.doMock('@app/platform/browser/browserWasmAssets', () => ({
+            browserWasmPath: (name: string) => (name === 'evb-engine.wasm' ? currentEngineWasmPath : `/wasm/by-content/test-rev-1/${name}`),
+        }));
+
+        const fetchMock = vi.fn(async () => new Response(EMPTY_WASM, { headers: { 'content-type': 'application/wasm' } }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const realCompile = WebAssembly.compile.bind(WebAssembly);
+        const instantiateStreamingMock = vi.fn(async (response: Response) => {
+            const module = await realCompile(await response.arrayBuffer());
+            return { module, instance: { exports: toolExports } as unknown as WebAssembly.Instance };
+        });
+        const instantiateMock = vi.fn(async (source: WebAssembly.Module | BufferSource) => {
+            if (source instanceof WebAssembly.Module) {
+                return { exports: toolExports } as unknown as WebAssembly.Instance;
+            }
+            const module = await realCompile(source);
+            return { module, instance: { exports: toolExports } as unknown as WebAssembly.Instance };
+        });
+        vi.spyOn(WebAssembly, 'instantiateStreaming').mockImplementation(
+            instantiateStreamingMock as unknown as typeof WebAssembly.instantiateStreaming,
+        );
+        vi.spyOn(WebAssembly, 'instantiate').mockImplementation(instantiateMock as unknown as typeof WebAssembly.instantiate);
+
+        const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+        let pendingDigestGate: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+        let failNextDigest = false;
+        const digestMock = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+            if (pendingDigestGate) {
+                const gate = pendingDigestGate;
+                pendingDigestGate = null;
+                await gate.promise;
+            }
+            if (failNextDigest) {
+                failNextDigest = false;
+                throw new Error('SHA-256 failed');
+            }
+            return realDigest(algorithm, data);
+        });
+
+        // Separate parent and worker module instances so main thread and each spawned worker
+        // maintain independent `readyModules` caches, matching real DedicatedWorker isolation.
+        const parentLoadWasm = await import('@app/platform/browser/loadWasmWithDeadline');
+        const { runBrowserEngine } = await import('@app/platform/browser-api/runBrowserEngine');
+
+        const workerLogs: Array<{
+            terminated: boolean;
+            postedToWorker: unknown[];
+            receivedFromWorker: unknown[];
+            droppedAfterTerminate: number;
+        }> = [];
+
+        class IsolatedEngineWorker {
+            public onmessage: ((event: MessageEvent) => void) | null = null;
+            public onerror: ((event: ErrorEvent) => void) | null = null;
+            public onmessageerror: (() => void) | null = null;
+            private terminated = false;
+            private readonly inbox: unknown[] = [];
+            private listener: ((event: MessageEvent) => void) | null = null;
+            private readonly ready: Promise<void>;
+            private readonly log: (typeof workerLogs)[number];
+
+            public constructor() {
+                this.log = { terminated: false, postedToWorker: [], receivedFromWorker: [], droppedAfterTerminate: 0 };
+                workerLogs.push(this.log);
+                const workerSelf = {
+                    crossOriginIsolated: false,
+                    location: { href: 'https://viewer.test/_nuxt/engine.worker.js' },
+                    addEventListener: (type: string, fn: (event: MessageEvent) => void) => {
+                        if (type === 'message') {
+                            this.listener = fn;
+                        }
+                    },
+                    postMessage: (data: unknown) => {
+                        // Match DedicatedWorker semantics: messages posted after terminate() are dropped.
+                        if (this.terminated) {
+                            this.log.droppedAfterTerminate += 1;
+                            return;
+                        }
+                        this.log.receivedFromWorker.push(data);
+                        queueMicrotask(() => {
+                            if (!this.terminated) {
+                                this.onmessage?.({ data } as MessageEvent);
+                            }
+                        });
+                    },
+                };
+                this.ready = (async () => {
+                    vi.resetModules();
+                    vi.stubGlobal('self', workerSelf);
+                    await import('@app/platform/browser-api/engine.worker');
+                    for (const queued of this.inbox.splice(0)) {
+                        if (!this.terminated) {
+                            this.listener?.({ data: queued } as MessageEvent);
+                        }
+                    }
+                })();
+            }
+
+            public postMessage(data: unknown) {
+                this.log.postedToWorker.push(data);
+                if (this.listener) {
+                    this.listener({ data } as MessageEvent);
+                } else {
+                    this.inbox.push(data);
+                }
+                void this.ready;
+            }
+
+            public terminate() {
+                this.terminated = true;
+                this.log.terminated = true;
+            }
+        }
+
+        vi.stubGlobal('Worker', IsolatedEngineWorker);
+
+        // 1. Failed SHA-256 must NOT hang the job and must NOT cache or hand off an unverified module.
+        failNextDigest = true;
+        const unverified = await runBrowserEngine({ kind: 'fingerprint' }, [new Blob(['first'])]);
+        expect(unverified.report.bytes).toBe(5);
+        expect(
+            workerLogs[0]!.receivedFromWorker.some(
+                (msg) => typeof msg === 'object' && msg !== null && Reflect.get(msg, 'type') === PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
+            ),
+        ).toBe(false);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(digestMock).toHaveBeenCalledTimes(1);
+
+        // 2. Cold compile whose SHA-256 finishes AFTER instantiateStreaming + synchronous callLoaded:
+        //    worker must flush the verified handoff BEFORE posting 'result' so the parent receives it
+        //    before calling terminate().
+        const digestGate = Promise.withResolvers<void>();
+        pendingDigestGate = digestGate;
+        const coldJob = runBrowserEngine({ kind: 'fingerprint' }, [new Blob(['second'])]);
+        await vi.waitFor(() => expect(digestMock).toHaveBeenCalledTimes(2));
+        // Even after instantiateStreaming and callLoaded ran, 'result' has not terminated worker #2 yet.
+        expect(workerLogs[1]!.terminated).toBe(false);
+        digestGate.resolve();
+        const coldResult = await coldJob;
+        expect(coldResult.report.bytes).toBe(5);
+        expect(workerLogs[1]!.terminated).toBe(true);
+        const handoffIndex = workerLogs[1]!.receivedFromWorker.findIndex(
+            (msg) => typeof msg === 'object' && msg !== null && Reflect.get(msg, 'type') === PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
+        );
+        const resultIndex = workerLogs[1]!.receivedFromWorker.findIndex(
+            (msg) => typeof msg === 'object' && msg !== null && Reflect.get(msg, 'type') === 'result',
+        );
+        expect(handoffIndex).toBeGreaterThanOrEqual(0);
+        expect(resultIndex).toBeGreaterThan(handoffIndex);
+        expect(workerLogs[1]!.receivedFromWorker[handoffIndex]).toMatchObject({
+            type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
+            path: `https://viewer.test${currentEngineWasmPath}`,
+            digest: expectedDigest,
+        });
+
+        // 3. Subsequent jobs reuse the precompiled module with zero extra fetches, compilations, or hashes.
+        const warmResult = await runBrowserEngine({ kind: 'fingerprint' }, [new Blob(['third'])]);
+        expect(warmResult.report.bytes).toBe(5);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(instantiateStreamingMock).toHaveBeenCalledTimes(2);
+        expect(digestMock).toHaveBeenCalledTimes(2);
+        expect(instantiateMock).toHaveBeenCalledTimes(1);
+        expect(
+            workerLogs[2]!.postedToWorker.some(
+                (msg) =>
+                    typeof msg === 'object' &&
+                    msg !== null &&
+                    Reflect.get(msg, 'type') === PRECOMPILED_WASM_MODULE_MESSAGE_TYPE &&
+                    Reflect.get(msg, 'digest') === expectedDigest,
+            ),
+        ).toBe(true);
+
+        // 4. Cancellation while a cold digest flush is pending aborts immediately and terminates the worker.
+        const neverDigest = Promise.withResolvers<void>();
+        pendingDigestGate = neverDigest;
+        // Use a distinct revision URL so this worker cold-compiles again (not cached by parentLoadWasm).
+        currentEngineWasmPath = '/wasm/by-content/test-rev-2/evb-engine.wasm';
+        const abortController = new AbortController();
+        const abortedJob = runBrowserEngine({ kind: 'fingerprint' }, [new Blob(['fourth'])], { signal: abortController.signal });
+        await vi.waitFor(() => expect(digestMock).toHaveBeenCalledTimes(3));
+        const abortReason = new DOMException('Cancelled during flush', 'AbortError');
+        abortController.abort(abortReason);
+        await expect(abortedJob).rejects.toBe(abortReason);
+        expect(workerLogs[3]!.terminated).toBe(true);
+        neverDigest.resolve();
+        await vi.waitFor(() => expect(workerLogs[3]!.droppedAfterTerminate).toBeGreaterThanOrEqual(2));
+        // Keep parentLoadWasm referenced so module cache stays live during the assertions.
+        expect(typeof parentLoadWasm.handlePrecompiledWasmModuleMessage).toBe('function');
     });
 });

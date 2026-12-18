@@ -85,6 +85,19 @@ const moduleDigests = new WeakMap<WebAssembly.Module, Promise<string>>();
 const readyModules = new Map<string, IReadyWasmModule>();
 const latestLoads = new Map<string, { digest?: Promise<string> }>();
 const sharedCompiledWasmPromises = new Map<string, Promise<IReadyWasmModule>>();
+const pendingModuleReports = new Set<Promise<void>>();
+
+/**
+ * Waits for any cold-compiled module in this context to finish hashing and post
+ * its `PRECOMPILED_WASM_MODULE_MESSAGE_TYPE` handoff to the parent thread.
+ * Short-lived workers call this before posting their final reply so the parent
+ * receives the compiled module before terminating the worker.
+ */
+export async function flushPrecompiledWasmModuleReports() {
+    while (pendingModuleReports.size > 0) {
+        await Promise.allSettled([...pendingModuleReports]);
+    }
+}
 
 export function readWasmModuleDigest(module: WebAssembly.Module) {
     return moduleDigests.get(module);
@@ -219,15 +232,22 @@ function observeLoad<TResult>(
         const module = moduleOf(result);
         if (module) {
             moduleDigests.set(module, digest);
-            void digest.then(
-                (sha256) => {
-                    if (isRealWasmModule(module) && latestLoads.get(key) === load) {
-                        readyModules.set(key, { module, digest: sha256 });
-                        reportCompiledWasmModuleToParent(resolveWasmUrl(url), module, sha256);
-                    }
-                },
-                () => undefined,
-            );
+            if (isRealWasmModule(module)) {
+                const reported: Promise<void> = digest
+                    .then(
+                        (sha256) => {
+                            if (latestLoads.get(key) === load) {
+                                readyModules.set(key, { module, digest: sha256 });
+                                reportCompiledWasmModuleToParent(resolveWasmUrl(url), module, sha256);
+                            }
+                        },
+                        () => undefined,
+                    )
+                    .finally(() => {
+                        pendingModuleReports.delete(reported);
+                    });
+                pendingModuleReports.add(reported);
+            }
         }
         return result;
     });
