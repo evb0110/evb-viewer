@@ -444,4 +444,101 @@ describe('browserPageOps decodePageImage tile branch', () => {
         });
         expect(tileFetchAttempt).toBe(3);
     });
+
+    it('dispatches browser tile renders and prepared-page hits to the tile worker and honors requireWorker:true', async () => {
+        const source = new Blob([new TextEncoder().encode('%PDF-1.7\n%worker-tile\n%%EOF\n')]);
+        const sliceBytes = new TextEncoder().encode('%PDF-1.7\n%slice\n%%EOF\n');
+        const expectedPixels = new Uint8Array(SAMPLE_TILE_REQUEST.width * SAMPLE_TILE_REQUEST.height * 4).fill(99);
+        const harness = installFakeTileWasmEnvironment();
+        const renderSpy = vi.fn(() => expectedPixels.slice());
+        vi.doMock('@wasm-runtime/pdfPageTile', async (importOriginal) => ({
+            ...(await importOriginal<typeof import('@wasm-runtime/pdfPageTile')>()),
+            renderPdfPageTile: renderSpy,
+            openPdfPageTileSession: renderSpy,
+        }));
+
+        // 1. Without Worker available, requireWorker: true throws BrowserPageOpsWorkerUnavailableError instead of painting on window.
+        const { BrowserPageOpsWorkerUnavailableError, runBrowserPageOpsWorkerRequest } =
+            await import('@app/platform/browser-api/browserPageOpsWorkerClient');
+        await expect(
+            runBrowserPageOpsWorkerRequest('decodePageImage', { source, request: SAMPLE_TILE_REQUEST }, { requireWorker: true }),
+        ).rejects.toBeInstanceOf(BrowserPageOpsWorkerUnavailableError);
+        expect(engineRun).not.toHaveBeenCalled();
+        expect(harness.fetchedUrls).toEqual([]);
+        expect(renderSpy).not.toHaveBeenCalled();
+
+        // 2. With window + Worker available, both initial slice paint and prepared-page hit run in the tile Worker, and abort terminates it.
+        const postedMessages: unknown[] = [];
+        let terminatedCount = 0;
+        let holdNextRequest = false;
+        class FakeTileWorker extends EventTarget {
+            public postMessage(message: Record<string, unknown>) {
+                postedMessages.push(message);
+                if (message.type !== 'render' || holdNextRequest) {
+                    return;
+                }
+                const requestId = message.requestId as number;
+                queueMicrotask(() => {
+                    this.dispatchEvent(
+                        new MessageEvent('message', {
+                            data: { requestId, status: 'ok', pixels: expectedPixels.slice(), retained: Boolean(message.retain) },
+                        }),
+                    );
+                });
+            }
+
+            public terminate() {
+                terminatedCount += 1;
+            }
+        }
+        vi.stubGlobal('window', new EventTarget());
+        vi.stubGlobal('Worker', FakeTileWorker);
+        engineRun.mockImplementation(async () => sliceEngineResult(sliceBytes));
+
+        const controller = new AbortController();
+        const first = await runBrowserPageOpsWorkerRequest(
+            'decodePageImage',
+            { source, request: SAMPLE_TILE_REQUEST },
+            { requireWorker: true, multiRegion: true, signal: controller.signal },
+        );
+        const second = await runBrowserPageOpsWorkerRequest(
+            'decodePageImage',
+            { source, request: { ...SAMPLE_TILE_REQUEST, matrix: [1, 0, 0, -1, 0, 4] } },
+            { requireWorker: true, multiRegion: true, signal: controller.signal },
+        );
+        expect(first).toEqual({ pixels: expectedPixels });
+        expect(second).toEqual({ pixels: expectedPixels });
+        expect(engineRun).toHaveBeenCalledTimes(1);
+        expect(harness.fetchedUrls).toEqual([]);
+        expect(renderSpy).not.toHaveBeenCalled();
+        const renderMessages = postedMessages.filter(
+            (msg): msg is Record<string, unknown> =>
+                typeof msg === 'object' && msg !== null && (msg as { type?: unknown }).type === 'render',
+        );
+        expect(renderMessages).toHaveLength(2);
+        expect(renderMessages[0]?.slice).toBeInstanceOf(Blob);
+        expect(renderMessages[1]?.slice).toBeUndefined();
+
+        controller.abort(new DOMException('aborted', 'AbortError'));
+        expect(
+            postedMessages.some((msg) => typeof msg === 'object' && msg !== null && (msg as { type?: unknown }).type === 'release'),
+        ).toBe(true);
+
+        // Aborting an in-flight tile paint terminates the worker immediately instead of waiting on synchronous WASM.
+        holdNextRequest = true;
+        const abortInFlight = new AbortController();
+        const pending = runBrowserPageOpsWorkerRequest(
+            'decodePageImage',
+            { source, request: SAMPLE_TILE_REQUEST },
+            { requireWorker: true, signal: abortInFlight.signal },
+        );
+        await vi.waitFor(() =>
+            expect(
+                postedMessages.filter((msg) => typeof msg === 'object' && msg !== null && (msg as { type?: unknown }).type === 'render'),
+            ).toHaveLength(3),
+        );
+        abortInFlight.abort(new DOMException('canceled tile', 'AbortError'));
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(terminatedCount).toBe(1);
+    });
 });

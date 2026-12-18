@@ -65,6 +65,42 @@ describe('browserPageOps decodePageImage engine transport', () => {
         );
     });
 
+    it('forwards targetWidth and targetHeight and validates downsampled RGBA dimensions', async () => {
+        const source = new Blob([new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n')]);
+        const downsampled = Uint8Array.from({ length: 32 * 16 * 4 }, (_, index) => (index * 7) & 0xff);
+        const fullSize = new Uint8Array(128 * 64 * 4).fill(0x55);
+        engineRun
+            .mockResolvedValueOnce(
+                imageEngineResult(decodedReport({ width: 32, height: 16, byteLength: downsampled.byteLength }), downsampled),
+            )
+            .mockResolvedValueOnce(imageEngineResult(decodedReport({ width: 128, height: 64, byteLength: fullSize.byteLength }), fullSize));
+
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const request = { pageNumber: 1, resource: 'Im0', width: 128, height: 64, targetWidth: 32, targetHeight: 16 };
+
+        await expect(tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request })).resolves.toEqual({
+            pixels: downsampled,
+        });
+        expect(engineRun).toHaveBeenCalledWith(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'decodePageImageFile',
+                    afterPage: 0,
+                    payload: { pageNumber: 1, resource: 'Im0', maxPixels: 128 * 64, targetWidth: 32, targetHeight: 16 },
+                },
+            },
+            [source],
+            undefined,
+        );
+
+        // Full-size output when downsampled dimensions were requested must be rejected as malformed.
+        await expect(tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request })).resolves.toEqual({
+            status: 'failed',
+            error: { code: 'invalid-request', message: 'Document engine returned malformed output' },
+        });
+    });
+
     it('accepts exact and near compatibility, explicit unsupported with empty output, and preserves native failures', async () => {
         const source = new Blob([new TextEncoder().encode('%PDF-1.7\n%%EOF\n')]);
         const exactPixels = Uint8Array.from({ length: 16 }, (_, i) => i + 1);

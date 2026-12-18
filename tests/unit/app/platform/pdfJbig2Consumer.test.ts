@@ -496,7 +496,27 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
         const pdfBytes = new Uint8Array(await combined.output!.arrayBuffer());
         expect(new TextDecoder('latin1').decode(pdfBytes)).toContain('/JBIG2Decode');
 
-        // 1. Browser document loader (`evb-engine.wasm` range reads + D9 `evb-pdf-tile.wasm` renderer).
+        // 1. Browser document loader (`evb-engine.wasm` range reads + D9 `evb-pdf-tile.wasm` worker renderer).
+        const { createBrowserPdfTileWorkerController } = await import('@app/platform/browser-api/browserPdfTile.worker');
+        vi.stubGlobal('window', new EventTarget());
+        vi.stubGlobal(
+            'Worker',
+            class MockTileWorker extends EventTarget {
+                private readonly controller = createBrowserPdfTileWorkerController((reply) => {
+                    queueMicrotask(() => {
+                        this.dispatchEvent(new MessageEvent('message', { data: reply }));
+                    });
+                });
+
+                public postMessage(data: unknown) {
+                    void this.controller.handleMessage(data);
+                }
+
+                public terminate() {
+                    this.controller.dispose();
+                }
+            },
+        );
         const pdfBlob = new RangeBlob(pdfBytes.byteLength, (start, end) => pdfBytes.slice(start, end));
         const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
         const document = await loadBrowserPdfDocument(pdfBlob);

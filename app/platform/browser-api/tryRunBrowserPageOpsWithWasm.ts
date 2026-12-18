@@ -7,6 +7,9 @@ import {
     runBrowserPdfOperation,
     toBrowserPageOpsFailure,
 } from '@app/platform/browser-api/browserPdfOperation';
+import { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
+import { releasePdfPageTileWorkerSession, renderPdfPageTileInWorker } from '@app/platform/browser-api/browserPdfTileWorkerClient';
+import { canUseBrowserWorker } from '@app/platform/browser-api/browserWorkerClient';
 import { loadPdfTileWasm } from '@app/platform/browser-api/loadPdfTileWasm';
 import { getErrorMessage } from '@app/utils/error';
 import { assertNever } from '@contracts/assertNever';
@@ -24,6 +27,7 @@ import {
     PDF_PAGE_IMAGE_REQUEST_SCHEMA,
     PDF_PAGE_IMAGE_RESULT_SCHEMA,
     PDF_VIEWER_SLICE_MAX_BYTES,
+    resolvePdfPageImageEffectiveDimensions,
     type TPdfPageTileRequest,
 } from '@contracts/pdfPageImage';
 import { isMatchingPdfViewerDataResult, PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA } from '@contracts/pdfViewerData';
@@ -63,6 +67,8 @@ interface ITileRender {
     readonly viewerSourceId: number | undefined;
     readonly pageNumber: number;
     readonly options: Uint8Array | undefined;
+    readonly retainKey: string;
+    inWorker?: boolean;
     session?: IPdfPageTileSession;
 }
 
@@ -77,6 +83,7 @@ export function releaseTileRender(id?: number) {
         activeTileRender?.session?.close();
         activeTileRender = undefined;
     }
+    releasePdfPageTileWorkerSession(id);
 }
 
 function selectTileRender(
@@ -98,7 +105,11 @@ function selectTileRender(
             return last;
         }
     }
-    return { id, viewerSourceId, pageNumber: request.pageNumber, options };
+    const retainKey =
+        id !== undefined
+            ? `id:${id}:${request.pageNumber}`
+            : `src:${viewerSourceId}:${request.pageNumber}:${JSON.stringify(buildViewerSlicePayload(request))}`;
+    return { id, viewerSourceId, pageNumber: request.pageNumber, options, retainKey };
 }
 
 function paintPreparedTile(session: IPdfPageTileSession, request: TPdfPageTileRequest, openingSliceBytes?: number) {
@@ -113,6 +124,20 @@ function paintPreparedTile(session: IPdfPageTileSession, request: TPdfPageTileRe
     return pixels;
 }
 
+function validateTilePixels(
+    request: TPdfPageTileRequest,
+    pixels: Uint8Array,
+): IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure {
+    const expectedBytes = request.width * request.height * 4;
+    if (!(pixels instanceof Uint8Array) || pixels.byteLength !== expectedBytes) {
+        return createBrowserPageOpsFailure('invalid-request', 'Page tile renderer returned malformed output');
+    }
+    const parsedResult = v.safeParse(PDF_PAGE_IMAGE_RESULT_SCHEMA, { pixels: toTransferableUint8Array(pixels) }, { abortEarly: true });
+    return parsedResult.success
+        ? parsedResult.output
+        : createBrowserPageOpsFailure('invalid-request', 'Page tile renderer returned malformed output');
+}
+
 function paintRegion(request: TPdfPageTileRequest, paint: () => Uint8Array<ArrayBuffer>) {
     let pixels: Uint8Array<ArrayBuffer>;
     try {
@@ -123,14 +148,7 @@ function paintRegion(request: TPdfPageTileRequest, paint: () => Uint8Array<Array
             `Page tile rendering failed: ${getErrorMessage(error)}`,
         );
     }
-    const expectedBytes = request.width * request.height * 4;
-    if (!(pixels instanceof Uint8Array) || pixels.byteLength !== expectedBytes) {
-        return createBrowserPageOpsFailure('invalid-request', 'Page tile renderer returned malformed output');
-    }
-    const parsedResult = v.safeParse(PDF_PAGE_IMAGE_RESULT_SCHEMA, { pixels: toTransferableUint8Array(pixels) }, { abortEarly: true });
-    return parsedResult.success
-        ? parsedResult.output
-        : createBrowserPageOpsFailure('invalid-request', 'Page tile renderer returned malformed output');
+    return validateTilePixels(request, pixels);
 }
 
 function buildViewerSlicePayload(request: TPdfPageTileRequest) {
@@ -155,6 +173,7 @@ async function runRenderPageTile(
     source: Blob,
     request: TPdfPageTileRequest,
     render: ITileRender | undefined,
+    useWorker: boolean,
     signal?: AbortSignal,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
     const { output } = await runBrowserPdfOperation(
@@ -172,6 +191,33 @@ async function runRenderPageTile(
     }
     if (output.size > PDF_VIEWER_SLICE_MAX_BYTES) {
         return createBrowserPageOpsFailure('too-large', 'Viewer slice exceeded size limit');
+    }
+    if (useWorker) {
+        const retain = render && activeTileRender === render ? { key: render.retainKey, id: render.id } : undefined;
+        const workerOutcome = await renderPdfPageTileInWorker(request, {
+            slice: output,
+            retain,
+            signal,
+        });
+        switch (workerOutcome.status) {
+            case 'ok': {
+                const validated = validateTilePixels(request, workerOutcome.pixels);
+                if (!isBrowserPageOpsWasmFailure(validated) && render && activeTileRender === render) {
+                    if (workerOutcome.retained) {
+                        render.inWorker = true;
+                    } else {
+                        activeTileRender = undefined;
+                    }
+                }
+                return validated;
+            }
+            case 'failed':
+                return createBrowserPageOpsFailure(workerOutcome.error.code, workerOutcome.error.message);
+            case 'miss':
+                return malformedFailure();
+            default:
+                return assertNever(workerOutcome);
+        }
     }
     const slice = await blobToUint8Array(output);
     let tileModule: WebAssembly.Module;
@@ -199,52 +245,102 @@ async function runDecodePageImage(
     renderId?: number,
     viewerSourceId?: number,
     signal?: AbortSignal,
+    requireWorker = false,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
     const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, payload.request, { abortEarly: true });
     if (!parsedRequest.success) {
         return createBrowserPageOpsFailure('invalid-request', 'Invalid decodePageImage request');
     }
     const request = parsedRequest.output;
-    let render: ITileRender | undefined;
-    if (!('resource' in request) && !beforeRun) {
-        try {
-            render = selectTileRender(request, renderId, viewerSourceId);
-        } catch (error) {
-            return createBrowserPageOpsFailure(
-                'invalid-request',
-                error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request',
-            );
-        }
-    }
-    const session = render?.session;
-    if (session && !('resource' in request)) {
-        const result = paintRegion(request, () => paintPreparedTile(session, request));
-        if (isBrowserPageOpsWasmFailure(result)) {
-            releaseTileRender();
-        }
-        return result;
-    }
-    releaseTileRender();
-    if (!render?.options || render.options.length <= MAX_RETAINED_TILE_OPTIONS) {
-        activeTileRender = render;
-    }
-    await beforeRun?.();
     if (!('resource' in request)) {
-        const result = await runRenderPageTile(payload.source, request, render, signal);
+        const useWorker = canUseBrowserWorker();
+        if (requireWorker && !useWorker) {
+            throw new BrowserPageOpsWorkerUnavailableError('Browser PDF tile worker is unavailable');
+        }
+        let render: ITileRender | undefined;
+        if (!beforeRun) {
+            try {
+                render = selectTileRender(request, renderId, viewerSourceId);
+            } catch (error) {
+                return createBrowserPageOpsFailure(
+                    'invalid-request',
+                    error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request',
+                );
+            }
+        }
+        if (useWorker && render?.inWorker) {
+            const hitOutcome = await renderPdfPageTileInWorker(request, {
+                retain: { key: render.retainKey, id: render.id },
+                signal,
+            });
+            switch (hitOutcome.status) {
+                case 'ok': {
+                    const validated = validateTilePixels(request, hitOutcome.pixels);
+                    if (isBrowserPageOpsWasmFailure(validated)) {
+                        releaseTileRender();
+                    } else if (!hitOutcome.retained && activeTileRender === render) {
+                        activeTileRender = undefined;
+                    }
+                    return validated;
+                }
+                case 'failed':
+                    releaseTileRender();
+                    return createBrowserPageOpsFailure(hitOutcome.error.code, hitOutcome.error.message);
+                case 'miss':
+                    break;
+                default:
+                    return assertNever(hitOutcome);
+            }
+        }
+        const session = render?.session;
+        if (!useWorker && session) {
+            const result = paintRegion(request, () => paintPreparedTile(session, request));
+            if (isBrowserPageOpsWasmFailure(result)) {
+                releaseTileRender();
+            }
+            return result;
+        }
+        if (render) {
+            render.inWorker = false;
+        }
+        releaseTileRender();
+        if (!render?.options || render.options.length <= MAX_RETAINED_TILE_OPTIONS) {
+            activeTileRender = render;
+        }
+        await beforeRun?.();
+        let result: IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure;
+        try {
+            result = await runRenderPageTile(payload.source, request, render, useWorker, signal);
+        } catch (error) {
+            if (render === activeTileRender) {
+                releaseTileRender();
+            }
+            throw error;
+        }
         if (isBrowserPageOpsWasmFailure(result) && render === activeTileRender) {
             releaseTileRender();
         }
         return result;
     }
 
-    const { pageNumber, resource, width, height } = request;
+    releaseTileRender();
+    await beforeRun?.();
+
+    const { pageNumber, resource, width, height, targetWidth, targetHeight } = request;
+    const { width: effectiveWidth, height: effectiveHeight } = resolvePdfPageImageEffectiveDimensions(request);
     const maxPixels = width * height;
-    const expectedBytes = maxPixels * 4;
+    const expectedBytes = effectiveWidth * effectiveHeight * 4;
     const { output, report } = await runBrowserPdfOperation(
         {
             operation: 'decodePageImageFile',
             afterPage: 0,
-            payload: { pageNumber, resource, maxPixels },
+            payload: {
+                pageNumber,
+                resource,
+                maxPixels,
+                ...(targetWidth === undefined ? {} : { targetWidth }),
+                ...(targetHeight === undefined ? {} : { targetHeight }),
+            },
         },
         [payload.source],
         signal ? { signal } : undefined,
@@ -257,8 +353,8 @@ async function runDecodePageImage(
         return (output?.size ?? 0) === 0 ? { pixels: null } : malformedFailure();
     }
     if (
-        parsedReport.output.width !== width ||
-        parsedReport.output.height !== height ||
+        parsedReport.output.width !== effectiveWidth ||
+        parsedReport.output.height !== effectiveHeight ||
         parsedReport.output.byteLength !== expectedBytes ||
         !output ||
         output.size !== expectedBytes
@@ -299,9 +395,10 @@ async function executeOperation(
     tileRenderId?: number,
     viewerSourceId?: number,
     signal?: AbortSignal,
+    requireWorker = false,
 ): Promise<IBrowserPageOpsWasmResultMap[TBrowserPageOpsWasmRequestType] | IBrowserPageOpsWasmFailure> {
     if (request.type === 'decodePageImage') {
-        return runDecodePageImage(request.payload, beforeRun, tileRenderId, viewerSourceId, signal);
+        return runDecodePageImage(request.payload, beforeRun, tileRenderId, viewerSourceId, signal, requireWorker);
     }
     await beforeRun?.();
     const runOpts = signal ? { signal } : undefined;
@@ -442,6 +539,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     tileRenderId?: number,
     viewerSourceId?: number,
     signal?: AbortSignal,
+    requireWorker = false,
 ): Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure> {
     try {
         return (await executeOperation(
@@ -450,6 +548,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
             tileRenderId,
             viewerSourceId,
             signal,
+            requireWorker,
         )) as IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure;
     } catch (error) {
         const failure = toBrowserPageOpsFailure(error);
