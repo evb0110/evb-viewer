@@ -349,6 +349,46 @@ fn final_layered_render_publishes_the_layers_instead_of_the_composite() {
     assert!(!output.planes.contains_key("path"));
 }
 
+/// Explicit Mixed with no recorded soft-alpha decision measures the page's
+/// own glyph sampling. This 190 DPI page's antialiased text must keep its
+/// 8-bit soft foreground instead of becoming a 1-bit stencil.
+#[test]
+fn explicit_mixed_without_a_soft_alpha_decision_keeps_antialiased_text_soft() {
+    let input = fixture("tests/fixtures/glyphs/antialiased-mixed-190dpi.png");
+    let opts = options(json!({
+        "outputMode": "mixed", "layout": "force-single", "cropContent": false,
+        "matchPageSize": false, "normalizeIllumination": false, "dpi": 190, "sourceDpi": 190,
+    }));
+    assert_eq!(opts.prefer_soft_alpha_foreground, None);
+    let (_, outputs) = render_planes(RenderPlan {
+        source_page_index: 0,
+        options: &opts,
+        rasters: Rasters {
+            input: &input,
+            analysis: None,
+            mask: None,
+            background: None,
+        },
+        trusted_foreground_jbig2: false,
+        analysis_dpi: None,
+        document_prior: None,
+        canvas_scope: CanvasScope::Page,
+        document_canvas: None,
+        pdf_page: None,
+        ink: None,
+        final_render: true,
+        outputs: vec![output_planes(BackgroundFile::Ppm)],
+    })
+    .unwrap();
+    let planes = &outputs[0].planes;
+    assert!(
+        planes.contains_key("foregroundAlphaPath"),
+        "{:?}",
+        planes.keys()
+    );
+    assert!(!planes.contains_key("foregroundMaskPath"));
+}
+
 #[test]
 fn preview_on_a_document_canvas_records_source_placement() {
     let input = fixture(GLYPH_FIXTURE);
