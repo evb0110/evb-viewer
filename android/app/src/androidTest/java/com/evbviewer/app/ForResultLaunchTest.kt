@@ -76,15 +76,20 @@ class ForResultLaunchTest {
         "localStorage.getItem('evb-viewer:browser:recentFiles') || ''",
     )
 
-    private fun call(action: String, names: List<String>) {
+    private fun call(action: String, names: List<String> = emptyList()) {
         val link = Uri.parse("evb-probe://open").buildUpon()
             .appendQueryParameter("action", action)
-            .appendQueryParameter("names", names.joinToString(","))
+            .apply { if (names.isNotEmpty()) appendQueryParameter("names", names.joinToString(",")) }
             .build()
         instrumentation.context.startActivity(
             Intent(Intent.ACTION_VIEW, link).setClassName(probe, "com.evbviewer.app.ForResultCallerActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
+    }
+
+    private fun closeCaller() {
+        call("close")
+        waitFor("caller closed") { records().none { it.first.startsWith("$probe/") } }
     }
 
     /** Waits until one viewer, rooted in its own task, shows every name and records it in recents, then checks its read grants. */
@@ -119,17 +124,21 @@ class ForResultLaunchTest {
     }
 
     @Test fun forResultOpensReachTheOneViewerTask() {
-        for (action in listOf("view", "send", "send_multiple")) {
-            val count = if (action == "send_multiple") 2 else 1
-            fun names() = List(count) { "evb-caller-" + UUID.randomUUID().toString().take(8) + ".pdf" }
-            val cold = names()
-            call(action, cold)
-            val first = opened(cold)
-            val running = names()
-            call(action, running)
-            assertSame(first, opened(cold + running))
-            instrumentation.runOnMainSync { first.finish() }
-            waitFor("viewer closed") { live().isEmpty() && records().none { it.first == viewer } }
+        try {
+            for (action in listOf("view", "send", "send_multiple")) {
+                val count = if (action == "send_multiple") 2 else 1
+                fun names() = List(count) { "evb-caller-" + UUID.randomUUID().toString().take(8) + ".pdf" }
+                val cold = names()
+                call(action, cold)
+                val first = opened(cold)
+                val running = names()
+                call(action, running)
+                assertSame(first, opened(cold + running))
+                instrumentation.runOnMainSync { first.finish() }
+                waitFor("viewer closed") { live().isEmpty() && records().none { it.first == viewer } }
+            }
+        } finally {
+            closeCaller()
         }
     }
 }

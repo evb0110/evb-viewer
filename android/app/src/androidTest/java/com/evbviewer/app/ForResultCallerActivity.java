@@ -14,7 +14,7 @@ import java.util.ArrayList;
  * Opens its own PDFs in the viewer the way Telegram does: from its own task, with
  * startActivityForResult and only a read grant. Uses framework classes only, because
  * it runs in the test APK's process. Launch with evb-probe://open?action=view&names=a.pdf
- * (action is view, send or send_multiple).
+ * (action is view, send, send_multiple, or close to remove its task).
  */
 public final class ForResultCallerActivity extends Activity {
     @Override
@@ -23,6 +23,10 @@ public final class ForResultCallerActivity extends Activity {
         if (state != null) return;
         Uri link = getIntent().getData();
         String action = link.getQueryParameter("action");
+        if ("close".equals(action)) {
+            finishAndRemoveTask();
+            return;
+        }
         ArrayList<Uri> uris = new ArrayList<>();
         for (String name : link.getQueryParameter("names").split(",")) {
             write(name);
