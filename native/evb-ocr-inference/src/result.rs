@@ -342,7 +342,12 @@ impl SymbolResult {
 
 /// `ClipToRange(100 + 5 * certainty, 0.0f, 100.0f)` (f32; FMA on aarch64 as in the Tesseract build).
 pub fn certainty_to_conf(c: f32) -> f32 {
-    (if crate::act::fma_contract() { 5.0_f32.mul_add(c, 100.0) } else { 5.0 * c + 100.0 }).clamp(0.0, 100.0)
+    (if crate::act::fma_contract() {
+        5.0_f32.mul_add(c, 100.0)
+    } else {
+        5.0 * c + 100.0
+    })
+    .clamp(0.0, 100.0)
 }
 
 impl Paragraph {

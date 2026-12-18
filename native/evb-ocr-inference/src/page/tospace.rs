@@ -538,7 +538,8 @@ fn row_spacing_stats(
         {
             sane_space = block_space_gap_width as f32;
         } else {
-            sane_space = ((h.lp.tosp_min_sane_kn_sp as f32) * r.kern_size.max(2.5)).max(r.xheight / 2.0);
+            sane_space =
+                ((h.lp.tosp_min_sane_kn_sp as f32) * r.kern_size.max(2.5)).max(r.xheight / 2.0);
         }
         r.space_size = sane_space;
         r.space_threshold = (((r.space_size + r.kern_size) as f64 / h_factor).floor()) as i32;
@@ -564,8 +565,8 @@ fn row_spacing_stats(
         r.max_nonspace = r.space_threshold;
         r.min_space = r.space_threshold + 1;
     } else {
-        r.min_space =
-            ((h.lp.tosp_fuzzy_space_factor * r.xheight as f64).ceil() as i32).min(r.space_size as i32);
+        r.min_space = ((h.lp.tosp_fuzzy_space_factor * r.xheight as f64).ceil() as i32)
+            .min(r.space_size as i32);
         if r.min_space <= r.space_threshold {
             r.min_space = r.space_threshold + 1;
         }

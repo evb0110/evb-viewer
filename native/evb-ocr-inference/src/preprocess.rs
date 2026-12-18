@@ -392,7 +392,6 @@ fn unsharp_2d(src: &Gray, hw: usize, fract: f32) -> Gray {
     d
 }
 
-
 // ------------------------------------------------------------------ Tesseract side
 pub struct Prepared {
     pub input: Tensor,

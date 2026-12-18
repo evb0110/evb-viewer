@@ -490,11 +490,9 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     max_pixels: u64,
     default_dpi: Option<u32>,
     max_tiff_frames: usize,
-    #[cfg_attr(
-        target_family = "wasm",
-        allow(unused_variables, unused_mut)
-    )]
-    mut budget: Option<TiffBudget<'_, '_>>,
+    #[cfg_attr(target_family = "wasm", allow(unused_variables, unused_mut))] mut budget: Option<
+        TiffBudget<'_, '_>,
+    >,
     mut on_page: impl FnMut(ImagePage) -> Result<()>,
 ) -> Result<usize> {
     let mut decoder = Decoder::new(BufReader::with_capacity(256 * 1024, reader))?;

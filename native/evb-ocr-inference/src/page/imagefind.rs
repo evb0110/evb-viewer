@@ -100,7 +100,6 @@ pub fn find_images_packed(pixp: &PBits) -> PBits {
     result
 }
 
-
 // ------------------------------------------------------------------ image partitions (FindImagePartitions)
 
 /// Fraction of black pixels that may be dropped from a nearly rectangular image

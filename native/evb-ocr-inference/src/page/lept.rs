@@ -1015,7 +1015,6 @@ fn hfill(word: u32, mask: u32) -> u32 {
     up(mask, s) | up(mask.reverse_bits(), s.reverse_bits()).reverse_bits()
 }
 
-
 /// Geometry of a packed seed fill: `h` rows / `wpl` words are processed (the intersection of seed and mask).
 /// `full` / `endmask`: the `pixEqual` comparison of the seed (whole words, then the masked last word).
 #[derive(Clone, Copy)]

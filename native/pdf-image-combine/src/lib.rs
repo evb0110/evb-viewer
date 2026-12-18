@@ -6006,8 +6006,8 @@ mod tests {
     fn image_page_width_points_validates_inputs_and_scales_rotated_pages() {
         const TARGET_WIDTH: f64 = 595.276;
         for bad_width in [0.0, -5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let err =
-                validate_image_page_width_points(Some(bad_width)).expect_err("bad width should fail");
+            let err = validate_image_page_width_points(Some(bad_width))
+                .expect_err("bad width should fail");
             let native = err
                 .downcast_ref::<NativeError>()
                 .expect("expected NativeError");
@@ -6113,7 +6113,8 @@ mod tests {
         };
         let names = vec!["first.png".to_string(), "multi.tiff".to_string()];
         let mut pdf = Vec::new();
-        let count = job::write_images(&host, &mut pdf, &names, 0, names.len(), Some(595.0)).unwrap();
+        let count =
+            job::write_images(&host, &mut pdf, &names, 0, names.len(), Some(595.0)).unwrap();
         assert_eq!(count, 3);
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
