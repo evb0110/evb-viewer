@@ -97,7 +97,7 @@ describe('seeding a normal open from its reading view', () => {
     it("opens at the remembered page and view, as the opening's own restore", async () => {
         const opening = createOpeningView();
 
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40), false);
 
         expect(opening.readTarget()).toEqual({
             source: 'restore',
@@ -117,7 +117,7 @@ describe('seeding a normal open from its reading view', () => {
     it('keeps the defaults when the admitted source has another page count', async () => {
         const opening = createOpeningView();
 
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(41));
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(41), false);
 
         expect(opening.readTarget()).toEqual(openingPageOne);
         expect(opening.view.zoomMode).toBe('fit-width');
@@ -126,7 +126,7 @@ describe('seeding a normal open from its reading view', () => {
     it('keeps the view of a reader who moved it while the open ran', async () => {
         const opening = createOpeningView(() => true);
 
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40), false);
 
         expect(opening.readTarget()).toEqual(openingPageOne);
         expect(opening.view.zoomMode).toBe('fit-width');
@@ -138,7 +138,7 @@ describe('seeding a normal open from its reading view', () => {
             anchor,
         });
         const opening = createOpeningView();
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40), false);
         finishOpeningReader(opening.controller, opening.opening);
 
         expect(opening.readTarget()).toEqual({
@@ -156,7 +156,7 @@ describe('seeding a normal open from its reading view', () => {
         files.readPdfOpeningPage.mockResolvedValue(2);
         const opening = createOpeningView();
 
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40), false);
 
         expect(files.readPdfOpeningPage).toHaveBeenCalledWith(source);
         expect(opening.readTarget()).toEqual({
@@ -172,7 +172,7 @@ describe('seeding a normal open from its reading view', () => {
         files.readPdfOpeningPage.mockResolvedValue(2);
         const opening = createOpeningView();
 
-        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40));
+        await seedOpeningSource(opening.controller, source, () => Promise.resolve(40), false);
 
         expect(files.readPdfOpeningPage).not.toHaveBeenCalled();
         expect(opening.readTarget()).toEqual({
@@ -188,12 +188,12 @@ describe('seeding a normal open from its reading view', () => {
         recent.readingView.mockResolvedValue(null);
         files.readPdfOpeningPage.mockResolvedValue(99);
         const outOfRange = createOpeningView();
-        await seedOpeningSource(outOfRange.controller, source, () => Promise.resolve(40));
+        await seedOpeningSource(outOfRange.controller, source, () => Promise.resolve(40), false);
         expect(outOfRange.readTarget()).toEqual(openingPageOne);
 
         files.readPdfOpeningPage.mockResolvedValue(2);
         const moved = createOpeningView(() => true);
-        await seedOpeningSource(moved.controller, source, () => Promise.resolve(40));
+        await seedOpeningSource(moved.controller, source, () => Promise.resolve(40), false);
         expect(moved.readTarget()).toEqual(openingPageOne);
     });
 });

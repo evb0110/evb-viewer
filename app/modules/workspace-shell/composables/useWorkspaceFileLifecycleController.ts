@@ -134,9 +134,9 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
     const { t } = useTypedI18n();
     const getViewerLifecycleHooks = () => options.createViewerLifecycleHooks?.() ?? [];
     // An open's admitted source, before any page of it is drawn.
-    async function admitOpeningSource(source: TDocumentRef, pageCount: () => Promise<number | null>) {
+    async function admitOpeningSource(source: TDocumentRef, pageCount: () => Promise<number | null>, isDjvu: boolean) {
         for (const hooks of getViewerLifecycleHooks()) {
-            await hooks.beforeSourcePresented?.(source, pageCount);
+            await hooks.beforeSourcePresented?.(source, pageCount, isDjvu);
         }
     }
     const pdfFile = usePdfFile(options);
@@ -247,7 +247,7 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
                 // After main accepts the DjVu and before its pages are shown.
                 closeActiveDocument: async (pageCount) => {
                     await closeFile();
-                    return admitOpeningSource(djvuPath, () => Promise.resolve(pageCount));
+                    return admitOpeningSource(djvuPath, () => Promise.resolve(pageCount), true);
                 },
                 setOriginalPath: (path) => {
                     options.document.commitFile(
@@ -423,7 +423,7 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
         markDirty: pdfFile.markDirty,
 
         admitOpeningSource: (source: TDocumentRef, pageCount: () => Promise<number | null>) =>
-            recoveryDirtyBaseline.value ? Promise.resolve() : admitOpeningSource(source, pageCount),
+            recoveryDirtyBaseline.value ? Promise.resolve() : admitOpeningSource(source, pageCount, false),
         pdfError,
         pdfFailurePresentation,
 

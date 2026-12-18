@@ -83,7 +83,7 @@ export async function rememberReadingView(controller: IWorkspaceDocumentControll
  * view still shows the old place.)
  */
 export function createReadingViewLifecycleHooks(controller: IWorkspaceDocumentController): IWorkspaceViewerLifecycleHooks {
-    return { beforeSourcePresented: (source, pageCount) => seedOpeningSource(controller, source, pageCount) };
+    return { beforeSourcePresented: (source, pageCount, isDjvu) => seedOpeningSource(controller, source, pageCount, isDjvu) };
 }
 
 type TOpeningSurface = Pick<IDocumentOpenSurfaceSession, 'navigate'>;
@@ -155,6 +155,7 @@ export async function seedOpeningSource(
     controller: IWorkspaceDocumentController,
     sourceRef: TDocumentRef,
     sourcePageCount: () => Promise<number | null>,
+    isDjvu: boolean,
 ) {
     const opening = openingReaders.get(controller);
     if (!opening) {
@@ -167,7 +168,8 @@ export async function seedOpeningSource(
         BrowserLogger.warn('recent-files', 'The reading view could not be read', error);
     }
     if (!reading) {
-        if (controller.snapshot.value.identity.isDjvu) {
+        // The open commits its DjVu identity after this admission, so the caller says what it admits.
+        if (isDjvu) {
             return;
         }
         const readOpeningPage = getDocumentFilesCapability().readPdfOpeningPage;
