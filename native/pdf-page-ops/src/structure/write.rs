@@ -61,6 +61,22 @@ pub(super) fn spellings(bytes: &[u8], doc: &Document) -> Result<Reals> {
     )
 }
 
+pub(super) fn save_with_streams<'a, S: ByteSource + 'a>(
+    doc: &Document,
+    reals: &Reals,
+    raw: impl Fn(ObjectId) -> Option<(&'a S, u64, u64)>,
+    output: &mut impl Write,
+) -> Result<()> {
+    let output = io::BufWriter::with_capacity(1 << 20, output);
+    write_document(
+        doc,
+        raw,
+        |id, path, value| lookup_real_spelling(reals, id, path, value),
+        output,
+    )?;
+    Ok(())
+}
+
 pub(super) fn save(
     doc: &Document,
     reals: &Reals,

@@ -64,13 +64,15 @@ pub(super) fn rotate(doc: &mut Document, pages: &[ObjectId], rotations: &[Rotati
     Ok(())
 }
 
-pub(super) fn assemble(
-    inputs: &[&[u8]],
+pub(super) type StreamOrigins = HashMap<ObjectId, (usize, u64, u64)>;
+
+pub(super) fn assemble<S: ByteSource>(
+    inputs: &[AssembleInput<'_, S>],
     primary: Option<usize>,
     selections: &[Selection],
     coalesce: bool,
-    warnings: &mut Vec<String>,
     reals: &mut Reals,
+    stream_origins: &mut StreamOrigins,
 ) -> Result<(Document, Vec<ObjectId>)> {
     if selections.is_empty()
         || primary.is_some_and(|p| p >= inputs.len())
@@ -92,9 +94,10 @@ pub(super) fn assemble(
     }
     let mut total = 0;
     let mut labelled = false;
-    for (index, bytes) in inputs.iter().enumerate() {
-        let (doc, pages) = load(bytes, warnings)?;
-        assert_plaintext_base(&doc, "Cannot assemble encrypted PDFs")?;
+    for (index, input) in inputs.iter().enumerate() {
+        let doc = input.document();
+        let pages = input.pages();
+        assert_plaintext_base(doc, "Cannot assemble encrypted PDFs")?;
         if target.version < doc.version {
             target.version.clone_from(&doc.version);
         }
@@ -102,7 +105,7 @@ pub(super) fn assemble(
         let mut labels = match doc.catalog()?.get(b"PageLabels") {
             Ok(tree) => {
                 labelled = true;
-                read_page_label_ranges(&doc, tree, count)?
+                read_page_label_ranges(doc, tree, count)?
             }
             Err(_) => Vec::new(),
         };
@@ -129,12 +132,13 @@ pub(super) fn assemble(
         import(
             &mut target,
             root,
-            &doc,
+            index,
+            input,
             mapped,
             primary == Some(index),
             coalesce,
-            &write::spellings(bytes, &doc)?,
             reals,
+            stream_origins,
         )?;
         sources.push(labels);
     }
@@ -156,7 +160,7 @@ pub(super) fn assemble(
             output_pages.push(if seen.insert(page) {
                 page
             } else {
-                duplicate(&mut target, page, reals)?
+                duplicate(&mut target, page, reals, stream_origins)?
             });
         }
     }
@@ -192,16 +196,20 @@ fn label_at(label: &PdfCombinePageLabelRange, index: u32) -> Result<Object> {
 
 // Reserve page identities before copying any links. Walk indirect references
 // iteratively so a long outline or a cyclic resource graph is safe.
-fn import(
+#[allow(clippy::too_many_arguments)]
+fn import<S: ByteSource>(
     target: &mut Document,
     root: ObjectId,
-    doc: &Document,
+    source_index: usize,
+    input: &AssembleInput<'_, S>,
     pages: std::collections::BTreeMap<ObjectId, ObjectId>,
     primary: bool,
     coalesce: bool,
-    source_reals: &Reals,
     reals: &mut Reals,
+    stream_origins: &mut StreamOrigins,
 ) -> Result<()> {
+    let doc = input.document();
+    let source_reals = input.reals();
     let mut mapped = HashMap::new();
     let mut pending = Vec::new();
     let mut copy = |obj: Object, target: &mut Document, pending: &mut Vec<_>| {
@@ -262,7 +270,7 @@ fn import(
         let dict = page.as_dict_mut()?;
         dict.set("Parent", root);
         if merge {
-            let content = page_content_with_limit(doc, id, MAX_DECOMPRESSED_PDF_STREAM_BYTES)?;
+            let content = input.read_page_content(id)?;
             let mut stream = Stream::new(Dictionary::new(), content);
             stream.compress()?;
             dict.set("Contents", target.add_object(stream));
@@ -304,14 +312,26 @@ fn import(
                         .and_then(Object::as_dict)
                         .is_ok_and(|ap| {
                             ap.len() == 1
-                                && ap
-                                    .get_deref(b"N", doc)
-                                    .and_then(Object::as_stream)
-                                    .is_ok_and(|s| s.content.is_empty())
+                                && ap.get(b"N").and_then(|n| doc.dereference(n)).is_ok_and(
+                                    |(n_id, n_obj)| {
+                                        n_obj.as_stream().is_ok_and(|s| match n_id {
+                                            Some(stream_id) => input.stream_is_empty(stream_id, s),
+                                            None => s.content.is_empty(),
+                                        })
+                                    },
+                                )
                         })
                 {
                     annotation.remove(b"AP");
                 }
+            }
+        }
+        if matches!(object, Object::Stream(ref stream) if stream.content.is_empty()) {
+            if let Some((offset, len)) = input.stream_range(id) {
+                if len > MAX_EAGER_BYTES {
+                    return Err(too_large_stream(len));
+                }
+                stream_origins.insert(new, (source_index, offset, len));
             }
         }
         let obj = copy(object, target, &mut pending)?;
@@ -325,7 +345,12 @@ fn import(
 
 // A repeated page can share content and resources, but not the annotation
 // dictionaries, their page back-links or their popup/reply references.
-fn duplicate(doc: &mut Document, page: ObjectId, reals: &mut Reals) -> Result<ObjectId> {
+fn duplicate(
+    doc: &mut Document,
+    page: ObjectId,
+    reals: &mut Reals,
+    stream_origins: &mut StreamOrigins,
+) -> Result<ObjectId> {
     let new = doc.new_object_id();
     let mut dict = doc.get_dictionary(page)?.clone();
     let mut remap = HashMap::from([(page, new)]);
@@ -338,6 +363,9 @@ fn duplicate(doc: &mut Document, page: ObjectId, reals: &mut Reals) -> Result<Ob
     for (old, new) in &remap {
         if let Some(tokens) = reals.get(old) {
             reals.insert(*new, tokens.clone());
+        }
+        if let Some(&origin) = stream_origins.get(old) {
+            stream_origins.insert(*new, origin);
         }
     }
     for entry in &mut entries {

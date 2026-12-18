@@ -2,15 +2,19 @@ use crate::{protocol::ImageOptions, Result};
 use evb_native_support::job::Host;
 use evb_pdf_image_combine::job::write_images;
 use evb_pdf_page_ops::structure::{self, Operation, Report, Selection};
-use std::{io::Write, path::Path};
+use evb_pdf_reader::pdf_source::ByteSource;
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 pub(super) fn structure(host: &impl Host, op: &Operation, count: usize) -> Result<Report> {
     let sources = (0..count)
         .map(|i| Ok((evb_pdf_page_ops::job_source(host, i), host.input_len(i)?)))
-        .collect::<std::io::Result<Vec<_>>>()?;
+        .collect::<io::Result<Vec<_>>>()?;
     match op {
         Operation::Check | Operation::PageCount | Operation::Inspect { .. } => {
-            structure::execute_sources(op, &sources, &mut std::io::sink())
+            structure::execute_sources(op, &sources, &mut io::sink())
         }
         _ => {
             let mut output = LazyOutput { host, file: None };
@@ -27,7 +31,7 @@ struct LazyOutput<'a, H> {
 }
 
 impl<H: Host> Write for LazyOutput<'_, H> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let file = match &mut self.file {
             Some(file) => file,
             None => self.file.insert(self.host.create("output")?),
@@ -35,7 +39,7 @@ impl<H: Host> Write for LazyOutput<'_, H> {
         file.write(buf)
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> io::Result<()> {
         match &mut self.file {
             Some(file) => file.flush(),
             None => Ok(()),
@@ -43,17 +47,27 @@ impl<H: Host> Write for LazyOutput<'_, H> {
     }
 }
 
-fn execute(host: &impl Host, op: &Operation, inputs: &[Vec<u8>]) -> Result<Report> {
-    let sources: Vec<_> = inputs.iter().map(Vec::as_slice).collect();
-    match op {
-        Operation::Check | Operation::PageCount | Operation::Inspect { .. } => {
-            structure::execute(op, &sources, &mut std::io::sink())
+enum CombinePart<'a, H> {
+    Host { host: &'a H, index: usize },
+    Memory(Vec<u8>),
+}
+
+impl<H: Host> ByteSource for CombinePart<'_, H> {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        match self {
+            Self::Host { host, index } => {
+                evb_pdf_page_ops::job_source(*host, *index).read_at(offset, buffer)
+            }
+            Self::Memory(bytes) => bytes.as_slice().read_at(offset, buffer),
         }
-        _ => {
-            let mut output = host.create("output")?;
-            let report = structure::execute(op, &sources, &mut output)?;
-            output.flush()?;
-            Ok(report)
+    }
+
+    fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Host { host, index } => {
+                evb_pdf_page_ops::job_source(*host, *index).copy_range(offset, len, output)
+            }
+            Self::Memory(bytes) => bytes.as_slice().copy_range(offset, len, output),
         }
     }
 }
@@ -82,15 +96,18 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
     let mut at = 0;
     while at < names.len() {
         if is_document(&names[at]) {
-            let data = host.input(at)?;
-            parts.push(if is_djvu(&names[at]) {
-                evb_djvu::convert(&data, &Default::default(), |_, _| {
+            if is_djvu(&names[at]) {
+                let data = host.input(at)?;
+                let pdf = evb_djvu::convert(&data, &Default::default(), |_, _| {
                     host.progress(at as u32, names.len() as u32).is_ok()
                 })?
-                .pdf
+                .pdf;
+                let len = pdf.len() as u64;
+                parts.push((CombinePart::Memory(pdf), len));
             } else {
-                data
-            });
+                let len = host.input_len(at)?;
+                parts.push((CombinePart::Host { host, index: at }, len));
+            }
             at += 1;
             host.progress(at as u32, names.len() as u32)?;
         } else {
@@ -107,7 +124,8 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
                 names.len(),
                 width,
             )?;
-            parts.push(part);
+            let len = part.len() as u64;
+            parts.push((CombinePart::Memory(part), len));
         }
     }
     let op = Operation::AssemblePages {
@@ -117,5 +135,8 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<usize>
             .collect(),
         coalesce: false,
     };
-    Ok(execute(host, &op, &parts)?.page_count as usize)
+    let mut output = LazyOutput { host, file: None };
+    let report = structure::execute_sources(&op, &parts, &mut output)?;
+    output.flush()?;
+    Ok(report.page_count as usize)
 }
