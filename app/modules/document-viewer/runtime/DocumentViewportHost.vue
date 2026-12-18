@@ -32,11 +32,7 @@
                 :data-page-source-visual="openingPageVisual"
                 data-testid="document-page-source-page"
             >
-                <DocumentPageSkeleton
-                    :content-height="openingPageShell.height"
-                    deferred
-                    opening
-                />
+                <DocumentPageSkeleton />
             </section>
         </div>
         <slot />

@@ -201,7 +201,7 @@ interface IResidentRaster {
 const LANE_ORDER: Record<TPdfRasterLane, number> = {
     'navigation-target': 600,
     'viewport-visible': 500,
-    'viewport-detail': 550,
+    'viewport-detail': 610,
     'viewport-nearby': 300,
     'thumbnail-current': 200,
     'thumbnail-visible': 200,

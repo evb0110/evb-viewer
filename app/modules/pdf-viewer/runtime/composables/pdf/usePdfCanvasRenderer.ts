@@ -153,13 +153,13 @@ export interface IPdfPageRegion {
 
 interface IRenderCanvasOptions {
     /**
-     * Paints only this part of the page, repeating the annotation state of the
-     * committed whole-page raster it lies on.
+     * Reuse the base annotation state when one is available. A visible
+     * region painted first prepares annotations like a whole page.
      */
     region?:
         | {
               area: IPdfPageRegion;
-              base: IPdfLayerRenderResult;
+              base: IPdfLayerRenderResult | undefined;
           }
         | undefined;
     annotationInput?: IPdfAnnotationRenderInput | (() => Promise<IPdfAnnotationRenderInput>);
@@ -328,7 +328,7 @@ export const usePdfCanvasRenderer = (deps: {
     }
 
     async function createAnnotationRenderOptions(pdfPage: IPdfPage, options?: IRenderCanvasOptions) {
-        if (options?.region) {
+        if (options?.region?.base) {
             const { annotationInput } = options.region.base;
             const excludedIds = annotationInput?.excludedIds ?? toValue(options.hiddenAnnotationIds);
             return {

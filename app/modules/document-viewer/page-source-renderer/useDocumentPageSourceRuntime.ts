@@ -1441,7 +1441,6 @@ export const useDocumentPageSourceRuntime = (options: {
         presentation,
         loadGeneration: transitions.loadGeneration,
         mountedPages,
-        pageLayouts,
         setPageElement,
         surfaceStyle,
         viewerExpose: {

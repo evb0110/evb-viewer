@@ -60,6 +60,73 @@ describe('browser document lifecycle UI', () => {
         }
     });
 
+    it('opens a tall sheet at reading density across the visible area with no placeholder animation', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1320, height: 900 }, deviceScaleFactor: 2 });
+        try {
+            const pdf = await PDFDocument.create();
+            const sheet = pdf.addPage([420, 7000]);
+            sheet.drawRectangle({ x: 0, y: 0, width: 420, height: 7000 });
+            await page.addInitScript(() => {
+                function sample() {
+                    const viewer = document.querySelector<HTMLElement>('#pdf-viewer');
+                    const first = viewer?.querySelector<HTMLElement>('.page_container[data-page="1"]');
+                    const paper = first?.getBoundingClientRect();
+                    const root = document.documentElement;
+                    if (document.querySelector('.document-page-skeleton')?.getAnimations({ subtree: true }).length) {
+                        root.dataset.animatedPaper = 'true';
+                    }
+                    if (viewer && first && paper && !document.querySelector('.document-viewer-chassis__opening-page')) {
+                        const view = viewer.getBoundingClientRect();
+                        const left = Math.max(view.left + viewer.clientLeft, paper.left);
+                        const right = Math.min(view.left + viewer.clientLeft + viewer.clientWidth, paper.right);
+                        const top = Math.max(view.top + viewer.clientTop, paper.top);
+                        const bottom = Math.min(view.top + viewer.clientTop + viewer.clientHeight, paper.bottom);
+                        const canvases = Array.from(first.querySelectorAll<HTMLCanvasElement>('.page_canvas canvas')).filter((canvas) =>
+                            canvas.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
+                        );
+                        if (canvases.length && right > left && bottom > top) {
+                            const density = [];
+                            for (const y of [top + 2, bottom - 2]) {
+                                for (const x of [left + 2, right - 2]) {
+                                    let sharpness = 0;
+                                    for (const canvas of canvases) {
+                                        const rect = canvas.getBoundingClientRect();
+                                        if (x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom) {
+                                            const scale = canvas.width / rect.width;
+                                            const pixel = canvas
+                                                .getContext('2d')!
+                                                .getImageData(
+                                                    (x - rect.left) * scale,
+                                                    ((y - rect.top) * canvas.height) / rect.height,
+                                                    1,
+                                                    1,
+                                                );
+                                            if (pixel.data[0] === 0 && pixel.data[3] === 255) {
+                                                sharpness = scale;
+                                            }
+                                        }
+                                    }
+                                    density.push(sharpness);
+                                }
+                            }
+                            root.dataset.firstDensity = String(Math.min(...density));
+                            return;
+                        }
+                    }
+                    requestAnimationFrame(sample);
+                }
+                requestAnimationFrame(sample);
+            });
+            await openPdfFromChooser(page, { name: 'tall-sheet.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+            await settleActiveOpen(page);
+            await page.locator('html[data-first-density]').waitFor({ state: 'attached' });
+            expect(await page.locator('html').getAttribute('data-animated-paper')).toBeNull();
+            expect(Number(await page.locator('html').getAttribute('data-first-density'))).toBeCloseTo(2, 2);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('shows a prefetched scan at reading resolution on the first frame that scrolls it into view', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1900, height: 900 }, deviceScaleFactor: 2 });
         try {

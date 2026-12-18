@@ -22,6 +22,7 @@
             class="page_canvas"
             :class="{ 'page_canvas--shell-owned': paintMode === 'shell-owned' }"
         >
+            <DocumentPageSkeleton v-if="showSkeleton && raster === null && !renderFailed" />
             <div
                 class="page_canvas__render-layer canvasWrapper"
                 :class="{ 'document-page-visual--committed': raster !== null }"
@@ -31,14 +32,8 @@
                 class="page_selection_layer"
                 aria-hidden="true"
             ></div>
-            <DocumentPageSkeleton
-                v-if="showSkeleton && raster === null && !renderFailed"
-                :deferred="deferSkeleton"
-                :padding="pageSkeletonPadding"
-                :content-height="pageSkeletonContentHeight"
-            />
             <div
-                v-else-if="renderFailed"
+                v-if="renderFailed"
                 class="pdf-page-render-error"
                 role="alert"
             >
@@ -69,7 +64,6 @@ import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnno
 import PdfImagePlacementOverlay from '@app/modules/pdf-viewer/components/PdfImagePlacementOverlay.vue';
 import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import { shouldClearPdfPageSelection } from '@app/modules/pdf-viewer/engine/annotations/shouldClearPdfPageSelection';
-import { usePdfSkeletonContext } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
 import type { TPageNumber } from '@contracts/pageNumbers';
 import type { TDocumentLivePagePaintMode } from '@app/modules/document-viewer/public/viewerRuntime';
@@ -80,7 +74,6 @@ import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/anno
 interface IProps {
     page: TPageNumber;
     shouldShowSkeleton: (page: TPageNumber) => boolean;
-    deferSkeleton?: boolean;
     paintMode?: TDocumentLivePagePaintMode;
     isPageRenderFailed: (page: TPageNumber) => boolean;
     renderErrorLabel?: string;
@@ -101,7 +94,6 @@ interface IProps {
 const {
     page,
     shouldShowSkeleton,
-    deferSkeleton = false,
     paintMode = 'visible',
     isPageRenderFailed,
     renderErrorLabel = '',
@@ -145,11 +137,6 @@ watch(
     },
     { flush: 'post' },
 );
-
-const { scaledSkeletonPadding, scaledPageHeight, resolvePageSkeletonMetrics } = usePdfSkeletonContext();
-const pageSkeletonMetrics = computed(() => resolvePageSkeletonMetrics(page));
-const pageSkeletonPadding = computed(() => pageSkeletonMetrics.value?.padding ?? scaledSkeletonPadding.value ?? undefined);
-const pageSkeletonContentHeight = computed(() => pageSkeletonMetrics.value?.height ?? scaledPageHeight.value ?? 760);
 
 const annotationEditorSurface = inject(annotationEditorSurfaceKey, null);
 const shouldMountAnnotationEditorLayer = computed(() => {

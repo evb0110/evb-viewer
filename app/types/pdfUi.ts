@@ -18,13 +18,6 @@ export interface IPdfBookmarkChangePayload {
     history?: TPdfBookmarkChangeHistoryMode;
 }
 
-export interface IContentInsets {
-    top: number;
-    right: number;
-    bottom: number;
-    left: number;
-}
-
 export interface IPdfPageMetric {
     width: number;
     height: number;

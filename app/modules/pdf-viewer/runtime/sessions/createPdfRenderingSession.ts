@@ -140,8 +140,13 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         viewerContainer: options.viewerContainer,
         renderedPageStateVersion,
         markPageStateChanged,
-        getCommittedVisualRequestId: (pageNumber) =>
-            isCommittedVisual(pageNumber) ? (pageResources.get(pageNumber).shown?.requestId ?? null) : null,
+        getCommittedVisualRequestId: (pageNumber) => {
+            const resource = pageResources.get(pageNumber);
+            if (isCommittedVisual(pageNumber)) {
+                return resource.shown?.requestId ?? null;
+            }
+            return detailRaster.hasCurrentCoverage(pageNumber) ? (resource.job?.requestId ?? null) : null;
+        },
         queueFrame: () => queueFrame(),
         emitInitialVisualReady: options.emitInitialVisualReady,
     });
@@ -887,11 +892,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     queueFrame();
                 }
                 clearPageRotationPreview(pageNumber, false);
-                initialVisual.handlePageCanvasMounted(canvasFence(prepared.job, demand));
-                const mandatory = viewport.demand.value.mandatoryRaster;
-                if (mandatory && isMandatoryRasterSettled(mandatory.range, renderVersion)) {
-                    viewport.settleMandatoryRaster(mandatory.id, true);
-                }
+                reportMountedVisual(prepared.job);
                 return true;
             };
             await pageRenderer.renderCommittedPageLayers(
@@ -1210,6 +1211,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     job.renderOptions.contentIntent === 'canvas-only-refine',
             )
             .forEach((job) => pageResources.setJobState(job.demand.pageNumber, job, 'in-flight'));
+        if (!isStretchAndSettleActive() && !renderOptions.annotationCommit) {
+            detailRaster.reconcile(demand.requiredPages.map(toPageNumber), true);
+        }
         scheduler.setDemand({
             sourceId: viewportRasterSourceId,
             input: schedulableJobs.map((job) => job.demand),
@@ -1480,6 +1484,16 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         const job = pageResources.get(pageNumber).job;
         return job?.rasterState === 'failed' && job.demand.consumerGeneration === renderVersion;
     }
+    function isPageVisualReady(pageNumber: TPageNumber) {
+        return isCommittedVisual(pageNumber) || detailRaster.hasCurrentCoverage(pageNumber);
+    }
+    function reportMountedVisual(job: IPdfRasterJob) {
+        initialVisual.handlePageCanvasMounted(canvasFence(job, job.demand));
+        const mandatory = viewport.demand.value.mandatoryRaster;
+        if (mandatory && isMandatoryRasterSettled(mandatory.range, renderVersion)) {
+            viewport.settleMandatoryRaster(mandatory.id, true);
+        }
+    }
     // Unsettled only while a range page this pass could paint (mounted, given a job, not failed) has no
     // pixels at the current scale, as when Fit Width moved the scale under it; a retired version settles.
     function isMandatoryRasterSettled(range: PdfUi.IPageRange, version: number) {
@@ -1492,7 +1506,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pages.every(
                 (page) =>
                     !getMountedRasterTarget(page) ||
-                    isCommittedVisual(page) ||
+                    isPageVisualReady(page) ||
                     isPageRenderFailed(page) ||
                     isAwaitingRotationRevision(page),
             )
@@ -1684,6 +1698,25 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         isActive: options.isActive,
         getScheduler: () => documentSession.rasterScheduler,
         getDocument: () => documentSession.pdfDocument.value,
+        getAnnotationSignature: pageRenderer.annotationPaintIdentity,
+        canPaintFirst(pageNumber) {
+            const { job } = pageResources.get(pageNumber);
+            return (
+                job?.rasterState === 'in-flight' &&
+                isRasterTargetCurrent(job, pageNumber) &&
+                !job.renderOptions.forceRerender &&
+                !job.renderOptions.annotationCommit &&
+                !rotationPreviewCanvases.has(pageNumber) &&
+                !isAwaitingRotationRevision(pageNumber) &&
+                !rasterCache.has(pageNumber, retainedRasterKey(pageNumber, job.targetScale, job.targetOutputScale))
+            );
+        },
+        onFirstPaint(pageNumber) {
+            const { job } = pageResources.get(pageNumber);
+            if (job && isRasterTargetCurrent(job, pageNumber)) {
+                reportMountedVisual(job);
+            }
+        },
         getMountedTarget: getMountedRasterTarget,
         getScale: (pageNumber) => viewport.getPageRenderScale(pageNumber),
         getOutputScale: () => options.outputScale.value,
@@ -2424,7 +2457,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         releaseUnmountedPage: (pageNumber: TPageNumber) => clearAuthoritativePage(pageNumber),
         waitForPageTextLayerReady,
         renderedPageStateVersion,
-        isPageVisualReady: isCommittedVisual,
+        isPageVisualReady,
         getCommittedPageScale: (pageNumber: TPageNumber) =>
             isPagePainted(pageNumber) ? (pageResources.get(pageNumber).shown?.targetScale ?? null) : null,
         isPagePainted,

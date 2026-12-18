@@ -44,7 +44,6 @@ import { resolvePdfRasterResidencyPlan } from '@app/modules/pdf-viewer/runtime/r
 import type { IRenderVisiblePagesOptions } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import { usePdfScale } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
 import { usePdfScroll } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
-import { usePdfSkeletonInsets } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import { usePdfViewerReloadTransition } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerReloadTransition';
 import { summarizeViewerMetrics } from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
 import { createPdfPinchPreview } from '@app/modules/pdf-viewer/runtime/viewport/createPdfPinchPreview';
@@ -220,12 +219,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         equalizePageWidths,
     );
     const reloadTransition = usePdfViewerReloadTransition({ summarizeViewerStateForLog: options.summarizeViewerStateForLog });
-    const skeletonInsets = usePdfSkeletonInsets(
-        basePageWidth,
-        basePageHeight,
-        scale.effectiveScale,
-        () => pageLayoutOwner.value?.value ?? null,
-    );
     const currentPage = scroll.currentPage;
     // A measurement describes the document it was taken in; a deleted page or
     // shorter replacement publishes its page count before the next measurement.
@@ -1105,9 +1098,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             } else {
                 scale.resetScale();
             }
-            if (!preserveOpeningLayout) {
-                skeletonInsets.resetInsets();
-            }
             commitVisibleRange(
                 {
                     start: pageToRestore,
@@ -1888,7 +1878,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         resolveReferenceZoomScale,
         relayoutRotation,
         whenLayoutPlaced,
-        skeletonInsets,
         reloadTransition,
         viewModel,
         openVirtualSurfaceGeometry,

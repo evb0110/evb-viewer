@@ -64,6 +64,9 @@ export function createPdfPageRasterCache(scopeId: string, maxPixels: number, dis
             pixels += size;
             return true;
         },
+        has(page: TPageNumber, key: string) {
+            return pages.get(page)?.key === key;
+        },
         take(page: TPageNumber, key: string, width: number, height: number) {
             const entry = pages.get(page);
             if (!entry || entry.key !== key || entry.canvas.width !== width || entry.canvas.height !== height) {

@@ -50,7 +50,7 @@ interface IDetailJob {
     readonly scale: number;
     readonly outputScale: number;
     readonly revalidationVersion: number;
-    readonly base: IPdfLayerRenderResult;
+    readonly base: IPdfLayerRenderResult | undefined;
     readonly content: IDetailContent;
     readonly demand: IPdfRasterDemand;
     readonly strip: boolean;
@@ -191,6 +191,9 @@ export function createPdfDetailRaster(options: {
     isActive: Readonly<Ref<boolean>>;
     getScheduler: () => IPdfPageRasterScheduler | null;
     getDocument: () => unknown;
+    getAnnotationSignature: (pageNumber: TPageNumber) => string;
+    canPaintFirst: (pageNumber: TPageNumber) => boolean;
+    onFirstPaint: (pageNumber: TPageNumber) => void;
     getMountedTarget: (pageNumber: TPageNumber) => {
         container: HTMLElement;
         detailHost: HTMLElement | null;
@@ -241,17 +244,16 @@ export function createPdfDetailRaster(options: {
 
     const isSameScale = (left: number, right: number) => Math.abs(left - right) <= Math.max(1, Math.abs(right)) * SCALE_RELATIVE_TOLERANCE;
 
-    function readBaseContent(render: IPdfLayerRenderResult): IDetailContent {
+    function readContent(pageNumber: TPageNumber): IDetailContent {
         return {
             document: options.getDocument(),
-            signature: render.annotationInput?.signature ?? '',
+            signature: options.getAnnotationSignature(pageNumber),
             rotation: options.getRotation(),
         };
     }
 
     function isContentCurrent(pageNumber: TPageNumber, content: IDetailContent) {
-        const base = options.pageResources.get(pageNumber).shown?.render ?? null;
-        return base !== null && isSameContent(readBaseContent(base), content);
+        return isSameContent(readContent(pageNumber), content);
     }
 
     function disposeRegion(detail: IShownDetail) {
@@ -299,6 +301,7 @@ export function createPdfDetailRaster(options: {
                 host.style.visibility = visibility;
             }
         }
+        return complete;
     }
 
     function synchronizeVisibility() {
@@ -351,7 +354,7 @@ export function createPdfDetailRaster(options: {
 
     const target: IPdfRasterRenderTarget<IPreparedDetail> = {
         id: options.sourceId,
-        async prepare(demand, page, signal, captureSettlement) {
+        async prepare(demand, page, signal, captureSettlement, reserveAdditionalBytes) {
             const job = jobs.get(demand.pageNumber);
             if (!job || job.demand.renderKey !== demand.renderKey || !isJobCurrent(job)) {
                 return null;
@@ -376,6 +379,7 @@ export function createPdfDetailRaster(options: {
                     shouldStart: shouldContinue,
                     shouldContinue,
                     captureSettlement,
+                    reserveAppearanceBytes: (bytes) => reserveAdditionalBytes(bytes * 3),
                 },
             });
             if (render && !shouldContinue()) {
@@ -394,6 +398,7 @@ export function createPdfDetailRaster(options: {
             return render.startRender();
         },
         additionalResourceBytes: (prepared) => prepared.render.additionalResourceBytes,
+        grantedPixels: (prepared) => prepared.render.grantedPixels,
         commit(prepared, _demand, commitRaster) {
             const { job, render } = prepared;
             const host = options.getMountedTarget(job.pageNumber)?.detailHost;
@@ -445,10 +450,13 @@ export function createPdfDetailRaster(options: {
                 }
             }
             host.append(render.canvas);
-            present(page, visible);
+            const presented = present(page, visible);
             retriedContextLostKeys.delete(job.demand.renderKey);
             clearPendingRestore(page);
             jobs.delete(page);
+            if (presented && !job.base) {
+                options.onFirstPaint(page);
+            }
             options.requestReconcileFrame();
             return true;
         },
@@ -561,24 +569,17 @@ export function createPdfDetailRaster(options: {
         activeScheduler: IPdfPageRasterScheduler,
         getViewerClipRect: () => IViewerClipRect | null,
     ): IDetailJob | 'keep' | 'drop' {
-        // While its whole-page raster is replaced, a shown detail stretches
-        // with it like any committed raster.
-        if (!options.isCommittedVisual(pageNumber)) {
-            return 'keep';
-        }
-        const committed = options.pageResources.get(pageNumber).shown;
+        const resource = options.pageResources.get(pageNumber);
+        const committed = options.isCommittedVisual(pageNumber) ? resource.shown : null;
         const base = committed?.render;
         const quality = committed?.quality;
         const sourceMaxPixels = options.getSourceMaxPixels(pageNumber);
-        // Only skip detail for raster-derived DjVu PDFs when the committed base
-        // canvas already covers the full source image (not when edge- or
-        // area-clamped below source resolution).
+        if (!base && !options.canPaintFirst(pageNumber)) {
+            return 'keep';
+        }
         if (
-            !base ||
-            !quality ||
-            quality.intent !== 'settled' ||
-            !quality.wasClamped ||
-            (sourceMaxPixels !== null && quality.grantedPixels >= sourceMaxPixels)
+            quality &&
+            (quality.intent !== 'settled' || !quality.wasClamped || (sourceMaxPixels !== null && quality.grantedPixels >= sourceMaxPixels))
         ) {
             return 'drop';
         }
@@ -596,6 +597,21 @@ export function createPdfDetailRaster(options: {
         }
         const pageGrid = resolvePdfPagePixelGrid(visible.width, visible.height, outputScale);
         const pageDevicePixels = Math.max(1, pageGrid.pixelWidth * pageGrid.pixelHeight);
+        if (!base) {
+            // Do not start a second pass for a small page or for a zoom-out
+            // covered by a denser canvas. Prioritise the window when it
+            // saves a substantial part of the whole-page paint.
+            const previous = resource.shown?.render.canvas;
+            const visiblePixels = (visible.x1 - visible.x0) * (visible.y1 - visible.y0) * pageDevicePixels;
+            const fullPixels = Math.min(pageDevicePixels, options.settledMaxCanvasPixels);
+            if (
+                (previous && previous.width >= pageGrid.pixelWidth && previous.height >= pageGrid.pixelHeight) ||
+                (visiblePixels > fullPixels * 0.6 && pageDevicePixels <= fullPixels) ||
+                (sourceMaxPixels !== null && sourceMaxPixels <= fullPixels)
+            ) {
+                return 'keep';
+            }
+        }
         const maxUsefulDensity = sourceMaxPixels !== null ? Math.min(1, Math.sqrt(sourceMaxPixels / pageDevicePixels)) : undefined;
         const window = resolvePdfDetailArea({
             visible,
@@ -605,8 +621,8 @@ export function createPdfDetailRaster(options: {
             budgetPixels: options.budgetPixels,
             maxDimension: options.maxCanvasDimension,
             maxUsefulDensity,
-            baseDensity: quality.pixelScaleFactor,
-            preferDetail: base.preferDetail,
+            baseDensity: quality?.pixelScaleFactor ?? 0,
+            preferDetail: !base || base.preferDetail,
         });
         if (!window) {
             return 'drop';
@@ -646,7 +662,7 @@ export function createPdfDetailRaster(options: {
             outputScale,
             revalidationVersion,
             base,
-            content: readBaseContent(base),
+            content: readContent(pageNumber),
             strip: area.x0 !== window.x0 || area.x1 !== window.x1 || area.y0 !== window.y0 || area.y1 !== window.y1,
             demand: {
                 pageNumber,
@@ -708,7 +724,7 @@ export function createPdfDetailRaster(options: {
                 // Panning does not invalidate pixels. Finish the running
                 // strip, then plan any remaining uncovered area.
                 demands.push(pending.demand);
-            } else if (plan !== 'keep' && options.canStartWork(plan.strip)) {
+            } else if (plan !== 'keep' && (!plan.base || options.canStartWork(plan.strip))) {
                 jobs.set(pageNumber, plan);
                 demands.push(plan.demand);
             } else {
@@ -757,6 +773,30 @@ export function createPdfDetailRaster(options: {
     return {
         reconcile,
         synchronizeVisibility,
+        // A window is a complete visual for navigation only while the mounted
+        // viewport is covered. It never stands in for the page in a capture.
+        hasCurrentCoverage(pageNumber: TPageNumber) {
+            const regions = shown.get(pageNumber);
+            if (!regions?.length) {
+                return false;
+            }
+            const host = options.getMountedTarget(pageNumber)?.detailHost;
+            const visible = host?.isConnected && readVisibleArea(pageNumber, readViewerClipRect);
+            return (
+                !!visible &&
+                !missingRegion(
+                    visible,
+                    regions
+                        .filter(
+                            (entry) =>
+                                sameView(entry, pageNumber) &&
+                                entry.render.canvas.parentElement === host &&
+                                !isCanvasContextLost(entry.render.canvas),
+                        )
+                        .map((entry) => entry.area),
+                )
+            );
+        },
         clear,
         /**
          * Drops any detail canvas whose context was lost and forces healthy
@@ -776,7 +816,7 @@ export function createPdfDetailRaster(options: {
         },
         /** Called as a new whole-page raster is published; other content ends the detail. */
         handleBaseCommit(pageNumber: TPageNumber, render: TPreparedCanvas) {
-            const content = readBaseContent(render);
+            const content = readContent(pageNumber);
             if (!shown.has(pageNumber) && !jobs.has(pageNumber)) {
                 return;
             }
