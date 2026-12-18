@@ -197,6 +197,8 @@ const statusText = computed(() => {
         return t('updates.waitForStable', { version: appVersion });
     }
     switch (status.phase) {
+        case 'checking':
+            return t('updates.checkingStatus');
         case 'downloading':
             return downloadPercent.value === null
                 ? t('updates.preparingStatus')
