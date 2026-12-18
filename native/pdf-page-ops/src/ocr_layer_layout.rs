@@ -555,11 +555,20 @@ fn upright_line_word_vertical_bands(
     let line_left = line.bbox[0];
     let step = chosen.band_height * SLOPED_VERTICAL_STEP_RATIO;
     let base_offset = chosen.slope * (chosen.min_mid_x - line_left);
-    // Centering can move either end by at most half a band. Beyond that,
-    // stay on the slope so highlights do not drift onto the adjacent line.
-    let flatten_sloped =
-        chosen.slope.abs() <= MAX_FLAT_BASELINE_SLOPE && chosen.drift <= chosen.band_height;
-    let centered_offset = chosen.slope * ((chosen.min_mid_x + chosen.max_mid_x) * 0.5 - line_left);
+    let mid_x = (chosen.min_mid_x + chosen.max_mid_x) * 0.5;
+    let centered_offset = chosen.slope * (mid_x - line_left);
+    // Closely set rows can interleave during geometric text extraction.
+    // Only those rows need a single baseline for up to one band of drift.
+    // Where the gap itself fits a whole row, follow the ink at both ends.
+    let tight_leading = prev_bottom_edge.is_some_and(|edge| {
+        edge.overlaps_horizontally(line.bbox)
+            && chosen.min_rel_top + centered_offset - edge.y_at(mid_x) < chosen.band_height
+    }) || next_top_edge.is_some_and(|edge| {
+        edge.overlaps_horizontally(line.bbox)
+            && edge.y_at(mid_x) - (chosen.band_rel_bottom + centered_offset) < chosen.band_height
+    });
+    let flatten_sloped = chosen.slope.abs() <= MAX_FLAT_BASELINE_SLOPE
+        && chosen.drift <= chosen.band_height * if tight_leading { 1.0 } else { 0.5 };
     let placements = line
         .words
         .iter()
@@ -1195,6 +1204,18 @@ mod tests {
         }
         // Adjacent centered rows stay strictly ordered top-to-bottom.
         assert!(row1_frames[0].start.1 > row2_frames[0].start.1 + 25.0);
+
+        // The same skew with an empty line between rows must follow the ink.
+        let mut distant_row = row2;
+        for word in &mut distant_row.words {
+            word.bbox[1] += 90.0;
+            word.bbox[3] += 90.0;
+        }
+        distant_row.bbox[1] += 90.0;
+        distant_row.bbox[3] += 90.0;
+        let (spaced, _) =
+            layout_line_word_frames(&row1, 400.0, (1.0, 1.0), None, Some(&distant_row));
+        assert!(spaced.last().unwrap().start.1 - spaced[0].start.1 > 12.0);
 
         // 2. Mildly skewed RTL line (-1.5 deg, slope -0.026) also flattens to
         //    one centered horizontal band.
