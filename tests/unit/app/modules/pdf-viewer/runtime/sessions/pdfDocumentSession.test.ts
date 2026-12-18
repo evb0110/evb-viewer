@@ -60,8 +60,12 @@ const { PDF_PAGE_METRICS_DENSE_LIMIT, buildPageLayoutMetrics, isExplicitSparsePa
 const performanceProfileModule = await import('@app/utils/performanceProfile');
 const { runCoordinatedPdfPageOperation } =
     await import('@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender');
-const { recordPdfDocumentLoadedRevision, recordPdfDocumentOriginalAnnotations } =
-    await import('@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision');
+const {
+    recordPdfDocumentLoadedRevision,
+    recordPdfDocumentOriginalAnnotations,
+    readPdfDocumentOriginalAnnotationSource,
+    readPdfDocumentOriginalAnnotations,
+} = await import('@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision');
 
 function originalAnnotations(revision: IPdfAnnotationParseResult['documentRevisionToken']): IPdfAnnotationParseResult {
     return {
@@ -354,6 +358,42 @@ describe('PdfDocumentSession document loading', () => {
                 recursive: true,
                 force: true,
             });
+        }
+    });
+
+    it('keeps the original appearance pin through saved path replacements and releases it on a new open', async () => {
+        const path = requireDocumentRef('/managed/annotations.pdf');
+        const pinned = requireDocumentRef('/managed/original-annotations.pdf');
+        const release = vi.fn(async () => {});
+        const revision = ref(requireDocumentRevisionToken('opened'));
+        const src = computed(() => ({ kind: 'path' as const, path, size: 2048, revision: revision.value }));
+        const session = createPdfDocumentSession({ src, documentRevisionToken: revision });
+        session.attachView();
+        rustDocuments.setDocument(path, { revision: revision.value, pageCount: 1 });
+        try {
+            await session.loadPublishedSource()?.finished;
+            await recordPdfDocumentOriginalAnnotations(session.pdfDocument.value!, originalAnnotations(revision.value), async () => ({
+                ref: pinned,
+                release,
+            }));
+            for (const token of ['saved-ink', 'saved-edit']) {
+                revision.value = requireDocumentRevisionToken(token);
+                rustDocuments.advanceRevision(path, revision.value);
+                await expect(session.admit(createPdfSourceJob('adopt-preserved', { src })).finished).resolves.toEqual({
+                    status: 'presented',
+                });
+                const current = session.pdfDocument.value!;
+                expect(readPdfDocumentOriginalAnnotations(current)).toBeNull();
+                await recordPdfDocumentOriginalAnnotations(current, originalAnnotations(revision.value));
+                expect(readPdfDocumentOriginalAnnotations(current)?.documentRevisionToken).toBe(revision.value);
+                expect(await readPdfDocumentOriginalAnnotationSource(current)).toBe(pinned);
+                expect(release).not.toHaveBeenCalled();
+            }
+            await expect(session.admit(createPdfSourceJob('open', { src })).finished).resolves.toEqual({ status: 'presented' });
+            expect(await readPdfDocumentOriginalAnnotationSource(session.pdfDocument.value!)).toBeNull();
+            expect(release).toHaveBeenCalledOnce();
+        } finally {
+            await session.dispose();
         }
     });
 

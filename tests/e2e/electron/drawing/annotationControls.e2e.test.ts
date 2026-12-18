@@ -136,7 +136,9 @@ describe('Electron E2E - annotation controls', () => {
                             ? selection.getRangeAt(0).getBoundingClientRect().toJSON()
                             : null;
                     const textColor = getComputedStyle(element).color;
+                    const canvas = container.querySelector('canvas')!;
                     return {
+                        raster: { width: canvas.width, height: canvas.height },
                         caret,
                         textColor,
                         box: element.getBoundingClientRect().toJSON(),
@@ -170,13 +172,13 @@ describe('Electron E2E - annotation controls', () => {
                 let referenceBackend: Record<string, unknown>;
                 try {
                     const referencePage = await (await referenceTask.promise).getPage(1);
-                    scale = layout.page.width / referencePage.getViewport({ scale: 1 }).width;
-                    const viewport = referencePage.getViewport({ scale: scale * layout.dpr });
-                    const referenceCanvas = createCanvas(
-                        Math.round(layout.page.width * layout.dpr),
-                        Math.round(layout.page.height * layout.dpr),
-                    );
-                    // Match the opaque white page surface and its independently snapped axes.
+                    const pageWidth = referencePage.getViewport({ scale: 1 }).width;
+                    scale = layout.page.width / pageWidth;
+                    // Render the independent oracle at the live canvas resolution before
+                    // sampling it at screenshot resolution. A single-resolution render
+                    // antialiases small glyphs differently from the supersampled viewer.
+                    const viewport = referencePage.getViewport({ scale: layout.raster.width / pageWidth });
+                    const referenceCanvas = createCanvas(layout.raster.width, layout.raster.height);
                     const context = referenceCanvas.getContext('2d');
                     context.fillStyle = '#ffffff';
                     context.fillRect(0, 0, referenceCanvas.width, referenceCanvas.height);
@@ -189,7 +191,12 @@ describe('Electron E2E - annotation controls', () => {
                             annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
                         },
                     ]).promise;
-                    referencePng = referenceCanvas.toBuffer('image/png');
+                    const referenceSurface = createCanvas(
+                        Math.round(layout.page.width * layout.dpr),
+                        Math.round(layout.page.height * layout.dpr),
+                    );
+                    referenceSurface.getContext('2d').drawImage(referenceCanvas, 0, 0, referenceSurface.width, referenceSurface.height);
+                    referencePng = referenceSurface.toBuffer('image/png');
                     referenceBackend = {
                         runtime: 'node-pdfjs-oracle',
                         version: pdfjs.version,
@@ -704,6 +711,10 @@ describe('Electron E2E - annotation controls', () => {
                         image.src = png;
                         await image.decode();
                         const replacement = canvas.cloneNode(false) as HTMLCanvasElement;
+                        // The page may be supersampled. This reference PNG already
+                        // uses screen pixels and must cover the full CSS rectangle.
+                        replacement.width = image.naturalWidth;
+                        replacement.height = image.naturalHeight;
                         const context = replacement.getContext('2d', canvas.getContext('2d')!.getContextAttributes())!;
                         context.drawImage(image, 0, 0);
                         const parent = canvas.parentNode!;

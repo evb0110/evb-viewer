@@ -4,7 +4,10 @@ import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfMutat
 import type { IPdfAnnotationParseResult, TPdfAnnotationParseEntity } from '@contracts/pdfAnnotationParseTypes';
 import type { IPdfAnnotationRenderInput } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import { getPageOpsCapability } from '@app/utils/platformDocuments';
-import { readPdfDocumentOriginalAnnotations } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import {
+    readPdfDocumentOriginalAnnotations,
+    readPdfTextBoxHistory,
+} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 import { mapPdfAnnotationParseEntity } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import {
@@ -156,10 +159,16 @@ function appearanceInput(
     if (!textBox) {
         throw new Error('Text appearance page geometry is unavailable');
     }
-    const entry = parsedAnnotationForEntity(entity, parsed) ?? parsedAnnotationForEntity(entity, original ?? null);
+    const imported = parsedAnnotationForEntity(entity, original ?? null);
+    const entry = parsedAnnotationForEntity(entity, parsed) ?? imported;
     const source = entry?.kind === 'text-box' ? entry.source : undefined;
-    if (preserveSavedAppearance && entry?.kind === 'text-box' && entry.recoveryData && matchesParsed(entity, entry)) {
-        textBox.originalAppearance = { recoveryData: entry.recoveryData };
+    if (preserveSavedAppearance) {
+        for (const appearance of [entry, imported]) {
+            if (appearance?.kind === 'text-box' && appearance.recoveryData && matchesParsed(entity, appearance)) {
+                textBox.originalAppearance = { recoveryData: appearance.recoveryData };
+                break;
+            }
+        }
     }
     return {
         textBox,
@@ -318,7 +327,8 @@ export async function prepareNativeTextBoxPagePaint(options: {
             entity.kind === 'text-box' && !entity.readOnly && !retainedSet.has(entity) && entity.identity.id !== options.editingId,
     );
     const pageInput = appearancePage(page);
-    const requests = derived.map((entity) => appearanceRequest(entity, page, writerParse, true, original));
+    const history = readPdfTextBoxHistory(document);
+    const requests = derived.map((entity) => appearanceRequest(entity, page, writerParse ?? original, true, history));
     const previous = options.currentInput?.nativeAnnotationAppearance?.pdf;
     const previousPdfs = previous instanceof Uint8Array ? [previous] : (previous ?? []);
     const committedByIdAndKey = new Map<string, Map<string, NonNullable<IPdfAnnotationRenderInput['nativeTextBoxInputs']>[number]>>();
