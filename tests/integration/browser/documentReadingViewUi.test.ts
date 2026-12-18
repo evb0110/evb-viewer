@@ -845,6 +845,73 @@ it('keeps a different-height Fit Height neighbor aligned through pinch release',
     }
 });
 
+it('keeps the gap between equal pages fixed through a pinch in and out that starts in it', async () => {
+    const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 668 } });
+    try {
+        const pdf = await PDFDocument.create();
+        // A fractional page height rounds down in the layout, never in the preview.
+        for (let index = 0; index < 6; index += 1) {
+            pdf.addPage([280, 400.6]).drawText(`Page ${index + 1}`, { x: 20, y: 200 });
+        }
+        await openPdfFromChooser(page, { name: 'equal-pages.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const viewport = page.locator('[data-document-viewer-chassis-viewport]');
+        const sheets = [2, 3].map((number) => viewport.locator(`.page_container--rendered[data-page="${number}"]`));
+        // The gap's middle at the viewport centre, which later zoom writes keep.
+        await viewport.evaluate((element) => {
+            const [upper, lower] = [2, 3].map((number) =>
+                element.querySelector(`.page_container[data-page="${number}"]`)!.getBoundingClientRect(),
+            );
+            const box = element.getBoundingClientRect();
+            element.scrollTop += (upper!.bottom + lower!.top) / 2 - (box.top + box.height / 2);
+        });
+        await Promise.all(sheets.map((sheet) => sheet.waitFor()));
+        const measure = async () => {
+            const [upper, lower] = await Promise.all(sheets.map(async (sheet) => (await sheet.boundingBox())!));
+            return { boxes: [upper!, lower!], edge: upper!.y + upper!.height, gap: lower!.y - upper!.y - upper!.height };
+        };
+        const initial = await measure();
+        expect(initial.gap).toBeGreaterThan(4);
+        const cdp = await page.context().newCDPSession(page);
+        // Pinching back to the start scale ends in Fit Width once the gesture
+        // settles; that zoom write keeps the gap's point too.
+        const fitWidth = page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' });
+        let before = initial;
+        for (const [radii, settled] of [
+            [[50, 65, 80], 'visible'],
+            [[80, 65, 50], 'hidden'],
+        ] as const) {
+            const y = before.edge + before.gap / 2;
+            for (const [step, radius] of radii.entries()) {
+                await cdp.send('Input.dispatchTouchEvent', {
+                    type: step === 0 ? 'touchStart' : 'touchMove',
+                    touchPoints: [
+                        { x: 195 - radius, y, id: 1 },
+                        { x: 195 + radius, y, id: 2 },
+                    ],
+                });
+            }
+            await waitForAnimationFrames(page, 2);
+            const held = await measure();
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await fitWidth.waitFor({ state: settled });
+            await waitForAnimationFrames(page, 3);
+            const final = await measure();
+            expect(held.boxes[0]!.height / before.boxes[0]!.height).toBeCloseTo(radii.at(-1)! / radii[0]!, 1);
+            expect(Math.abs(held.edge - before.edge)).toBeLessThan(1);
+            expect(Math.abs(held.gap - initial.gap)).toBeLessThan(0.05);
+            for (const [index, box] of final.boxes.entries()) {
+                for (const axis of ['width', 'height', 'x', 'y'] as const) {
+                    expect(Math.abs(held.boxes[index]![axis] - box[axis])).toBeLessThan(2);
+                }
+            }
+            before = final;
+        }
+    } finally {
+        await page.context().close();
+    }
+});
+
 it('keeps a short PDF on screen during pinch and hands cancellation back to the viewer', async () => {
     const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
     try {

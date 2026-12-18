@@ -65,11 +65,17 @@ export function captureDocumentViewportResizeAnchor(
     if (!candidate) {
         return null;
     }
+    // A point in a gap or margin stands for the nearest page edge, which
+    // stays where it is shown: placing the anchor again must not pull the
+    // edge under the point.
+    const { rect } = candidate;
+    const pageX = Math.max(rect.left, Math.min(rect.right, anchorX));
+    const pageY = Math.max(rect.top, Math.min(rect.bottom, anchorY));
     return Object.freeze({
         pageNumber: candidate.pageNumber,
-        pageRatioX: clampRatio((anchorX - candidate.rect.left) / candidate.rect.width),
-        pageRatioY: clampRatio((anchorY - candidate.rect.top) / candidate.rect.height),
-        viewportRatioX,
-        viewportRatioY,
+        pageRatioX: clampRatio((pageX - rect.left) / rect.width),
+        pageRatioY: clampRatio((pageY - rect.top) / rect.height),
+        viewportRatioX: pageX === anchorX ? viewportRatioX : clampRatio((pageX - anchorX) / viewport.clientWidth + viewportRatioX),
+        viewportRatioY: pageY === anchorY ? viewportRatioY : clampRatio((pageY - anchorY) / viewport.clientHeight + viewportRatioY),
     });
 }
