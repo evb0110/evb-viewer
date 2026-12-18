@@ -1,10 +1,14 @@
 package com.evbviewer.app.documents
 
 import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -15,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val RECEIPT_TTL_MS = 5 * 60_000L
 private const val PDF_MIME = "application/pdf"
+private val EVB_DOWNLOADS_RELATIVE_PATH = "${Environment.DIRECTORY_DOWNLOADS}/$EVB_DOWNLOADS_SUBDIR"
 
 internal fun safeName(name: String): String =
     name.replace(Regex("""[\p{Cntrl}/\\]"""), "_").trim().takeLast(180).dropWhile(Char::isLowSurrogate)
@@ -34,9 +39,59 @@ internal fun sourceName(title: String, mime: String, fromIntent: Boolean): Strin
     } else name
 }
 
-internal class DocumentSources(private val resolver: ContentResolver) {
+internal class DocumentSources(private val context: Context) {
+    private val resolver: ContentResolver = context.contentResolver
     private data class Source(val uri: Uri, val size: Long, val expiresAt: Long = Long.MAX_VALUE)
     private val sources = ConcurrentHashMap<String, Source>()
+
+    private fun verifyOwnedDownloadsRow(mediaUri: Uri): Uri? = runCatching {
+        if (!isOwnedMediaStoreDownloadsUri(mediaUri)) return null
+        val projection = arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
+        resolver.query(mediaUri, projection, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val owner = cursor.getString(0)
+            val relative = cursor.getString(1)?.trimEnd('/')
+            if (owner == context.packageName && relative.equals(EVB_DOWNLOADS_RELATIVE_PATH, ignoreCase = true)) {
+                mediaUri
+            } else null
+        }
+    }.getOrNull()
+
+    private fun resolveOwnedDownloadsUri(uri: Uri): Uri? = runCatching {
+        if (isOwnedMediaStoreDownloadsUri(uri)) {
+            return verifyOwnedDownloadsRow(uri)
+        }
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        if (!DocumentsContract.isDocumentUri(context, uri)) return null
+        val docId = DocumentsContract.getDocumentId(uri)
+        when (uri.authority) {
+            "com.android.externalstorage.documents" -> {
+                val prefix = "primary:$EVB_DOWNLOADS_RELATIVE_PATH/"
+                if (!docId.startsWith(prefix, ignoreCase = true)) return null
+                val fileName = docId.substring(prefix.length)
+                if (fileName.isEmpty() || fileName.contains('/')) return null
+                val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+                val args = arrayOf(fileName, "$EVB_DOWNLOADS_RELATIVE_PATH/")
+                resolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val owner = cursor.getString(1)
+                        if (owner == context.packageName) {
+                            return ContentUris.withAppendedId(collection, id)
+                        }
+                    }
+                }
+                null
+            }
+            "com.android.providers.downloads.documents" -> {
+                val rawId = docId.removePrefix("msf:")
+                val id = rawId.toLongOrNull() ?: return null
+                verifyOwnedDownloadsRow(ContentUris.withAppendedId(collection, id))
+            }
+            else -> null
+        }
+    }.getOrNull()
 
     fun receipt(uri: Uri, spec: OutputSpec): JSObject? = try {
         register(uri, "saf", spec)
@@ -69,6 +124,7 @@ internal class DocumentSources(private val resolver: ContentResolver) {
             val extension = if (mime.contains("djvu")) "djvu" else android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
             if (extension != null) name += ".$extension"
         }
+        val ownedUri = if (verifiedCopy == null && mime == PDF_MIME) resolveOwnedDownloadsUri(uri) else null
         val id = UUID.randomUUID().toString()
         sources["/_evb/$route/$id"] = if (verifiedCopy == null) Source(uri, size) else {
             val now = SystemClock.elapsedRealtime()
@@ -82,6 +138,7 @@ internal class DocumentSources(private val resolver: ContentResolver) {
             put("size", size)
             put("modified", modified)
             put("persisted", false)
+            ownedUri?.let { put("ownedUri", it.toString()) }
         }
     }
 

@@ -182,4 +182,87 @@ class SnapshotGrantTest {
             }
         }
     }
+
+    @Test fun directDownloadsSaveUpdatesInPlaceAndDetectsConflicts() {
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val name = "evb-direct-" + UUID.randomUUID().toString().take(6) + ".pdf"
+        val v1 = Base64.encodeToString(pdfBytes(), Base64.NO_WRAP)
+        val v2Bytes = pdfBytes() + "\n%evb-edit\n".toByteArray()
+        val v2 = Base64.encodeToString(v2Bytes, Base64.NO_WRAP)
+        val v3Bytes = pdfBytes()
+        val v3 = Base64.encodeToString(v3Bytes, Base64.NO_WRAP)
+        var createdUri: android.net.Uri? = null
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                await("workspace") {
+                    var healthy = false
+                    scenario.onActivity { healthy = it.healthy }
+                    healthy
+                }
+                scenario.onActivity {
+                    it.bridge.webView.evaluateJavascript("""
+                        window.evbDirect = null;
+                        (async () => {
+                            const shell = window.Capacitor.Plugins.EvbShell;
+                            async function write(base64, opts = {}) {
+                                const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+                                const begun = await shell.beginDocument({
+                                    purpose: 'save-downloads',
+                                    name: '$name',
+                                    mime: 'application/pdf',
+                                    size: bytes.length,
+                                    ...opts,
+                                });
+                                if (begun.conflict) return { conflict: true };
+                                const key = begun.id + ':0';
+                                const header = new TextEncoder().encode(key + '\n');
+                                const ack = new Promise(resolve =>
+                                    EvbDocumentOutput.addEventListener('message', e => resolve(e.data), { once: true }));
+                                EvbDocumentOutput.postMessage(new Uint8Array([...header, ...bytes]).buffer);
+                                if (await ack !== key) return { error: 'bad-ack' };
+                                return shell.finishDocument({ id: begun.id, abort: false });
+                            }
+                            const first = await write('$v1');
+                            const stat1 = await shell.statDocument({ uri: first.savedUri });
+                            const second = await write('$v2', { targetUri: first.savedUri, expectedWitness: stat1.witness });
+                            const stat2 = await shell.statDocument({ uri: second.savedUri });
+                            const third = await write('$v3', { targetUri: second.savedUri, expectedWitness: stat2.witness });
+                            const stat3 = await shell.statDocument({ uri: third.savedUri });
+                            const conflict = await write('$v1', { targetUri: third.savedUri, expectedWitness: stat2.witness });
+                            return JSON.stringify({
+                                uri: first.savedUri,
+                                sameUri2: second.savedUri === first.savedUri,
+                                sameUri3: third.savedUri === first.savedUri,
+                                name1: first.savedName,
+                                name2: second.savedName,
+                                name3: third.savedName,
+                                witnessChanged: stat1.witness !== stat2.witness && stat2.witness !== stat3.witness,
+                                restoredToV1Witness: stat3.witness === stat1.witness,
+                                conflict: conflict.conflict === true,
+                            });
+                        })().then(v => window.evbDirect = v, e => window.evbDirect = 'ERR:' + e.message);
+                    """.trimIndent(), null)
+                }
+                val result = ArrayBlockingQueue<String>(1)
+                var raw: String? = null
+                await("direct downloads result") {
+                    scenario.onActivity { it.bridge.webView.evaluateJavascript("window.evbDirect") { value -> result.offer(value) } }
+                    raw = result.poll(5, TimeUnit.SECONDS)
+                    raw != null && raw != "null"
+                }
+                val parsed = org.json.JSONObject(org.json.JSONTokener(raw).nextValue().toString())
+                createdUri = android.net.Uri.parse(parsed.getString("uri"))
+                assertEquals(true, parsed.getBoolean("sameUri2"))
+                assertEquals(true, parsed.getBoolean("sameUri3"))
+                assertEquals(name, parsed.getString("name1"))
+                assertEquals(name, parsed.getString("name2"))
+                assertEquals(name, parsed.getString("name3"))
+                assertEquals(true, parsed.getBoolean("witnessChanged"))
+                assertEquals(true, parsed.getBoolean("restoredToV1Witness"))
+                assertEquals(true, parsed.getBoolean("conflict"))
+            }
+        } finally {
+            createdUri?.let { resolver.delete(it, null, null) }
+        }
+    }
 }

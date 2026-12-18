@@ -26,6 +26,7 @@ export const evbShell = {
     takeDocumentNotice: () => invoke('takeDocumentNotice', {}),
     beginDocument: (input: v.InferInput<TMethods['beginDocument']['input']>) => invoke('beginDocument', input),
     finishDocument: (input: v.InferInput<TMethods['finishDocument']['input']>) => invoke('finishDocument', input),
+    statDocument: (input: v.InferInput<TMethods['statDocument']['input']>) => invoke('statDocument', input),
     async markBundleHealthy() {
         await invoke('markBundleHealthy', {});
     },

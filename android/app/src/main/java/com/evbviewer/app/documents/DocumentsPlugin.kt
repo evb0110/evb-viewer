@@ -22,4 +22,7 @@ abstract class DocumentsPlugin : Plugin() {
 
     @PluginMethod
     fun finishDocument(call: PluginCall) = activity.runOnUiThread { documents.finish(call) }
+
+    @PluginMethod
+    fun statDocument(call: PluginCall) = activity.runOnUiThread { documents.stat(call) }
 }

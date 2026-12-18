@@ -839,4 +839,108 @@ describe('createPdfTextLayer', () => {
             spy.mockRestore();
         }
     });
+
+    it('applies textZoom and minFontSize compensation to off-DOM staged text layers and keeps listening after mount', async () => {
+        // Mirror usePdfPageRenderer off-DOM staging: clone a detached .page_container host
+        // with inline --total-scale-factor and render into a detached .text-layer child.
+        const detachedHost = document.createElement('div');
+        detachedHost.className = 'page_container';
+        detachedHost.style.setProperty('--scale-factor', '1.5');
+        detachedHost.style.setProperty('--user-unit', '1');
+        detachedHost.style.setProperty('--total-scale-factor', '1.5');
+        const detachedContainer = document.createElement('div');
+        detachedContainer.className = 'text-layer';
+        detachedHost.append(detachedContainer);
+        expect(detachedContainer.isConnected).toBe(false);
+
+        let simulatedTextZoom = 1.15;
+        const simulatedMinFloor = 8;
+
+        const originalGetComputedStyle = window.getComputedStyle;
+        const mockedGetComputedStyle: typeof window.getComputedStyle = ((element: Element) => {
+            const base = originalGetComputedStyle.call(window, element);
+            const inlineFontSize = Number.parseFloat((element as HTMLElement).style.fontSize);
+            if (!Number.isFinite(inlineFontSize) || inlineFontSize <= 0) {
+                return base;
+            }
+            const effectivePx = Math.max(inlineFontSize, simulatedMinFloor) * simulatedTextZoom;
+            return new Proxy(base, {
+                get(target, prop, receiver) {
+                    if (prop === 'fontSize') {
+                        return `${String(effectivePx)}px`;
+                    }
+                    const value = Reflect.get(target, prop, receiver);
+                    return typeof value === 'function' ? value.bind(target) : value;
+                },
+            });
+        }) as typeof window.getComputedStyle;
+
+        const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation(mockedGetComputedStyle);
+        try {
+            const textContent: IPdfTextContent = {
+                lang: 'de',
+                styles: { f1: { fontFamily: 'monospace', ascent: 1, descent: -0.001 } },
+                items: [
+                    {
+                        str: 'in syrischer Sprache',
+                        dir: 'ltr',
+                        transform: [7.37, 0, 0, 7.37, 30, 500],
+                        width: 120,
+                        height: 7.37,
+                        fontName: 'f1',
+                        hasEOL: true,
+                    },
+                    {
+                        str: 'Footnote syrischen',
+                        dir: 'ltr',
+                        transform: [5.81, 0, 0, 5.81, 30, 120],
+                        width: 90,
+                        height: 5.81,
+                        fontName: 'f1',
+                        hasEOL: false,
+                    },
+                ],
+            };
+
+            const layer = createPdfTextLayer({
+                textContentSource: textContent,
+                container: detachedContainer,
+                viewport: createViewport({ viewBox: [0, 0, 360, 560], scale: 1 }),
+            });
+            await layer.render();
+
+            // Even before mounting, off-DOM staging must apply both --text-zoom and --min-font-size.
+            expect(detachedContainer.isConnected).toBe(false);
+            expect(detachedContainer.dataset.textLayerTransformScale).toBe('true');
+            expect(detachedContainer.style.getPropertyValue('--text-zoom')).toBe('1.15');
+            // floor=8*1.15=9.2px, smallest=5.81px -> ceil(9.2/5.81*100)/100 = 1.59
+            expect(detachedContainer.style.getPropertyValue('--min-font-size')).toBe('1.59');
+            expect(detachedContainer.dataset.hasMinFontSize).toBe('1');
+
+            // A text-zoom event firing while still off-DOM must update in place without detaching the listener.
+            simulatedTextZoom = 1.3;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(detachedContainer.style.getPropertyValue('--text-zoom')).toBe('1.3');
+            expect(detachedContainer.style.getPropertyValue('--min-font-size')).toBe('1.8');
+
+            // Mount into live DOM and confirm subsequent live updates still apply.
+            document.body.append(detachedHost);
+            expect(detachedContainer.isConnected).toBe(true);
+            simulatedTextZoom = 2;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(detachedContainer.style.getPropertyValue('--text-zoom')).toBe('2');
+            expect(detachedContainer.style.getPropertyValue('--min-font-size')).toBe('2.76');
+
+            // Removing from DOM after mount auto-detaches the listener on next event.
+            detachedHost.remove();
+            simulatedTextZoom = 1.1;
+            window.dispatchEvent(new Event('evb:text-zoom-change'));
+            expect(detachedContainer.style.getPropertyValue('--text-zoom')).toBe('2');
+
+            layer.cancel();
+        } finally {
+            detachedHost.remove();
+            spy.mockRestore();
+        }
+    });
 });

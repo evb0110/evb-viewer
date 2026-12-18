@@ -6,6 +6,30 @@ import java.io.OutputStream
 import java.security.MessageDigest
 
 internal const val CHUNK_SIZE = 4 * 1024 * 1024
+private const val WITNESS_BLOCK_BYTES = 64 * 1024
+
+/** Exact match for packages/document-store/contentWitness.ts (`content-v2:<size>:<hex>`). */
+internal fun contentWitnessV2(input: InputStream): String {
+    val block = ByteArray(WITNESS_BLOCK_BYTES)
+    var digest: ByteArray? = null
+    var total = 0L
+    while (true) {
+        var filled = 0
+        while (filled < WITNESS_BLOCK_BYTES) {
+            val n = input.read(block, filled, WITNESS_BLOCK_BYTES - filled)
+            if (n < 0) break
+            filled += n
+        }
+        if (filled == 0) break
+        total += filled
+        val sha = MessageDigest.getInstance("SHA-256")
+        if (digest != null) sha.update(digest)
+        sha.update(block, 0, filled)
+        digest = sha.digest()
+    }
+    val hex = digest?.joinToString("") { "%02x".format(it) }.orEmpty()
+    return "content-v2:$total:$hex"
+}
 
 internal fun parseRange(header: String, size: Long): LongRange? {
     if (size <= 0) return null

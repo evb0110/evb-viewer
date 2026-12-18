@@ -29,6 +29,7 @@ export default {
         saveSearchable: 'Save searchable copy',
         saveManaged: 'Save in EVB',
         savedCopy: 'Saved {name}',
+        savedInDownloads: 'Saved in Downloads/EVB Viewer',
         savedUnnamed: 'Copy saved',
         openCopy: 'Open copy',
         openFailed: 'Could not open the saved copy',

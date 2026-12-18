@@ -1,4 +1,4 @@
-import { pdfCopyName } from '@app/utils/managedDocuments';
+import { getManagedDocuments, pdfCopyName } from '@app/utils/managedDocuments';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { isAbortError } from '@contracts/isAbortError';
 import { contentOf, contentWitness, sameWitness } from '@document-store/contentWitness';
@@ -154,11 +154,15 @@ async function saveWorkingBytesToSourceWithOutcome(
     const handle = key === null ? null : await resolveFileHandle(key);
     let saveAs: string | undefined;
     let picked: FileSystemFileHandle | null = null;
+    const externalHost = getExternalDocuments();
     if (handle) {
         await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, handle, false);
         await ensureFileHandleWritePermission(handle);
-    } else if (getExternalDocuments()?.exportPdf && (!destination || destinationFileName(destination))) {
-        // Every shared Android publication is a new copy, never an overwrite.
+    } else if (externalHost?.newDirectDestination && !externalHost.isWritableDestination?.(destination)) {
+        // First Save on Android writes once to Downloads/EVB Viewer/; later Saves update that file in place.
+        saveAs = externalHost.newDirectDestination(ensurePdfExtension(entry.saveName));
+    } else if (externalHost?.exportPdf && (!destination || destinationFileName(destination))) {
+        // Legacy fallback when direct Downloads publication is unavailable.
         saveAs = downloadDestination(pdfCopyName(ensurePdfExtension(entry.saveName), workingCopyPath));
     } else if (destination === null || !entry.doc?.state().baseline) {
         const target = await pickSaveTarget({ suggestedName: ensurePdfExtension(entry.saveName), pickerTypes: buildPdfSaveTypes() });
@@ -232,15 +236,17 @@ async function saveWorkingBytesToSourceWithOutcome(
             recordRefreshFailure('handle adoption', error);
         }
     }
-    const source =
-        sourceRef && !getExternalDocuments()?.exportPdf ? await browserDocumentStore.ensureEntry(sourceRef).catch(() => null) : null;
-    const publishedDestination = saveAs ?? entry.doc?.state().destination ?? null;
-    if (source?.doc && !source.saveHandle && publishedDestination?.startsWith('download:')) {
+    const publishedDestination = entry.doc?.state().destination ?? saveAs ?? null;
+    const isManagedSource = Boolean(sourceRef && getManagedDocuments()?.manages(sourceRef));
+    const isExternalWritable = Boolean(externalHost?.isWritableDestination?.(publishedDestination) && !isManagedSource);
+    const shouldRefreshRecentSource = Boolean(sourceRef && (!externalHost?.exportPdf || isExternalWritable));
+    const source = shouldRefreshRecentSource ? await browserDocumentStore.ensureEntry(sourceRef!).catch(() => null) : null;
+    if (source?.doc && !source.saveHandle && (publishedDestination?.startsWith('download:') || isExternalWritable)) {
         await browserDocumentStore
-            .replaceContent(source.ref, workingCopyPath)
+            .replaceContent(source.ref, workingCopyPath, isExternalWritable ? (publishedDestination ?? undefined) : undefined)
             .catch((error: unknown) => recordRefreshFailure('recent copy refresh', error));
     }
-    if (sourceRef && !getExternalDocuments()?.exportPdf) {
+    if (sourceRef && shouldRefreshRecentSource) {
         await browserDocumentStore.touchRecentFile(sourceRef).catch((error: unknown) => warnRecentWriteFailure(sourceRef, error));
     }
     if (source?.doc) {
@@ -603,6 +609,7 @@ export async function savePdfAsFromWorkingCopy(
     signal?.throwIfAborted();
     // The picker and the checks above take time; an edit made meanwhile is not in this frontier.
     let stagedSelfCopyRef: TDocumentRef | null = null;
+    let savedDestination: string | undefined;
     try {
         if (saveResult.handle) {
             // Unmodified self-overwrites still hold the target OS file's Blob; stage it into a
@@ -670,10 +677,22 @@ export async function savePdfAsFromWorkingCopy(
                     : published;
             signal?.throwIfAborted();
             await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, publishRevisionToken, publishRevisionCheckOptions);
-            // A host can present its own Save a copy picker at publication time.
+            // A host can present its own Save a copy picker at publication time,
+            // or save directly to a user-visible app folder on first Save.
             try {
                 const host = getExternalDocuments();
-                if (host?.exportPdf) {
+                if (host?.saveDirectPdf && saveOptions?.preferDirectCopy === true && !publication) {
+                    const currentEntry = workingEntry ?? (await browserDocumentStore.ensureEntry(workingCopyPath).catch(() => null));
+                    const currentDestination = currentEntry?.doc?.state().destination ?? null;
+                    const directName =
+                        saveOptions.forbidOverwriteOriginal && host.isWritableDestination?.(currentDestination)
+                            ? pdfCopyName(fileName, workingCopyPath)
+                            : fileName;
+                    const blob = download instanceof Blob ? download : new Blob([new Uint8Array(download)], { type: 'application/pdf' });
+                    const saved = await host.saveDirectPdf(directName, blob, signal);
+                    fileName = saved.name;
+                    savedDestination = saved.destination;
+                } else if (host?.exportPdf) {
                     const name = publication ? fileName : pdfCopyName(fileName, workingCopyPath);
                     const blob = download instanceof Blob ? download : new Blob([new Uint8Array(download)], { type: 'application/pdf' });
                     fileName = (await host.exportPdf(name, blob, signal, parseDocumentRef(previousSourceRef) ?? undefined)) ?? name;
@@ -702,6 +721,7 @@ export async function savePdfAsFromWorkingCopy(
             kind: 'source',
             saveHandle: saveResult.handle,
             ...(saveResult.handle ? { storageMode: 'handle' as const } : {}),
+            ...(savedDestination ? { destination: savedDestination } : {}),
         });
     } catch (error) {
         const adoptionError = new Error(

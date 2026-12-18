@@ -348,7 +348,7 @@ describe('WS-08a signed-original publication safety across desktop open-time rep
             expect(platformMocks.documentFiles.savePdfAs).toHaveBeenCalledTimes(1);
             expect(platformMocks.documentFiles.savePdfAs).toHaveBeenCalledWith(
                 workingRef,
-                { forbidOverwriteOriginal: true },
+                { forbidOverwriteOriginal: true, preferDirectCopy: true },
                 { expectedDocumentRevisionToken: state.documentRevisionToken.value },
             );
             expect(platformMocks.documentFiles.saveFileStructured).not.toHaveBeenCalled();

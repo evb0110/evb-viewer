@@ -31,6 +31,7 @@ export default {
         saveSearchable: 'Сохранить копию с поиском',
         saveManaged: 'Сохранить в EVB',
         savedCopy: 'Сохранено: {name}',
+        savedInDownloads: 'Сохранено в Downloads/EVB Viewer',
         savedUnnamed: 'Копия сохранена',
         openCopy: 'Открыть копию',
         openFailed: 'Не удалось открыть сохранённую копию',

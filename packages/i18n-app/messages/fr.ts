@@ -584,6 +584,7 @@ export default {
         saveSearchable: 'Enregistrer une copie avec recherche',
         saveManaged: 'Enregistrer dans EVB',
         savedCopy: '{name} enregistré',
+        savedInDownloads: 'Enregistré dans Downloads/EVB Viewer',
         savedUnnamed: 'Copie enregistrée',
         openCopy: 'Ouvrir la copie',
         openFailed: 'Impossible d’ouvrir la copie enregistrée',

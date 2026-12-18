@@ -191,6 +191,7 @@ function createMetadataResponse(version: string, setCookie?: string) {
 
 function createEmptyResponse(status = 200) {
     return {
+        headers: new Headers(),
         ok: status >= 200 && status < 300,
         status,
         json: async () => ({}),
@@ -291,7 +292,16 @@ describe('updates robustness', () => {
     });
 
     async function stageDownloadedUpdate(updates: Awaited<ReturnType<typeof loadUpdatesModule>>, version = '1.1.0') {
-        mocks.fetch.mockResolvedValue(createMetadataResponse(version));
+        const isNightly = version.includes('-nightly.');
+        mocks.fetch.mockImplementation(async (url: string) => {
+            if (url === 'https://updates.example.test/latest?channel=nightly') {
+                return isNightly ? createMetadataResponse(version) : createEmptyResponse(503);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return isNightly ? createEmptyResponse(503) : createMetadataResponse(version);
+            }
+            return createEmptyResponse(200);
+        });
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
             mocks.autoUpdater.emit('update-downloaded', { version });
         });
@@ -458,22 +468,30 @@ describe('updates robustness', () => {
         const stored = useStoredChannelSettings({ updateChannel: 'nightly' });
         const updates = await loadUpdatesModule();
         updates.initializeUpdates(() => undefined);
-        mocks.fetch.mockResolvedValueOnce(createEmptyResponse(503));
+        mocks.fetch.mockResolvedValue(createEmptyResponse(503));
         await updates.triggerManualUpdateCheck(requester);
         expect(updates.getUpdateStatus().phase).toBe('error');
         expect(stored.updateChannel).toBe('nightly');
-        expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual(['https://updates.example.test/latest?channel=nightly']);
+        expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+            'https://updates.example.test/latest?channel=nightly',
+            'https://updates.example.test/latest',
+        ]);
     });
 
     it('switches away from an active stable probe, persists the choice and only probes the nightly mirror', async () => {
         const stored = useStoredChannelSettings({ skippedUpdateVersion: '1.0.9', theme: 'dark' });
         const started = Promise.withResolvers<void>();
+        let stableRequests = 0;
         mocks.fetch.mockImplementation(async (url: string, init: RequestInit) => {
             if (url === 'https://updates.example.test/latest') {
-                return new Promise((_, reject) => {
-                    init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
-                    started.resolve();
-                });
+                stableRequests += 1;
+                if (stableRequests === 1) {
+                    return new Promise((_, reject) => {
+                        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+                        started.resolve();
+                    });
+                }
+                return createMetadataResponse('v1.0.9');
             }
             if (url === 'https://updates.example.test/latest?channel=nightly') {
                 return createMetadataResponse(`v${nightly}`);
@@ -507,10 +525,128 @@ describe('updates robustness', () => {
             'https://updates.example.test/latest?channel=nightly',
             `https://github.com/evb0110/evb-viewer/releases/download/v${nightly}/latest-mac.yml`,
             `https://mirror.example.test/nightly/releases/v${nightly}/latest-mac.yml`,
+            'https://updates.example.test/latest',
         ]);
         // A new main-process instance sees the saved preference without another write.
         await updates.shutdownUpdates();
         await expect((await loadUpdatesModule()).getUpdateChannel()).resolves.toMatchObject({ channel: 'nightly' });
+    });
+
+    it('offers a newer Stable release to Nightly subscribers using the Stable mirror', async () => {
+        useStoredChannelSettings({ updateChannel: 'nightly' });
+        mocks.app.getVersion.mockReturnValue(nightly);
+        mocks.fetch.mockImplementation(async (url: string) => {
+            if (url === 'https://updates.example.test/latest?channel=nightly') {
+                return createMetadataResponse(`v${nightly}`);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse('v1.1.0');
+            }
+            return createEmptyResponse(url.startsWith('https://mirror.example.test/releases/') ? 200 : 404);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () =>
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' }),
+        );
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'available', version: '1.1.0' });
+        expect(mocks.autoUpdater.setFeedURL).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                url: 'https://mirror.example.test/releases/v1.1.0',
+            }),
+        );
+        expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+            'https://updates.example.test/latest?channel=nightly',
+            'https://updates.example.test/latest',
+            'https://github.com/evb0110/evb-viewer/releases/download/v1.1.0/latest-mac.yml',
+            'https://mirror.example.test/releases/v1.1.0/latest-mac.yml',
+        ]);
+    });
+
+    it('offers a newer Stable release when Nightly is paused and keeps Nightly subscription after installing Stable', async () => {
+        useStoredChannelSettings({ updateChannel: 'nightly' });
+        mocks.app.getVersion.mockReturnValue(nightly);
+        mocks.fetch.mockImplementation(async (url: string) => {
+            if (url === 'https://updates.example.test/latest?channel=nightly') {
+                return createEmptyResponse(503);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse('v1.1.0');
+            }
+            return createEmptyResponse(200);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () =>
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' }),
+        );
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await updates.triggerManualUpdateCheck(requester);
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'available', version: '1.1.0' });
+
+        // After installing Stable 1.1.0, the saved Nightly preference still picks up the next Nightly.
+        await updates.shutdownUpdates();
+        mocks.app.getVersion.mockReturnValue('1.1.0');
+        const nextNightly = '1.1.1-nightly.20261216.1';
+        mocks.fetch.mockImplementation(async (url: string) => {
+            if (url === 'https://updates.example.test/latest?channel=nightly') {
+                return createMetadataResponse(`v${nextNightly}`);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse('v1.1.0');
+            }
+            return createEmptyResponse(200);
+        });
+        mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () =>
+            mocks.autoUpdater.emit('update-available', { version: nextNightly }),
+        );
+        const reopened = await loadUpdatesModule();
+        reopened.initializeUpdates(() => undefined);
+        await expect(reopened.getUpdateChannel()).resolves.toMatchObject({ channel: 'nightly', buildChannel: 'stable' });
+        await reopened.triggerManualUpdateCheck(requester);
+        expect(reopened.getUpdateStatus(requester)).toMatchObject({ phase: 'available', version: nextNightly });
+    });
+
+    it('supersedes a downloaded Nightly when a newer Stable releases before install', async () => {
+        useStoredChannelSettings({ updateChannel: 'nightly' });
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await stageDownloadedUpdate(updates, nightly);
+        expect(updates.getUpdateStatus()).toMatchObject({ phase: 'downloaded', version: nightly });
+
+        mocks.fetch.mockImplementation(async (url: string) => {
+            if (url === 'https://updates.example.test/latest?channel=nightly') {
+                return createMetadataResponse(`v${nightly}`);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse('v1.1.0');
+            }
+            return createEmptyResponse(200);
+        });
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'available', version: '1.1.0' });
+    });
+
+    it('discards a withdrawn downloaded Nightly when only an older Stable remains active', async () => {
+        useStoredChannelSettings({ updateChannel: 'nightly' });
+        mocks.app.getVersion.mockReturnValue(nightly);
+        const withdrawnNightly = '1.2.0-nightly.20261216.1';
+        const updates = await loadUpdatesModule();
+        updates.initializeUpdates(() => undefined);
+        await stageDownloadedUpdate(updates, withdrawnNightly);
+        expect(updates.getUpdateStatus()).toMatchObject({ phase: 'downloaded', version: withdrawnNightly });
+
+        mocks.fetch.mockImplementation(async (url: string) => {
+            if (url === 'https://updates.example.test/latest?channel=nightly') {
+                return createEmptyResponse(503);
+            }
+            if (url === 'https://updates.example.test/latest') {
+                return createMetadataResponse('v1.1.0');
+            }
+            return createEmptyResponse(200);
+        });
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'available', version: '1.1.0' });
     });
 
     it('drains a stale native check and ignores the previous feed’s late events when switching', async () => {
@@ -567,20 +703,29 @@ describe('updates robustness', () => {
     });
 
     it.each([
-        ['stable', nightly],
-        ['nightly', '1.1.0'],
-        ['nightly', '1.1.0-nightly.20260230.1'],
-        ['stable', '1.1.0-beta.1'],
-    ])('rejects a %s metadata response advertising %s before probing its feed', async (updateChannel, version) => {
-        useStoredChannelSettings({ updateChannel });
-        mocks.fetch.mockResolvedValue(createMetadataResponse(version));
-        const updates = await loadUpdatesModule();
-        updates.initializeUpdates(() => undefined);
-        await updates.triggerManualUpdateCheck(requester);
-        expect(updates.getUpdateStatus().phase).toBe('error');
-        expect(mocks.fetch).toHaveBeenCalledOnce();
-        expect(mocks.autoUpdater.setFeedURL).not.toHaveBeenCalled();
-    });
+        ['stable', nightly, undefined],
+        ['nightly', '1.1.0', '1.0.9'],
+        ['nightly', '1.1.0-nightly.20260230.1', '1.0.9'],
+        ['nightly', nightly, nightly],
+        ['stable', '1.1.0-beta.1', undefined],
+    ])(
+        'rejects a %s metadata response advertising %s (stable %s) before probing its feed',
+        async (updateChannel, primaryVersion, companionStableVersion) => {
+            useStoredChannelSettings({ updateChannel });
+            mocks.fetch.mockImplementation(async (url: string) => {
+                if (url === 'https://updates.example.test/latest?channel=nightly') {
+                    return createMetadataResponse(primaryVersion);
+                }
+                return createMetadataResponse(companionStableVersion ?? primaryVersion);
+            });
+            const updates = await loadUpdatesModule();
+            updates.initializeUpdates(() => undefined);
+            await updates.triggerManualUpdateCheck(requester);
+            expect(updates.getUpdateStatus().phase).toBe('error');
+            expect(mocks.fetch).toHaveBeenCalledTimes(updateChannel === 'nightly' ? 2 : 1);
+            expect(mocks.autoUpdater.setFeedURL).not.toHaveBeenCalled();
+        },
+    );
 
     it.each(['update-available', 'update-downloaded'])('rejects a mismatched %s event from the pinned generic feed', async (event) => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('v1.1.0'));

@@ -91,6 +91,11 @@ internal fun receivePackage(
     }
 }
 
+internal fun packageDownloadUrl(mirrorBase: String, bundle: Bundle, useMirror: Boolean): String {
+    val base = if (useMirror) "$mirrorBase/releases" else GITHUB
+    return "$base/${bundle.tag}/${bundle.apk.name}"
+}
+
 internal fun parseReleaseVersion(metadata: ByteArray, track: UpdateTrack = UpdateTrack.installed): String? {
     val json = JSONObject(metadata.decodeToString())
     // A successful empty rollout response must not be bypassed via the mirror.
@@ -219,9 +224,8 @@ internal class ReleaseFeed(
     fun download(bundle: Bundle, partial: File, progress: (Long, Long) -> Unit) {
         require(bundle.runtime.track == track)
         val apk = bundle.apk
-        receivePackage(partial, apk, progress) { mirror, offset, consume ->
-            val base = if (mirror) "$mirror/releases" else GITHUB
-            get("$base/${bundle.tag}/${apk.name}", apk.size, offset, read = consume)
+        receivePackage(partial, apk, progress) { useMirror, offset, consume ->
+            get(packageDownloadUrl(mirror, bundle, useMirror), apk.size, offset, read = consume)
         }
     }
 }

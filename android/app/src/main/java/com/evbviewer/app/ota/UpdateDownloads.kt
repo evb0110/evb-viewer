@@ -182,7 +182,8 @@ internal object UpdateDownloads {
                 signal.throwIfCanceled()
                 check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1)
                 val store = Ota.store(app)
-                val feed = ReleaseFeed(app, Ota.verifier, network, signal, ::progress, request.selection.track)
+                fun openFeed(track: UpdateTrack) = ReleaseFeed(app, Ota.verifier, network, signal, ::progress, track)
+                val feed = channelFeed(request.selection.track, ::openFeed)
                 val webView = WebViewCompat.getCurrentWebViewPackage(app)?.versionName
                     ?.substringBefore('.')?.toIntOrNull() ?: 0
                 val prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -198,7 +199,7 @@ internal object UpdateDownloads {
                     state = state.copy(offer = offer)
                     signal.throwIfCanceled()
                     val ready = if (request.apk) {
-                        ApkCache(app).download(bundle, feed, ::progress)
+                        ApkCache(app).download(bundle, openFeed(bundle.runtime.track), ::progress)
                         signal.throwIfCanceled()
                         // Never boot a staged web slot instead of this full upgrade.
                         store.cancelStaged(bundle.runtime.version)

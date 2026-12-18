@@ -592,6 +592,7 @@ export default {
         saveSearchable: 'Durchsuchbare Kopie speichern',
         saveManaged: 'In EVB speichern',
         savedCopy: '{name} gespeichert',
+        savedInDownloads: 'In Downloads/EVB Viewer gespeichert',
         savedUnnamed: 'Kopie gespeichert',
         openCopy: 'Kopie öffnen',
         openFailed: 'Die gespeicherte Kopie konnte nicht geöffnet werden',

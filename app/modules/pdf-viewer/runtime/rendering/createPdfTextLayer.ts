@@ -315,7 +315,7 @@ function hasInheritedTotalScale(container: HTMLElement): boolean {
 
 function detectBrowserFontMetrics(container: HTMLElement): IBrowserFontMetrics {
     const doc = container.ownerDocument;
-    if (!doc || !container.isConnected) {
+    if (!doc) {
         return DEFAULT_BROWSER_FONT_METRICS;
     }
     const view = doc.defaultView;
@@ -326,7 +326,13 @@ function detectBrowserFontMetrics(container: HTMLElement): IBrowserFontMetrics {
     if (cached && cached.getComputedStyle === view.getComputedStyle) {
         return cached.value;
     }
-    const probeHost = doc.body ?? container;
+    // Probe on the live document body so off-DOM staged text layers (rendered
+    // into a detached cloned page host before replacing the mounted layer)
+    // still receive exact `--text-zoom` and `--min-font-size` compensation.
+    const probeHost = doc.body?.isConnected ? doc.body : container.isConnected ? container : null;
+    if (!probeHost) {
+        return DEFAULT_BROWSER_FONT_METRICS;
+    }
     const minProbe = doc.createElement('span');
     minProbe.style.cssText = 'position:fixed;top:-9999px;left:-9999px;visibility:hidden;pointer-events:none;font-size:1px;';
     minProbe.textContent = 'x';
@@ -500,8 +506,15 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         if (!doc) {
             return;
         }
+        let hasBeenConnected = container.isConnected;
         unregisterTextZoomListener = registerTextZoomListener(doc, () => {
-            if (cancelled || !container.isConnected) {
+            if (cancelled) {
+                detachTextZoomListener();
+                return;
+            }
+            if (container.isConnected) {
+                hasBeenConnected = true;
+            } else if (hasBeenConnected) {
                 detachTextZoomListener();
                 return;
             }

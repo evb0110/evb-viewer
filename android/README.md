@@ -5,25 +5,31 @@ The Android app packages the same workspace and verified WASM artifacts as the b
 ## Saving a PDF
 
 - Opening a shared PDF creates a working snapshot, **not** permission to replace
-  that file. **Save a copy** (after OCR, **Save searchable copy**) opens the
-  system picker with a distinct name and refuses non-empty destinations. After
-  byte-for-byte verification, **Open copy** reads the provider's new file
-  through a short-lived grant and checks its contents. Cancelling or failing the
-  write does not discard the draft. Save As and Optimize PDF do not linearize
-  PDFs; lossless rewrites use compressed object and cross-reference streams when
-  the result stays valid and strictly smaller.
-- To keep editing the same document, choose **EVB documents → Import PDF into
-  EVB**. **Save in EVB** publishes a new private revision under the same library
-  entry. This is separate from the original. Clearing Recent Files does not
-  delete it. Use the library menu to export or share the last saved revision.
-  These are local working copies, not backups. WebView may reclaim storage
-  under pressure even after a persistence request. Export important edits;
-  uninstalling or clearing app data also removes the copies.
-- Bridge ABI 2 adds an optional verified copy receipt. Storage writer 2 reads
-  both schemas and protects managed source IDs independently of Recent Files.
-  A version-1 shell needs the APK upgrade, not a web-only update. Existing drafts
-  stay readable without bulk migration. A writer-1 bundle must not be activated
-  after writer 2 has used the library.
+  that original file. The first **Save** writes a verified file directly to
+  **Downloads/EVB Viewer** via Android `MediaStore.Downloads` without opening
+  the system picker. Later **Save** actions on the same document (including
+  after reopening from Recent Files or from **Downloads/EVB Viewer**) check the
+  file's content witness and update that same file in place instead of creating
+  duplicate numbered copies. If another app changed the file on disk, EVB
+  refuses to overwrite it and offers **Save As…**.
+- **Save As…** opens the system picker (`ACTION_CREATE_DOCUMENT`) with a
+  compact filename when you want to export a copy to another folder or cloud
+  provider. Cancelling or failing a write never discards the open draft.
+  Save As and Optimize PDF omit linearization. Lossless rewrites use compressed
+  object and cross-reference streams only when the PDF stays valid and shrinks.
+- To keep private revisions inside the app, choose **EVB documents → Import PDF
+  into EVB**. **Save in EVB** publishes a new private revision under the same
+  library entry. Clearing Recent Files does not delete it. Use the library menu
+  to export or share the last saved revision. These are local working copies,
+  not backups. WebView may reclaim storage under pressure even after a
+  persistence request. Export important edits; uninstalling or clearing app data
+  also removes the copies.
+- Bridge ABI 7 adds direct verified **Downloads/EVB Viewer** writes and
+  `statDocument` witness checks for in-place updates and recovery settlement.
+  Storage writer 2 reads both schemas and protects managed source IDs
+  independently of Recent Files. Bridge ABI 8 adds engine jobs and verified OCR model
+  transfers. Older shells need a full APK upgrade. Existing drafts stay readable without bulk migration.
+  A writer-1 bundle must not be activated after writer 2 has used the library.
 
 ## Sharing a PDF
 
@@ -115,7 +121,7 @@ The automatic check can stage compatible signed web bundles. Settings shows
 the transfer progress and still lets you check for a full package. **Install
 and Restart** applies a web bundle locally. **Install update** uses Android’s
 package installer. Native engine fixes (`libevb_engine.so`, service, and Bridge
-ABI 7 changes) ship in a full APK update rather than a web-only OTA bundle.
+ABI 8 changes) ship in a full APK update rather than a web-only OTA bundle.
 Bridge ABI 3 distinguishes these two actions, so earlier
 shells receive a full APK offer before they can use the new updater. ABI 4
 adds cancellable transfers: a user-initiated data transfer job on Android
@@ -146,7 +152,7 @@ node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug
 
 Don't run workspace Nuxt preparation or typechecking concurrently with the build in the same checkout: they can replace the generated TypeScript config while Vite reads it. Use the generated `android/app/build/outputs/apk/debug/app-debug.apk` to test locally. On Linux with KVM, CI runs `scripts/android/run-emulator-smoke.sh` with that APK and `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` against a dedicated API 35 AOSP emulator. The runner refuses to take over an existing emulator on its test port.
 
-The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. The workspace boot health handshake (`markBundleHealthy`) verifies the Rust document engine WASM (`evb-engine.wasm`) with a `pdf-structure` page-count check before marking an OTA bundle healthy. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The instrumentation suite sends a PNG to the private engine service and compares the PDF digest to the desktop result. Bridge ABI 7 moves immutable document snapshots and verified OCR models into native storage. The APK contains `libevb_engine.so` for `arm64-v8a` and, in debug builds, `x86_64`. The bundle check verifies ELF and APK alignment for 16 KiB pages.
+The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. The workspace boot health handshake (`markBundleHealthy`) verifies the Rust document engine WASM (`evb-engine.wasm`) with a `pdf-structure` page-count check before marking an OTA bundle healthy. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The instrumentation suite sends a PNG to the private engine service and compares the PDF digest to the desktop result. Bridge ABI 8 moves immutable document snapshots and verified OCR models into native storage. The APK contains `libevb_engine.so` for `arm64-v8a` and, in debug builds, `x86_64`. The bundle check verifies ELF and APK alignment for 16 KiB pages.
 
 ## Android update channels
 

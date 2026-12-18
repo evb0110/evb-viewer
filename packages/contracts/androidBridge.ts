@@ -1,7 +1,7 @@
 import { appUpdateStatusSchema, updateChannelSchema, updateChannelStateSchema } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
-export const ANDROID_BRIDGE_ABI_VERSION = 7;
+export const ANDROID_BRIDGE_ABI_VERSION = 8;
 export const ANDROID_MIN_WEBVIEW_MAJOR = 124;
 
 const empty = v.strictObject({});
@@ -9,14 +9,27 @@ const started = v.strictObject({ started: v.boolean() });
 const id = v.pipe(v.string(), v.nonEmpty(), v.maxLength(256));
 const size = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const name = v.pipe(v.string(), v.nonEmpty(), v.maxLength(4096));
+const safeFileName = v.pipe(name, v.regex(/^[^/\\]+$/));
 const mime = v.pipe(v.string(), v.maxLength(256));
-const documentFields = { id, name, mime, size, persisted: v.boolean(), modified: size };
+const mediaStoreUri = v.pipe(v.string(), v.regex(/^content:\/\/media\/[A-Za-z0-9._~/-]{1,512}$/));
+const contentWitnessV2 = v.pipe(v.string(), v.regex(/^content-v2:(?:0:|(?:[1-9]\d*):[0-9a-f]{64})$/));
+const documentFields = {
+    id,
+    name,
+    mime,
+    size,
+    persisted: v.boolean(),
+    modified: size,
+    ownedUri: v.optional(mediaStoreUri),
+};
 const documents = v.strictObject({ files: v.array(v.strictObject(documentFields)) });
 const savedFile = v.strictObject({
-    ...documentFields,
     id: v.pipe(v.string(), v.uuid()),
-    name: v.pipe(name, v.regex(/^[^/\\]+$/)),
+    name: safeFileName,
+    mime,
+    size,
     persisted: v.literal(false),
+    modified: size,
 });
 
 const jobId = v.pipe(v.string(), v.uuid());
@@ -69,12 +82,36 @@ export const ANDROID_BRIDGE_METHODS = {
         }),
     },
     beginDocument: {
-        input: v.strictObject({ name, mime, purpose: v.picklist(['save', 'print', 'share', 'engine', 'ocr-model']), size }),
-        output: v.strictObject({ id: v.pipe(v.string(), v.maxLength(256)) }),
+        input: v.strictObject({
+            name,
+            mime,
+            purpose: v.picklist(['save', 'save-downloads', 'print', 'share', 'engine', 'ocr-model']),
+            size,
+            targetUri: v.optional(mediaStoreUri),
+            expectedWitness: v.optional(contentWitnessV2),
+        }),
+        output: v.strictObject({
+            id: v.pipe(v.string(), v.maxLength(256)),
+            uri: v.optional(mediaStoreUri),
+            conflict: v.optional(v.boolean()),
+        }),
     },
     finishDocument: {
         input: v.strictObject({ id, abort: v.boolean(), returnFile: v.optional(v.boolean()) }),
-        output: v.strictObject({ ok: v.boolean(), file: v.optional(savedFile) }),
+        output: v.strictObject({
+            ok: v.boolean(),
+            file: v.optional(savedFile),
+            savedUri: v.optional(mediaStoreUri),
+            savedName: v.optional(safeFileName),
+        }),
+    },
+    statDocument: {
+        input: v.strictObject({ uri: mediaStoreUri }),
+        output: v.strictObject({
+            exists: v.boolean(),
+            witness: v.optional(contentWitnessV2),
+            name: v.optional(safeFileName),
+        }),
     },
     submitEngine: {
         input: v.strictObject({ kind: v.string(), options: v.unknown(), inputs: v.array(jobId) }),

@@ -121,11 +121,10 @@ from pathlib import Path
 import sys
 source = Path(sys.argv[1])
 text = source.read_text()
-for name, count in (('track', 1), ('selection.track', 2)):
-    original = f'ReleaseFeed(context, Ota.verifier, track = {name})'
-    if text.count(original) != count:
-        raise SystemExit('QA transport injection point changed; refusing to patch')
-    text = text.replace(original, f'(QaChannelSwitch.source({name}) ?: {original})')
+original = 'ReleaseFeed(context, Ota.verifier, track = track)'
+if text.count(original) != 1:
+    raise SystemExit('QA transport injection point changed; refusing to patch')
+text = text.replace(original, f'(QaChannelSwitch.source(track) ?: {original})')
 source.write_text(text + '''
 internal object QaChannelSwitch {
     @Volatile var source: (UpdateTrack) -> UpdateChannel? = { null }
@@ -163,7 +162,7 @@ cp -R android/app/src/main/assets/public "$newAssets/public"
 node --input-type=module <<'NODE'
 import { readFileSync } from 'node:fs';
 const web = JSON.parse(readFileSync('android/app/src/main/assets/evb-web-manifest.json', 'utf8'));
-if (web.version !== '0.1.606' || web.bridgeAbi !== 7) throw Error('Build the current Android workspace with EVB_APP_VERSION=0.1.606 first');
+if (web.version !== '0.1.606' || web.bridgeAbi !== 8) throw Error('Build the current Android workspace with EVB_APP_VERSION=0.1.606 first');
 NODE
 
 build() {
@@ -183,7 +182,7 @@ NODE
     gradle "$project" "-PevbChannel=$channel" :app:packageRelease
     local apk="$work/feed/EVB-Viewer-$version-android-arm64.apk"
     cp "$project/android/app/build/outputs/apk/release/app-release.apk" "$apk"
-    if [[ "$abi" == 7 ]]; then
+    if [[ "$abi" == 8 ]]; then
         node --input-type=module - "$work" "$assets" "$current" "$channel" <<'NODE'
 import { createAndroidReleaseArtifacts } from './scripts/release/androidReleaseArtifacts.mjs';
 const [work, assets, commitSha, channel] = process.argv.slice(2);
@@ -198,12 +197,12 @@ NODE
     fi
 }
 
-# The three ABI 7 fixtures intentionally share the candidate web payload.
+# The three ABI 8 fixtures intentionally share the candidate web payload.
 # Their embedded/native release metadata, signed manifests and APKs differ.
 echo "Historical .605 $historical; channel-aware candidate $current"
-build "$work/new" 0.1.606 106060 stable 7
-build "$work/new" 0.1.607-nightly.20261215.1 106061 nightly 7
-build "$work/new" 0.1.607 106070 stable 7
+build "$work/new" 0.1.606 106060 stable 8
+build "$work/new" 0.1.607-nightly.20261215.1 106061 nightly 8
+build "$work/new" 0.1.607 106070 stable 8
 cp "$work/feed/"*.{apk,json.sig} "$work/new/android/app/src/androidTest/assets/"
 cp "$work/feed/"*web-manifest.json "$work/new/android/app/src/androidTest/assets/"
 cp "$work/feed/"EVB-Viewer-0.1.606-android-{arm64.apk,web-manifest.json,web-manifest.json.sig} "$work/old/android/app/src/androidTest/assets/"

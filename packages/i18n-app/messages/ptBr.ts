@@ -588,6 +588,7 @@ export default {
         saveSearchable: 'Salvar cópia pesquisável',
         saveManaged: 'Salvar no EVB',
         savedCopy: '{name} salvo',
+        savedInDownloads: 'Salvo em Downloads/EVB Viewer',
         savedUnnamed: 'Cópia salva',
         openCopy: 'Abrir cópia',
         openFailed: 'Não foi possível abrir a cópia salva',

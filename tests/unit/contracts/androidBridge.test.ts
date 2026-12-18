@@ -109,6 +109,14 @@ describe('EvbShell ABI', () => {
         takeDocumentNotice: [{}, { notice: { kind: 'save-interrupted', name: 'book copy.pdf' } }],
         beginDocument: [{ name: 'book.pdf', mime: 'application/pdf', size: 300, purpose: 'save' }, { id: '' }],
         finishDocument: [{ id: 'doc', abort: false }, { ok: true }],
+        statDocument: [
+            { uri: 'content://media/external_primary/downloads/42' },
+            {
+                exists: true,
+                witness: 'content-v2:5:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+                name: 'book.pdf',
+            },
+        ],
         openExternal: [{ url: 'https://example.org/' }, {}],
         markBundleHealthy: [{}, {}],
         getUpdateChannel: [{}, { supported: true, channel: 'stable', buildChannel: 'nightly' }],
@@ -129,4 +137,43 @@ describe('EvbShell ABI', () => {
             expect(v.safeParse(output, null).success).toBe(false);
         });
     }
+    it('accepts direct Downloads in-place save and conflict responses', () => {
+        const begin = ANDROID_BRIDGE_METHODS.beginDocument;
+        const finish = ANDROID_BRIDGE_METHODS.finishDocument;
+        const uri = 'content://media/external_primary/downloads/42';
+        const witness = 'content-v2:5:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
+        expect(
+            v.parse(begin.input, {
+                name: 'book.pdf',
+                mime: 'application/pdf',
+                size: 5,
+                purpose: 'save-downloads',
+                targetUri: uri,
+                expectedWitness: witness,
+            }),
+        ).toEqual({
+            name: 'book.pdf',
+            mime: 'application/pdf',
+            size: 5,
+            purpose: 'save-downloads',
+            targetUri: uri,
+            expectedWitness: witness,
+        });
+        expect(v.parse(begin.output, { id: '', conflict: true })).toEqual({ id: '', conflict: true });
+        expect(v.parse(begin.output, { id: 'tx-1', uri })).toEqual({ id: 'tx-1', uri });
+        expect(v.parse(finish.output, { ok: true, savedUri: uri, savedName: 'book.pdf' })).toEqual({
+            ok: true,
+            savedUri: uri,
+            savedName: 'book.pdf',
+        });
+        expect(
+            v.safeParse(begin.input, {
+                name: 'book.pdf',
+                mime: 'application/pdf',
+                size: 5,
+                purpose: 'save-downloads',
+                targetUri: 'file:///sdcard/a.pdf',
+            }).success,
+        ).toBe(false);
+    });
 });

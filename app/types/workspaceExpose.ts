@@ -35,7 +35,7 @@ export interface IWorkspaceToolbarSnapshot {
     documentTitle: string;
     fileSizeLabel: string;
     saveDotState: TSaveDotState;
-    localPdfSaveKey?: 'localPdf.saveManaged' | 'localPdf.saveCopy' | 'localPdf.saveSearchable' | undefined;
+    localPdfSaveKey?: 'localPdf.saveManaged' | undefined;
     /** Absent when the host or document doesn't support sharing a current PDF. */
     sharePdfState?: TSharePdfState | undefined;
     saveDotAriaLabel: string;

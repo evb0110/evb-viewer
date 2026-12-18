@@ -225,7 +225,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
                     return@execute
                 }
                 if (track == UpdateTrack.NIGHTLY &&
-                    !canOptIntoNightly(previous, Ota.webView, ReleaseFeed(context, Ota.verifier, track = track))) {
+                    !canOptIntoNightly(previous, Ota.webView, singleTrackFeed(track))) {
                     // A missing, paused, invalid, or incompatible Nightly feed
                     // must not flush Stable's saved candidate or stage.
                     call.resolve(channelState(previous.selection))
@@ -252,13 +252,16 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         }
     }
 
+    private fun singleTrackFeed(track: UpdateTrack): UpdateChannel =
+        ReleaseFeed(context, Ota.verifier, track = track)
+
     private fun skipPref(track: UpdateTrack) = if (track == UpdateTrack.STABLE) "skip" else "skip-nightly"
 
     private fun runCheck(store: SlotStore, selection: ChannelSelection, automatic: Boolean) {
         candidate = null
         candidateSelection = null
         publish(status("checking"))
-        val feed = ReleaseFeed(context, Ota.verifier, track = selection.track)
+        val feed = channelFeed(selection.track, ::singleTrackFeed)
         val check = UpdateCheck(store, feed, BuildConfig.VERSION_CODE,
             BridgeAbi.VERSION, Ota.webView, ::canTransferInBackground)
         val offer = check.run(automatic, prefs.getString(skipPref(selection.track), null), ApkCache(context)::isReady) { transfer, received, total ->
@@ -308,11 +311,11 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         launch(call, Operation.INSTALL) {
             val store = Ota.store(context)
             val state = store.state()
-            require(state.selection == selection && bundle.runtime.track == selection.track)
+            require(state.selection == selection && selection.track.accepts(bundle.runtime.track))
             require(eligibleRelease(bundle.runtime.releaseVersion, BuildConfig.VERSION_CODE, state.floor, UpdateTrack.installed))
             require(current.getString("phase") == "downloaded")
             publish(status("installing"))
-            val feed = ReleaseFeed(context, Ota.verifier, track = selection.track)
+            val feed = channelFeed(selection.track, ::singleTrackFeed)
             val latest = feed.latest(allowMirror = false)
             // A same-tag retry may not swap authenticated contents underneath the tap.
             if (latest != bundle.runtime.version || !feed.manifest(latest).raw.contentEquals(bundle.raw)) {

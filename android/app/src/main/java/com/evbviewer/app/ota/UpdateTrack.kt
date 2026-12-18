@@ -13,6 +13,8 @@ internal enum class UpdateTrack(val wire: String) {
     val mirrorBase get() = if (this == NIGHTLY) "$MIRROR/nightly" else MIRROR
     val mirrorChannelPath get() = "channels/$wire.json"
 
+    fun accepts(releaseTrack: UpdateTrack) = this == NIGHTLY || releaseTrack == this
+
     companion object {
         fun parse(value: String) = entries.singleOrNull { it.wire == value }
             ?: throw IllegalArgumentException("Unknown update channel")

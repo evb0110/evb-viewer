@@ -57,7 +57,7 @@ internal fun SlotStore.select(
         if (slot == state.pending) {
             require(bundle.runtime.version == state.candidate)
             // Already-booted probation uses the existing rollback path.
-            if (slot != state.active) require(bundle.runtime.track == state.selection.track)
+            if (slot != state.active) require(state.selection.track.accepts(bundle.runtime.track))
         }
         return bundle.runtime
     }
@@ -163,8 +163,8 @@ object Ota {
                 try {
                     check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank())
                     val selection = selection(activity)
-                    require(selected.runtime.track == selection.track)
-                    val feed = ReleaseFeed(activity, verifier, track = selection.track)
+                    require(selection.track.accepts(selected.runtime.track))
+                    val feed = channelFeed(selection.track) { ReleaseFeed(activity, verifier, track = it) }
                     val version = requireNotNull(feed.latest(allowMirror = false))
                     val bundle = feed.manifest(version)
                     val state = store(activity).state()

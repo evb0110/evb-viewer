@@ -32,7 +32,7 @@ import {
 } from '@electron/updateHealthMarker';
 import { runDetached } from '@electron/utils/runDetached';
 import { resolveApplicationVersion } from '@electron/appVersion';
-import { fetchLatestReleaseMetadataVersion } from '@electron/updates/fetchLatestReleaseMetadataVersion';
+import { fetchLatestReleaseMetadataVersion, ReleaseMetadataUnavailableError } from '@electron/updates/fetchLatestReleaseMetadataVersion';
 
 type TElectronUpdaterModule = typeof import('electron-updater') & {
     default?: Partial<typeof import('electron-updater')>;
@@ -253,6 +253,72 @@ function resolveMetadataUrl(channel: TAppUpdateChannel) {
     return channel === 'nightly' ? `${url}?channel=nightly` : url;
 }
 
+function getReleaseChannelForVersion(version: string): TAppUpdateChannel {
+    return isNightlyVersion(version) ? 'nightly' : 'stable';
+}
+
+function isRolloutPausedError(error: unknown): boolean {
+    const cause = error instanceof Error && error.cause ? error.cause : error;
+    return cause instanceof ReleaseMetadataUnavailableError && cause.statusCode === 503;
+}
+
+async function fetchLatestVersionForChannel(
+    channel: TAppUpdateChannel,
+    options: { signal?: AbortSignal; timeoutMs?: number; verifiedNightlyVersion?: string } = {},
+): Promise<string> {
+    const requestOptions = {
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    };
+    if (channel === 'stable') {
+        return fetchLatestReleaseMetadataVersion(resolveMetadataUrl('stable'), logger, {
+            channel: 'stable',
+            ...requestOptions,
+        });
+    }
+
+    // Nightly subscribers receive whichever eligible Nightly or Stable release is newer.
+    // Query each track's isolated endpoint separately so shipped clients and mirror
+    // boundaries stay unchanged.
+    const nightlyPromise =
+        options.verifiedNightlyVersion !== undefined
+            ? Promise.resolve(options.verifiedNightlyVersion)
+            : fetchLatestReleaseMetadataVersion(resolveMetadataUrl('nightly'), logger, {
+                  channel: 'nightly',
+                  ...requestOptions,
+              });
+    const stablePromise = fetchLatestReleaseMetadataVersion(resolveMetadataUrl('stable'), logger, {
+        channel: 'stable',
+        ...requestOptions,
+    });
+    const [nightlyResult, stableResult] = await Promise.allSettled([nightlyPromise, stablePromise]);
+
+    if (nightlyResult.status === 'fulfilled' && stableResult.status === 'fulfilled') {
+        return compareVersions(stableResult.value, nightlyResult.value) > 0 ? stableResult.value : nightlyResult.value;
+    }
+    if (nightlyResult.status === 'fulfilled' && stableResult.status === 'rejected') {
+        if (isRolloutPausedError(stableResult.reason)) {
+            return nightlyResult.value;
+        }
+        throw stableResult.reason;
+    }
+    if (stableResult.status === 'fulfilled' && nightlyResult.status === 'rejected') {
+        if (isRolloutPausedError(nightlyResult.reason)) {
+            return stableResult.value;
+        }
+        throw nightlyResult.reason;
+    }
+    const nightlyError = nightlyResult.status === 'rejected' ? nightlyResult.reason : null;
+    const stableError = stableResult.status === 'rejected' ? stableResult.reason : null;
+    if (isAbortError(nightlyError)) {
+        throw nightlyError;
+    }
+    if (isAbortError(stableError)) {
+        throw stableError;
+    }
+    throw nightlyError ?? stableError;
+}
+
 function inferBuildUpdateChannel(): TAppUpdateChannel {
     return isNightlyVersion(getCurrentVersion()) ? 'nightly' : 'stable';
 }
@@ -293,7 +359,7 @@ export async function setUpdateChannel(requester: IUpdateRequester, channel: TAp
                     channel,
                     signal: activeCheck.signal,
                 });
-                const feedBaseUrl = await findUpdaterMetadataBaseUrl(version, channel, deadlineMs, activeCheck.signal);
+                const feedBaseUrl = await findUpdaterMetadataBaseUrl(version, deadlineMs, activeCheck.signal);
                 if (!feedBaseUrl) {
                     return await getUpdateChannel();
                 }
@@ -469,8 +535,8 @@ function remainingDeadlineMs(deadlineMs: number | undefined, fallbackMs: number)
     return Math.ceil(remaining);
 }
 
-async function hasUpdaterMetadataForVersion(version: string, channel: TAppUpdateChannel, deadlineMs?: number, signal?: AbortSignal) {
-    const baseUrl = await findUpdaterMetadataBaseUrl(version, channel, deadlineMs, signal);
+async function hasUpdaterMetadataForVersion(version: string, deadlineMs?: number, signal?: AbortSignal) {
+    const baseUrl = await findUpdaterMetadataBaseUrl(version, deadlineMs, signal);
     if (!baseUrl) {
         return false;
     }
@@ -478,14 +544,15 @@ async function hasUpdaterMetadataForVersion(version: string, channel: TAppUpdate
     return true;
 }
 
-async function findUpdaterMetadataBaseUrl(version: string, channel: TAppUpdateChannel, deadlineMs?: number, signal?: AbortSignal) {
+async function findUpdaterMetadataBaseUrl(version: string, deadlineMs?: number, signal?: AbortSignal) {
     const assetName = getUpdaterMetadataAssetName();
     if (!assetName) {
         return null;
     }
 
     const automationFeedBaseUrl = resolveAutomationUpdateFeedBaseUrl();
-    const mirror = channel === 'nightly' ? config.updates.nightlyMirrorReleaseBaseUrl : config.updates.mirrorReleaseBaseUrl;
+    const releaseChannel = getReleaseChannelForVersion(version);
+    const mirror = releaseChannel === 'nightly' ? config.updates.nightlyMirrorReleaseBaseUrl : config.updates.mirrorReleaseBaseUrl;
     const candidateBaseUrls = automationFeedBaseUrl ? [automationFeedBaseUrl] : [GITHUB_RELEASE_DOWNLOAD_BASE_URL, mirror];
     const errors: Array<{
         baseUrl: string;
@@ -568,8 +635,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number, signal?
     try {
         const { channel } = await getUpdateChannel();
         signal?.throwIfAborted();
-        const latestVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
-            channel,
+        const latestVersion = await fetchLatestVersionForChannel(channel, {
             ...(signal ? { signal } : {}),
             ...(deadlineMs === undefined ? {} : { timeoutMs: remainingDeadlineMs(deadlineMs, timeoutMs!) }),
         });
@@ -591,7 +657,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number, signal?
         }
 
         if (comparison === 0) {
-            if (!(await hasUpdaterMetadataForVersion(candidateVersion, channel, deadlineMs, signal))) {
+            if (!(await hasUpdaterMetadataForVersion(candidateVersion, deadlineMs, signal))) {
                 if (downloadedVersion !== candidateVersion) {
                     return false;
                 }
@@ -606,7 +672,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number, signal?
             return false;
         }
 
-        if (!(await hasUpdaterMetadataForVersion(latestVersion, channel, deadlineMs, signal))) {
+        if (!(await hasUpdaterMetadataForVersion(latestVersion, deadlineMs, signal))) {
             logger.info('Keeping cached downloaded update because the newer release has no updater feed', {
                 downloadedVersion: candidateVersion,
                 latestVersion,
@@ -1071,12 +1137,10 @@ async function resolveUpdaterCheckDecision(
     signal?.throwIfAborted();
     const verified = channel === 'nightly' ? verifiedNightly : undefined;
     try {
-        latestVersion =
-            verified?.version ??
-            (await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(channel), logger, {
-                channel,
-                ...(signal ? { signal } : {}),
-            }));
+        latestVersion = await fetchLatestVersionForChannel(channel, {
+            ...(signal ? { signal } : {}),
+            ...(verified ? { verifiedNightlyVersion: verified.version } : {}),
+        });
         signal?.throwIfAborted();
     } catch (error) {
         signal?.throwIfAborted();
@@ -1110,9 +1174,9 @@ async function resolveUpdaterCheckDecision(
     }
 
     try {
-        if (verified) {
+        if (verified && latestVersion === verified.version) {
             resolvedReleaseFeedBaseUrl = verified.feedBaseUrl;
-        } else if (!(await hasUpdaterMetadataForVersion(latestVersion, channel, undefined, signal))) {
+        } else if (!(await hasUpdaterMetadataForVersion(latestVersion, undefined, signal))) {
             logger.info('Skipping in-app updater check because the release has no updater feed', {
                 latestVersion,
                 assetName: getUpdaterMetadataAssetName() ?? '<unsupported platform>',

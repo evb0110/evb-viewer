@@ -1,9 +1,45 @@
 package com.evbviewer.app.ota
 
+import java.io.InputStream
+
 internal interface UpdateChannel : Artifacts {
     fun latest(allowMirror: Boolean = true): String?
     fun manifest(version: String): Bundle
 }
+
+/** Nightly subscribers receive whichever eligible Nightly or Stable release is newer. */
+internal class NightlyChannel(
+    private val nightly: UpdateChannel,
+    private val stable: UpdateChannel,
+) : UpdateChannel {
+    private fun forTrack(track: UpdateTrack) = if (track == UpdateTrack.NIGHTLY) nightly else stable
+
+    override fun latest(allowMirror: Boolean): String? {
+        val nightlyVersion = nightly.latest(allowMirror)
+        val stableVersion = stable.latest(allowMirror)
+        return when {
+            nightlyVersion == null -> stableVersion
+            stableVersion == null -> nightlyVersion
+            versionCode(stableVersion) > versionCode(nightlyVersion) -> stableVersion
+            else -> nightlyVersion
+        }
+    }
+
+    override fun manifest(version: String) = forTrack(parseVersion(version).track).manifest(version)
+
+    override fun blob(asset: Asset, consume: (InputStream) -> Unit): Unit =
+        error("Bundle track is required for NightlyChannel blob fetches")
+
+    override fun blob(bundle: Bundle, asset: Asset, consume: (InputStream) -> Unit) =
+        forTrack(bundle.runtime.track).blob(bundle, asset, consume)
+
+    override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) =
+        forTrack(bundle.runtime.track).zip(bundle, consume)
+}
+
+internal fun channelFeed(track: UpdateTrack, open: (UpdateTrack) -> UpdateChannel): UpdateChannel =
+    if (track == UpdateTrack.NIGHTLY) NightlyChannel(open(UpdateTrack.NIGHTLY), open(UpdateTrack.STABLE))
+    else open(track)
 
 internal data class UpdateOffer(val phase: String, val bundle: Bundle? = null, val unsupported: String? = null, val apk: Boolean = false)
 
@@ -53,14 +89,14 @@ internal class UpdateCheck(
         // A healthy web OTA may already be at the requested release while
         // the installed APK is older. Never roll either component back.
         val release = parseVersion(version)
-        if (release.track != state.selection.track ||
+        if (!state.selection.track.accepts(release.track) ||
             !eligibleRelease(release, shellCode, state.floor, installedTrack)) {
             return UpdateOffer("no-update")
         }
 
         val staged = state.pending?.takeIf { automatic && version == state.candidate }
         val bundle = if (staged != null) store.read(staged) else feed.manifest(version)
-        require(bundle.runtime.version == version && bundle.runtime.track == state.selection.track)
+        require(bundle.runtime.version == version && state.selection.track.accepts(bundle.runtime.track))
         if (bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) {
             return UpdateOffer("unsupported", unsupported = version)
         }
@@ -103,7 +139,7 @@ internal data class DownloadRequest(
 
         fun from(offer: UpdateOffer, recovery: Boolean = false, selection: ChannelSelection = ChannelSelection()): DownloadRequest {
             val bundle = requireNotNull(offer.bundle)
-            require(bundle.runtime.track == selection.track)
+            require(selection.track.accepts(bundle.runtime.track))
             return DownloadRequest(java.util.UUID.randomUUID().toString(), bundle.runtime.version, bundle.raw.sha256(),
                 offer.apk, recovery, selection)
         }
@@ -122,7 +158,7 @@ internal data class DownloadRequest(
         val latest = feed.latest()
         val selected = if (probe) latest ?: return null else version
         val release = parseVersion(selected)
-        if (release.track != selection.track) return null
+        if (!selection.track.accepts(release.track)) return null
         if (latest != selected) {
             store.cancelStaged(selected)
             return null

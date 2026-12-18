@@ -1,6 +1,5 @@
 import { isAbortError } from '@contracts/isAbortError';
 import { managedPdfSource } from '@app/platform/browser/browserDocumentRefs';
-import { blobContentWitness } from '@app/platform/browser/browserStorePort';
 import { installManagedDocuments, reportDocumentNotice, reportSavedPdf } from '@app/utils/managedDocuments';
 import { dispatchBrowserMenuEvent, onBrowserMenuDocumentStateChange } from '@app/platform/browserMenuBar';
 import { readLocalStorageItem, safeSetLocalStorageItem, safeRemoveLocalStorageItem } from '@app/utils/localStorage';
@@ -19,7 +18,7 @@ import type { IPublicationPort } from '@document-store/documentDirectory';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { observeAndroidEngine } from './androidEngine';
 import { evbShell } from '@app/platform/android/bridge';
-import { blobChunks, sendDocument } from '@app/platform/android/androidDocumentTransport';
+import { blobChunks, sendDocument, sendDownloadsDocument } from '@app/platform/android/androidDocumentTransport';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { destinationFileName, sourceChunks } from '@app/platform/browser/browserPublication';
 import { installExternalDocuments, type IExternalDocuments } from '@app/platform/browser/externalDocuments';
@@ -28,12 +27,50 @@ import { getErrorMessage } from '@app/utils/error';
 
 type TSource = Awaited<ReturnType<typeof evbShell.pickDocuments>>['files'][number];
 
-// D1: a read grant is not proof of safe atomic replacement. Every shared publication
-// gets a new destination; an interrupted write never establishes a baseline.
+const ANDROID_DOWNLOADS_PREFIX = 'android-downloads:';
+const ANDROID_DOWNLOADS_NEW_PREFIX = 'android-downloads-new:';
+const MEDIA_STORE_URI_PATTERN = /^content:\/\/media\/[A-Za-z0-9._~/-]{1,512}$/;
+
+export function androidDownloadsDestination(uri: string) {
+    return ANDROID_DOWNLOADS_PREFIX + uri;
+}
+
+export function androidDownloadsNewDestination(fileName: string) {
+    return ANDROID_DOWNLOADS_NEW_PREFIX + fileName;
+}
+
+export function androidDownloadsUri(destination: string | null | undefined) {
+    if (!destination?.startsWith(ANDROID_DOWNLOADS_PREFIX)) {
+        return null;
+    }
+    const uri = destination.slice(ANDROID_DOWNLOADS_PREFIX.length);
+    return MEDIA_STORE_URI_PATTERN.test(uri) ? uri : null;
+}
+
+function androidDownloadsNewName(destination: string | null | undefined) {
+    if (!destination?.startsWith(ANDROID_DOWNLOADS_NEW_PREFIX)) {
+        return null;
+    }
+    const name = destination.slice(ANDROID_DOWNLOADS_NEW_PREFIX.length);
+    return name.length > 0 ? name : null;
+}
+
+async function downloadsWitness(uri: string) {
+    const stat = await evbShell.statDocument({ uri });
+    return stat.exists ? (stat.witness ?? null) : null;
+}
+
+// D1: external read grants are never overwritten. In-place Save writes to EVB's own
+// MediaStore Downloads/EVB Viewer/ file (or an EVB-managed OPFS document), verified
+// byte-for-byte with baseline conflict checks before every overwrite.
 export const androidSafPublication: IPublicationPort = {
     async witness(destination) {
         const managed = managedPdfSource(destination);
-        return managed ? managedWitness(managed) : null;
+        if (managed) {
+            return managedWitness(managed);
+        }
+        const ownedUri = androidDownloadsUri(destination);
+        return ownedUri ? downloadsWitness(ownedUri) : null;
     },
     async source(destination) {
         const managed = managedPdfSource(destination);
@@ -45,7 +82,35 @@ export const androidSafPublication: IPublicationPort = {
     async publish(destination, source, expected, stage) {
         const managed = managedPdfSource(destination);
         if (managed) {
-            return publishManagedPdf(managed, source, expected, stage);
+            const result = await publishManagedPdf(managed, source, expected, stage);
+            if (result.status === 'published') {
+                reportSavedPdf({ name: getBrowserDocumentFileName(managed), updated: true });
+            }
+            return result;
+        }
+        const targetUri = androidDownloadsUri(destination);
+        const newName = androidDownloadsNewName(destination);
+        if (targetUri || newName) {
+            const witness = contentOf(source.witness) ?? (await source.file.witness(source.length));
+            const expectedWitness = targetUri ? contentOf(expected) : undefined;
+            const outcome = await sendDownloadsDocument(newName ?? 'document.pdf', 'application/pdf', source.length, sourceChunks(source), {
+                ...(targetUri ? { targetUri } : {}),
+                ...(expectedWitness ? { expectedWitness } : {}),
+                beforeWrite: (resolvedUri) => stage(witness, androidDownloadsDestination(resolvedUri)),
+            });
+            if (outcome.status === 'conflict') {
+                return { status: 'conflict' };
+            }
+            const updatedInPlace = Boolean(targetUri && outcome.uri === targetUri);
+            reportSavedPdf({
+                name: outcome.name,
+                ...(updatedInPlace ? { updated: true } : { location: 'downloads' }),
+            });
+            return {
+                status: 'published',
+                witness,
+                destination: androidDownloadsDestination(outcome.uri),
+            };
         }
         const name = destinationFileName(destination);
         if (!name) {
@@ -60,7 +125,7 @@ export const androidSafPublication: IPublicationPort = {
             sourceChunks(source),
             undefined,
             () => stage(witness),
-            (file) => offerCopy(file, witness),
+            (file) => reportSavedPdf({ ...(file?.name ? { name: file.name } : {}) }),
         );
         return { status: 'published', witness };
     },
@@ -95,7 +160,19 @@ async function importSources(files: TSource[], route: 'intent' | 'saf') {
             if (!isSupportedBrowserOpenFileName(file.name)) {
                 throw new Error('Unsupported document type');
             }
-            refs.push(await storeHostLaunch(file.name, file.mime, await fetchSource(file, route), false));
+            const ref = await storeHostLaunch(file.name, file.mime, await fetchSource(file, route), false);
+            refs.push(ref);
+            if (file.ownedUri) {
+                try {
+                    const stat = await evbShell.statDocument({ uri: file.ownedUri });
+                    const entry = await browserDocumentStore.requireEntry(ref);
+                    if (stat.exists && sameWitness(entry.doc?.state().current?.witness, stat.witness)) {
+                        await browserDocumentStore.replaceContent(ref, ref, androidDownloadsDestination(file.ownedUri));
+                    }
+                } catch (error) {
+                    BrowserLogger.warn('documents', 'Could not bind owned Downloads destination on open', { error });
+                }
+            }
         }
         return refs;
     } catch (error) {
@@ -111,33 +188,6 @@ function openPdf(ref: TDocumentRef) {
         throw new Error('The workspace is unavailable');
     }
     openSources([ref]);
-}
-
-function offerCopy(file: TSource | undefined, witness: string) {
-    if (!file) {
-        reportSavedPdf({});
-        return;
-    }
-    reportSavedPdf({
-        name: file.name,
-        async open() {
-            const name = /\.pdf$/iu.test(file.name) ? file.name : file.name + '.pdf';
-            const [ref] = await importSources([{ ...file, name, mime: 'application/pdf' }], 'saf');
-            if (!ref) {
-                throw new Error('Missing exported PDF');
-            }
-            try {
-                const snapshot = await browserDocumentStore.requireEntry(ref);
-                if (!sameWitness(snapshot.doc?.state().current?.witness, witness)) {
-                    throw new Error('The exported file has changed');
-                }
-                openPdf(ref);
-            } catch (error) {
-                await browserDocumentStore.remove(ref);
-                throw error;
-            }
-        },
-    });
 }
 
 // Save As outlives this page while Android's destination picker is in front: Android may
@@ -161,18 +211,28 @@ function takePendingSave() {
 }
 
 async function exportPdf(name: string, blob: Blob, signal?: AbortSignal, source?: TDocumentRef) {
-    const witness = await blobContentWitness(blob);
     let actualName: string | undefined;
     safeSetLocalStorageItem(PENDING_SAVE_KEY, JSON.stringify({ name, ...(source ? { source } : {}) }));
     try {
         await sendDocument('save', name, 'application/pdf', blob.size, blobChunks(blob), signal, undefined, (file) => {
             actualName = file?.name;
-            offerCopy(file, witness);
+            reportSavedPdf({ ...(file?.name ? { name: file.name } : {}) });
         });
     } finally {
         safeRemoveLocalStorageItem(PENDING_SAVE_KEY);
     }
     return actualName;
+}
+
+async function saveDirectPdf(name: string, blob: Blob, signal?: AbortSignal) {
+    const outcome = await sendDownloadsDocument(name, 'application/pdf', blob.size, blobChunks(blob), {
+        ...(signal ? { signal } : {}),
+    });
+    if (outcome.status !== 'saved') {
+        throw new Error('Could not save document to Downloads');
+    }
+    reportSavedPdf({ name: outcome.name, location: 'downloads' });
+    return { destination: androidDownloadsDestination(outcome.uri), name: outcome.name };
 }
 
 /** Reopens `source` and starts Save As on it once it is the active document. */
@@ -346,12 +406,21 @@ export function installAndroidDocuments() {
     });
     installExternalDocuments({
         exportPdf,
+        isWritableDestination: (destination) => Boolean(managedPdfSource(destination) || androidDownloadsUri(destination)),
+        newDirectDestination: androidDownloadsNewDestination,
+        saveDirectPdf,
         publication: androidSafPublication,
         // During fault recovery a new worker rebinds open documents before
         // the repository becomes available. Never wait on the old repository.
         publicationForStore: (port) => ({
             ...androidSafPublication,
-            settle: ({ destination }) => readCommittedWitness(port, destination),
+            settle: async ({ destination }) => {
+                const ownedUri = androidDownloadsUri(destination);
+                if (ownedUri) {
+                    return downloadsWitness(ownedUri);
+                }
+                return readCommittedWitness(port, destination);
+            },
         }),
         requireDurableStorage: true,
         subscribe,

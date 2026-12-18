@@ -8,7 +8,9 @@ import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userI
 import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 interface IFakeUpdateServerOptions {
-    version: string;
+    version?: string;
+    stableVersion?: string | null;
+    nightlyVersion?: string | null;
     artifactSizeBytes?: number;
     failDownloadStatus?: number;
     holdMetadataCheck?: boolean;
@@ -18,6 +20,7 @@ interface IFakeUpdateServerOptions {
 interface IFakeUpdateServerHandle {
     baseUrl: string;
     requests: string[];
+    setVersions: (versions: { stableVersion?: string | null; nightlyVersion?: string | null }) => void;
     waitForMetadataRequest: () => Promise<void>;
     releaseMetadataCheck: () => void;
     waitForHalfDownloadSent: () => Promise<void>;
@@ -29,8 +32,11 @@ async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise
     const requests: string[] = [];
     const totalBytes = options.artifactSizeBytes ?? 65_536;
     const halfBytes = Math.floor(totalBytes / 2);
-    const artifactName = `update-${options.version}.zip`;
-    const tag = `v${options.version}`;
+    const defaultIsNightly = options.version?.includes('-nightly.') ?? false;
+    let stableVersion: string | null =
+        options.stableVersion !== undefined ? options.stableVersion : defaultIsNightly ? null : (options.version ?? null);
+    let nightlyVersion: string | null =
+        options.nightlyVersion !== undefined ? options.nightlyVersion : defaultIsNightly ? (options.version ?? null) : null;
 
     const metadataArrived = Promise.withResolvers<void>();
     const metadataRelease = Promise.withResolvers<void>();
@@ -44,18 +50,28 @@ async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise
         remainingDownloadRelease.resolve();
     }
 
+    const activeVersions = () => [stableVersion, nightlyVersion].filter((value): value is string => Boolean(value));
+
     const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
         const method = req.method ?? 'GET';
-        const url = (req.url ?? '/').split('?')[0] ?? '/';
+        const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const url = parsedUrl.pathname;
         requests.push(`${method} ${req.url}`);
 
         if (method === 'GET' && url === '/latest') {
+            const requestedChannel = parsedUrl.searchParams.get('channel') === 'nightly' ? 'nightly' : 'stable';
+            const versionForChannel = requestedChannel === 'nightly' ? nightlyVersion : stableVersion;
             metadataArrived.resolve();
             void metadataRelease.promise.then(() => {
                 if (res.writableEnded) {
                     return;
                 }
-                const payload = Buffer.from(JSON.stringify({ release: { tag } }), 'utf8');
+                if (!versionForChannel) {
+                    res.writeHead(503, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({ statusCode: 503 }));
+                    return;
+                }
+                const payload = Buffer.from(JSON.stringify({ release: { tag: `v${versionForChannel}` } }), 'utf8');
                 res.writeHead(200, {
                     'content-type': 'application/json',
                     'content-length': String(payload.byteLength),
@@ -65,48 +81,53 @@ async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise
             return;
         }
 
-        if (url.startsWith(`/${tag}/latest-`) && url.endsWith('.yml')) {
-            const yaml = Buffer.from(
-                [`version: ${options.version}`, `path: ${artifactName}`, `size: ${totalBytes}`, ''].join('\n'),
-                'utf8',
-            );
-            res.writeHead(200, {
-                'content-type': 'text/yaml; charset=utf-8',
-                'content-length': String(yaml.byteLength),
-            });
-            if (method === 'HEAD') {
-                res.end();
-            } else {
-                res.end(yaml);
-            }
-            return;
-        }
-
-        if (method === 'GET' && url === `/${tag}/${artifactName}`) {
-            if (options.failDownloadStatus) {
-                const body = Buffer.from('Simulated updater artifact failure', 'utf8');
-                res.writeHead(options.failDownloadStatus, {
-                    'content-type': 'text/plain; charset=utf-8',
-                    'content-length': String(body.byteLength),
+        const matchedVersion = activeVersions().find((candidate) => url.startsWith(`/v${candidate}/`));
+        if (matchedVersion) {
+            const tag = `v${matchedVersion}`;
+            const artifactName = `update-${matchedVersion}.zip`;
+            if (url.startsWith(`/${tag}/latest-`) && url.endsWith('.yml')) {
+                const yaml = Buffer.from(
+                    [`version: ${matchedVersion}`, `path: ${artifactName}`, `size: ${totalBytes}`, ''].join('\n'),
+                    'utf8',
+                );
+                res.writeHead(200, {
+                    'content-type': 'text/yaml; charset=utf-8',
+                    'content-length': String(yaml.byteLength),
                 });
-                res.end(body);
+                if (method === 'HEAD') {
+                    res.end();
+                } else {
+                    res.end(yaml);
+                }
                 return;
             }
 
-            res.writeHead(200, {
-                'content-type': 'application/octet-stream',
-                'content-length': String(totalBytes),
-            });
-            res.write(Buffer.alloc(halfBytes, 0x55), () => {
-                halfDownloadSent.resolve();
-                void remainingDownloadRelease.promise.then(() => {
-                    if (res.writableEnded || res.destroyed) {
-                        return;
-                    }
-                    res.end(Buffer.alloc(totalBytes - halfBytes, 0xaa));
+            if (method === 'GET' && url === `/${tag}/${artifactName}`) {
+                if (options.failDownloadStatus) {
+                    const body = Buffer.from('Simulated updater artifact failure', 'utf8');
+                    res.writeHead(options.failDownloadStatus, {
+                        'content-type': 'text/plain; charset=utf-8',
+                        'content-length': String(body.byteLength),
+                    });
+                    res.end(body);
+                    return;
+                }
+
+                res.writeHead(200, {
+                    'content-type': 'application/octet-stream',
+                    'content-length': String(totalBytes),
                 });
-            });
-            return;
+                res.write(Buffer.alloc(halfBytes, 0x55), () => {
+                    halfDownloadSent.resolve();
+                    void remainingDownloadRelease.promise.then(() => {
+                        if (res.writableEnded || res.destroyed) {
+                            return;
+                        }
+                        res.end(Buffer.alloc(totalBytes - halfBytes, 0xaa));
+                    });
+                });
+                return;
+            }
         }
 
         res.writeHead(404);
@@ -122,6 +143,14 @@ async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise
     return {
         baseUrl: `http://127.0.0.1:${address.port}`,
         requests,
+        setVersions: (versions) => {
+            if (versions.stableVersion !== undefined) {
+                stableVersion = versions.stableVersion;
+            }
+            if (versions.nightlyVersion !== undefined) {
+                nightlyVersion = versions.nightlyVersion;
+            }
+        },
         waitForMetadataRequest: () => metadataArrived.promise,
         releaseMetadataCheck: () => metadataRelease.resolve(),
         waitForHalfDownloadSent: () => halfDownloadSent.promise,
@@ -216,6 +245,31 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         await session.resetForE2E();
         await openSettings();
         await page.waitForSelector(`${nightly}[aria-checked="true"]:enabled`);
+
+        // When a newer Stable release overtakes Nightly, Nightly subscribers receive it too.
+        const newerStableVersion = '99.0.1';
+        fakeServer.setVersions({ stableVersion: newerStableVersion, nightlyVersion: targetVersion });
+        await clickFoundAsUser(
+            page,
+            () =>
+                Array.from(document.querySelectorAll<HTMLButtonElement>('.settings-updates-actions button')).find(
+                    (button) => button.checkVisibility() && button.textContent?.trim() === 'Check for Updates',
+                ),
+            undefined,
+            { description: 'Check for Updates on Nightly after newer Stable release' },
+        );
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () =>
+                        Array.from(document.querySelectorAll('[role="dialog"]'))
+                            .map((dialog) => dialog.textContent)
+                            .join(' '),
+                    ),
+                { timeout: 15_000 },
+            )
+            .toContain(newerStableVersion);
+        expect(fakeServer.requests).toEqual(expect.arrayContaining(['GET /latest?channel=nightly', 'GET /latest']));
     });
 
     it('shows check loader, live download progress, and restart prompt against a local update feed', async () => {
