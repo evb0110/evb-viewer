@@ -609,7 +609,7 @@ jobs:
           path: |
             .tmp/windows-job-launcher
             .tmp/evb-engine
-          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
+          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/djvu-iw44/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             electron-native-v2-${{ runner.os }}-${{ runner.arch }}-
 

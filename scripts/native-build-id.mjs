@@ -4,25 +4,28 @@ import path from 'node:path';
 
 const WORKSPACE_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
 
-// Cargo metadata --no-deps omits transitive [patch.crates-io] sources.
+// Cargo path dependencies do not describe transitive crates.io patches or embedded assets.
+/** @param {string} directory */
+function nativeInputs(directory) {
+    const root = path.resolve(import.meta.dirname, '..');
+    return listFiles(path.resolve(root, 'native', directory)).map((file) => path.relative(root, file).split(path.sep).join('/'));
+}
+
 function patchedCodecInputs() {
-    return ['jpeg-decoder-compat', 'hayro-jpeg2000'].flatMap((name) => {
-        const directory = path.resolve(import.meta.dirname, '..', 'native', name);
-        return [
-            `native/${name}/Cargo.toml`,
-            ...listFiles(path.join(directory, 'src')).map((file) =>
-                path
-                    .relative(path.resolve(import.meta.dirname, '..'), file)
-                    .split(path.sep)
-                    .join('/'),
-            ),
-        ];
-    });
+    return ['jpeg-decoder-compat', 'hayro-jpeg2000']
+        .flatMap((name) => [`native/${name}/Cargo.toml`, ...nativeInputs(`${name}/src`)])
+        .concat(nativeInputs('hayro-jpeg2000/assets').filter((file) => file.endsWith('.icc')));
 }
 
 /** @param {string} crateName @returns {string[]} */
 export function getNativeExternalBuildInputs(crateName) {
     const inputs = ['pdf-page-ops', 'pdf-image-combine', 'evb-engine', 'evb-djvu'].includes(crateName) ? patchedCodecInputs() : [];
+    if (crateName === 'evb-engine' || crateName === 'evb-djvu') {
+        inputs.push('native/evb-djvu/vendor/djvu-iw44/Cargo.toml', ...nativeInputs('evb-djvu/vendor/djvu-iw44/src'));
+    }
+    if (crateName === 'evb-engine' || crateName === 'scan-cleanup') {
+        inputs.push(...nativeInputs('evb-ml/models'));
+    }
     if (crateName === 'pdf-page-ops' || crateName === 'evb-engine') {
         inputs.push(
             // Text-box fonts in layout order: the script faces, then the
@@ -82,9 +85,6 @@ function hashNativeBuildInputs(projectRoot, crateName) {
         if (existsSync(buildScript)) {
             files.push(buildScript);
         }
-    }
-    if (closure.includes('evb-djvu')) {
-        files.push(...listFiles(path.join(nativeRoot, 'evb-djvu', 'vendor', 'djvu-iw44')));
     }
     for (const input of getNativeExternalBuildInputs(crateName)) {
         files.push(path.join(projectRoot, input));

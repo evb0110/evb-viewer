@@ -110,7 +110,7 @@ GRADLE
 }
 prepare "$work/old" "$historical" HistoricalStable
 prepare "$work/new" "$current" ChannelSwitch
-git archive "$current" native | tar -x -C "$work/new"
+git archive "$current" native public/fonts/annotation | tar -x -C "$work/new"
 if [[ "$expectedAbi" == x86_64 ]]; then
     # Change only the archived disposable fixture, never the release build.
     echo "android.buildTypes.release.ndk.abiFilters.with { clear(); add('x86_64') }" >> "$work/new/android/app/build.gradle"
