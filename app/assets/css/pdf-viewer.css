@@ -96,6 +96,7 @@
        by percentages of the page box. */
     .page_canvas__detail-layer {
         position: absolute;
+        contain: strict;
         inset: 0;
         overflow: hidden;
         pointer-events: none;

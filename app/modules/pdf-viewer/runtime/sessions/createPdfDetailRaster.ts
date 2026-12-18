@@ -18,6 +18,7 @@ import type { TPdfPageResources } from '@app/modules/pdf-viewer/runtime/renderin
 import { DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import { resolvePdfPagePixelGrid, resolvePdfRegionPixelDimensions } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import type { IPdfLayerRenderResult } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import { intersects, missingRegion } from './pdfRasterCoverage';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 const SCALE_RELATIVE_TOLERANCE = 0.000_1;
@@ -26,10 +27,8 @@ const SCALE_RELATIVE_TOLERANCE = 0.000_1;
 const MAX_MARGIN_FRACTION = 0.5;
 // A complex page is expensive even off screen. Keep a little overdraw for
 // small pans while staying close to the cost of just the visible pixels.
-const SLOW_PAGE_MARGIN_FRACTION = 1 / 32;
-// The margin opposite a pan may shrink to a third of the leading one, as in
-// PDF.js's PDFPageDetailView, before the region is re-centred.
-const MAX_MARGIN_IMBALANCE = 3;
+const SLOW_PAGE_MARGIN_FRACTION = 1 / 12;
+const MAX_REGIONS = 10;
 // A detail raster is made only where it is clearly sharper than the page.
 const MIN_DENSITY_GAIN = 1 / 0.9;
 
@@ -54,11 +53,14 @@ interface IDetailJob {
     readonly base: IPdfLayerRenderResult;
     readonly content: IDetailContent;
     readonly demand: IPdfRasterDemand;
-    drawing?: 'painting' | 'superseded';
+    readonly strip: boolean;
+    drawing?: boolean;
 }
 
 interface IShownDetail extends IDetailJob {
     readonly render: TPreparedCanvas;
+    readonly unwatch: () => void;
+    visible: boolean;
 }
 
 interface IPreparedDetail {
@@ -66,11 +68,7 @@ interface IPreparedDetail {
     render: TPreparedCanvas;
 }
 
-/**
- * The region of a page worth a detail raster, `'current'` when the shown one
- * still covers the visible part with enough margin, or `null` when the
- * whole-page raster is already about as sharp as the budget allows.
- */
+/** Page-grid-aligned paint window, bounded by the useful density and the surface budget. */
 export function resolvePdfDetailArea(input: {
     visible: IPdfPageRegion;
     pageWidth: number;
@@ -81,20 +79,8 @@ export function resolvePdfDetailArea(input: {
     maxUsefulDensity?: number | undefined;
     baseDensity: number;
     preferDetail?: boolean | undefined;
-    current: IPdfPageRegion | null;
-}): IPdfPageRegion | 'current' | null {
-    const { visible, current } = input;
-    if (current && current.x0 <= visible.x0 && current.y0 <= visible.y0 && current.x1 >= visible.x1 && current.y1 >= visible.y1) {
-        const isLopsided = (before: number, after: number, startsInside: boolean, endsInside: boolean) =>
-            (startsInside && after > MAX_MARGIN_IMBALANCE * before) || (endsInside && before > MAX_MARGIN_IMBALANCE * after);
-        const left = visible.x0 - current.x0;
-        const right = current.x1 - visible.x1;
-        const top = visible.y0 - current.y0;
-        const bottom = current.y1 - visible.y1;
-        if (!isLopsided(left, right, current.x0 > 0, current.x1 < 1) && !isLopsided(top, bottom, current.y0 > 0, current.y1 < 1)) {
-            return 'current';
-        }
-    }
+}): IPdfPageRegion | null {
+    const { visible } = input;
     const pageGrid = resolvePdfPagePixelGrid(input.pageWidth, input.pageHeight, input.outputScale);
     const visibleWidthFraction = visible.x1 - visible.x0;
     const visibleHeightFraction = visible.y1 - visible.y0;
@@ -191,11 +177,8 @@ export function resolvePdfDetailArea(input: {
 }
 
 /**
- * Owns the detail raster of each visible page: a canvas over the part of the
- * page in view, painted at full output scale when the whole-page raster had to
- * be clamped. The whole-page raster stays the page visual and the source of its
- * readiness; a detail raster only adds pixels above it and goes away whenever
- * its page content changes.
+ * Keep page-space regions for pan reversals. Only present the overlay when
+ * it covers the entire visible intersection at the same density.
  */
 export function createPdfDetailRaster(options: {
     sourceId: string;
@@ -218,18 +201,17 @@ export function createPdfDetailRaster(options: {
     getHiddenAnnotationIds: () => ReadonlySet<string>;
     getSourceMaxPixels: (pageNumber: TPageNumber) => number | null;
     isCommittedVisual: (pageNumber: TPageNumber) => boolean;
-    canStartWork: (waitForInputIdle?: boolean) => boolean;
+    canStartWork: (strip: boolean) => boolean;
     requestReconcileFrame: () => void;
     onCanvasContextLost?: (() => void) | undefined;
 }) {
-    const shown = new Map<TPageNumber, IShownDetail>();
-    const contextDisposers = new Map<TPageNumber, () => void>();
+    const shown = new Map<TPageNumber, IShownDetail[]>();
     const pendingRestoreDisposers = new Map<TPageNumber, () => void>();
     const contextLostKeys = new Set<string>();
     const retriedContextLostKeys = new Set<string>();
     const jobs = new Map<TPageNumber, IDetailJob>();
     let revalidationVersion = 0;
-    // Render keys the budget evicted or that failed every attempt, per page;
+    // Render keys that failed every attempt, per page;
     // asking again while the page stays in view would only repeat that.
     const refused = new Map<TPageNumber, Set<string>>();
     const refuse = (pageNumber: TPageNumber, renderKey: string) => {
@@ -272,15 +254,91 @@ export function createPdfDetailRaster(options: {
         return base !== null && isSameContent(readBaseContent(base), content);
     }
 
+    function disposeRegion(detail: IShownDetail) {
+        detail.unwatch();
+        options.canvasRenderer.cleanupCanvasRenderResult(detail.render);
+    }
+
     function removeShown(pageNumber: TPageNumber) {
-        contextDisposers.get(pageNumber)?.();
-        contextDisposers.delete(pageNumber);
-        const detail = shown.get(pageNumber);
-        if (!detail) {
+        const regions = shown.get(pageNumber);
+        if (regions) {
+            shown.delete(pageNumber);
+            regions.forEach(disposeRegion);
+        }
+    }
+
+    function sameView(job: IDetailJob, pageNumber: TPageNumber) {
+        return (
+            job.revalidationVersion === revalidationVersion &&
+            isSameScale(job.scale, options.getScale(pageNumber)) &&
+            isSameScale(job.outputScale, options.getOutputScale()) &&
+            isContentCurrent(pageNumber, job.content)
+        );
+    }
+
+    // Reveal all the high-density pixels together. A page must never have a
+    // sharp island on top of a softer base while the next strip is in flight.
+    function present(pageNumber: TPageNumber, visible: IPdfPageRegion | null) {
+        const regions = shown.get(pageNumber);
+        if (!regions) {
             return;
         }
-        shown.delete(pageNumber);
-        options.canvasRenderer.cleanupCanvasRenderResult(detail.render);
+        const host = options.getMountedTarget(pageNumber)?.detailHost;
+        const complete =
+            visible &&
+            !missingRegion(
+                visible,
+                regions.map((entry) => entry.area),
+            );
+        for (const entry of regions) {
+            entry.visible = !!visible && intersects(entry.area, visible);
+        }
+        if (host) {
+            const visibility = complete ? '' : 'hidden';
+            if (host.style.visibility !== visibility) {
+                host.style.visibility = visibility;
+            }
+        }
+    }
+
+    function synchronizeVisibility() {
+        if (shown.size === 0) {
+            return;
+        }
+        const clip = readViewerClipRect();
+        for (const page of shown.keys()) {
+            present(
+                page,
+                readVisibleArea(page, () => clip),
+            );
+        }
+    }
+
+    function nextRegions(current: IShownDetail[], incoming: IShownDetail, visible: IPdfPageRegion | null) {
+        const regions = [incoming];
+        let pixels = incoming.render.grantedPixels;
+        for (const region of current) {
+            region.visible = !!visible && intersects(region.area, visible);
+        }
+        // Keep the visible parts, then recently used pixels for reversals.
+        for (const region of current.toSorted((a, b) => Number(b.visible) - Number(a.visible))) {
+            if (
+                regions.length >= MAX_REGIONS ||
+                pixels + region.render.grantedPixels > options.budgetPixels ||
+                !sameView(region, incoming.pageNumber) ||
+                region.render.wasClamped ||
+                incoming.render.wasClamped ||
+                !missingRegion(
+                    region.area,
+                    regions.map((part) => part.area),
+                )
+            ) {
+                continue;
+            }
+            pixels += region.render.grantedPixels;
+            regions.push(region);
+        }
+        return regions;
     }
 
     function isJobCurrent(job: IDetailJob) {
@@ -295,7 +353,7 @@ export function createPdfDetailRaster(options: {
         id: options.sourceId,
         async prepare(demand, page, signal, captureSettlement) {
             const job = jobs.get(demand.pageNumber);
-            if (!job || job.demand.renderKey !== demand.renderKey || job.drawing === 'superseded' || !isJobCurrent(job)) {
+            if (!job || job.demand.renderKey !== demand.renderKey || !isJobCurrent(job)) {
                 return null;
             }
             const shouldContinue = () => !signal.aborted && isJobCurrent(job);
@@ -313,7 +371,7 @@ export function createPdfDetailRaster(options: {
                 },
                 pageRenderCoordination: {
                     owner: options.sourceId,
-                    priority: 50,
+                    priority: 110,
                     signal,
                     shouldStart: shouldContinue,
                     shouldContinue,
@@ -332,16 +390,14 @@ export function createPdfDetailRaster(options: {
                 : null;
         },
         start({ job, render }) {
-            if (job.base.preferDetail) {
-                job.drawing = 'painting';
-            }
+            job.drawing = true;
             return render.startRender();
         },
         additionalResourceBytes: (prepared) => prepared.render.additionalResourceBytes,
         commit(prepared, _demand, commitRaster) {
             const { job, render } = prepared;
             const host = options.getMountedTarget(job.pageNumber)?.detailHost;
-            if (!host || !isJobCurrent(job) || job.drawing === 'superseded') {
+            if (!host || !isJobCurrent(job) || !sameView(job, job.pageNumber)) {
                 return false;
             }
             if (isCanvasContextLost(render.canvas)) {
@@ -355,64 +411,72 @@ export function createPdfDetailRaster(options: {
                 }
                 return false;
             }
-            const previous = shown.get(job.pageNumber);
-            // Shown before the scheduler takes it, so a budget eviction during
-            // that commit removes this canvas. The scheduler releases the one
-            // it replaces as 'raster-replaced', which leaves that to this swap.
-            host.append(render.canvas);
-            shown.set(job.pageNumber, {
+            const page = job.pageNumber;
+            const previous = shown.get(page) ?? [];
+            const visible = readVisibleArea(page, readViewerClipRect);
+            const region: IShownDetail = {
                 ...job,
                 render,
-            });
+                visible: !!visible && intersects(job.area, visible),
+                unwatch: watchCanvasContextLoss(render.canvas, (state) => {
+                    if (state === 'lost' && document.visibilityState !== 'hidden') {
+                        watchPendingRestore(page, render.canvas);
+                        clear(page, true);
+                    } else {
+                        clear(page);
+                        options.onCanvasContextLost?.();
+                    }
+                }),
+            };
+            const regions = nextRegions(previous, region, visible);
+            shown.set(page, regions);
             if (!commitRaster()) {
-                render.canvas.remove();
-                if (previous) {
-                    shown.set(job.pageNumber, previous);
+                region.unwatch();
+                if (previous.length) {
+                    shown.set(page, previous);
                 } else {
-                    shown.delete(job.pageNumber);
+                    shown.delete(page);
                 }
                 return false;
             }
-            retriedContextLostKeys.delete(job.demand.renderKey);
-            clearPendingRestore(job.pageNumber);
-            contextDisposers.get(job.pageNumber)?.();
-            contextDisposers.set(
-                job.pageNumber,
-                watchCanvasContextLoss(render.canvas, (state) => {
-                    if (shown.get(job.pageNumber)?.render !== render) {
-                        return;
-                    }
-                    if (state === 'restored' || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
-                        clear(job.pageNumber);
-                        options.onCanvasContextLost?.();
-                    } else {
-                        // Establish restore ownership before cleanup so cleanupCanvas keeps
-                        // the detached lost canvas at 1x1 instead of zeroing it to 0x0.
-                        watchPendingRestore(job.pageNumber, render.canvas);
-                        clear(job.pageNumber, true);
-                    }
-                }),
-            );
-            if (previous) {
-                options.canvasRenderer.cleanupCanvasRenderResult(previous.render);
+            for (const old of previous) {
+                if (!regions.includes(old)) {
+                    disposeRegion(old);
+                }
             }
-            jobs.delete(job.pageNumber);
+            host.append(render.canvas);
+            present(page, visible);
+            retriedContextLostKeys.delete(job.demand.renderKey);
+            clearPendingRestore(page);
+            jobs.delete(page);
+            options.requestReconcileFrame();
             return true;
         },
-        discard(prepared) {
-            if (shown.get(prepared.job.pageNumber)?.render !== prepared.render) {
-                options.canvasRenderer.cleanupCanvasRenderResult(prepared.render);
+        discard({ job, render }) {
+            if (!shown.get(job.pageNumber)?.some((part) => part.render === render)) {
+                options.canvasRenderer.cleanupCanvasRenderResult(render);
             }
         },
-        release(pageNumber, reason) {
+        regionRetention(demand) {
+            const region = shown.get(demand.pageNumber)?.find((part) => part.demand.renderKey === demand.renderKey);
+            return region && (region.visible ? 'visible' : 'cached');
+        },
+        release(page, reason, key) {
             if (reason === 'raster-replaced') {
                 return;
             }
-            const evicted = shown.get(pageNumber);
-            if (reason === 'surface-budget-eviction' && evicted && options.isActive.value) {
-                refuse(pageNumber, evicted.demand.renderKey);
+            const regions = shown.get(page);
+            const index = regions?.findIndex((region) => region.demand.renderKey === key) ?? -1;
+            if (!regions || index === -1) {
+                return;
             }
-            removeShown(pageNumber);
+            disposeRegion(regions.splice(index, 1)[0]!);
+            if (!regions.length) {
+                shown.delete(page);
+            }
+            if (reason === 'surface-budget-eviction' && options.isActive.value) {
+                options.requestReconcileFrame();
+            }
         },
         onRenderUncommitted(outcome) {
             const job = jobs.get(outcome.demand.pageNumber);
@@ -421,11 +485,9 @@ export function createPdfDetailRaster(options: {
             }
             jobs.delete(job.pageNumber);
             const wasContextLoss = contextLostKeys.delete(outcome.demand.renderKey);
-            if (job.drawing === 'superseded') {
+            if (!sameView(job, job.pageNumber)) {
                 options.requestReconcileFrame();
-                if (outcome.status === 'discarded') {
-                    return;
-                }
+                return;
             }
             if (!wasContextLoss) {
                 refuse(outcome.demand.pageNumber, outcome.demand.renderKey);
@@ -527,11 +589,15 @@ export function createPdfDetailRaster(options: {
         const scale = options.getScale(pageNumber);
         const outputScale = options.getOutputScale();
         const rotation = options.getRotation();
-        const current = shown.get(pageNumber);
+        const current = (shown.get(pageNumber) ?? []).filter((part) => sameView(part, pageNumber));
+        const painted = current.map((region) => region.area);
+        if (!missingRegion(visible, painted)) {
+            return 'keep';
+        }
         const pageGrid = resolvePdfPagePixelGrid(visible.width, visible.height, outputScale);
         const pageDevicePixels = Math.max(1, pageGrid.pixelWidth * pageGrid.pixelHeight);
         const maxUsefulDensity = sourceMaxPixels !== null ? Math.min(1, Math.sqrt(sourceMaxPixels / pageDevicePixels)) : undefined;
-        const area = resolvePdfDetailArea({
+        const window = resolvePdfDetailArea({
             visible,
             pageWidth: pageGrid.cssWidth,
             pageHeight: pageGrid.cssHeight,
@@ -541,20 +607,22 @@ export function createPdfDetailRaster(options: {
             maxUsefulDensity,
             baseDensity: quality.pixelScaleFactor,
             preferDetail: base.preferDetail,
-            current:
-                current &&
-                current.revalidationVersion === revalidationVersion &&
-                isSameScale(current.scale, scale) &&
-                isSameScale(current.outputScale, outputScale) &&
-                current.content.rotation === rotation
-                    ? current.area
-                    : null,
         });
-        if (area === 'current') {
-            return 'keep';
-        }
-        if (area === null) {
+        if (!window) {
             return 'drop';
+        }
+        // A strip must fit alongside every region on which it depends. If
+        // there is no headroom, replace the entire visible area in one paint.
+        let area = window;
+        const live = current.filter((part) => intersects(part.area, visible));
+        if (live.length > 0 && live.length < MAX_REGIONS && live.every((part) => !part.render.wasClamped)) {
+            const missing = missingRegion(window, painted);
+            if (missing) {
+                const size = resolvePdfRegionPixelDimensions(pageGrid, missing);
+                if (live.reduce((n, part) => n + part.render.grantedPixels, size.pixelWidth * size.pixelHeight) <= options.budgetPixels) {
+                    area = missing;
+                }
+            }
         }
         const renderKey = [revalidationVersion, pageNumber, scale, outputScale, rotation, area.x0, area.y0, area.x1, area.y1].join(':');
         if (refused.get(pageNumber)?.has(renderKey)) {
@@ -579,6 +647,7 @@ export function createPdfDetailRaster(options: {
             revalidationVersion,
             base,
             content: readBaseContent(base),
+            strip: area.x0 !== window.x0 || area.x1 !== window.x1 || area.y0 !== window.y0 || area.y1 !== window.y1,
             demand: {
                 pageNumber,
                 renderKey,
@@ -592,11 +661,7 @@ export function createPdfDetailRaster(options: {
         };
     }
 
-    /**
-     * Brings detail rasters in line with the pages in view. Shown details of
-     * other pages go; new work starts only when `canStart` says no whole-page
-     * raster of a visible page is still owed.
-     */
+    /** A live pinch may move the existing pixels, but must not start a new paint. */
     function reconcile(requiredPages: readonly TPageNumber[], canStart: boolean) {
         const activeScheduler = options.getScheduler();
         if (activeScheduler !== scheduler) {
@@ -618,8 +683,8 @@ export function createPdfDetailRaster(options: {
                 refused.delete(pageNumber);
             }
         }
-        for (const [pageNumber, detail] of shown) {
-            if (!required.has(pageNumber) || !isContentCurrent(pageNumber, detail.content)) {
+        for (const [pageNumber, regions] of shown) {
+            if (!required.has(pageNumber) || regions.some((detail) => !isContentCurrent(pageNumber, detail.content))) {
                 clear(pageNumber);
             }
         }
@@ -632,21 +697,22 @@ export function createPdfDetailRaster(options: {
             return cachedViewerClipRect;
         };
         requiredPages.forEach((pageNumber, ordinal) => {
+            if (shown.has(pageNumber)) {
+                present(pageNumber, readVisibleArea(pageNumber, getViewerClipRect));
+            }
             const plan = canStart ? planPage(pageNumber, ordinal, activeScheduler, getViewerClipRect) : 'keep';
             const pending = jobs.get(pageNumber);
             if (plan === 'drop') {
                 clear(pageNumber);
             } else if (pending?.drawing && pending.revalidationVersion === revalidationVersion && isJobCurrent(pending)) {
-                // Cancelling a running tile retires its worker and loses the
-                // prepared drawing. Keep this paint charged until it settles,
-                // then discard obsolete pixels and plan the latest view.
-                pending.drawing = plan === pending ? 'painting' : 'superseded';
+                // Panning does not invalidate pixels. Finish the running
+                // strip, then plan any remaining uncovered area.
                 demands.push(pending.demand);
-            } else if (plan !== 'keep' && options.canStartWork(plan.base.preferDetail)) {
+            } else if (plan !== 'keep' && options.canStartWork(plan.strip)) {
                 jobs.set(pageNumber, plan);
                 demands.push(plan.demand);
             } else {
-                const detail = shown.get(pageNumber);
+                const detail = shown.get(pageNumber)?.[0];
                 if (detail) {
                     demands.push(detail.demand);
                 }
@@ -690,14 +756,15 @@ export function createPdfDetailRaster(options: {
 
     return {
         reconcile,
+        synchronizeVisibility,
         clear,
         /**
          * Drops any detail canvas whose context was lost and forces healthy
          * shown details to repaint and swap atomically without an interim blur.
          */
         revalidateAll() {
-            for (const [pageNumber, detail] of [...shown]) {
-                if (isCanvasContextLost(detail.render.canvas)) {
+            for (const [pageNumber, regions] of [...shown]) {
+                if (regions.some((detail) => isCanvasContextLost(detail.render.canvas))) {
                     clear(pageNumber);
                 }
             }
@@ -708,9 +775,15 @@ export function createPdfDetailRaster(options: {
             revalidationVersion += 1;
         },
         /** Called as a new whole-page raster is published; other content ends the detail. */
-        handleBaseCommit(pageNumber: TPageNumber, render: IPdfLayerRenderResult) {
+        handleBaseCommit(pageNumber: TPageNumber, render: TPreparedCanvas) {
             const content = readBaseContent(render);
-            if ([shown.get(pageNumber), jobs.get(pageNumber)].some((detail) => detail && !isSameContent(detail.content, content))) {
+            if (!shown.has(pageNumber) && !jobs.has(pageNumber)) {
+                return;
+            }
+            if (
+                !render.wasClamped ||
+                [shown.get(pageNumber)?.[0], jobs.get(pageNumber)].some((detail) => detail && !isSameContent(detail.content, content))
+            ) {
                 clear(pageNumber);
             }
         },
@@ -720,10 +793,10 @@ export function createPdfDetailRaster(options: {
                 // A tab switch can otherwise force a full drawing to be
                 // parsed again. Keep its detail charged and first to evict.
                 refused.clear();
-                for (const [pageNumber, detail] of shown) {
+                for (const [pageNumber, regions] of shown) {
                     if (
                         !options.pageResources.get(pageNumber).shown?.render.preferDetail ||
-                        !isContentCurrent(pageNumber, detail.content)
+                        regions.some((detail) => !isContentCurrent(pageNumber, detail.content))
                     ) {
                         clear(pageNumber);
                     }

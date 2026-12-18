@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import { resolvePdfPagePixelGrid } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import { missingRegion } from '@app/modules/pdf-viewer/runtime/sessions/pdfRasterCoverage';
 import { createPdfDetailRaster, resolvePdfDetailArea } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
 import { createPdfRasterQualityRefineGate } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRasterQualityRefineGate';
 import { createPdfPageResources } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
@@ -33,9 +34,8 @@ describe('resolvePdfDetailArea', () => {
             visible,
             baseDensity: 0.95,
             preferDetail: true,
-            current: null,
         });
-        if (!area || area === 'current') {
+        if (!area) {
             throw new Error('Expected a sharper region');
         }
         expect(area.x0).toBeLessThan(visible.x0);
@@ -46,27 +46,26 @@ describe('resolvePdfDetailArea', () => {
         expect((area.x1 - area.x0) * (area.y1 - area.y0)).toBeLessThan(visibleArea * 1.4);
     });
 
-    it.each([32, 220])('defers expensive detail across wheel events %i ms apart under the immediate desktop policy', (gapMs) => {
+    it('defers constrained repaints through repeated wheel input', () => {
         vi.useFakeTimers();
         let epoch = 0;
         const reconcile = vi.fn();
         const gate = createPdfRasterQualityRefineGate({
             getInteractionEpoch: () => epoch,
-            getClampedVisibleRefineMode: () => 'immediate',
+            getClampedVisibleRefineMode: () => 'input-idle',
             hasActiveTransaction: () => false,
             requestReconcileFrame: reconcile,
         });
         try {
             for (let i = 0; i < 20; i++) {
                 epoch++;
-                expect(gate.canRefineVisibleRaster()).toBe(true);
-                expect(gate.canRefineVisibleRaster(true)).toBe(false);
-                vi.advanceTimersByTime(gapMs);
+                expect(gate.canRefineVisibleRaster()).toBe(false);
+                vi.advanceTimersByTime(32);
             }
             expect(reconcile).not.toHaveBeenCalled();
             vi.advanceTimersByTime(350);
             expect(reconcile).toHaveBeenCalledOnce();
-            expect(gate.canRefineVisibleRaster(true)).toBe(true);
+            expect(gate.canRefineVisibleRaster()).toBe(true);
         } finally {
             gate.clearIdleTimer();
             vi.useRealTimers();
@@ -79,7 +78,7 @@ describe('resolvePdfDetailArea', () => {
         const reconcile = vi.fn();
         const gate = createPdfRasterQualityRefineGate({
             getInteractionEpoch: () => 1,
-            getClampedVisibleRefineMode: () => 'immediate',
+            getClampedVisibleRefineMode: () => 'input-idle',
             hasActiveTransaction: () => false,
             isZoomGestureActive: () => zooming,
             requestReconcileFrame: reconcile,
@@ -90,11 +89,11 @@ describe('resolvePdfDetailArea', () => {
                 gate.synchronizeViewportInteractionEpoch();
             }
             zooming = false;
-            vi.advanceTimersByTime(215);
-            expect(gate.canRefineVisibleRaster(true)).toBe(false);
-            vi.advanceTimersByTime(140);
+            vi.advanceTimersByTime(110);
+            expect(gate.canRefineVisibleRaster()).toBe(false);
+            vi.advanceTimersByTime(55);
             expect(reconcile).toHaveBeenCalledOnce();
-            expect(gate.canRefineVisibleRaster(true)).toBe(true);
+            expect(gate.canRefineVisibleRaster()).toBe(true);
         } finally {
             gate.clearIdleTimer();
             vi.useRealTimers();
@@ -124,7 +123,6 @@ describe('resolvePdfDetailArea', () => {
         });
         try {
             expect(gate.canRefineVisibleRaster()).toBe(false);
-            expect(gate.canRefineVisibleRaster(true)).toBe(false);
             // Only one settle waiter is subscribed while scroll remains active.
             expect(waitForScrollSettle).toHaveBeenCalledOnce();
             expect(reconcile).not.toHaveBeenCalled();
@@ -171,7 +169,6 @@ describe('resolvePdfDetailArea', () => {
             ...page,
             visible,
             baseDensity: 0.3,
-            current: null,
         });
         expect(area).toEqual({
             x0: 1937 / 5960,
@@ -191,7 +188,6 @@ describe('resolvePdfDetailArea', () => {
                 y1: 1,
             },
             baseDensity: 0.3,
-            current: null,
         });
         expect(area).toEqual({
             x0: 0,
@@ -201,30 +197,11 @@ describe('resolvePdfDetailArea', () => {
         });
     });
 
-    it('re-centres once the margin ahead of a pan falls under a third of the one behind', () => {
-        expect(
-            resolvePdfDetailArea({
-                ...page,
-                visible: {
-                    x0: 0.47,
-                    y0: 0.4,
-                    x1: 0.62,
-                    y1: 0.45,
-                },
-                baseDensity: 0.3,
-                current: {
-                    x0: 1937 / 5960,
-                    y0: 3157 / 8420,
-                    x1: 3725 / 5960,
-                    y1: 4000 / 8420,
-                },
-            }),
-        ).toEqual({
-            x0: 2354 / 5960,
-            y0: 3157 / 8420,
-            x1: 4143 / 5960,
-            y1: 4000 / 8420,
-        });
+    it('reuses every covered pixel even when the leading margin has run out', () => {
+        const painted = { x0: 0.32, y0: 0.36, x1: 0.62, y1: 0.49 };
+        const pan = { x0: 0.47, y0: 0.4, x1: 0.62, y1: 0.45 };
+        expect(missingRegion(pan, [painted])).toBeNull();
+        expect(missingRegion({ ...pan, x1: 0.67 }, [painted])).toEqual({ ...pan, x0: 0.62, x1: 0.67 });
     });
 
     it('snaps detail regions to integer device-pixel edges on the page grid across DPRs 1..3', () => {
@@ -244,11 +221,9 @@ describe('resolvePdfDetailArea', () => {
                 outputScale,
                 budgetPixels: 2 ** 24,
                 baseDensity: 0.3,
-                current: null,
             });
             expect(region).not.toBeNull();
-            expect(region).not.toBe('current');
-            if (region && region !== 'current') {
+            if (region) {
                 expect(region.x0).toBeLessThanOrEqual(0.313);
                 expect(region.y0).toBeLessThanOrEqual(0.417);
                 expect(region.x1).toBeGreaterThanOrEqual(0.463);
@@ -284,7 +259,6 @@ describe('resolvePdfDetailArea', () => {
                     y1: 1,
                 },
                 baseDensity: 0.3,
-                current: null,
             }),
         ).toBeNull();
     });
@@ -300,11 +274,10 @@ describe('resolvePdfDetailArea', () => {
             budgetPixels: 2 ** 23,
             maxDimension: 4_096,
             baseDensity: 0.512,
-            current: null,
         });
         expect(area).not.toBeNull();
-        expect(area).not.toBe('current');
-        if (area && area !== 'current') {
+
+        if (area) {
             expect((area.x1 - area.x0) * 8_000).toBeLessThanOrEqual(4_096);
             expect((area.y1 - area.y0) * 8_000).toBeLessThanOrEqual(4_096);
         }
@@ -320,7 +293,6 @@ describe('resolvePdfDetailArea', () => {
                 budgetPixels: 2 ** 23,
                 maxDimension: 4_096,
                 baseDensity: 4_096 / 8_000,
-                current: null,
             }),
         ).toBeNull();
     });
@@ -448,5 +420,22 @@ describe('resolvePdfDetailArea', () => {
         detail.reconcile([pageNumber], true);
         expect(setDemand).toHaveBeenCalledTimes(2);
         expect(setDemand.mock.calls[1]?.[0].input).toEqual([]);
+    });
+});
+
+describe('coverage of the visible PDF page', () => {
+    it('keeps painted strips on reversals and fills real gaps between them', () => {
+        const first = { x0: 0, x1: 0.4, y0: 0, y1: 0.5 };
+        const moved = { ...first, x0: 0.25, x1: 0.65 };
+        const strip = missingRegion(moved, [first])!;
+        expect(strip).toEqual({ ...moved, x0: first.x1 });
+        expect(missingRegion(first, [strip, first])).toBeNull();
+        expect(missingRegion(moved, [first, strip])).toBeNull();
+        const lower = { ...moved, y0: 0.25, y1: 0.75 };
+        expect(missingRegion(lower, [first, strip])).toEqual({ ...lower, y0: first.y1 });
+        const gap = { x0: 0.4, x1: 0.45, y0: 0.2, y1: 0.4 };
+        const neighbors = [first, { ...strip, x0: gap.x1 }, { ...strip, y1: gap.y0 }, { ...strip, y0: gap.y1 }];
+        expect(missingRegion(moved, neighbors)).toEqual(gap);
+        expect(missingRegion(moved, [...neighbors, gap])).toBeNull();
     });
 });

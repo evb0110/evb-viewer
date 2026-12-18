@@ -1692,7 +1692,10 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getSourceMaxPixels: (pageNumber) => resolvePdfRasterSourceMaxPixels(options.rasterDisplayProfile.value, pageNumber),
         // A rotation preview turns the old raster; a detail of it would not.
         isCommittedVisual: (pageNumber) => !rotationPreviewCanvases.has(pageNumber) && isCommittedVisual(pageNumber),
-        canStartWork: qualityRefineGate.canRefineVisibleRaster,
+        // A strip stays useful through a pan. A full view of an intermediate
+        // position can occupy the painter for longer than the whole fling.
+        canStartWork: (strip) =>
+            (strip && options.performancePolicy.clampedVisibleRefineMode === 'immediate') || qualityRefineGate.canRefineVisibleRaster(),
         requestReconcileFrame: queueDetailReconcileFrame,
         onCanvasContextLost: () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -1941,10 +1944,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pruneOutOfScopeTextLayers(demand.visibleRange);
         }
         const requiredStates = requiredPages.map(getPageRasterState);
-        detailRaster.reconcile(
-            requiredPages,
-            !stretchAndSettleActive && requiredStates.every((state) => state === 'current' || state === 'failed'),
-        );
+        detailRaster.reconcile(requiredPages, !stretchAndSettleActive);
         if (kind === 'detail') {
             return;
         }
@@ -2128,6 +2128,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const stopScrollClipWatch = watch(
         () => viewport.scrollClipRevision?.value,
         () => {
+            detailRaster.synchronizeVisibility();
             queueDetailReconcileFrame();
         },
         { flush: 'sync' },
