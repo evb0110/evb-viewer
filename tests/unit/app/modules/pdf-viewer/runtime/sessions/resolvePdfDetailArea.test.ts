@@ -171,10 +171,10 @@ describe('resolvePdfDetailArea', () => {
             baseDensity: 0.3,
         });
         expect(area).toEqual({
-            x0: 1937 / 5960,
-            y0: 3157 / 8420,
-            x1: 3725 / 5960,
-            y1: 4000 / 8420,
+            x0: 3874 / 11920,
+            y0: 6315 / 16840,
+            x1: 7450 / 11920,
+            y1: 7999 / 16840,
         });
     });
 
@@ -191,8 +191,8 @@ describe('resolvePdfDetailArea', () => {
         });
         expect(area).toEqual({
             x0: 0,
-            y0: 7788 / 8420,
-            x1: 894 / 5960,
+            y0: 15577 / 16840,
+            x1: 1788 / 11920,
             y1: 1,
         });
     });
@@ -205,7 +205,7 @@ describe('resolvePdfDetailArea', () => {
     });
 
     it('snaps detail regions to integer device-pixel edges on the page grid across DPRs 1..3', () => {
-        for (const outputScale of [1, 1.25, 1.5, 2, 3]) {
+        for (const outputScale of [1, 1.25, 1.5, 2, 2.25, 2.625, 3]) {
             const rawWidth = 595.28 * 10;
             const rawHeight = 841.89 * 10;
             const grid = resolvePdfPagePixelGrid(rawWidth, rawHeight, outputScale);
@@ -228,20 +228,10 @@ describe('resolvePdfDetailArea', () => {
                 expect(region.y0).toBeLessThanOrEqual(0.417);
                 expect(region.x1).toBeGreaterThanOrEqual(0.463);
                 expect(region.y1).toBeGreaterThanOrEqual(0.471);
-                const leftCss = region.x0 * grid.cssWidth;
-                const rightCss = region.x1 * grid.cssWidth;
-                const topCss = region.y0 * grid.cssHeight;
-                const bottomCss = region.y1 * grid.cssHeight;
-                expect(Math.round(leftCss)).toBeCloseTo(leftCss, 10);
-                expect(Math.round(rightCss)).toBeCloseTo(rightCss, 10);
-                expect(Math.round(topCss)).toBeCloseTo(topCss, 10);
-                expect(Math.round(bottomCss)).toBeCloseTo(bottomCss, 10);
-                expect(Math.round(leftCss) % grid.scaleRoundX).toBe(0);
-                expect(Math.round(rightCss) % grid.scaleRoundX).toBe(0);
-                expect(Math.round(topCss) % grid.scaleRoundY).toBe(0);
-                expect(Math.round(bottomCss) % grid.scaleRoundY).toBe(0);
-                expect(Number.isInteger(Math.round(rightCss - leftCss) * outputScale)).toBe(true);
-                expect(Number.isInteger(Math.round(bottomCss - topCss) * outputScale)).toBe(true);
+                const edges = [region.x0, region.x1].map((x) => x * grid.pixelWidth);
+                for (const edge of [...edges, region.y0 * grid.pixelHeight, region.y1 * grid.pixelHeight]) {
+                    expect(Math.round(edge)).toBeCloseTo(edge, 9);
+                }
             }
         }
     });

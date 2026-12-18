@@ -912,6 +912,145 @@ it('keeps the gap between equal pages fixed through a pinch in and out that star
     }
 });
 
+it('keeps facing pages in place when a pinch settles on a fractional display scale', async () => {
+    const page = await lifecycle.browser.newPage({
+        hasTouch: true,
+        isMobile: true,
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 2.625,
+    });
+    try {
+        const pdf = await PDFDocument.create();
+        for (let index = 0; index < 4; index += 1) {
+            pdf.addPage([595.28, 841.89]).drawText(`Page ${index + 1}`, { x: 180, y: 460, size: 22 });
+        }
+        await openPdfFromChooser(page, { name: 'facing.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        await page.getByRole('button', { name: 'More tools' }).click();
+        await page.getByRole('menuitem', { name: 'View' }).click();
+        await page.getByRole('menuitemradio', { name: 'Facing Pages' }).click();
+        const viewport = page.locator('[data-document-viewer-chassis-viewport]');
+        const sheets = [1, 2].map((number) => viewport.locator(`.page_container--rendered[data-page="${number}"]`));
+        await Promise.all(sheets.map((sheet) => sheet.waitFor()));
+        await waitForAnimationFrames(page, 3);
+        const measure = async () => {
+            const [left, right] = await Promise.all(sheets.map(async (sheet) => (await sheet.boundingBox())!));
+            return [left!, right!].flatMap((box) => [box.x, box.y, box.x + box.width, box.y + box.height]);
+        };
+        const expectWithin = (from: number[], to: number[], limit: number) => {
+            for (const [index, edge] of to.entries()) {
+                expect(Math.abs(edge - from[index]!)).toBeLessThan(limit);
+            }
+        };
+        const initial = await measure();
+        const x = (initial[0]! + initial[2]!) / 2;
+        const y = (initial[1]! + initial[3]!) / 2;
+        const cdp = await page.context().newCDPSession(page);
+        const touch = (type: 'touchStart' | 'touchMove', radius: number) =>
+            cdp.send('Input.dispatchTouchEvent', {
+                type,
+                touchPoints: [
+                    { x: x - radius, y, id: 1 },
+                    { x: x + radius, y, id: 2 },
+                ],
+            });
+        await touch('touchStart', 48);
+        await touch('touchMove', 48.05);
+        await waitForAnimationFrames(page, 2);
+        // The pages are painted at their committed size when the fingers start to move.
+        expectWithin(initial, await measure(), 1);
+        // Hold each page 0.03px under 384px, the case an 8px grid for a 21/8 scale rounds furthest.
+        for (let step = 1; step <= 12; step += 1) {
+            await touch('touchMove', 48.05 + (111.7 - 48.05) * (step / 12));
+        }
+        await waitForAnimationFrames(page, 2);
+        const held = await measure();
+        expect(held[2]! - held[0]!).toBeGreaterThan(383);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' }).waitFor();
+        await waitForAnimationFrames(page, 3);
+        // Each edge moves less than two device pixels plus the whole-pixel scroll offset.
+        expectWithin(held, await measure(), 1.5);
+    } finally {
+        await page.context().close();
+    }
+});
+
+it('keeps continuous rows in place and gaps fixed when pinching out at DPR 2.25', async () => {
+    const page = await lifecycle.browser.newPage({
+        hasTouch: true,
+        isMobile: true,
+        viewport: { width: 360, height: 668 },
+        deviceScaleFactor: 2.25,
+    });
+    try {
+        const pdf = await PDFDocument.create();
+        for (let index = 0; index < 6; index += 1) {
+            pdf.addPage([640, 360]).drawText(`Page ${index + 1}`, { x: 40, y: 180, size: 30 });
+        }
+        await openPdfFromChooser(page, { name: 'r09.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const viewport = page.locator('[data-document-viewer-chassis-viewport]');
+        await viewport.evaluate((element) => element.scrollTo(0, 0));
+        await Promise.all([1, 2, 3, 4].map((number) => viewport.locator(`.page_container--rendered[data-page="${number}"]`).waitFor()));
+        await waitForAnimationFrames(page, 3);
+        const measure = () =>
+            viewport.evaluate((element) => {
+                const origin = element.getBoundingClientRect().top;
+                return [1, 2, 3, 4].map((number) => {
+                    const rect = element.querySelector(`.page_container[data-page="${number}"]`)!.getBoundingClientRect();
+                    return { top: rect.top - origin, height: rect.height };
+                });
+            });
+        const gaps = (rows: { top: number; height: number }[]) =>
+            rows.slice(1).map((row, index) => row.top - rows[index]!.top - rows[index]!.height);
+        const cdp = await page.context().newCDPSession(page);
+        const touch = (type: 'touchStart' | 'touchMove', radius: number) =>
+            cdp.send('Input.dispatchTouchEvent', {
+                type,
+                touchPoints: [
+                    { x: 180 - radius, y: 100, id: 1 },
+                    { x: 180 + radius, y: 100, id: 2 },
+                ],
+            });
+        await touch('touchStart', 50);
+        const moves: { top: number; height: number }[][] = [];
+        for (let step = 1; step <= 32; step += 1) {
+            await touch('touchMove', 50 + (42 - 50) * (step / 32));
+            await waitForAnimationFrames(page, 1);
+            moves.push(await measure());
+        }
+        await waitForAnimationFrames(page, 2);
+        const held = await measure();
+        for (const frame of moves) {
+            for (const gap of gaps(frame)) {
+                expect(Math.abs(gap - 20)).toBeLessThan(0.1);
+            }
+        }
+        let frozen = 0;
+        for (let index = 1; index < moves.length; index += 1) {
+            if (Math.abs(moves[index]![3]!.height - moves[index - 1]![3]!.height) < 1e-4) {
+                frozen += 1;
+            }
+        }
+        expect(frozen).toBe(0);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' }).waitFor();
+        await waitForAnimationFrames(page, 3);
+        const settled = await measure();
+        for (const [index, row] of settled.entries()) {
+            // Release moves each row by less than one device pixel per preceding page (pre-fix drifted -9.6px by page 4).
+            expect(Math.abs(row.height - held[index]!.height)).toBeLessThan(0.5);
+            expect(Math.abs(row.top - held[index]!.top)).toBeLessThan(1.5);
+        }
+        for (const gap of gaps(settled)) {
+            expect(Math.abs(gap - 20)).toBeLessThan(0.1);
+        }
+    } finally {
+        await page.context().close();
+    }
+});
+
 it('keeps a short PDF on screen during pinch and hands cancellation back to the viewer', async () => {
     const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
     try {
