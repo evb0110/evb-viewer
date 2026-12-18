@@ -10,7 +10,7 @@ import {
     type IPdfSemanticAnchor,
 } from '@app/modules/document-viewer/public';
 import { resolveDocumentWheelZoomTarget, type IDocumentWheelInteraction } from '@app/modules/document-viewer/public/viewerRuntime';
-import { findPdfPageContainer, pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 
 interface IPdfPinchStart {
     readonly container: HTMLElement;
@@ -24,8 +24,8 @@ interface IPdfPinchStart {
 
 // Only compositor transforms change during a gesture. Setting an inline
 // transform on each packet invalidates the layer tree of dense OCR pages.
-function projectSurface(element: HTMLElement, from: DOMRect, origin: string) {
-    element.style.transformOrigin = origin;
+function projectSurface(element: HTMLElement, from: DOMRect) {
+    element.style.transformOrigin = '0 0';
     element.style.willChange = 'transform';
     const effect = new KeyframeEffect(element, [], { fill: 'both' });
     const animation = new Animation(effect);
@@ -45,7 +45,7 @@ function projectSurface(element: HTMLElement, from: DOMRect, origin: string) {
 
 /**
  * Keep the scan, OCR text, highlights and annotations in one coordinate space.
- * Measure the painted page once. While the fingers move, project its position
+ * Measure the painted pages once. While the fingers move, project each one
  * with the same anchor rules as a relayout, without resizing any page.
  */
 export function createPdfPinchPreview({ container, layout, continuous, clientX, clientY, captureAnchor, getPageScale }: IPdfPinchStart) {
@@ -64,13 +64,27 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
         return null;
     }
     const page = requirePageNumber(anchor.page);
-    const painted = findPdfPageContainer(track, page)?.getBoundingClientRect();
+    // Each page moves on its own, with all its layers. A transform on the
+    // track would also scale the gaps between rows and spread pages, which
+    // stay fixed at every zoom, and Fit Height can give rows different scales.
+    const boxes = Array.from(
+        track.querySelectorAll<HTMLElement>(`${pdfViewerDomSelectors.pageContainer}:not(.page_container--buffered)`),
+        (element) => {
+            const number = requirePageNumber(Number(element.dataset.page));
+            return { number, start: getPageScale(number), element, from: element.getBoundingClientRect() };
+        },
+    );
+    const painted = boxes.find(({ number }) => number === page)?.from;
     if (!painted) {
         return null;
     }
+    // Fingers in a gap or margin anchor the nearest page edge. Keep their
+    // offset from it fixed, as the gaps are, instead of pulling that edge
+    // under the fingers.
+    const offsetX = clientX - painted.left - anchor.pageXFraction * painted.width;
+    const offsetY = clientY - painted.top - anchor.pageYFraction * painted.height;
     const startScale = getPageScale(page);
-    const bounds = track.getBoundingClientRect();
-    const inset = bounds.top - top + container.scrollTop;
+    const inset = track.getBoundingClientRect().top - top + container.scrollTop;
     const { base, gap, paddingTop, paddingBottom } = layout;
     const rowIndex = base.pageRowIndices[page - 1]!;
     const viewport = { width, height, paddingInline: gap, paddingBlockStart: inset };
@@ -80,49 +94,18 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
     let scale = startScale;
     let targetAnchor = anchor;
 
-    // Fit Height can start each row at a different scale. Custom zoom uses
-    // one absolute scale and keeps the gaps fixed. Project the mounted pages
-    // independently only across that transition, including all their layers.
-    const mixedRows = continuous && layout.rowScaleMode === 'fit-height' && base.minRowHeight !== base.maxRowHeight;
-    const boxes = mixedRows
-        ? Array.from(track.querySelectorAll<HTMLElement>(pdfViewerDomSelectors.pageContainer), (element) => {
-              const number = requirePageNumber(Number(element.dataset.page));
-              return { number, start: getPageScale(number), element, from: element.getBoundingClientRect(), origin: '0 0' };
-          })
-        : [
-              {
-                  number: page,
-                  start: startScale,
-                  element: track,
-                  from: painted,
-                  origin: `${painted.left - bounds.left}px ${painted.top - bounds.top}px`,
-              },
-          ];
-
     // Transformed overflow can otherwise enlarge, then shrink, the native
     // scroll range. WebView treats its own scroll clamp as fresh user input.
     host.style.width = `${scrollWidth}px`;
     host.style.height = `${scrollHeight}px`;
     host.style.overflow = 'clip';
-    const surfaces = boxes.map(({ number, start, element, from, origin }) => ({
-        number,
-        start,
-        surface: projectSurface(element, from, origin),
-    }));
+    const surfaces = boxes.map(({ number, start, element, from }) => ({ number, start, surface: projectSurface(element, from) }));
 
-    function projectPages() {
-        // The base has indexed row prefixes. A custom zoom is uniform, so it
-        // needs neither a new page array nor the previous scale's rounding.
-        const metrics = mixedRows && scale === startScale ? layout : { base, gap, paddingTop, paddingBottom, scale };
-        const origin = resolveLayoutPhysicalScrollOrigin(metrics, getLayoutRowTop(metrics, rowIndex), height, null);
-        const geometry = createPdfViewportGeometryFromLayout(metrics, viewport, 0, origin);
+    // Offset from layout coordinates to the scrolled viewport.
+    function resolveShift(geometry: ReturnType<typeof createPdfViewportGeometryFromLayout>, origin: number) {
         if (continuous) {
             const scroll = resolveScrollForAnchor(geometry, targetAnchor);
-            for (const { number, start, surface } of surfaces) {
-                const rect = geometry.pageRects[number - 1]!;
-                surface.move(left + rect.left - scroll.left, top + rect.top - origin - scroll.top, metrics === layout ? 1 : scale / start);
-            }
-            return;
+            return { x: -scroll.left, y: -origin - scroll.top };
         }
         // Paged mode exposes just the active spread, even when a different
         // row sets the document's maximum width.
@@ -140,7 +123,20 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
             },
             paddingTop,
         );
-        surfaces[0]!.surface.move(left + spreadBox.left - scroll.left, top + spreadBox.top - scroll.top, scale / startScale);
+        return { x: spreadBox.left - box.left - scroll.left, y: spreadBox.top - box.top - scroll.top };
+    }
+
+    function projectPages() {
+        // The base has indexed row prefixes. A custom zoom is uniform, so it
+        // needs neither a new page array nor the previous scale's rounding.
+        const metrics = scale === startScale ? layout : { base, gap, paddingTop, paddingBottom, scale };
+        const origin = resolveLayoutPhysicalScrollOrigin(metrics, getLayoutRowTop(metrics, rowIndex), height, null);
+        const geometry = createPdfViewportGeometryFromLayout(metrics, viewport, 0, origin);
+        const shift = resolveShift(geometry, origin);
+        for (const { number, start, surface } of surfaces) {
+            const box = geometry.pageRects[number - 1]!;
+            surface.move(left + box.left + shift.x, top + box.top + shift.y, metrics === layout ? 1 : scale / start);
+        }
     }
 
     return {
@@ -152,8 +148,8 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
             }
             targetAnchor = {
                 ...anchor,
-                viewportXFraction: clamp((event.clientX - left) / width, 0, 1),
-                viewportYFraction: clamp((event.clientY - top) / height, 0, 1),
+                viewportXFraction: clamp((event.clientX - offsetX - left) / width, 0, 1),
+                viewportYFraction: clamp((event.clientY - offsetY - top) / height, 0, 1),
             };
             projectPages();
         },
