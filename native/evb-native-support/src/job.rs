@@ -7,6 +7,19 @@ pub trait Host {
     fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
     fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>>;
     fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
+    fn scratch_len(&self, name: &str) -> io::Result<Option<u64>> {
+        Ok(self.scratch(name)?.map(|bytes| bytes.len() as u64))
+    }
+    fn read_scratch_at(&self, name: &str, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let bytes = self.scratch(name)?.ok_or(io::ErrorKind::NotFound)?;
+        let start = usize::try_from(offset).map_err(|_| io::ErrorKind::UnexpectedEof)?;
+        let end = start
+            .checked_add(buffer.len())
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        let slice = bytes.get(start..end).ok_or(io::ErrorKind::UnexpectedEof)?;
+        buffer.copy_from_slice(slice);
+        Ok(())
+    }
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
     fn remove(&self, name: &str) -> io::Result<()>;
     /// Returns Interrupted when the job is cancelled.

@@ -70,6 +70,14 @@ impl Host for Context<'_> {
         self.files.scratch(name)
     }
 
+    fn scratch_len(&self, name: &str) -> io::Result<Option<u64>> {
+        self.files.scratch_len(name)
+    }
+
+    fn read_scratch_at(&self, name: &str, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.files.read_scratch_at(name, offset, buffer)
+    }
+
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         self.files.rename(from, to)
     }

@@ -14,17 +14,18 @@ import type { IOcrSearchablePdfOptions, TOcrProgressPhase } from '@contracts/ele
 import { createAbortError } from '@contracts/isAbortError';
 import {
     buildEngineOcrOptions,
-    collectOcrSelectionModels,
+    filterValidOcrModelCodes,
     getFirstOcrSelectionPage,
     getOcrPageSelectionCount,
     parseValidOcrSha256,
     toOcrDiagnostics,
 } from '@contracts/ocrJob';
-import type { TOcrModelCode } from '@contracts/ocrLanguages';
+import { isAvailableOcrLanguageCode, withOcrModelSublanguages, type TOcrModelCode } from '@contracts/ocrLanguages';
 import { getLastOcrSelectionPage } from '@contracts/ocrRequestValidation';
 import { runDesktopEngine } from '@electron/engine';
 import type { IOcrPipelinePaths, TOcrJobResult, TOcrPdfPageSelection, TWorkerLog } from '@electron/features/ocr/pipeline/types';
 import { isAbortError } from '@electron/utils/abort';
+import { withResumableEngineScratch } from '@electron/utils/engineCheckpoints';
 import { getErrorMessage } from '@electron/utils/error';
 import { hashFileSha256 } from '@electron/utils/hashFileSha256';
 
@@ -61,20 +62,60 @@ function throwIfAborted(signal: AbortSignal) {
 
 export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
     const { sourcePdfPath, documentRevision, pages, options, paths, signal, publish, log } = job;
-    const requestedPageCount = getOcrPageSelectionCount(pages);
+    let requestedPageCount = getOcrPageSelectionCount(pages);
     const firstPage = getFirstOcrSelectionPage(pages);
     const lastPage = getLastOcrSelectionPage(pages);
-    const { requestedLanguages, requiredModels, optionalModels } = collectOcrSelectionModels(pages);
 
     throwIfAborted(signal);
-    if (requestedLanguages.length > 0) {
+    const preflightOptions = buildEngineOcrOptions(pages, options, [], { selectOnly: true });
+    const preflight = await runDesktopEngine<'ocr'>({ kind: 'ocr', options: preflightOptions }, [sourcePdfPath], { signal });
+    throwIfAborted(signal);
+
+    const preflightDiagnostics = toOcrDiagnostics(preflight.report.diagnostics);
+    const preflightOmittedReport = preflight.report.omittedCount > 0 ? { omittedCount: preflight.report.omittedCount } : {};
+    const preflightDiagnosticsReport = preflightDiagnostics.length > 0 ? { diagnostics: preflightDiagnostics } : {};
+    if (preflight.report.outcome === 'no-pages-to-process') {
+        return {
+            success: false,
+            outcome: 'no-pages-to-process',
+            errors: [...preflight.report.errors],
+            ...preflightDiagnosticsReport,
+            ...preflightOmittedReport,
+        };
+    }
+    if (preflight.report.outcome === 'no-text-recognized') {
+        return {
+            success: false,
+            errors: [...preflight.report.errors],
+            ...preflightDiagnosticsReport,
+            ...preflightOmittedReport,
+        };
+    }
+    if (preflight.report.outcome === 'failed') {
+        return {
+            success: false,
+            errors: preflight.report.errors.length > 0 ? [...preflight.report.errors] : ['No page was recognized'],
+            ...preflightDiagnosticsReport,
+            ...preflightOmittedReport,
+        };
+    }
+    if (preflight.report.requestedPages > 0) {
+        requestedPageCount = preflight.report.requestedPages;
+    }
+
+    const requiredModels = withOcrModelSublanguages(filterValidOcrModelCodes(preflight.report.neededModels));
+    const requiredModelSet = new Set<TOcrModelCode>(requiredModels);
+    const requiredLanguages = requiredModels.filter(isAvailableOcrLanguageCode);
+    const optionalModels = filterValidOcrModelCodes(preflight.report.optionalModels).filter((code) => !requiredModelSet.has(code));
+
+    if (requiredLanguages.length > 0) {
         publish({
             currentPage: firstPage,
             processedCount: 0,
             totalPages: requestedPageCount,
             phase: 'model-prep',
         });
-        await job.prepareLanguageModels(requestedLanguages, signal);
+        await job.prepareLanguageModels(requiredLanguages, signal);
         throwIfAborted(signal);
     }
 
@@ -121,22 +162,32 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             totalPages: requestedPageCount,
             phase: 'processing',
         });
-        const { output, report } = await runDesktopEngine<'ocr'>({ kind: 'ocr', options: engineOptions }, inputs, {
-            outputPath,
-            signal,
-            onProgress: (completed, total) => {
-                const effectiveTotal = total > 0 ? total : requestedPageCount;
-                const processedCount = Math.min(Math.max(0, completed), effectiveTotal);
-                publish({
-                    currentPage: processedCount,
-                    processedCount,
-                    totalPages: effectiveTotal,
-                    phase: 'processing',
-                    ...(effectiveTotal > 0 ? { phaseProgress: Math.round((processedCount / effectiveTotal) * 100) } : {}),
+        const engineJob = { kind: 'ocr' as const, options: engineOptions };
+        const { output, report } = await withResumableEngineScratch(
+            engineJob,
+            inputs,
+            async (scratch) => {
+                const engineResult = await runDesktopEngine<'ocr'>(engineJob, inputs, {
+                    outputPath,
+                    scratch,
+                    signal,
+                    onProgress: (completed, total) => {
+                        const effectiveTotal = total > 0 ? total : requestedPageCount;
+                        const processedCount = Math.min(Math.max(0, completed), effectiveTotal);
+                        publish({
+                            currentPage: processedCount,
+                            processedCount,
+                            totalPages: effectiveTotal,
+                            phase: 'processing',
+                            ...(effectiveTotal > 0 ? { phaseProgress: Math.round((processedCount / effectiveTotal) * 100) } : {}),
+                        });
+                    },
                 });
+                throwIfAborted(signal);
+                return engineResult;
             },
-        });
-        throwIfAborted(signal);
+            { baseDir: paths.tempDir },
+        );
 
         const diagnostics = toOcrDiagnostics(report.diagnostics);
         const omittedReport = report.omittedCount > 0 ? { omittedCount: report.omittedCount } : {};

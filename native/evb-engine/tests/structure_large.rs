@@ -303,7 +303,8 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         guarded.bytes_read.load(Ordering::Relaxed)
     );
 
-    // 2. Prove mutating structure ops and optimize reject oversize BEFORE reading any bytes.
+    // 2. Prove mutating eager structure ops and lossy optimize reject oversize BEFORE reading any bytes,
+    //    and file-backed lossless/optimize rewrites reject oversize single streams without touching the sparse hole.
     let zero_read_host = GuardedSparseHost {
         path: pdf_path.clone(),
         total_len: layout.total_len,
@@ -315,8 +316,6 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
     for op in [
         Operation::Rewrite,
         Operation::ConformanceRepair,
-        Operation::LosslessRewrite,
-        Operation::OptimizeRewrite { recompress: true },
         Operation::Rotate {
             rotations: vec![evb_pdf_page_ops::structure::Rotation {
                 degrees: 90,
@@ -328,6 +327,17 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
             evb_pdf_page_ops::job_source(&zero_read_host, 0),
             layout.total_len,
         );
+        let err = execute_sources(&op, &[source], &mut io::sink()).unwrap_err();
+        let native = err
+            .downcast_ref::<NativeError>()
+            .unwrap_or_else(|| panic!("{op:?}: expected NativeError, got {err}"));
+        assert_eq!(native.code, NativeErrorCode::TooLarge, "{op:?}");
+    }
+    for op in [
+        Operation::LosslessRewrite,
+        Operation::OptimizeRewrite { recompress: true },
+    ] {
+        let source = (evb_pdf_page_ops::job_source(&guarded, 0), layout.total_len);
         let err = execute_sources(&op, &[source], &mut io::sink()).unwrap_err();
         let native = err
             .downcast_ref::<NativeError>()
@@ -1209,4 +1219,222 @@ fn assemble_pages_and_combine_stream_over_512mib_desktop_pdfs() {
     assert_eq!(combined_check["type"], "result", "{combined_check}");
     assert_eq!(combined_check["result"]["report"]["pageCount"], 2);
     assert_eq!(combined_check["result"]["report"]["warnings"], json!([]));
+}
+
+fn build_field_register_over_512mib(path: &Path) -> u64 {
+    let page_count = 129usize;
+    let width = 2048usize;
+    let height = 2048usize;
+    let img_len = width * height;
+    let mut sheet = vec![255u8; img_len];
+    for y in (0..height).step_by(64) {
+        for x in 64..(width - 64) {
+            sheet[y * width + x] = 180;
+        }
+    }
+
+    let mut out = io::BufWriter::with_capacity(4 * 1024 * 1024, File::create(path).unwrap());
+    let mut pos: u64 = 0;
+    let total_objs = 2 + page_count * 3;
+    let mut offsets = vec![0u64; total_objs + 1];
+
+    let write_bytes = |out: &mut io::BufWriter<File>, pos: &mut u64, data: &[u8]| {
+        out.write_all(data).unwrap();
+        *pos += data.len() as u64;
+    };
+
+    write_bytes(&mut out, &mut pos, b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+    offsets[1] = pos;
+    write_bytes(
+        &mut out,
+        &mut pos,
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    );
+
+    let kids = (0..page_count)
+        .map(|i| format!("{} 0 R", 3 + i * 3))
+        .collect::<Vec<_>>()
+        .join(" ");
+    offsets[2] = pos;
+    let pages_obj =
+        format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n");
+    write_bytes(&mut out, &mut pos, pages_obj.as_bytes());
+
+    let content = b"q 512 0 0 512 0 0 cm /Im0 Do Q";
+    for i in 0..page_count {
+        let page_id = 3 + i * 3;
+        let content_id = page_id + 1;
+        let image_id = page_id + 2;
+
+        offsets[page_id] = pos;
+        let page_obj = format!(
+            "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 512 512] /Resources << /XObject << /Im0 {image_id} 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
+        );
+        write_bytes(&mut out, &mut pos, page_obj.as_bytes());
+
+        offsets[content_id] = pos;
+        let content_obj = format!(
+            "{content_id} 0 obj\n<< /Length {} >>\nstream\n",
+            content.len()
+        );
+        write_bytes(&mut out, &mut pos, content_obj.as_bytes());
+        write_bytes(&mut out, &mut pos, content);
+        write_bytes(&mut out, &mut pos, b"\nendstream\nendobj\n");
+
+        for x in 100..200 {
+            sheet[32 * width + x] = (i % 200) as u8;
+        }
+        offsets[image_id] = pos;
+        let img_header = format!(
+            "{image_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {img_len} >>\nstream\n"
+        );
+        write_bytes(&mut out, &mut pos, img_header.as_bytes());
+        write_bytes(&mut out, &mut pos, &sheet);
+        write_bytes(&mut out, &mut pos, b"\nendstream\nendobj\n");
+    }
+
+    let xref_start = pos;
+    let mut xref = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len());
+    for &off in &offsets[1..] {
+        xref.push_str(&format!("{off:010} 00000 n \n"));
+    }
+    xref.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_start}\n%%EOF\n",
+        offsets.len()
+    ));
+    write_bytes(&mut out, &mut pos, xref.as_bytes());
+    out.flush().unwrap();
+    pos
+}
+
+#[test]
+fn file_backed_structural_optimize_over_512mib_matches_inspection() {
+    let dir = TempDir::new("optimize-541mb");
+    let pdf_path = dir.path().join("field-register-129p.pdf");
+    let total_bytes = build_field_register_over_512mib(&pdf_path);
+    assert!(
+        total_bytes > 536_870_912,
+        "expected > 512 MiB, got {total_bytes}"
+    );
+
+    // 1. Inspection recommends lossless (never lossy BalancedScanned) for > 512 MiB multi-stream PDFs.
+    let inspect_ev = run_job(
+        &[&pdf_path],
+        &dir.path().join("scratch-inspect"),
+        json!({
+            "kind": "pdf-operation",
+            "options": { "operation": "inspectPdfOptimize" }
+        }),
+    );
+    assert_eq!(inspect_ev["type"], "result", "inspect: {inspect_ev}");
+    let inspect_data = &inspect_ev["result"]["report"]["data"];
+    assert_eq!(inspect_data["pageCount"], 129);
+    assert_eq!(inspect_data["recommendedPreset"], "lossless");
+
+    // 2. Structural-only optimize succeeds over 512 MiB and shrinks strictly while preserving pages and pixels.
+    let structural_scratch = dir.path().join("scratch-structural");
+    let structural_ev = run_job(
+        &[&pdf_path],
+        &structural_scratch,
+        json!({
+            "kind": "optimize",
+            "options": {
+                "preset": "custom",
+                "settings": { "mode": "lossless", "losslessImageOptimization": false }
+            }
+        }),
+    );
+    assert_eq!(
+        structural_ev["type"], "result",
+        "structural optimize: {structural_ev}"
+    );
+    let structural_report = &structural_ev["result"]["report"];
+    assert_eq!(structural_report["outcome"], "ready");
+    assert_eq!(structural_report["pageCount"], 129);
+    assert_eq!(structural_report["originalBytes"], total_bytes);
+    let optimized_bytes = structural_report["optimizedBytes"].as_u64().unwrap();
+    assert!(
+        optimized_bytes < 5_000_000,
+        "expected drastic structural compression from 541 MB, got {optimized_bytes}"
+    );
+    let optimized_path =
+        structural_scratch.join(structural_ev["result"]["output"].as_str().unwrap());
+    let checked = run_job(
+        &[&optimized_path],
+        &dir.path().join("scratch-check-opt"),
+        json!({ "kind": "pdf-structure", "options": { "kind": "check" } }),
+    );
+    assert_eq!(checked["type"], "result", "check optimized: {checked}");
+    assert_eq!(checked["result"]["report"]["pageCount"], 129);
+    assert_eq!(checked["result"]["report"]["warnings"], json!([]));
+
+    // Verify rendered pixels on first and last page match the source exactly.
+    for page in [1u32, 129u32] {
+        let render_job = json!({
+            "kind": "pdf-operation",
+            "options": {
+                "operation": "renderPageTile",
+                "pages": [page],
+                "payload": {
+                    "width": 512,
+                    "height": 512,
+                    "opaque": true,
+                    "matrix": [1.0, 0.0, 0.0, -1.0, 0.0, 512.0],
+                    "slice": { "intent": "none" }
+                }
+            }
+        });
+        let src_tile_scratch = dir.path().join(format!("scratch-src-tile-{page}"));
+        let opt_tile_scratch = dir.path().join(format!("scratch-opt-tile-{page}"));
+        let src_tile = run_job(&[&pdf_path], &src_tile_scratch, render_job.clone());
+        let opt_tile = run_job(&[&optimized_path], &opt_tile_scratch, render_job);
+        assert_eq!(src_tile["type"], "result", "src tile p{page}: {src_tile}");
+        assert_eq!(opt_tile["type"], "result", "opt tile p{page}: {opt_tile}");
+        let src_bytes =
+            fs::read(src_tile_scratch.join(src_tile["result"]["output"].as_str().unwrap()))
+                .unwrap();
+        let opt_bytes =
+            fs::read(opt_tile_scratch.join(opt_tile["result"]["output"].as_str().unwrap()))
+                .unwrap();
+        assert_eq!(
+            src_bytes, opt_bytes,
+            "page {page} rendered pixels must match"
+        );
+    }
+
+    // 3. The inspection-recommended Lossless preset also succeeds on the same > 512 MiB book.
+    let lossless_scratch = dir.path().join("scratch-lossless");
+    let lossless_ev = run_job(
+        &[&pdf_path],
+        &lossless_scratch,
+        json!({
+            "kind": "optimize",
+            "options": { "preset": "lossless" }
+        }),
+    );
+    assert_eq!(
+        lossless_ev["type"], "result",
+        "lossless preset: {lossless_ev}"
+    );
+    assert_eq!(lossless_ev["result"]["report"]["outcome"], "ready");
+    assert_eq!(lossless_ev["result"]["report"]["pageCount"], 129);
+
+    // 4. Inspection omits recommendedPreset when a single stream exceeds 512 MiB and cannot be optimized.
+    let single_stream_path = dir.path().join("oversize-single-stream.pdf");
+    write_sparse_single_stream_pdf(&single_stream_path, 513 * 1024 * 1024, false);
+    let single_inspect = run_job(
+        &[&single_stream_path],
+        &dir.path().join("scratch-single-inspect"),
+        json!({
+            "kind": "pdf-operation",
+            "options": { "operation": "inspectPdfOptimize" }
+        }),
+    );
+    assert_eq!(single_inspect["type"], "result", "{single_inspect}");
+    assert!(
+        single_inspect["result"]["report"]["data"]
+            .get("recommendedPreset")
+            .is_none(),
+        "single-stream > 512 MiB must not recommend a preset: {single_inspect}"
+    );
 }

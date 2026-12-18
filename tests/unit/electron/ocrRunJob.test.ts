@@ -65,55 +65,86 @@ describe('desktop runOcrJob over evb-engine', () => {
         };
     }
 
+    function createPreflightResult(
+        neededModels: string[],
+        optionalModels: string[] = [],
+        overrides: Partial<{
+            outcome: 'selected' | 'no-pages-to-process' | 'no-text-recognized' | 'failed';
+            pageCount: number;
+            requestedPages: number;
+            errors: string[];
+            diagnostics: Array<{ code: string; severity: 'info' | 'warning'; message: string; pageNumber?: number }>;
+            omittedCount: number;
+        }> = {},
+    ) {
+        return {
+            output: null,
+            report: {
+                outcome: overrides.outcome ?? 'selected',
+                pageCount: overrides.pageCount ?? 2,
+                requestedPages: overrides.requestedPages ?? 2,
+                recognizedPages: 0,
+                neededModels,
+                optionalModels,
+                errors: overrides.errors ?? [],
+                diagnostics: overrides.diagnostics ?? [],
+                omittedCount: overrides.omittedCount ?? 0,
+            },
+        };
+    }
+
     it('passes [sourcePdf, ...actualStoreModelPaths] including sublanguages and eligible optional early-print models, stages ocr-*.pdf, and forwards progress', async () => {
         const expectedBytes = Buffer.from('%PDF-1.7\nsearchable\n%%EOF\n');
         const expectedSha = createHash('sha256').update(expectedBytes).digest('hex');
         const publish = vi.fn();
 
-        mocks.runDesktopEngine.mockImplementationOnce(
-            async (
-                job: { kind: string; options: Record<string, unknown> },
-                inputs: readonly string[],
-                options: { outputPath?: string; onProgress?: (completed: number, total: number) => void },
-            ) => {
-                expect(job).toEqual({
-                    kind: 'ocr',
-                    options: {
-                        pages: { kind: 'all', pageCount: 2, languages: ['lat'] },
-                        models: ['lat', 'ita_old', 'fra', 'lat_dictionary'],
-                        qualityProfile: 'accurate',
-                        preprocessingMode: 'clean',
-                        supersessionPolicy: 'replace-all',
-                        replaceAllAcknowledged: true,
-                    },
-                });
-                expect(inputs).toEqual([
-                    sourcePdfPath,
-                    join(tessdataPath, 'lat.traineddata'),
-                    join(tessdataPath, 'ita_old.traineddata'),
-                    join(tessdataPath, 'fra.traineddata'),
-                    join(tessdataPath, 'lat_dictionary.traineddata'),
-                ]);
-                expect(basename(options.outputPath!)).toMatch(/^ocr-.*\.pdf$/u);
-                options.onProgress?.(1, 2);
-                options.onProgress?.(2, 2);
-                await writeFile(options.outputPath!, expectedBytes);
-                return {
-                    output: options.outputPath!,
-                    report: {
-                        outcome: 'written',
-                        pageCount: 2,
-                        requestedPages: 2,
-                        recognizedPages: 2,
-                        neededModels: ['lat'],
-                        optionalModels: ['ita_old', 'fra', 'lat_dictionary'],
-                        errors: [],
-                        diagnostics: [{ code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'info', message: 'kept', pageNumber: 1 }],
-                        omittedCount: 0,
-                    },
-                };
-            },
-        );
+        mocks.runDesktopEngine
+            .mockResolvedValueOnce(createPreflightResult(['lat'], ['ita_old', 'fra', 'lat_dictionary']))
+            .mockImplementationOnce(
+                async (
+                    job: { kind: string; options: Record<string, unknown> },
+                    inputs: readonly string[],
+                    options: { outputPath?: string; scratch?: string; onProgress?: (completed: number, total: number) => void },
+                ) => {
+                    expect(job).toEqual({
+                        kind: 'ocr',
+                        options: {
+                            pages: { kind: 'all', pageCount: 2, languages: ['lat'] },
+                            models: ['lat', 'ita_old', 'fra', 'lat_dictionary'],
+                            qualityProfile: 'accurate',
+                            preprocessingMode: 'clean',
+                            supersessionPolicy: 'replace-all',
+                            replaceAllAcknowledged: true,
+                        },
+                    });
+                    expect(inputs).toEqual([
+                        sourcePdfPath,
+                        join(tessdataPath, 'lat.traineddata'),
+                        join(tessdataPath, 'ita_old.traineddata'),
+                        join(tessdataPath, 'fra.traineddata'),
+                        join(tessdataPath, 'lat_dictionary.traineddata'),
+                    ]);
+                    expect(basename(options.outputPath!)).toMatch(/^ocr-.*\.pdf$/u);
+                    expect(options.scratch).toContain('engine-checkpoints');
+                    options.onProgress?.(1, 2);
+                    options.onProgress?.(2, 2);
+                    await writeFile(options.outputPath!, expectedBytes);
+                    return {
+                        output: options.outputPath!,
+                        report: {
+                            outcome: 'written',
+                            pageCount: 2,
+                            requestedPages: 2,
+                            recognizedPages: 2,
+                            neededModels: ['lat'],
+                            optionalModels: ['ita_old', 'fra', 'lat_dictionary'],
+                            errors: [],
+                            diagnostics: [{ code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'info', message: 'kept', pageNumber: 1 }],
+                            omittedCount: 0,
+                        },
+                    };
+                },
+            );
 
         const result = await runOcrJob(
             createJob({
@@ -148,26 +179,28 @@ describe('desktop runOcrJob over evb-engine', () => {
     });
 
     it('includes Greek sublanguage grc and skips early-print optional models for non-Latin selections', async () => {
-        mocks.runDesktopEngine.mockImplementationOnce(async (job, inputs, options: { outputPath?: string }) => {
-            expect(job.options.models).toEqual(['ell', 'grc']);
-            expect(inputs).toEqual([sourcePdfPath, join(tessdataPath, 'ell.traineddata'), join(tessdataPath, 'grc.traineddata')]);
-            await writeFile(options.outputPath!, '%PDF-1.7\n');
-            return {
-                output: options.outputPath!,
-                report: {
-                    outcome: 'written',
-                    pageCount: 1,
-                    requestedPages: 1,
-                    recognizedPages: 1,
-                    neededModels: ['ell', 'grc'],
-                    optionalModels: [],
-                    errors: [],
-                    diagnostics: [],
-                    omittedCount: 0,
-                    resultSha256: 'a'.repeat(64),
-                },
-            };
-        });
+        mocks.runDesktopEngine
+            .mockResolvedValueOnce(createPreflightResult(['ell'], [], { pageCount: 1, requestedPages: 1 }))
+            .mockImplementationOnce(async (job, inputs, options: { outputPath?: string }) => {
+                expect(job.options.models).toEqual(['ell', 'grc']);
+                expect(inputs).toEqual([sourcePdfPath, join(tessdataPath, 'ell.traineddata'), join(tessdataPath, 'grc.traineddata')]);
+                await writeFile(options.outputPath!, '%PDF-1.7\n');
+                return {
+                    output: options.outputPath!,
+                    report: {
+                        outcome: 'written',
+                        pageCount: 1,
+                        requestedPages: 1,
+                        recognizedPages: 1,
+                        neededModels: ['ell', 'grc'],
+                        optionalModels: [],
+                        errors: [],
+                        diagnostics: [],
+                        omittedCount: 0,
+                        resultSha256: 'a'.repeat(64),
+                    },
+                };
+            });
 
         const prepareEarlyPrintModels = vi.fn(async () => undefined);
         const result = await runOcrJob(
@@ -188,31 +221,35 @@ describe('desktop runOcrJob over evb-engine', () => {
                 throw new Error('offline');
             }
         });
-        mocks.runDesktopEngine.mockImplementationOnce(async (job, inputs, options: { outputPath?: string }) => {
-            expect(job.options.models).toEqual(['lat', 'ita_old', 'fra']);
-            expect(inputs).toEqual([
-                sourcePdfPath,
-                join(tessdataPath, 'lat.traineddata'),
-                join(tessdataPath, 'ita_old.traineddata'),
-                join(tessdataPath, 'fra.traineddata'),
-            ]);
-            await writeFile(options.outputPath!, '%PDF-1.7\n');
-            return {
-                output: options.outputPath!,
-                report: {
-                    outcome: 'written',
-                    pageCount: 1,
-                    requestedPages: 1,
-                    recognizedPages: 1,
-                    neededModels: ['lat'],
-                    optionalModels: ['ita_old', 'fra'],
-                    errors: [],
-                    diagnostics: [],
-                    omittedCount: 0,
-                    resultSha256: 'b'.repeat(64),
-                },
-            };
-        });
+        mocks.runDesktopEngine
+            .mockResolvedValueOnce(
+                createPreflightResult(['lat'], ['ita_old', 'fra', 'lat_dictionary'], { pageCount: 1, requestedPages: 1 }),
+            )
+            .mockImplementationOnce(async (job, inputs, options: { outputPath?: string }) => {
+                expect(job.options.models).toEqual(['lat', 'ita_old', 'fra']);
+                expect(inputs).toEqual([
+                    sourcePdfPath,
+                    join(tessdataPath, 'lat.traineddata'),
+                    join(tessdataPath, 'ita_old.traineddata'),
+                    join(tessdataPath, 'fra.traineddata'),
+                ]);
+                await writeFile(options.outputPath!, '%PDF-1.7\n');
+                return {
+                    output: options.outputPath!,
+                    report: {
+                        outcome: 'written',
+                        pageCount: 1,
+                        requestedPages: 1,
+                        recognizedPages: 1,
+                        neededModels: ['lat'],
+                        optionalModels: ['ita_old', 'fra'],
+                        errors: [],
+                        diagnostics: [],
+                        omittedCount: 0,
+                        resultSha256: 'b'.repeat(64),
+                    },
+                };
+            });
 
         const result = await runOcrJob(
             createJob({
@@ -229,22 +266,109 @@ describe('desktop runOcrJob over evb-engine', () => {
         });
     });
 
+    it('returns no-pages-to-process from model-free preflight without installing models or emitting model-prep', async () => {
+        mocks.runDesktopEngine.mockResolvedValueOnce(
+            createPreflightResult([], [], {
+                outcome: 'no-pages-to-process',
+                pageCount: 1,
+                requestedPages: 1,
+                diagnostics: [{ code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'info', message: 'kept', pageNumber: 1 }],
+            }),
+        );
+        const prepareLanguageModels = vi.fn(async () => {
+            throw new Error('offline');
+        });
+        const prepareEarlyPrintModels = vi.fn(async () => {
+            throw new Error('offline');
+        });
+        const publish = vi.fn();
+
+        const result = await runOcrJob(
+            createJob({
+                pages: { kind: 'all', pageCount: 1, languages: ['eng'] },
+                options: { supersessionPolicy: 'missing-only' },
+                prepareLanguageModels,
+                prepareEarlyPrintModels,
+                publish,
+            }),
+        );
+
+        expect(result).toEqual({
+            success: false,
+            outcome: 'no-pages-to-process',
+            errors: [],
+            diagnostics: [{ code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'info', message: 'kept', pageNumber: 1 }],
+        });
+        expect(mocks.runDesktopEngine).toHaveBeenCalledTimes(1);
+        expect(mocks.runDesktopEngine.mock.calls[0]?.[0]).toMatchObject({ kind: 'ocr', options: { selectOnly: true, models: [] } });
+        expect(prepareLanguageModels).not.toHaveBeenCalled();
+        expect(prepareEarlyPrintModels).not.toHaveBeenCalled();
+        expect(publish).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'model-prep' }));
+    });
+
+    it('installs only models required by pages selected in preflight on a mixed selection', async () => {
+        const prepareLanguageModels = vi.fn(async (languages: readonly string[]) => {
+            if (languages.includes('eng')) {
+                throw new Error('eng unavailable offline');
+            }
+        });
+        mocks.runDesktopEngine
+            .mockResolvedValueOnce(
+                createPreflightResult(['deu'], [], {
+                    pageCount: 2,
+                    requestedPages: 2,
+                    diagnostics: [{ code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'info', message: 'page 1 skipped', pageNumber: 1 }],
+                }),
+            )
+            .mockImplementationOnce(async (job, inputs, options: { outputPath?: string }) => {
+                expect(job.options.models).toEqual(['deu']);
+                expect(inputs).toEqual([sourcePdfPath, join(tessdataPath, 'deu.traineddata')]);
+                await writeFile(options.outputPath!, '%PDF-1.7\n');
+                return {
+                    output: options.outputPath!,
+                    report: {
+                        outcome: 'written',
+                        pageCount: 2,
+                        requestedPages: 2,
+                        recognizedPages: 1,
+                        neededModels: ['deu'],
+                        optionalModels: [],
+                        errors: [],
+                        diagnostics: [{ code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'info', message: 'page 1 skipped', pageNumber: 1 }],
+                        omittedCount: 0,
+                        resultSha256: 'd'.repeat(64),
+                    },
+                };
+            });
+
+        const result = await runOcrJob(
+            createJob({
+                pages: [
+                    { pageNumber: requirePageNumber(1), languages: ['eng'] },
+                    { pageNumber: requirePageNumber(2), languages: ['deu'] },
+                ],
+                options: { supersessionPolicy: 'missing-only' },
+                prepareLanguageModels,
+            }),
+        );
+
+        expect(result).toMatchObject({ success: true, resultSha256: 'd'.repeat(64) });
+        expect(prepareLanguageModels).toHaveBeenCalledOnce();
+        expect(prepareLanguageModels).toHaveBeenCalledWith(['deu'], expect.any(AbortSignal));
+    });
+
     it('maps no-pages-to-process, no-text-recognized, and failed outcomes cleanly without leaking output files', async () => {
         mocks.runDesktopEngine
-            .mockResolvedValueOnce({
-                output: null,
-                report: {
+            .mockResolvedValueOnce(
+                createPreflightResult([], [], {
                     outcome: 'no-pages-to-process',
                     pageCount: 2,
                     requestedPages: 2,
-                    recognizedPages: 0,
-                    neededModels: [],
-                    optionalModels: [],
-                    errors: [],
                     diagnostics: [{ code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'info', message: 'kept', pageNumber: 1 }],
                     omittedCount: 1,
-                },
-            })
+                }),
+            )
+            .mockResolvedValueOnce(createPreflightResult(['eng'], [], { pageCount: 1, requestedPages: 1 }))
             .mockResolvedValueOnce({
                 output: null,
                 report: {
@@ -259,6 +383,7 @@ describe('desktop runOcrJob over evb-engine', () => {
                     omittedCount: 0,
                 },
             })
+            .mockResolvedValueOnce(createPreflightResult(['eng'], [], { pageCount: 1, requestedPages: 1 }))
             .mockResolvedValueOnce({
                 output: null,
                 report: {
@@ -296,26 +421,28 @@ describe('desktop runOcrJob over evb-engine', () => {
     it('removes staged output when cancellation wins after runDesktopEngine writes it', async () => {
         const controller = new AbortController();
         let stagedPath = '';
-        mocks.runDesktopEngine.mockImplementationOnce(async (_job, _inputs, options: { outputPath?: string }) => {
-            stagedPath = options.outputPath!;
-            await writeFile(stagedPath, '%PDF-1.7\n');
-            controller.abort(new DOMException('OCR canceled', 'AbortError'));
-            return {
-                output: stagedPath,
-                report: {
-                    outcome: 'written',
-                    pageCount: 1,
-                    requestedPages: 1,
-                    recognizedPages: 1,
-                    neededModels: ['eng'],
-                    optionalModels: [],
-                    errors: [],
-                    diagnostics: [],
-                    omittedCount: 0,
-                    resultSha256: 'c'.repeat(64),
-                },
-            };
-        });
+        mocks.runDesktopEngine
+            .mockResolvedValueOnce(createPreflightResult(['eng'], [], { pageCount: 1, requestedPages: 1 }))
+            .mockImplementationOnce(async (_job, _inputs, options: { outputPath?: string }) => {
+                stagedPath = options.outputPath!;
+                await writeFile(stagedPath, '%PDF-1.7\n');
+                controller.abort(new DOMException('OCR canceled', 'AbortError'));
+                return {
+                    output: stagedPath,
+                    report: {
+                        outcome: 'written',
+                        pageCount: 1,
+                        requestedPages: 1,
+                        recognizedPages: 1,
+                        neededModels: ['eng'],
+                        optionalModels: [],
+                        errors: [],
+                        diagnostics: [],
+                        omittedCount: 0,
+                        resultSha256: 'c'.repeat(64),
+                    },
+                };
+            });
 
         await expect(runOcrJob(createJob({ signal: controller.signal }))).rejects.toMatchObject({ name: 'AbortError' });
         expect(existsSync(stagedPath)).toBe(false);

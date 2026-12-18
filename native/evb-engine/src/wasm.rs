@@ -139,6 +139,22 @@ impl<'a> Files<'a> {
         Ok(Some(data))
     }
 
+    pub fn scratch_len(&self, name: &str) -> io::Result<Option<u64>> {
+        let path = self.name(name);
+        let handle = unsafe { evb_host_open(path.as_ptr(), path.len(), 0) };
+        if handle < 0 {
+            return Ok(None);
+        }
+        Ok(Some(Self::len(handle as usize)?))
+    }
+
+    pub fn read_scratch_at(&self, name: &str, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let path = self.name(name);
+        let handle = unsafe { evb_host_open(path.as_ptr(), path.len(), 0) };
+        let index = usize::try_from(handle).map_err(io::Error::other)?;
+        self.read_at(index, offset, buffer)
+    }
+
     pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         let old = self.name(from);
         let new = self.name(to);

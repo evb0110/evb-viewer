@@ -265,4 +265,23 @@ describe('browser OCR with full site storage', () => {
         expect(runBrowserEngine).toHaveBeenCalledTimes(1);
         expect(runBrowserEngine.mock.calls[0]?.[0]).toMatchObject({ kind: 'ocr', options: { selectOnly: true } });
     });
+
+    it('completes English browser OCR when optional early-print models hit storage quota (R08-2)', async () => {
+        pinModelsToTestBytes();
+        const { fetchModel } = stubModelCache({
+            cached: ['eng'],
+            putError: () => new DOMException('The quota has been exceeded.', 'QuotaExceededError'),
+        });
+        const { runBrowserEngine } = mockOcrEngineAndStore({
+            neededModels: ['eng'],
+            optionalModels: ['ita_old', 'fra'],
+        });
+
+        const terminal = await runOcrRequest('ocr-optional-quota', [{ pageNumber: requirePageNumber(1), languages: ['eng'] }]);
+
+        expect(terminal.success).toBe(true);
+        expect(fetchModel).toHaveBeenCalled();
+        expect(runBrowserEngine).toHaveBeenCalledTimes(2);
+        expect(runBrowserEngine.mock.calls[1]?.[0]).toMatchObject({ kind: 'ocr', options: { models: ['eng'] } });
+    });
 });
