@@ -791,7 +791,7 @@ fn recreates_markup_after_deleted_pdf_ref_in_the_same_revision() {
             created_at: None,
             modified_at: None,
             contents: None,
-            id: Some(format_pdfjs_annotation_ref(markup_id)),
+            id: Some(format_pdf_object_ref(markup_id)),
             page_markup_index: None,
             source: Some("editor".to_string()),
             opacity: None,
@@ -1470,7 +1470,7 @@ fn rewrites_imported_markup_using_the_canonical_identity_when_id_is_a_pdf_ref() 
         .first_mut()
         .expect("markup hint exists");
     hint.app_annotation_id = Some("canonical-markup-id".to_string());
-    hint.id = Some(format_pdfjs_annotation_ref(markup_id));
+    hint.id = Some(format_pdf_object_ref(markup_id));
 
     apply_native_mutations(&mut document, &mutation, "D:20260829120500+04'00'").unwrap();
 

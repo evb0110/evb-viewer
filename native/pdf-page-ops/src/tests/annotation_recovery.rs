@@ -472,7 +472,7 @@ fn markup_author_survives_creation_updates_and_omission_in_both_writers() {
             let highlight = parsed.iter().find_map(|entry| match entry {PdfAnnotationParseEntry::Highlight(value) => Some(value), _ => None}).unwrap();
             let object_id = (highlight.object_number as u32, highlight.generation_number as u16);
             let hint = &mut mutations.markup.as_mut().unwrap().hints[0];
-            hint.annotation_id = Some(format_pdfjs_annotation_ref(object_id));
+            hint.annotation_id = Some(format_pdf_object_ref(object_id));
             hint.author = author.map(str::to_string);
             hint.opacity = Some(0.35);
             document = recovery_save(document, &mutations, append);
@@ -670,10 +670,10 @@ fn budget_omitted_text_box_recovery_still_restores_the_original_font_in_both_wri
             let PdfAnnotationParseEntry::TextBox(original) = &entries[index] else { panic!("{:?}", entries[index]) };
             assert_eq!(original.recovery_data.is_none(), index == 9);
             let root = (original.object_number as u32, original.generation_number as u16);
-            let mut plan = serde_json::json!({"pageIndex":original.page_index,"stableKey":original.name,"annotationId":format_pdfjs_annotation_ref(root),"text":"Edited portable text","rect":[10,20,150,70],"rotation":0,"fontSize":18,"color":[0,0,0]});
+            let mut plan = serde_json::json!({"pageIndex":original.page_index,"stableKey":original.name,"annotationId":format_pdf_object_ref(root),"text":"Edited portable text","rect":[10,20,150,70],"rotation":0,"fontSize":18,"color":[0,0,0]});
             let saved = recovery_save(source.clone(), &NativeMutationsFile {text_boxes:vec![serde_json::from_value(plan.clone()).unwrap()], ..Default::default()}, append);
             plan["text"] = serde_json::json!(original.text);
-            plan["originalAppearance"] = original.recovery_data.as_ref().map_or_else(|| serde_json::json!({"sourceAnnotationId":format_pdfjs_annotation_ref(root)}), |data| serde_json::json!({"recoveryData":data}));
+            plan["originalAppearance"] = original.recovery_data.as_ref().map_or_else(|| serde_json::json!({"sourceAnnotationId":format_pdf_object_ref(root)}), |data| serde_json::json!({"recoveryData":data}));
             let mut mutations = NativeMutationsFile {text_boxes:vec![serde_json::from_value(plan).unwrap()], ..Default::default()};
             hydrate_text_box_original_appearances(&mut mutations, &source).unwrap();
             let restored = recovery_save(saved, &mutations, append);

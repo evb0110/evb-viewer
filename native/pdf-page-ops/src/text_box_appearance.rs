@@ -770,7 +770,7 @@ pub(crate) fn validate_text_boxes(editors: &[TextBoxMutation]) -> Result<()> {
         if editor
             .annotation_id
             .as_deref()
-            .is_some_and(|value| parse_pdfjs_annotation_object_id(value).is_none())
+            .is_some_and(|value| parse_pdf_object_ref(value).is_none())
         {
             return Err("Invalid text box annotation id".into());
         }
@@ -796,7 +796,7 @@ pub(crate) fn validate_text_boxes(editors: &[TextBoxMutation]) -> Result<()> {
                     let root = graph.trailer.get(b"Root")?.as_reference()?;
                     if annotation_subtype(graph.get_dictionary(root)?) != "freetext" { return Err("Original appearance root is not FreeText".into()); }
                 }
-                (None, Some(id)) if parse_pdfjs_annotation_object_id(id).is_some() => {}
+                (None, Some(id)) if parse_pdf_object_ref(id).is_some() => {}
                 _ => return Err("Original appearance must identify one recovery graph or retained source annotation".into()),
             }
         } else {
@@ -841,7 +841,7 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
         let expected_rect = validate_text_box_rect(editor, page_view)?;
         let expected_name = text_box_name(editor);
         let annot_ref = if let Some(annotation_id) = editor.annotation_id.as_deref() {
-            let object_id = parse_pdfjs_annotation_object_id(annotation_id)
+            let object_id = parse_pdf_object_ref(annotation_id)
                 .ok_or("Invalid imported FreeText annotation id")?;
             let count = page_annots.ref_count(document, page_id, object_id)?;
             if count != 1 {

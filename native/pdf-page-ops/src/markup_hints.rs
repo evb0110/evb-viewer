@@ -366,7 +366,7 @@ fn hint_opacities_conflict(left: &MarkupSubtypeHint, right: &MarkupSubtypeHint) 
 pub(crate) fn normalize_hint_annotation_ref(hint: &MarkupSubtypeHint) -> Option<String> {
     hint.annotation_id
         .as_deref()
-        .and_then(normalize_pdfjs_annotation_id)
+        .and_then(normalize_pdf_object_ref)
 }
 
 fn normalize_hint_identity(value: Option<&str>) -> Option<String> {
@@ -374,7 +374,7 @@ fn normalize_hint_identity(value: Option<&str>) -> Option<String> {
     if value.is_empty() {
         return None;
     }
-    Some(normalize_pdfjs_annotation_id(value).unwrap_or_else(|| value.to_string()))
+    Some(normalize_pdf_object_ref(value).unwrap_or_else(|| value.to_string()))
 }
 
 fn hint_identity_aliases(hint: &MarkupSubtypeHint) -> Vec<String> {

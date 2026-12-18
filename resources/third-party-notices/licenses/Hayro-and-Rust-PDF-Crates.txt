@@ -2,7 +2,7 @@ Rust PDF Viewer Crates — Copyright and License Notices
 ======================================================
 
 The Rust/WASM PDF reader and rendering modules (`evb-pdf-reader.wasm` and
-`evb-pdf-tile.wasm`, from `evb0110/evb-pdf-rs` v0.1.4) and the shared Rust
+`evb-pdf-tile.wasm`, from `evb0110/evb-pdf-rs` v0.1.5) and the shared Rust
 document engine (`evb-engine`, linking `native/pdf-page-ops`, `evb-pdf-reader`,
 `evb-pdf-tile`, `evb-image-codecs`, and `evb-djvu`) statically link the
 following third-party Rust crates from `evb-pdf-rs` `Cargo.lock` and

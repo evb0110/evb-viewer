@@ -2030,7 +2030,7 @@ fn combined_note_geometry_and_text_box_save_preserves_entity_modified_at() {
                     original_appearance: None,
                 page_index: 0,
                 stable_key: "combined-text-box".to_string(),
-                annotation_id: Some(format_pdfjs_annotation_ref(text_box_id)),
+                annotation_id: Some(format_pdf_object_ref(text_box_id)),
                 text: "second save".to_string(),
                 rect: [20.0, 20.0, 120.0, 80.0],
                 rotation: 0,
@@ -2328,7 +2328,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
                     source: None,
                     original_appearance: None,
         page_index: 0, stable_key: "foreign-text-box".to_string(),
-        annotation_id: Some(format_pdfjs_annotation_ref(foreign_id)), text: "edited foreign text".to_string(),
+        annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "edited foreign text".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 18.0, color: [200, 0, 0],
         author: None, created_at: None, modified_at: None,
     };
@@ -2370,7 +2370,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
                     source: None,
                     original_appearance: None,
             page_index: 0, stable_key: "foreign-text-box".to_string(),
-            annotation_id: Some(format_pdfjs_annotation_ref(foreign_id)), text: text.to_string(),
+            annotation_id: Some(format_pdf_object_ref(foreign_id)), text: text.to_string(),
             rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color,
             author: None, created_at: None, modified_at: None,
         };
@@ -2402,7 +2402,7 @@ fn updates_foreign_text_box_in_place_and_preserves_unowned_keys_and_popup() {
                     source: None,
                     original_appearance: None,
         page_index: 0, stable_key: "foreign-text-box".to_string(),
-        annotation_id: Some(format_pdfjs_annotation_ref(foreign_id)), text: "Fill probe".to_string(),
+        annotation_id: Some(format_pdf_object_ref(foreign_id)), text: "Fill probe".to_string(),
         rect: [20.0, 25.0, 160.0, 80.0], rotation: 0, font_size: 12.0, color: [245, 158, 11],
         author: None, created_at: None, modified_at: None,
     };
@@ -2505,7 +2505,7 @@ fn updates_imported_free_text_editor_by_pdf_reference_without_duplication() {
                     original_appearance: None,
                 page_index: 0,
                 stable_key: "pdf-ref-imported".to_string(),
-                annotation_id: Some(format_pdfjs_annotation_ref(imported_ref)),
+                annotation_id: Some(format_pdf_object_ref(imported_ref)),
                 text: "edited imported text".to_string(),
                 rect: [20.0, 30.0, 180.0, 80.0],
                 rotation: 0,
@@ -3490,7 +3490,7 @@ fn appearance_projection_matches_both_saved_writers_with_source_settlement_and_r
                 let saved = recovery_save(document, &NativeMutationsFile {text_boxes: vec![serde_json::from_value(mutation_json.clone()).unwrap()], ..Default::default()}, append);
                 let projected = Document::load_mem(&projection.data).unwrap();
                 let entry = &projection.metadata.text_boxes[0];
-                let projected_id = parse_pdfjs_annotation_object_id(&entry.annotation_id).unwrap();
+                let projected_id = parse_pdf_object_ref(&entry.annotation_id).unwrap();
                 let ap = |doc: &Document, id| {
                     let annotation = doc.get_dictionary(id).unwrap();
                     doc.resolved(doc.resolved(annotation.get(b"AP").unwrap()).unwrap().as_dict().unwrap().get(b"N").unwrap()).unwrap().as_stream().unwrap().clone()
@@ -3514,7 +3514,7 @@ fn appearance_projection_matches_both_saved_writers_with_source_settlement_and_r
                 let exact = serde_json::json!({"page":{"view":[0,0,200,100],"rotation":page_rotation,"userUnit":2},"textBoxes":[{"textBox":exact}]});
                 let exact = build_text_box_appearance_pdf(parse_text_box_appearance_request(&serde_json::to_vec(&exact).unwrap()).unwrap()).unwrap();
                 let exact_document = Document::load_mem(&exact.data).unwrap();
-                let exact_id = parse_pdfjs_annotation_object_id(&exact.metadata.text_boxes[0].annotation_id).unwrap();
+                let exact_id = parse_pdf_object_ref(&exact.metadata.text_boxes[0].annotation_id).unwrap();
                 assert_eq!(ap(&exact_document, exact_id).content, expected.content, "current committed AP is reused byte-for-byte");
                 assert_eq!(programs(&exact_document), programs(&saved));
                 assert_eq!(exact.metadata.text_boxes[0].line_count, None);

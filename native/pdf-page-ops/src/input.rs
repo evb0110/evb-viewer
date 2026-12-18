@@ -460,7 +460,7 @@ pub(crate) fn validate_placed_images(images: &[PlacedImage]) -> Result<()> {
         if image
             .annotation_id
             .as_deref()
-            .is_some_and(|value| parse_pdfjs_annotation_object_id(value).is_none())
+            .is_some_and(|value| parse_pdf_object_ref(value).is_none())
         {
             return Err("Invalid placed image annotation id".into());
         }
@@ -807,7 +807,7 @@ impl IdentityReportBudget {
         existing_annotation_id: Option<&str>,
     ) -> Result<()> {
         if existing_annotation_id
-            .and_then(parse_pdfjs_annotation_object_id)
+            .and_then(parse_pdf_object_ref)
             .is_some()
         {
             return Ok(());
@@ -838,7 +838,7 @@ fn validate_native_mutation_identity_budget(mutations: &NativeMutationsFile) -> 
                 || hint
                     .annotation_id
                     .as_deref()
-                    .and_then(parse_pdfjs_annotation_object_id)
+                    .and_then(parse_pdf_object_ref)
                     .is_some()
             {
                 continue;

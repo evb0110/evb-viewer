@@ -192,7 +192,7 @@ pub(crate) fn materialize_free_text_appearances(
         let document = &*incremental;
         let addressed = text_boxes
             .iter()
-            .filter_map(|editor| parse_pdfjs_annotation_object_id(editor.annotation_id.as_deref()?))
+            .filter_map(|editor| parse_pdf_object_ref(editor.annotation_id.as_deref()?))
             .chain(
                 mutations
                     .geometry_updates

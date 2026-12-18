@@ -443,6 +443,25 @@ describe('R05 mounted page identity scope for annotations and marked content', (
             const mountedA = await mountThroughRenderers(paneA, docABytes, order);
             const mountedB = await mountThroughRenderers(paneB, docABytes, order === 'text-first' ? 'annotations-first' : 'text-first');
 
+            // Live Rust structure extraction now emits canonical unprefixed logical annotation IDs matching getAnnotations().
+            const collectAnnotationLeafIds = (node: IPdfStructTreeNode | null | undefined): string[] => {
+                if (!node?.children) {
+                    return [];
+                }
+                const out: string[] = [];
+                for (const child of node.children) {
+                    if ('type' in child && child.type === 'annotation' && typeof child.id === 'string') {
+                        out.push(child.id);
+                    } else if ('role' in child) {
+                        out.push(...collectAnnotationLeafIds(child));
+                    }
+                }
+                return out;
+            };
+            const liveStructAnnotIds = collectAnnotationLeafIds(mountedA.structTree as IPdfStructTreeNode | null);
+            expect(liveStructAnnotIds).toEqual(mountedA.annotations.map((annot) => annot.id));
+            expect(liveStructAnnotIds.every((id) => !id.startsWith('pdfjs_internal_id_'))).toBe(true);
+
             const audit = auditScopedIdRefs([paneA, paneB]);
             expect(audit.duplicateIds).toEqual([]);
             expect(audit.crossPaneRefs).toEqual([]);
