@@ -154,3 +154,139 @@ fn rotated_layers_remain_aligned_with_the_upright_page() {
         }
     }
 }
+
+#[test]
+fn reduced_previews_preserve_bitonal_coverage_and_bounded_grayscale_alignment() {
+    let bitonal = include_bytes!("../../../tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu");
+    let info_offset = bitonal.windows(4).position(|id| id == b"INFO").unwrap();
+    for raw_rotation in [1u8, 6, 2, 5] {
+        let mut input = bitonal.to_vec();
+        input[info_offset + 8 + 9] = raw_rotation;
+        let mut doc = Document::open(&input).unwrap();
+        let page = doc.page(1, |_| unreachable!()).unwrap();
+        let native = render(page, &Default::default()).unwrap().unwrap();
+        let expected =
+            scan_primitives::RgbImage::from_vec(native.width, native.height, native.bytes)
+                .unwrap()
+                .resample_to_dimensions(122, 122);
+        let scaled = render(
+            page,
+            &RenderOptions {
+                target_width: Some(122),
+                target_height: Some(122),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            scaled.bytes,
+            expected.data(),
+            "rotation flag {raw_rotation}"
+        );
+
+        let crop = render(
+            page,
+            &RenderOptions {
+                pixel_format: PixelFormat::Rgba,
+                target_width: Some(122),
+                target_height: Some(122),
+                rect: Some(Rectangle {
+                    x: 11,
+                    y: 17,
+                    width: 23,
+                    height: 19,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        for (index, rgba) in crop.bytes.chunks_exact(4).enumerate() {
+            let start = ((index / 23 + 17) * 122 + index % 23 + 11) * 3;
+            assert_eq!(&rgba[..3], &scaled.bytes[start..start + 3]);
+            assert_eq!(rgba[3], 255);
+        }
+    }
+
+    let huge = include_bytes!("../../../tests/fixtures/djvu/sources/huge-page.djvu");
+    let mut doc = Document::open(huge).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    let preview = render(
+        page,
+        &RenderOptions {
+            pixel_format: PixelFormat::Rgba,
+            target_width: Some(390),
+            target_height: Some(312),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((preview.width, preview.height), (390, 312));
+    assert_eq!(preview.bytes.len(), 390 * 312 * 4);
+    let mut min_luma = u8::MAX;
+    let mut max_luma = u8::MIN;
+    for px in preview.bytes.chunks_exact(4) {
+        assert_eq!(px[0], px[1]);
+        assert_eq!(px[1], px[2]);
+        assert_eq!(px[3], 255);
+        min_luma = min_luma.min(px[0]);
+        max_luma = max_luma.max(px[0]);
+    }
+    assert!(
+        min_luma < 240 && max_luma > 248,
+        "luma range {min_luma}..={max_luma}"
+    );
+
+    let crop = render(
+        page,
+        &RenderOptions {
+            pixel_format: PixelFormat::Rgb,
+            target_width: Some(390),
+            target_height: Some(312),
+            rect: Some(Rectangle {
+                x: 20,
+                y: 15,
+                width: 40,
+                height: 30,
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    for (index, rgb) in crop.bytes.chunks_exact(3).enumerate() {
+        let start = ((index / 40 + 15) * 390 + index % 40 + 20) * 4;
+        assert_eq!(rgb, &preview.bytes[start..start + 3]);
+    }
+
+    let mut rotated_huge = huge.to_vec();
+    let huge_info = rotated_huge
+        .windows(4)
+        .position(|id| id == b"INFO")
+        .unwrap();
+    rotated_huge[huge_info + 8 + 9] = 6; // 90 deg CCW
+    let mut rdoc = Document::open(&rotated_huge).unwrap();
+    let rpage = rdoc.page(1, |_| unreachable!()).unwrap();
+    let rpreview = render(
+        rpage,
+        &RenderOptions {
+            pixel_format: PixelFormat::Rgba,
+            target_width: Some(312),
+            target_height: Some(390),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    for uy in 0..390 {
+        for ux in 0..312 {
+            let rx = 390 - 1 - uy;
+            let ry = ux;
+            let got = &rpreview.bytes[(uy * 312 + ux) * 4..(uy * 312 + ux) * 4 + 4];
+            let want = &preview.bytes[(ry * 390 + rx) * 4..(ry * 390 + rx) * 4 + 4];
+            assert_eq!(got, want, "rotated preview mismatch at ({ux}, {uy})");
+        }
+    }
+}

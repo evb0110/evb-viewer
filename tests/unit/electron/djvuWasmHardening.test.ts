@@ -89,12 +89,18 @@ function buildMalformedTextZoneTxta(zoneTypes: readonly number[]): Uint8Array {
 
 describe('DjVu WASM hardening (memory limits, text zones)', () => {
     let engine: IDjvuEngine;
+    let compiledWasmModule: WebAssembly.Module;
     let photoArtBytes: Uint8Array;
+    let hugePageBytes: Uint8Array;
 
     beforeAll(async () => {
-        photoArtBytes = new Uint8Array(await readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu')));
+        [photoArtBytes, hugePageBytes, compiledWasmModule] = await Promise.all([
+            readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu')).then((buf) => new Uint8Array(buf)),
+            readFile(resolve('tests/fixtures/djvu/sources/huge-page.djvu')).then((buf) => new Uint8Array(buf)),
+            readFile(resolve('public/wasm/evb-djvu.wasm')).then((buf) => WebAssembly.compile(buf)),
+        ]);
         engine = createDjvuEngine({
-            loadEngine: async () => WebAssembly.compile(await readFile(resolve('public/wasm/evb-djvu.wasm'))),
+            loadEngine: async () => compiledWasmModule,
         });
     }, DJVU_TEST_TIMEOUT_MS);
 
@@ -184,6 +190,51 @@ describe('DjVu WASM hardening (memory limits, text zones)', () => {
                     expect(pageInfo.height).toBe(480);
                 } finally {
                     healthy.close();
+                }
+            },
+            DJVU_TEST_TIMEOUT_MS,
+        );
+    });
+
+    describe('Finding 3: reduced 390px previews stay below the 256 MiB worker recycle threshold', () => {
+        it(
+            'serves two 390px previews of the 10000x8001 grayscale fixture without exceeding 256 MiB or advancing generation',
+            async () => {
+                const highWaterBytes = 256 * 1024 * 1024;
+                const previewEngine = createDjvuEngine({
+                    loadEngine: async () => compiledWasmModule,
+                });
+                let activeDoc = await previewEngine.openDocument({ initBytes: hugePageBytes });
+                try {
+                    let firstBytes: Uint8Array | null = null;
+                    for (let pass = 0; pass < 2; pass += 1) {
+                        const rendered = await activeDoc.renderPage(1, {
+                            mode: 'color',
+                            pixelFormat: 'rgba',
+                            targetWidth: 390,
+                            targetHeight: 312,
+                        });
+                        if (previewEngine.getHeapBytes() > highWaterBytes) {
+                            activeDoc.close();
+                            previewEngine.dispose();
+                            activeDoc = await previewEngine.openDocument({ initBytes: hugePageBytes });
+                        }
+                        const memory = previewEngine.readMemorySample();
+                        expect(rendered.width).toBe(390);
+                        expect(rendered.height).toBe(312);
+                        expect(rendered.bytes.byteLength).toBe(390 * 312 * 4);
+                        expect(memory.peakLinearBytes).toBeLessThanOrEqual(highWaterBytes);
+                        expect(memory.retainedLinearBytes).toBeGreaterThan(0);
+                        expect(memory.generation).toBe(1);
+                        if (firstBytes === null) {
+                            firstBytes = rendered.bytes.slice();
+                        } else {
+                            expect(rendered.bytes).toEqual(firstBytes);
+                        }
+                    }
+                } finally {
+                    activeDoc.close();
+                    previewEngine.dispose();
                 }
             },
             DJVU_TEST_TIMEOUT_MS,
