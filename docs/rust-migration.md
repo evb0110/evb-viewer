@@ -387,3 +387,6 @@ Recorded on 2026-12-18. [PR #2450](https://github.com/evb0110/evb-viewer/pull/24
 | R10-3 | Defer synthetic partial first opaque WebP frame. |
 | R09 | Existing limitation: lossy page rasterization covers only CropBox; outside content is not retained. |
 | R04 | Defer nested job option ABI checks because there is no demonstrated failure. |
+| perf-render (`9618c7db41`) | Declined. [#2468](https://github.com/evb0110/evb-viewer/pull/2468) already groups OCR spans within 1/32 pt and updates only changed highlights. Reusing a larger bitmap changed CCITT pixel values by up to 155/255 and slowed thumbnail rendering from 7.31 to 9.1 ms. |
+| perf-sharp (`2605bf4f36`) | Declined. [#2468](https://github.com/evb0110/evb-viewer/pull/2468) already reuses native image buffers. The glyph atlas changed pixel values by up to 255/255 on a translated canvas. Its pixel-identical subset measured 0.98–1.04×. |
+| S8 follow-up | [#2469](https://github.com/evb0110/evb-viewer/pull/2469) reduced the sum of 36 language medians from 19.09 to 16.52 s in one Chromium 158 worker on Apple silicon. The earlier C++ engine took 16.85 s. All 36 Rust results matched byte for byte across 12 warm trials per language. Seventeen languages still took longer than C++. |

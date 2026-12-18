@@ -14,7 +14,6 @@ import {
 import { getManagedProcessRegistryDirectory, reapOrphanedManagedProcesses } from '@electron/native-tools/managedProcessRegistry';
 import { OWN_PROFILE, isRecordedProcessRunning } from '@electron/utils/processIdentity';
 import { MANAGED_SCRATCH_RECORD_FILE, sweepStaleManagedScratchTempDirs } from '@electron/utils/managedScratchTemp';
-import { sweepStaleEngineCheckpoints } from '@electron/utils/engineCheckpoints';
 import * as v from 'valibot';
 
 // The startup owner of the profile namespaces: this profile's own scratch, and
@@ -74,7 +73,6 @@ export async function cleanupStaleAppTempNamespaces(options: ICleanupStaleAppTem
     const { maxAgeMs = APP_TEMP_NAMESPACE_STALE_MAX_AGE_MS, maxEntries = APP_TEMP_NAMESPACE_SCAN_LIMIT } = options;
     // This profile's own scratch: the records of a run that ended go back.
     await sweepStaleManagedScratchTempDirs(getAppTempDir(), undefined, undefined, OWN_PROFILE);
-    await sweepStaleEngineCheckpoints(getAppTempDir(), undefined, undefined, OWN_PROFILE);
     const currentNamespacePath = getAppTempDirPath();
     const entries = (
         await Promise.all(
@@ -126,7 +124,6 @@ export async function cleanupStaleAppTempNamespaces(options: ICleanupStaleAppTem
             // names, for a later start. So does a document store, which can
             // hold unsaved work that only its own profile collects.
             await sweepStaleManagedScratchTempDirs(namespacePath, undefined, undefined, profile);
-            await sweepStaleEngineCheckpoints(namespacePath, undefined, undefined, profile);
             const scopes = await readdir(namespacePath);
             if (
                 (await readdir(getManagedProcessRegistryDirectory(namespacePath)).catch(() => [])).length > 0 ||
