@@ -1760,7 +1760,7 @@ fn downsamples_8bit_gray_rgb_indexed_and_soft_mask() {
             ..
         }
     ));
-    assert_eq!(out, vec![40, 50, 60, 40, 160, 170, 180, 220]);
+    assert_eq!(out, vec![55, 65, 75, 40, 162, 172, 182, 220]);
 
     // Indexed + 1-bit SMask
     out.clear();
@@ -1780,7 +1780,153 @@ fn downsamples_8bit_gray_rgb_indexed_and_soft_mask() {
             ..
         }
     ));
-    assert_eq!(out, vec![100, 100, 100, 191, 200, 100, 0, 64]);
+    assert_eq!(out, vec![67, 100, 133, 191, 200, 100, 0, 64]);
+}
+
+#[test]
+fn downsamples_soft_masked_images_without_leaking_transparent_rgb() {
+    let make_alternating_pdf = |hidden_rgb: [u8; 3], with_smask: bool| {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let (w, h) = (64usize, 32usize);
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        let mut mask = Vec::with_capacity(w * h);
+        for _y in 0..h {
+            for x in 0..w {
+                let is_hidden = (x & 1) == 0;
+                rgb.extend_from_slice(if is_hidden { &hidden_rgb } else { &[0, 0, 255] });
+                mask.push(if is_hidden { 0 } else { 255 });
+            }
+        }
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => w as i64,
+            "Height" => h as i64,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        };
+        if with_smask {
+            let smask_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => w as i64,
+                    "Height" => h as i64,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                mask,
+            ));
+            dict.set("SMask", smask_id);
+        }
+        let img_id = doc.add_object(Stream::new(dict, rgb));
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 32 0 0 16 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 32.into(), 16.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+
+    let req =
+        br#"{"pageNumber":1,"resource":"Im0","maxPixels":2048,"targetWidth":32,"targetHeight":16}"#;
+
+    let red_pdf = make_alternating_pdf([255, 0, 0], true);
+    let mut red_out = Vec::new();
+    let red_rep = decode(&red_pdf, req, &mut red_out).unwrap();
+    assert!(matches!(
+        red_rep,
+        DecodePageImageReport::Decoded {
+            width: 32,
+            height: 16,
+            byte_length: 2048,
+            has_alpha: true,
+            ..
+        }
+    ));
+
+    let green_pdf = make_alternating_pdf([0, 255, 0], true);
+    let mut green_out = Vec::new();
+    decode(&green_pdf, req, &mut green_out).unwrap();
+
+    assert_eq!(red_out, green_out);
+    assert!(red_out.chunks_exact(4).all(|px| px == [0, 0, 255, 128]));
+
+    // Opaque control unchanged
+    let opaque_pdf = make_alternating_pdf([255, 0, 0], false);
+    let mut opaque_out = Vec::new();
+    decode(&opaque_pdf, req, &mut opaque_out).unwrap();
+    assert!(opaque_out
+        .chunks_exact(4)
+        .all(|px| px == [128, 0, 128, 255]));
+
+    // DeviceGray 8-bit + inverted 8-bit SMask and all-zero alpha block
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let smask_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 4, "Height" => 1,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            "Decode" => vec![1.into(), 0.into()], // inverted: [255, 0, 255, 255] -> alpha [0, 255, 0, 0]
+        },
+        vec![255, 0, 255, 255],
+    ));
+    let gray_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image",
+            "Width" => 4, "Height" => 1,
+            "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            "SMask" => smask_id,
+        },
+        vec![255, 42, 200, 180], // left 2: hidden 255, visible 42; right 2: all hidden
+    ));
+    let content_id = doc.add_object(Stream::new(dictionary! {}, b"/G0 Do".to_vec()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 4.into(), 1.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "G0" => gray_id } },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut gray_pdf = Vec::new();
+    doc.save_to(&mut gray_pdf).unwrap();
+
+    let mut gray_out = Vec::new();
+    decode(
+        &gray_pdf,
+        br#"{"pageNumber":1,"resource":"G0","targetWidth":2,"targetHeight":1}"#,
+        &mut gray_out,
+    )
+    .unwrap();
+    assert_eq!(gray_out, vec![42, 42, 42, 128, 0, 0, 0, 0]);
 }
 
 #[test]
