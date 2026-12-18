@@ -2,6 +2,7 @@ import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/mo
 import type { IPdfMarkedContent, IPdfTextContent, IPdfTextItem, IPdfTextStyle, IPdfViewport } from '@app/types/pdfDocument';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { buildOcrTextLayerBands, OCR_BAND_ASCENT } from '@app/modules/pdf-viewer/runtime/rendering/ocrTextLayerBands';
 import { isUniformGlyphlessOcrStyle } from '@pdf-core/pdfTextItems';
 import {
     ensurePdfMetricsFont,
@@ -602,6 +603,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
     const cancelController = new AbortController();
     let ownsScaleCssVars = false;
     let minFontHeight = Number.POSITIVE_INFINITY;
+    let minLayoutScale = 1;
     let unregisterTextZoomListener: (() => void) | null = null;
     const acquiredMetricsFonts: ILoadedPdfMetricsFont[] = [];
 
@@ -682,16 +684,12 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
             container.style.removeProperty('--text-zoom');
         }
 
-        if (!Number.isFinite(minFontHeight) || minFontHeight <= 0 || minFontSizePx <= 1) {
-            container.style.removeProperty('--min-font-size');
-            delete container.dataset.hasMinFontSize;
-            return;
-        }
         const effectiveScale = container.dataset.textLayerTransformScale === 'true' ? 1 : resolveTotalScale(viewport).totalScaleFactor;
         const smallestRenderedPx = minFontHeight * effectiveScale;
-        if (smallestRenderedPx > 0 && smallestRenderedPx < minFontSizePx) {
-            const factor = Math.ceil((minFontSizePx / smallestRenderedPx) * 100) / 100;
-            container.style.setProperty('--min-font-size', String(Math.max(1, factor)));
+        const browserScale = minFontSizePx > 1 && smallestRenderedPx > 0 ? Math.ceil((minFontSizePx / smallestRenderedPx) * 100) / 100 : 1;
+        const factor = Math.max(minLayoutScale, browserScale);
+        if (factor > 1) {
+            container.style.setProperty('--min-font-size', String(factor));
             container.dataset.hasMinFontSize = '1';
         } else {
             container.style.removeProperty('--min-font-size');
@@ -708,6 +706,13 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         const bounds = resolvePageBounds(currentViewport);
         const pageMatrix = buildUnrotatedPageMatrix(bounds, currentViewport.dontFlip);
         const ctx = createMeasureContext(doc);
+        const fontNames = Object.keys(textContentSource.styles);
+        const ocrFonts = new Set(fontNames.filter((key) => isUniformGlyphlessOcrStyle(textContentSource.styles[key])));
+        const ocrBands = buildOcrTextLayerBands(textContentSource.items, ocrFonts);
+        // Browsers snap inline box edges to whole layout pixels even with
+        // geometricPrecision. Use the text layer's inverse scale to keep that
+        // rounding below 1/8 pt on small OCR lines without enlarging the page.
+        minLayoutScale = ocrBands.size > 0 && ocrFonts.size === fontNames.length ? 8 : 1;
         const fontAscentCache = new Map<string, number>();
         const lastFontRef = { value: '' };
         const stylesByName: Record<string, IPdfTextStyle> = Object.create(null) as Record<string, IPdfTextStyle>;
@@ -743,7 +748,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 }
                 const ascent = isFiniteNumber(style.ascent) ? style.ascent : DEFAULT_FONT_ASCENT;
                 const descent = isFiniteNumber(style.descent) ? style.descent : -0.2;
-                const charWidths = isUniformGlyphlessOcrStyle(style) ? buildProportionalOcrCharWidths(style.charWidths) : style.charWidths;
+                const charWidths = ocrFonts.has(key) ? buildProportionalOcrCharWidths(style.charWidths) : style.charWidths;
                 pending.push(
                     ensurePdfMetricsFont(doc, { ascent, descent, charWidths }).then(
                         (loaded) => {
@@ -824,7 +829,8 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                     const tx = multiplyMatrices(pageMatrix, itemTransform);
                     const [m0, m1, m2, m3, m4, m5] = tx;
                     const horizScale = Math.hypot(m0, m1);
-                    const fontHeight = Math.hypot(m2, m3) || horizScale;
+                    const bandHeight = ocrBands.get(rawItem);
+                    const fontHeight = bandHeight ?? (Math.hypot(m2, m3) || horizScale);
 
                     if (fontHeight > 0) {
                         if (fontHeight < minFontHeight) {
@@ -859,9 +865,12 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                             : null;
                         const useMetricsFont = metricsFont !== null && metricsMeasuredWidth !== null;
 
-                        const ascentRatio = useMetricsFont
-                            ? resolveMetricsFontBaselineRatio(metricsFont.ascender, metricsFont.descender)
-                            : resolveFontAscentRatio(fontAscentCache, style, ctx, lastFontRef);
+                        const ascentRatio =
+                            bandHeight !== undefined
+                                ? OCR_BAND_ASCENT
+                                : useMetricsFont
+                                  ? resolveMetricsFontBaselineRatio(metricsFont.ascender, metricsFont.descender)
+                                  : resolveFontAscentRatio(fontAscentCache, style, ctx, lastFontRef);
                         const fontAscent = fontHeight * ascentRatio;
                         const left = m4 + fontAscent * Math.sin(angleRad);
                         const top = m5 - fontAscent * Math.cos(angleRad);
@@ -872,6 +881,9 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                         span.style.setProperty('--font-height', `${formatCssNumber(fontHeight, coordDecimals)}px`);
 
                         if (useMetricsFont) {
+                            // Width calculations use fractional advances. Rounding
+                            // each glyph to a CSS pixel shifts hits in small print.
+                            span.style.textRendering = 'geometricPrecision';
                             span.style.fontFamily = `"${metricsFont.familyName}", ${fontFamily}`;
                             if (Math.abs(wordSpacingDeltaPx) > WORD_SPACING_EPSILON_PX) {
                                 span.style.setProperty('--word-spacing', `${formatCssNumber(wordSpacingDeltaPx, 4)}px`);

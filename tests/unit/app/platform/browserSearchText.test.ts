@@ -315,6 +315,15 @@ describe('fallback search CropBox intersections', () => {
             });
         }
     });
+    it('leaves GlyphlessFont search geometry to the positioned text layer and keeps ordinary monospace boxes', async () => {
+        const text = 'Wide letters in print';
+        const items = [item(text, [10, 0, 0, 10, 5, 50], 90)];
+        const monospace = { ...style, fontFamily: 'monospace' };
+        const ocr = { ...monospace, ascent: 1, descent: -0.001 };
+        await expect(extract(items, ocr, true)).resolves.toEqual({ text });
+        const ordinary = await extract(items, monospace, true);
+        expect(ordinary.words?.map((word) => word.text)).toEqual(text.split(' '));
+    });
     it('omits disjoint text and keeps its line break for the visible prefix', async () => {
         const items = [
             item('alpha', [10, 0, 0, 10, 10, 70], 20),

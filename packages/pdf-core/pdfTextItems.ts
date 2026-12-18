@@ -7,7 +7,8 @@ interface IPdfTextRunGeometry {
     height: number;
 }
 
-interface IPdfTextRunStyle {
+export interface IPdfTextRunStyle {
+    fontFamily?: string | undefined;
     vertical?: boolean | undefined;
     ascent?: number | undefined;
     descent?: number | undefined;
@@ -734,16 +735,20 @@ const GLYPHLESS_OCR_FONT_ADVANCE = 500;
 /**
  * Identifies Tesseract / OCRmyPDF / EVB invisible GlyphlessFont styles
  * (`ascent ≈ 1.0`, `descent ≈ -0.001`, every positive glyph advance `=== 500`).
- * Real visible monospace fonts (Courier, Consolas, etc.) have deeper descenders
- * and 600-unit advances, so they never match this signature.
+ * Search omits character advances, so require the reader's monospace family
+ * alongside the distinctive vertical metrics in that projection. Ordinary
+ * monospace fonts such as Courier have deeper descenders.
  */
 export function isUniformGlyphlessOcrStyle(style: IPdfTextRunStyle | undefined): boolean {
-    if (!style || style.vertical === true || !style.charWidths) {
+    if (!style || style.vertical === true) {
         return false;
     }
     const { ascent, descent } = style;
     if (typeof ascent !== 'number' || typeof descent !== 'number' || ascent < 0.99 || ascent > 1.01 || descent < -0.005 || descent > 0) {
         return false;
+    }
+    if (!style.charWidths) {
+        return style.fontFamily === 'monospace';
     }
     let positiveCount = 0;
     for (const width of Object.values(style.charWidths)) {
