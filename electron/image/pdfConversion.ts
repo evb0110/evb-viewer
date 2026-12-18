@@ -1,5 +1,9 @@
 import { basename, dirname, extname, join } from 'path';
 import { runDesktopEngine } from '@electron/engine';
+import { getDjvuIndirectComponents } from '@electron/features/djvu/main/metadata';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { isDjvuPath } from '@electron/utils/documentFileTypes';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
 export { isPdfPath, isDjvuPath, isPdfOrImagePath, isSupportedOpenPath } from '@electron/utils/documentFileTypes';
 
 export interface ICreatePdfFromInputPathsProgress {
@@ -32,17 +36,21 @@ export function buildCombinedPdfOutputPath(inputPaths: string[]) {
     return join(dir, outputName);
 }
 
-export async function createPdfFileFromInputPaths(inputPaths: string[], outputPath: string, options?: ICreatePdfFromInputPathsOptions) {
-    const startedAt = Date.now();
+async function runCombineEngine(
+    effectiveInputPaths: string[],
+    outputPath: string,
+    startedAt: number,
+    options?: ICreatePdfFromInputPathsOptions,
+) {
     const result = await runDesktopEngine(
         {
             kind: 'images-to-pdf',
             options: {
-                names: inputPaths.map((path) => basename(path)),
+                names: effectiveInputPaths.map((path) => basename(path)),
                 ...(options?.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: options.imagePageWidthPoints }),
             },
         },
-        inputPaths,
+        effectiveInputPaths,
         {
             outputPath,
             signal: options?.signal,
@@ -62,4 +70,46 @@ export async function createPdfFileFromInputPaths(inputPaths: string[], outputPa
         throw new Error('Image assembly produced no PDF');
     }
     return result.output;
+}
+
+export async function createPdfFileFromInputPaths(inputPaths: string[], outputPath: string, options?: ICreatePdfFromInputPathsOptions) {
+    const startedAt = Date.now();
+    const indirectDjvuInputs: Array<{ index: number; path: string; components: Array<{ id: string; path: string }> }> = [];
+    for (const [index, inputPath] of inputPaths.entries()) {
+        if (!isDjvuPath(inputPath)) {
+            continue;
+        }
+        options?.signal?.throwIfAborted();
+        const components = await getDjvuIndirectComponents(inputPath, {
+            ...(options?.signal ? { signal: options.signal } : {}),
+        });
+        if (components.length > 0) {
+            indirectDjvuInputs.push({ index, path: inputPath, components });
+        }
+    }
+
+    if (indirectDjvuInputs.length === 0) {
+        return runCombineEngine(inputPaths, outputPath, startedAt, options);
+    }
+
+    return usingManagedScratchScope('pdfExport-scope-', getAppTempDir(), async (tempDir) => {
+        const effectiveInputPaths = [...inputPaths];
+        for (const entry of indirectDjvuInputs) {
+            options?.signal?.throwIfAborted();
+            const convertedPath = join(tempDir, `indirect-djvu-${entry.index}.pdf`);
+            const { output } = await runDesktopEngine<'djvu-to-pdf'>(
+                { kind: 'djvu-to-pdf', options: { components: entry.components.map(({ id }) => id) } },
+                [entry.path, ...entry.components.map(({ path }) => path)],
+                {
+                    outputPath: convertedPath,
+                    signal: options?.signal,
+                },
+            );
+            if (!output) {
+                throw new Error('DjVu conversion did not produce a PDF');
+            }
+            effectiveInputPaths[entry.index] = output;
+        }
+        return runCombineEngine(effectiveInputPaths, outputPath, startedAt, options);
+    });
 }

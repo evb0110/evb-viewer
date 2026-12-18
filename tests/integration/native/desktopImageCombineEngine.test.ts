@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,13 +6,14 @@ import { join, resolve } from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import { encodePng } from '@scripts/lib/raster-io-codec.mjs';
 import { compileWasmBinary, openDocument } from 'evb-pdf-rs';
-import { PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import * as v from 'valibot';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { shutdownDesktopEngine, runDesktopEngine } from '@electron/engine';
 import { createPdfFileFromInputPaths, type ICreatePdfFromInputPathsProgress } from '@electron/image/pdfConversion';
 import { resolveNativeExecutable } from '@electron/native-tools/resolveNativeToolsBase';
 import { encodeMultiPageTiffHeader } from '@pdf-core/tiffEncoding';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import golden from '../../../native/protocol-fixtures/images-to-pdf.json';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
@@ -107,17 +108,115 @@ function createSolidPngBytes(width: number, height: number, rgba: readonly [numb
     return encodePng({ width, height, channels: 4, data });
 }
 
-function createOrientedJpegBytes(width: number, height: number, color: string, orientation: number): Buffer {
-    const canvas = createCanvas(width, height);
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, width, height);
-    const jpeg = canvas.toBuffer('image/jpeg');
+function insertExifOrientation(jpeg: Buffer, orientation: number): Buffer {
     const exif = Buffer.from([
         0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x12,
         0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, orientation, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     ]);
     return Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
+}
+
+function createOrientedJpegBytes(width: number, height: number, color: string, orientation: number): Buffer {
+    const canvas = createCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, width, height);
+    return insertExifOrientation(canvas.toBuffer('image/jpeg'), orientation);
+}
+
+function createQuadrantJpegBytes(orientation: number): Buffer {
+    const canvas = createCanvas(64, 32);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 32, 16);
+    ctx.fillStyle = '#00ff00';
+    ctx.fillRect(32, 0, 32, 16);
+    ctx.fillStyle = '#0000ff';
+    ctx.fillRect(0, 16, 32, 16);
+    ctx.fillStyle = '#ffff00';
+    ctx.fillRect(32, 16, 32, 16);
+    return insertExifOrientation(canvas.toBuffer('image/jpeg', 98), orientation);
+}
+
+function parsePpmImage(buffer: Buffer) {
+    let offset = 0;
+    const readToken = () => {
+        while (offset < buffer.length && (buffer[offset] === 0x20 || buffer[offset] === 0x0a || buffer[offset] === 0x0d || buffer[offset] === 0x09)) {
+            offset += 1;
+        }
+        if (buffer[offset] === 0x23) {
+            while (offset < buffer.length && buffer[offset] !== 0x0a) {
+                offset += 1;
+            }
+            return readToken();
+        }
+        const start = offset;
+        while (offset < buffer.length && buffer[offset] !== 0x20 && buffer[offset] !== 0x0a && buffer[offset] !== 0x0d && buffer[offset] !== 0x09) {
+            offset += 1;
+        }
+        return buffer.subarray(start, offset).toString('ascii');
+    };
+    expect(readToken()).toBe('P6');
+    const width = Number(readToken());
+    const height = Number(readToken());
+    expect(Number(readToken())).toBe(255);
+    offset += 1;
+    const pixels = buffer.subarray(offset);
+    return {
+        width,
+        height,
+        classify(x: number, y: number) {
+            const index = (y * width + x) * 3;
+            const r = pixels[index]!;
+            const g = pixels[index + 1]!;
+            const b = pixels[index + 2]!;
+            if (r > 180 && g < 80 && b < 80) {
+                return 'R';
+            }
+            if (r < 80 && g > 180 && b < 80) {
+                return 'G';
+            }
+            if (r < 80 && g < 80 && b > 180) {
+                return 'B';
+            }
+            if (r > 180 && g > 180 && b < 80) {
+                return 'Y';
+            }
+            return `(${r},${g},${b})`;
+        },
+    };
+}
+
+async function createBookmarkedFillablePdf(filePath: string, title: string, fieldName: string, fieldValue: string) {
+    const pdf = await PDFDocument.create();
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    const page = pdf.addPage([400, 300]);
+    page.drawText(title, { font, size: 16, x: 36, y: 240 });
+    const field = pdf.getForm().createTextField(fieldName);
+    field.setText(fieldValue);
+    field.addToPage(page, { x: 36, y: 160, width: 180, height: 28 });
+
+    const outlineRootRef = pdf.context.nextRef();
+    const outlineItemRef = pdf.context.nextRef();
+    pdf.context.assign(
+        outlineItemRef,
+        pdf.context.obj({
+            Title: PDFString.of(title),
+            Parent: outlineRootRef,
+            Dest: [page.ref, PDFName.of('Fit')],
+        }),
+    );
+    pdf.context.assign(
+        outlineRootRef,
+        pdf.context.obj({
+            Type: PDFName.of('Outlines'),
+            First: outlineItemRef,
+            Last: outlineItemRef,
+            Count: 1,
+        }),
+    );
+    pdf.catalog.set(PDFName.of('Outlines'), outlineRootRef);
+    writeFileSync(filePath, await pdf.save({ useObjectStreams: false }));
 }
 
 function createTwoFrameTiffBytes(): Buffer {
@@ -491,5 +590,164 @@ describe('desktop evb-engine image-to-PDF combine integration', () => {
             'p1.pgm',
             'p2.pgm',
         ]);
+    });
+
+    it('preserves later documents bookmarks, form fields, disjoint tag trees, and default-off layers when combining files', async () => {
+        const pdftoppm = resolveExternalPdfOracle('pdftoppm');
+        const genText = resolve(REPO_ROOT, 'tests/fixtures/electron/generated-text.pdf');
+        const layersTags = resolve(REPO_ROOT, 'tests/fixtures/electron/pdf-preservation/layers-and-tags.pdf');
+        const taggedA = resolve(REPO_ROOT, 'tests/fixtures/electron/pdf-preservation/tagged.pdf');
+        const taggedB = resolve(REPO_ROOT, 'tests/fixtures/electron/pdf-preservation/tagged-insert.pdf');
+
+        // 1. Untagged PDF + default-OFF layered/tagged PDF keeps OCProperties, StructTreeRoot, MarkInfo, and pixel parity.
+        const layeredOut = join(workDir, 'catalog-layers.pdf');
+        await createPdfFileFromInputPaths([genText, layersTags], layeredOut);
+        checkWithExternalQpdf(layeredOut);
+        const layeredDoc = await PDFDocument.load(readFileSync(layeredOut));
+        expect(layeredDoc.getPageCount()).toBe(2);
+        expect(layeredDoc.catalog.has(PDFName.of('OCProperties'))).toBe(true);
+        expect(layeredDoc.catalog.has(PDFName.of('StructTreeRoot'))).toBe(true);
+        expect(layeredDoc.catalog.has(PDFName.of('MarkInfo'))).toBe(true);
+        const origLayerPng = execFileSync(pdftoppm, ['-png', '-r', '100', '-f', '1', '-l', '1', '-singlefile', layersTags]);
+        const combinedLayerPng = execFileSync(pdftoppm, ['-png', '-r', '100', '-f', '2', '-l', '2', '-singlefile', layeredOut]);
+        expect(sha256(combinedLayerPng)).toBe(sha256(origLayerPng));
+
+        // 2. Two tagged PDFs keep disjoint StructParents keys and a matching ParentTree.
+        const taggedOut = join(workDir, 'catalog-tags.pdf');
+        await createPdfFileFromInputPaths([taggedA, taggedB], taggedOut);
+        checkWithExternalQpdf(taggedOut);
+        const taggedDoc = await PDFDocument.load(readFileSync(taggedOut));
+        const structParents = taggedDoc.getPages().map((page) => {
+            const value = page.node.get(PDFName.of('StructParents'));
+            return value instanceof PDFNumber ? value.asNumber() : null;
+        });
+        expect(structParents).toEqual([0, 1, 2]);
+        const structRoot = taggedDoc.catalog.lookup(PDFName.of('StructTreeRoot'), PDFDict);
+        const parentTree = structRoot.lookup(PDFName.of('ParentTree'), PDFDict);
+        const nums = parentTree.lookup(PDFName.of('Nums'), PDFArray);
+        const parentKeys: number[] = [];
+        for (let index = 0; index < nums.size(); index += 2) {
+            const key = nums.get(index);
+            if (key instanceof PDFNumber) {
+                parentKeys.push(key.asNumber());
+            }
+        }
+        expect(parentKeys).toEqual([0, 1, 2]);
+
+        // 3. PDF + PDF and image cover + PDF both retain later bookmarks and registered AcroForm fields/values.
+        const bookA = join(workDir, 'catalog-book-a.pdf');
+        const bookB = join(workDir, 'catalog-book-b.pdf');
+        const coverPng = join(workDir, 'catalog-cover.png');
+        await createBookmarkedFillablePdf(bookA, 'Chapter A', 'TextA', 'Alpha');
+        await createBookmarkedFillablePdf(bookB, 'Chapter B', 'TextB', 'Beta');
+        writeFileSync(coverPng, createSolidPngBytes(100, 100, [255, 255, 255, 255]));
+
+        const readBookmarks = async (pdfPath: string) => {
+            const doc = await openDocument({
+                data: new Uint8Array(readFileSync(pdfPath)),
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+            });
+            try {
+                const outline = (await doc.getOutline()) ?? [];
+                return outline.map((item) => ({
+                    title: item.title,
+                    pageNumber: item.pageIndex === null ? null : item.pageIndex + 1,
+                }));
+            } finally {
+                await doc.loadingTask.destroy();
+            }
+        };
+
+        const pairOut = join(workDir, 'catalog-pair.pdf');
+        await createPdfFileFromInputPaths([bookA, bookB], pairOut);
+        checkWithExternalQpdf(pairOut);
+        expect(await readBookmarks(pairOut)).toEqual([
+            { title: 'Chapter A', pageNumber: 1 },
+            { title: 'Chapter B', pageNumber: 2 },
+        ]);
+        const pairDoc = await PDFDocument.load(readFileSync(pairOut));
+        expect(pairDoc.getForm().getTextField('TextA').getText()).toBe('Alpha');
+        expect(pairDoc.getForm().getTextField('TextB').getText()).toBe('Beta');
+
+        const coverOut = join(workDir, 'catalog-cover-book.pdf');
+        await createPdfFileFromInputPaths([coverPng, bookB], coverOut);
+        checkWithExternalQpdf(coverOut);
+        expect(await readBookmarks(coverOut)).toEqual([{ title: 'Chapter B', pageNumber: 2 }]);
+        const coverDoc = await PDFDocument.load(readFileSync(coverOut));
+        expect(coverDoc.getForm().getTextField('TextB').getText()).toBe('Beta');
+    });
+
+    it('combines indirect DjVu documents with PDFs in either input order without adding component files as extra outputs', async () => {
+        const indirectDjvu = resolve(REPO_ROOT, 'tests/fixtures/djvu/sources/indirect/index.djvu');
+        const genText = resolve(REPO_ROOT, 'tests/fixtures/electron/generated-text.pdf');
+        const outDir = join(workDir, 'indirect-djvu-combine');
+        mkdirSync(outDir, { recursive: true });
+
+        const djvuFirstOut = join(outDir, 'djvu-first.pdf');
+        const pdfFirstOut = join(outDir, 'pdf-first.pdf');
+        await createPdfFileFromInputPaths([indirectDjvu, genText], djvuFirstOut);
+        await createPdfFileFromInputPaths([genText, indirectDjvu], pdfFirstOut);
+
+        for (const [pdfPath, pdfPageNumber] of [
+            [djvuFirstOut, 3],
+            [pdfFirstOut, 1],
+        ] as const) {
+            checkWithExternalQpdf(pdfPath);
+            const readerDoc = await openDocument({
+                data: new Uint8Array(readFileSync(pdfPath)),
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+            });
+            try {
+                expect(readerDoc.numPages).toBe(3);
+                const page = await readerDoc.getPage(pdfPageNumber);
+                const text = (await page.getTextContent()).items.map((item) => ('str' in item ? item.str : '')).join('');
+                expect(text.trim().length).toBeGreaterThan(0);
+            } finally {
+                await readerDoc.loadingTask.destroy();
+            }
+        }
+
+        expect(readdirSync(outDir).sort()).toEqual(['djvu-first.pdf', 'pdf-first.pdf']);
+    });
+
+    it('renders all eight EXIF JPEG orientations with matching quadrant colors including orientations 5 and 7', async () => {
+        const pdftoppm = resolveExternalPdfOracle('pdftoppm');
+        const jpegPaths: string[] = [];
+        for (let orientation = 1; orientation <= 8; orientation += 1) {
+            const path = join(workDir, `exif-quadrants-${orientation}.jpg`);
+            writeFileSync(path, createQuadrantJpegBytes(orientation));
+            jpegPaths.push(path);
+        }
+
+        const outPdf = join(workDir, 'exif-quadrants-all8.pdf');
+        await createPdfFileFromInputPaths(jpegPaths, outPdf);
+        checkWithExternalQpdf(outPdf);
+
+        const expected = [
+            { orientation: 1, width: 64, height: 32, quadrants: ['R', 'G', 'B', 'Y'] },
+            { orientation: 2, width: 64, height: 32, quadrants: ['G', 'R', 'Y', 'B'] },
+            { orientation: 3, width: 64, height: 32, quadrants: ['Y', 'B', 'G', 'R'] },
+            { orientation: 4, width: 64, height: 32, quadrants: ['B', 'Y', 'R', 'G'] },
+            { orientation: 5, width: 32, height: 64, quadrants: ['R', 'B', 'G', 'Y'] },
+            { orientation: 6, width: 32, height: 64, quadrants: ['B', 'R', 'Y', 'G'] },
+            { orientation: 7, width: 32, height: 64, quadrants: ['Y', 'G', 'B', 'R'] },
+            { orientation: 8, width: 32, height: 64, quadrants: ['G', 'Y', 'R', 'B'] },
+        ] as const;
+
+        for (const entry of expected) {
+            const ppm = parsePpmImage(
+                execFileSync(pdftoppm, ['-r', '72', '-f', String(entry.orientation), '-l', String(entry.orientation), '-singlefile', outPdf]),
+            );
+            expect([ppm.width, ppm.height], `EXIF ${entry.orientation} dimensions`).toEqual([entry.width, entry.height]);
+            const quadrants = [
+                ppm.classify(Math.floor(ppm.width * 0.25), Math.floor(ppm.height * 0.25)),
+                ppm.classify(Math.floor(ppm.width * 0.75), Math.floor(ppm.height * 0.25)),
+                ppm.classify(Math.floor(ppm.width * 0.25), Math.floor(ppm.height * 0.75)),
+                ppm.classify(Math.floor(ppm.width * 0.75), Math.floor(ppm.height * 0.75)),
+            ];
+            expect(quadrants, `EXIF ${entry.orientation} quadrants`).toEqual(entry.quadrants);
+        }
     });
 });

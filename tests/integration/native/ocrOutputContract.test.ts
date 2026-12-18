@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFName } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_OCR_RECOGNITION_OPTIONS } from '@contracts/electronApiOcr';
 import { buildEngineOcrOptions } from '@contracts/ocrJob';
@@ -150,6 +150,88 @@ describe('scanned text OCR assembly', () => {
         expect(await assertOcrPdfSemanticOutput(result.output!, SCANNED_TEXT)).toBe(SCANNED_TEXT);
         const render = (path: string) => execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-singlefile', path]);
         expect(render(result.output!).equals(render(input))).toBe(true);
+    });
+
+    it('skips a scan wrapped in unsupported /ActualText under missing-only with an unavailable-probe warning while still OCRing an unmarked twin', async () => {
+        const lines = ['Morning train to London', 'Platform two at noon', 'Bring your green ticket.'];
+        const canvas = createCanvas(960, 360);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, 960, 360);
+        context.fillStyle = '#111111';
+        context.font = '48px EvbOcrJourneySans';
+        context.fillText(lines[0]!, 40, 100);
+        context.fillText(lines[1]!, 40, 190);
+        context.fillText(lines[2]!, 40, 280);
+        const pngBytes = canvas.toBuffer('image/png');
+
+        const buildFixture = async (withActualText: boolean) => {
+            const doc = await PDFDocument.create();
+            const page = doc.addPage([480, 180]);
+            const image = await doc.embedPng(pngBytes);
+            page.drawImage(image, { x: 0, y: 0, width: 480, height: 180 });
+            if (withActualText) {
+                const contentsObj = page.node.Contents();
+                const streamRefs = contentsObj instanceof PDFArray ? contentsObj.asArray() : [contentsObj];
+                const bdc = doc.context.register(doc.context.stream(`/Span << /ActualText (${lines.join('\\n')}) >> BDC\n`));
+                const emc = doc.context.register(doc.context.stream('\nEMC\n'));
+                page.node.set(PDFName.of('Contents'), doc.context.obj([bdc, ...streamRefs, emc]));
+            }
+            return doc.save();
+        };
+
+        const markedPath = join(root, 'actual-text-scan.pdf');
+        const unmarkedPath = join(root, 'actual-text-unmarked-twin.pdf');
+        await writeFile(markedPath, await buildFixture(true));
+        await writeFile(unmarkedPath, await buildFixture(false));
+
+        const preflight = await runDesktopEngine<'ocr'>(
+            {
+                kind: 'ocr',
+                options: buildEngineOcrOptions(
+                    [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                    { ...DEFAULT_OCR_RECOGNITION_OPTIONS, supersessionPolicy: 'missing-only' },
+                    [],
+                    { selectOnly: true },
+                ),
+            },
+            [markedPath],
+        );
+        expect(preflight.output).toBeNull();
+        expect(preflight.report.outcome).toBe('failed');
+        expect(preflight.report.neededModels).toEqual([]);
+        expect(preflight.report.errors).toContain('Skipped page 1: existing-text probe was unavailable under missing-only policy');
+        expect(preflight.report.diagnostics).toEqual([
+            expect.objectContaining({
+                pageNumber: 1,
+                code: 'OCR_EXISTING_TEXT_SKIPPED',
+                severity: 'warning',
+            }),
+        ]);
+
+        const skipped = await runOcrEnginePdf(markedPath, [1], 'actual-text-missing-only', {
+            supersessionPolicy: 'missing-only',
+        });
+        expect(skipped.output).toBeNull();
+        expect(skipped.report.outcome).toBe('failed');
+        expect(skipped.report.recognizedPages).toBe(0);
+        expect(skipped.report.errors).toContain('Skipped page 1: existing-text probe was unavailable under missing-only policy');
+        expect(skipped.report.diagnostics).toEqual([
+            expect.objectContaining({
+                pageNumber: 1,
+                code: 'OCR_EXISTING_TEXT_SKIPPED',
+                severity: 'warning',
+            }),
+        ]);
+
+        const unmarked = await runOcrEnginePdf(unmarkedPath, [1], 'actual-text-unmarked-missing-only', {
+            supersessionPolicy: 'missing-only',
+        });
+        expect(unmarked.report.outcome).toBe('written');
+        expect(unmarked.report.recognizedPages).toBe(1);
+        expect(unmarked.report.errors).toEqual([]);
+        expect(unmarked.output).not.toBeNull();
+        expect(await assertOcrPdfSemanticOutput(unmarked.output!, lines.join(' '))).toContain('Morning train to London');
     });
 
     it('writes every scanned word with its horizontal ink box and uniform line vertical band within two points', async () => {

@@ -1147,8 +1147,10 @@ pub(crate) fn read_oriented_jpeg_page(
     default_dpi: Option<u32>,
 ) -> Result<(ImagePage, u16)> {
     let metadata = parse_jpeg_metadata(&bytes)?;
-    // Our PDF placement uses 360 plus the rotation for mirrored orientations.
-    let rotation = [0, 360, 180, 540, 450, 90, 630, 270][usize::from(metadata.orientation - 1)];
+    // Our PDF placement mirrors horizontally before applying /Rotate (clockwise),
+    // so EXIF 5 (transpose) needs mirror + 270 CW (630) and EXIF 7 (transverse)
+    // needs mirror + 90 CW (450).
+    let rotation = [0, 360, 180, 540, 630, 90, 450, 270][usize::from(metadata.orientation - 1)];
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
     validate_jpeg_decodable(&bytes, metadata.width, metadata.height)?;
     let color_space = match metadata.components {
