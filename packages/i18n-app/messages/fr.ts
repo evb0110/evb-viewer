@@ -409,7 +409,6 @@ export default {
             cancelDetection: 'Arrêter la détection des pages — les pages déjà détectées conservent leur résultat',
             canceling: 'Annulation…',
             failed: 'La détection de la page a échoué.',
-            cancelTimeout: 'La détection ne s’est pas arrêtée à temps. Réessayez.',
             evidenceMissing: 'Le nettoyage nécessite une analyse uniforme complète des pages. Relancez la détection.',
         },
         errors: {
@@ -438,8 +437,6 @@ export default {
             runRecoveryFailed: 'Le nettoyage du scan n’a pas pu être récupéré après la restauration de la session du moteur de rendu.',
             insufficientScratch: 'Espace libre insuffisant sur le disque temporaire pour analyser ce document.',
             insufficientScratchSpace: 'Libérez de l’espace disque et réessayez : {required} sont nécessaires, {available} sont libres.',
-            previewFrameDropped: 'L’aperçu nettoyé a été abandonné avant le début du nettoyage. Vérifiez l’aperçu et réessayez.',
-            previewFrameTimeout: 'Le chargement de l’aperçu nettoyé n’est pas terminé avant le début du nettoyage. Réessayez.',
         },
         documentChangedBeforeRun: 'Le document a changé pendant l’arrêt de la détection. Vérifiez-le et relancez le nettoyage.',
         runDisabled: {
@@ -590,7 +587,6 @@ export default {
         savedUnnamed: 'Copie enregistrée',
         openCopy: 'Ouvrir la copie',
         openFailed: 'Impossible d’ouvrir la copie enregistrée',
-        conflict: 'Le document EVB a changé. Exportez plutôt une copie.',
         library: 'Documents EVB',
         description:
             'Exportez les modifications importantes. Ces copies locales peuvent disparaître si l’espace manque. Effacer les données de l’application ou désinstaller EVB les supprime.',
@@ -693,11 +689,7 @@ export default {
         stateError: 'Erreur',
         stateDisabled: 'Désactivé',
         stateMissing: 'Introuvable',
-        providerInstances: 'Instances de fournisseurs',
-        instanceEnabled: 'Activée',
         binaryPath: 'Chemin du programme',
-        version: 'Version',
-        homePath: 'Répertoire personnel',
         shadowHomePath: 'Répertoire personnel alternatif',
         launchArgs: 'Arguments de lancement',
         secretConfigured: 'Configuré ; laissez vide pour conserver le secret',
@@ -708,12 +700,9 @@ export default {
         removeEnvironment: 'Supprimer la variable',
         addEnvironment: 'Ajouter une variable',
         deleteInstance: 'Supprimer',
-        editInstance: 'Modifier',
         displayName: 'Nom affiché',
         driver: 'Pilote',
         instanceId: 'ID de l’instance',
-        addInstance: 'Ajouter une instance',
-        saveInstances: 'Enregistrer les instances',
         invalidInstanceId:
             'Utilisez un ID unique en minuscules avec lettres, chiffres, tirets ou traits de soulignement (64 caractères maximum).',
         status: 'Statut',
@@ -804,11 +793,7 @@ export default {
         speedFast: 'Rapide',
         speedStandard: 'Standard',
         newChat: 'Nouvelle discussion',
-        checkingTitle: 'Vérification d’EVB Assistant',
-        checkingDescription: 'Chargement de votre session Codex locale et des outils EVB.',
         unsupportedTitle: 'Application de bureau requise',
-        unsupportedDescription:
-            'EVB Assistant s’exécute dans l’application de bureau, car il utilise Codex en local et les outils documentaires EVB.',
         runtimeErrorTitle: 'EVB Assistant n’a pas pu démarrer',
         emptyDocumentTitle: 'Posez une question sur le document actuel',
         emptyDocumentDescription:
@@ -856,7 +841,6 @@ export default {
                 other: '{count} étapes',
             }),
         },
-        interrupting: 'Arrêt',
         roleUser: 'Vous',
         roleAssistant: 'Assistant',
         imageAttachments: 'Images jointes',
@@ -931,7 +915,6 @@ export default {
         docxSavedDescription: '{name}',
         docxPartialDescription: 'Le texte illisible des pages suivantes a été omis dans {name} ({pages}).',
         documentBusyTitle: 'Le document est occupé',
-        closingAfterPageProcessing: 'La fermeture reprendra une fois le traitement des pages terminé.',
         closingWhenFinished: 'La fermeture reprendra une fois cette tâche terminée.',
         cancelBlockingActivity: 'Annuler {activity}',
         switchingAfterPageProcessing: 'Cette action reprendra une fois le traitement des pages terminé.',
@@ -1107,17 +1090,9 @@ export default {
         cancelImagePlacement: 'Annuler',
     },
     annotationProperties: {
-        close: 'Fermer',
-        delete: 'Supprimer',
         color: 'Couleur',
         fill: 'Remplissage',
-        stroke: 'Contour',
         opacity: 'Opacité',
-        rectangle: 'Rectangle',
-        ellipse: 'Ellipse',
-        line: 'Ligne',
-        arrow: 'Flèche',
-        shape: 'Forme',
     },
     ocr: {
         recognitionOptions: 'Options de reconnaissance',
@@ -1140,18 +1115,7 @@ export default {
                 repeat: 'Remplacer toute la reconnaissance masquée sur les pages numérisées sélectionnées, y compris celle d’autres applications. Le texte original du document est conservé.',
             },
             advanced: 'Options avancées de répétition',
-            options: {
-                'missing-only': 'OCR uniquement sur les pages sans texte',
-                'replace-evb': 'Relancer l’OCR du texte EVB',
-                'replace-all': 'Remplacer toutes les couches OCR masquées',
-            },
             onlyEvb: 'Conserver la reconnaissance d’autres applications ; remplacer uniquement celle d’EVB Viewer',
-            descriptions: {
-                'missing-only': 'Conserver tous les calques de texte existants et lancer l’OCR uniquement sur les pages sans texte.',
-                'replace-evb':
-                    'Remplacer uniquement la couche OCR EVB active ; le texte natif et le texte provenant d’autres outils restent inchangés.',
-                'replace-all': 'Remplacer les couches OCR masquées d’EVB et d’autres outils ; le texte natif visible reste inchangé.',
-            },
         },
         qualityProfile: {
             label: 'Mode de reconnaissance',
@@ -1550,7 +1514,6 @@ export default {
                 'Pi n’a aucun identifiant de fournisseur configuré. Exécutez `{command}` avec PI_CODING_AGENT_DIR défini sur {home} et utilisez `/login`, ou configurez une clé API, puis actualisez l’état.',
             instanceUnavailable: 'Cette instance de fournisseur est désactivée ou n’est plus configurée. Choisissez-en une autre.',
             emptyMessage: 'Le message est vide.',
-            otherDocumentBusy: 'EVB Assistant travaille encore dans un autre document. Arrêtez d’abord cette réponse.',
             noDocumentTab: 'Ouvrez un onglet de document avant d’interroger EVB Assistant.',
             freshContext:
                 '{provider} n’a pas pu reprendre la conversation précédente dans cette configuration et repart d’un contexte neuf.',
@@ -1641,7 +1604,6 @@ export default {
             compressingImages: 'Compression des images...',
             optimizing: 'Optimisation de la structure...',
             validating: 'Validation du PDF...',
-            complete: 'Terminé',
         },
         presets: {
             lossless: {
@@ -1693,7 +1655,6 @@ export default {
             recompressFlateImages: 'Convertir les photos non compressées/Flate en JPEG',
             losslessImageOptimization: 'Optimiser les images sans perte (métadonnées JPEG et 1 bit)',
             stripThumbnails: 'Supprimer les vignettes de page incorporées',
-            linearize: 'Optimiser pour un affichage web rapide (linéariser)',
         },
         ready: {
             title: 'Copie optimisée prête',
@@ -1720,7 +1681,6 @@ export default {
                 one: '{count} vignette supprimée',
                 other: '{count} vignettes supprimées',
             }),
-            linearized: 'Linéarisé',
             pdfaRemoved: 'PDF/A supprimé',
             inspectSample: 'Inspecter une page d’exemple',
             comparePresets: 'Comparer les préréglages',
@@ -1752,8 +1712,6 @@ export default {
             notSmallerTitle: 'Aucune copie plus petite avec ces réglages',
             notSmallerSizes: 'La copie ferait {optimized}, pas moins que les {original} actuels.',
             alreadyCompact: 'Ce PDF est déjà aussi compact que ces réglages peuvent le rendre.',
-            linearize:
-                'Sur ce fichier, la linéarisation pour l’affichage web rapide ajoute plus de données que ces réglages n’en économisent.',
             losslessNothing: 'L’optimisation sans perte n’a rien trouvé à supprimer. Compresser les images peut réduire ce fichier.',
             mostlyText:
                 'Ce fichier est surtout composé de texte, de polices et de dessins, que la compression d’images ne peut pas réduire.',
@@ -1765,7 +1723,6 @@ export default {
             failedTitle: 'Échec de l’optimisation',
             failed: 'La copie optimisée n’a pas pu être préparée.',
             unavailable: 'L’optimisation n’est pas disponible pour ce document.',
-            tryWithoutLinearize: 'Essayer sans linéariser',
             tryHighQuality: 'Essayer Haute qualité (300 DPI)',
             customize: 'Personnaliser les réglages',
         },
@@ -1918,7 +1875,6 @@ export default {
         noRecentFiles: 'Aucun fichier récent pour le moment',
         noSearchResults: 'Aucun fichier récent correspondant',
         preparingBatch: 'Préparation du document...',
-        preparingBatchProgress: 'Fichiers source traités : {processed}/{total}',
         preparingBatchEta: 'Temps restant estimé : {eta}',
         start: 'Démarrer',
         workspace: 'Espace de travail',
@@ -2062,7 +2018,6 @@ export default {
         savingChanges: 'Enregistrement des modifications',
         fileSizeUnknown: 'Taille : -',
         fileSizeValue: 'Taille : {size}',
-        zoomUnknown: 'Zoom : -',
         zoomValue: 'Zoom : {zoom}%',
         showInDownloads: 'Enregistrer dans Téléchargements et afficher',
         showInFolder: 'Afficher dans le dossier',
@@ -2197,7 +2152,7 @@ export default {
         pdfSaveAs: 'Enregistrer le PDF sous',
         optimizePdfOnSaveAs: 'Optimiser les PDF enregistrés',
         optimizePdfOnSaveAsDescription:
-            'Lance une réécriture qpdf linéarisée sans perte avec Enregistrer sous si le PDF reste valide, en privilégiant une ouverture et une navigation plus rapides plutôt que la taille.',
+            'Lance une réécriture sans perte avec Enregistrer sous et la conserve uniquement si le PDF reste valide et devient plus léger.',
         defaultAnnotationColor: 'Couleur d’annotation par défaut',
         annotationColorLabel: 'Définir la couleur d’annotation par défaut sur {color}',
         shortcuts: 'Raccourcis clavier',
