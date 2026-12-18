@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 base64 = "0.23"
-evb-ml = { path = "../evb-ml" }
+evb-ml = { version = "0.1.0", path = "../evb-ml" }
 serde = { workspace = true, features = ["rc"] }
 unicode-normalization = "0.1"
 unicode-properties = "0.1"

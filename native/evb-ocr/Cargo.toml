@@ -14,8 +14,8 @@ staged-models = []
 
 [dependencies]
 evb-ocr-inference = { version = "0.1.0", path = "../evb-ocr-inference" }
-evb-ocr-policy = { path = "../ocr-policy" }
+evb-ocr-policy = { version = "0.1.0", path = "../ocr-policy" }
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-evb-raster-io = { path = "../evb-raster-io" }
+evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }

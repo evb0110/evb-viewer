@@ -20,8 +20,8 @@ conversion = ["dep:lopdf", "dep:jpeg-encoder", "dep:jbig2-codec"]
 [dependencies]
 zune-jpeg = "0.5.15"
 djvu-rs = { version = "=0.46.0", features = ["serde"] }
-scan-primitives = { path = "../scan-primitives" }
-evb-native-support = { path = "../evb-native-support" }
+scan-primitives = { version = "0.1.0", path = "../scan-primitives" }
+evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -29,12 +29,12 @@ thiserror.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 lopdf = { version = "0.47.0", default-features = false }
 jpeg-encoder = "0.7.1"
-jbig2-codec = { path = "../jbig2-codec" }
+jbig2-codec = { version = "0.1.0", path = "../jbig2-codec" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 lopdf = { version = "0.47.0", default-features = false, optional = true }
 jpeg-encoder = { version = "0.7.1", optional = true }
-jbig2-codec = { path = "../jbig2-codec", optional = true }
+jbig2-codec = { version = "0.1.0", path = "../jbig2-codec", optional = true }
 
 [dev-dependencies]
 sha2 = "0.11"
