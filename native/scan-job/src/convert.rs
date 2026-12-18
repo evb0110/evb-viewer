@@ -2,7 +2,7 @@ use crate::{
     detect, export, policy::*, source::*, ConvertOptions, PreviewStage, Report, Result, Summary,
     WINDOW,
 };
-use evb_native_support::job::Host;
+use evb_native_support::{job::Host, NativeError, NativeErrorEnvelope};
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::{
     ink_consistency::PageInkConsistencyContext,
@@ -139,12 +139,20 @@ fn fetch_page_rasters(
     })
 }
 
+/// Page workers run on other threads, so their errors must be `Send`. Keep
+/// each error's native code, such as `invalid-request` or `too-large`, which
+/// the engine envelope reads from the error type.
+fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
+    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    NativeError::new(code, message)
+}
+
 fn render_and_export_page(
     work: PreparedPage<'_>,
     options: &ConvertOptions,
     canvas: Option<DocumentCanvas>,
     export_workers: usize,
-) -> std::result::Result<RenderedPageOutput, String> {
+) -> std::result::Result<RenderedPageOutput, NativeError> {
     let PreparedPage {
         page: p,
         sheet: s,
@@ -177,7 +185,7 @@ fn render_and_export_page(
         ink,
         job::Destination::Pdf,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(sendable)?;
     // Release full-resolution source rasters immediately before PDF encoding.
     drop(input);
     drop(canonical);
@@ -294,13 +302,13 @@ fn render_and_export_page(
         leaf["warningEvents"] = m["warningEvents"].clone();
         if keep {
             let placement = &m["sourcePdfPlacement"];
-            leaf["split"] = export::split(index, &m["rotationDegrees"], placement)
-                .map_err(|e| e.to_string())?;
+            leaf["split"] =
+                export::split(index, &m["rotationDegrees"], placement).map_err(sendable)?;
             leaf["overlay"] = export::link(index, placement);
         } else {
-            let (pdf, size) = export::write(&o, export_workers).map_err(|e| e.to_string())?;
+            let (pdf, size) = export::write(&o, export_workers).map_err(sendable)?;
             leaf["overlay"] =
-                export::overlay(index, view, s.annotated, m, &size).map_err(|e| e.to_string())?;
+                export::overlay(index, view, s.annotated, m, &size).map_err(sendable)?;
             let file = format!("leaf-{n}-{ordinal}.pdf");
             leaf["file"] = json!(file);
             leaf_files.push((file, pdf));

@@ -1495,3 +1495,34 @@ fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw(
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn page_validation_errors_keep_their_invalid_request_code_through_the_page_workers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let host = Files {
+        dir: std::env::temp_dir().join(format!("scan-skew-{}", std::process::id())),
+        src: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/electron/test-scanned.pdf"),
+    };
+    fs::create_dir(&host.dir)?;
+    // The allowed manual skew interval is -15 to +15 degrees.
+    let settings = serde_json::json!({"layoutMode":"force-single","outputMode":"bw","pageOverrides":{"1":{"manualSkewDegrees":16}}});
+    let error = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            pages: Some(vec![1]),
+            ..Default::default()
+        },
+    )
+    .expect_err("an out-of-range skew must be rejected");
+    let native = error
+        .downcast_ref::<evb_native_support::NativeError>()
+        .unwrap_or_else(|| panic!("untyped page error: {error}"));
+    assert_eq!(
+        native.code,
+        evb_native_support::NativeErrorCode::InvalidRequest
+    );
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}

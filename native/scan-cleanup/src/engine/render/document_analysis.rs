@@ -881,6 +881,11 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         calibration,
         content_evidence_complete,
     });
+    // Explicit Mixed without a recorded soft-alpha decision derives it from
+    // the fidelity diagnostics the recommendation measures, as Auto does.
+    let measure_text_fidelity = render_policy.recommend_output_mode
+        || (options.output_mode == OutputMode::Mixed
+            && options.prefer_soft_alpha_foreground.is_none());
     let TonalEvidenceOutput {
         outside_tone,
         continuous_tone_mask,
@@ -914,7 +919,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         content_evidence_complete,
         content_picture_mask,
         compute_picture_mask,
-        compute_soft_edge_ratio: render_policy.recommend_output_mode,
+        compute_soft_edge_ratio: measure_text_fidelity,
     });
     let mode_masks = ModeMaskRequest {
         // Concrete tonal modes discard faint-stroke masks in `resolve_mode_and_preservation`.
@@ -937,7 +942,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
                 outside_tone,
                 mode_masks,
             );
-        if !render_policy.recommend_output_mode {
+        if !measure_text_fidelity {
             return (recommendation, faint_strokes, chroma_mask);
         }
         let recommendation = veto_contradictory_mixed_ownership(
