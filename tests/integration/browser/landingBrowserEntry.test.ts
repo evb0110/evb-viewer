@@ -340,6 +340,42 @@ it.each([
     }
 });
 
+it('keeps the Russian Mac installer and browse link in place while release data loads', async () => {
+    const context = await browser.newContext({
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
+        viewport: { width: 1440, height: 960 },
+    });
+    const release = Promise.withResolvers<void>();
+    try {
+        const page = await context.newPage();
+        await page.route('**/api/releases/latest', async (route) => {
+            await release.promise;
+            await route.continue();
+        });
+        const request = page.waitForRequest('**/api/releases/latest');
+        await page.goto(origin + '/ru', { waitUntil: 'domcontentloaded' });
+        await request;
+        await page.evaluate(() => document.fonts.ready.then(() => true));
+        const panel = page.locator('#installers');
+        const positions = () =>
+            panel.evaluate((element) => {
+                const top = element.getBoundingClientRect().top;
+                return ['.installer-platforms', '.installer-list', '.installer-browse'].map((selector) => {
+                    const box = element.querySelector(selector)?.getBoundingClientRect();
+                    return box && [box.top - top, box.height];
+                });
+            });
+        const pending = await positions();
+        expect(await panel.locator('a[download]').count()).toBe(0);
+        release.resolve();
+        await panel.locator('a[download$=".dmg"]').waitFor();
+        expect(pending).toEqual(await positions());
+    } finally {
+        release.resolve();
+        await context.close();
+    }
+});
+
 it('downloads the Android APK through the same-origin redirect without shifting the mobile viewport', async () => {
     const context = await browser.newContext({
         userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
@@ -451,8 +487,9 @@ it('paints the system or chosen theme from the first frame through hydration', a
         const page = await context.newPage();
         const themeTrail = () => page.evaluate(() => Reflect.get(window, '__themeTrail'));
 
-        // No saved choice: the server renders no theme, the page follows the system.
-        await page.goto(origin + '/');
+        // The same neutral HTML must paint either theme before hydration.
+        const initialHtml = await (await page.goto(origin + '/'))!.text();
+        expect(initialHtml).not.toContain(MOCK_GITHUB_RELEASE.tag_name);
         const toggle = page.getByRole('button', { name: 'Switch to light mode', exact: true });
         await toggle.waitFor();
         expect(await themeTrail()).toEqual(['dark']);
@@ -460,14 +497,13 @@ it('paints the system or chosen theme from the first frame through hydration', a
         await page.waitForLoadState('networkidle');
         expect(await themeTrail()).toEqual(['dark']);
 
-        // An explicit choice outranks the system and survives reloads, on the
-        // server-rendered home page and on prerendered pages alike.
+        // An explicit choice outranks the system and survives reloads.
         await page.goto(origin + '/');
         await toggle.click();
         await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).waitFor();
         expect((await context.cookies()).find((cookie) => cookie.name === 'nuxt-color-mode')?.value).toBe('light');
         const home = await page.goto(origin + '/');
-        expect(await home!.text()).toMatch(/<html[^>]*class="light"/u);
+        expect(await home!.text()).toBe(initialHtml);
         await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).waitFor();
         expect(await themeTrail()).toEqual(['light']);
         await page.goto(origin + '/docs');

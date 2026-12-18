@@ -4,10 +4,10 @@ EVB Viewer bundles the following third-party components and platform
 resources. Each component remains under its own license; the full license
 texts are included in the `licenses/` directory alongside this file.
 
-## PDF reader and tile rasterizer (`evb-pdf-rs` v0.1.3 / Hayro 0.10.0)
+## PDF reader and tile rasterizer (`evb-pdf-rs` v0.1.4 / Hayro 0.10.0)
 
-- Upstream: https://github.com/evb0110/evb-pdf-rs (`v0.1.3`, commit
-  `61e4c72312df3b658bb684c1bd3842b1edc64998`, MIT) and
+- Upstream: https://github.com/evb0110/evb-pdf-rs (`v0.1.4`, commit
+  `6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f`, MIT) and
   https://github.com/LaurenzV/hayro (`hayro` 0.10.0, `hayro-interpret` 0.10.0,
   `hayro-syntax` 0.10.0, `hayro-font` 0.6.0, `hayro-cmap` 0.1.2,
   `hayro-jpeg2000` 0.6.0, `hayro-jbig2` 0.5.0, `hayro-ccitt` 0.6.0,
@@ -33,7 +33,7 @@ texts are included in the `licenses/` directory alongside this file.
     `CGATS001Compat-v2-micro.icc` and `ProPhoto-v2-micro.icc` from
     https://github.com/saucecontrol/Compact-ICC-Profiles, and `LAB.icc` generated
     with LCMS2): CC0 1.0 Universal (`licenses/CC0-1.0.txt`).
-- Key statically linked transitive Rust crates in `evb-pdf-rs` `v0.1.3`
+- Key statically linked transitive Rust crates in `evb-pdf-rs` `v0.1.4`
   (`evb-pdf-tile.wasm`, `evb-pdf-reader.wasm`) and `evb-engine`:
   - [zune-jpeg 0.5.16-rc4 and zune-core 0.5.4](https://github.com/etemesi254/zune-image/tree/8fa2e50c31750f50768bd2eb919f4b7fc0c9e745),
     used by Hayro, `evb-image-codecs`, and `evb-engine`. Copyright (c) zune-image

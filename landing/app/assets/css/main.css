@@ -539,9 +539,48 @@
     letter-spacing: 0.02em;
   }
 
-  /* Occupies the reserved height so nothing below the card moves, and carries the
-   list's own chrome so the wait reads as a card being filled in rather than a
-   blank gap in the page. */
+  .installer-placeholder {
+    height: var(--installer-row-height);
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) 3rem;
+    padding-inline: 1.0625rem calc(1.0625rem + var(--installer-mirror-column));
+    background: var(--landing-accent-tint);
+    color: color-mix(in srgb, var(--landing-ink) 10%, transparent);
+  }
+
+  .installer-placeholder::after {
+    content: '';
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 0.625rem;
+    background: color-mix(in srgb, var(--landing-accent) 25%, transparent);
+  }
+
+  .installer-placeholder .installer-item-info {
+    gap: 0.5rem;
+  }
+
+  .installer-placeholder .installer-item-info span {
+    width: min(85%, 10rem);
+    height: 0.5rem;
+    border-radius: 0.25rem;
+    background: currentColor;
+  }
+
+  .installer-placeholder .installer-item-info span:first-child {
+    width: min(65%, 7rem);
+    height: 0.75rem;
+    background: color-mix(in srgb, var(--landing-ink) 18%, transparent);
+  }
+
+  .installer-placeholder .installer-item-info span:last-child {
+    width: min(75%, 8rem);
+  }
+
+  .installer-hint-pending {
+    visibility: hidden;
+  }
+
   .installer-state {
     display: flex;
     flex-direction: column;

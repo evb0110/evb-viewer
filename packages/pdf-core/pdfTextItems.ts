@@ -722,11 +722,41 @@ export function coalesceMirroredRtlTextContent<TContent extends IPdfTextLayerCon
 
 const INLINE_COALESCE_MIN_AXIS_DOT = 0.999;
 const INLINE_COALESCE_MAX_HEIGHT_DIFF_RATIO = 0.1;
+const INLINE_COALESCE_MAX_HORIZ_SCALE_DIFF_RATIO = 0.005;
 const INLINE_COALESCE_MAX_ACROSS_RATIO = 0.25;
 const INLINE_COALESCE_MAX_SPACE_WIDTH_RATIO = 1.25;
 const INLINE_COALESCE_MAX_SPACE_DIFF_RATIO = 0.35;
 const INLINE_COALESCE_MAX_JOIN_GAP_RATIO = 0.2;
 const INLINE_COALESCE_MIN_JOIN_GAP_RATIO = -0.15;
+
+const GLYPHLESS_OCR_FONT_ADVANCE = 500;
+
+/**
+ * Identifies Tesseract / OCRmyPDF / EVB invisible GlyphlessFont styles
+ * (`ascent ≈ 1.0`, `descent ≈ -0.001`, every positive glyph advance `=== 500`).
+ * Real visible monospace fonts (Courier, Consolas, etc.) have deeper descenders
+ * and 600-unit advances, so they never match this signature.
+ */
+export function isUniformGlyphlessOcrStyle(style: IPdfTextRunStyle | undefined): boolean {
+    if (!style || style.vertical === true || !style.charWidths) {
+        return false;
+    }
+    const { ascent, descent } = style;
+    if (typeof ascent !== 'number' || typeof descent !== 'number' || ascent < 0.99 || ascent > 1.01 || descent < -0.005 || descent > 0) {
+        return false;
+    }
+    let positiveCount = 0;
+    for (const width of Object.values(style.charWidths)) {
+        if (!Number.isFinite(width) || width <= 0) {
+            continue;
+        }
+        if (width !== GLYPHLESS_OCR_FONT_ADVANCE) {
+            return false;
+        }
+        positiveCount += 1;
+    }
+    return positiveCount > 0;
+}
 
 interface ICoalescedInlineRun {
     firstItem: IPdfTextLayerRawItem;
@@ -735,6 +765,7 @@ interface ICoalescedInlineRun {
     dir: string;
     ux: number;
     uy: number;
+    horizScale: number;
     fontHeight: number;
     startX: number;
     startY: number;
@@ -757,7 +788,7 @@ function isCoalesceableInlineItem(
         return false;
     }
     const style = styles?.[item.fontName];
-    if (!style || style.vertical === true || !style.charWidths) {
+    if (!style || style.vertical === true || !style.charWidths || isUniformGlyphlessOcrStyle(style)) {
         return false;
     }
     const [a, b, c, d] = item.transform;
@@ -899,6 +930,7 @@ function coalesceInlineTextLayerSlice(
         if (active && !active.hasEOL && item.fontName === active.fontName && item.dir === active.dir) {
             const axisDot = ux * active.ux + uy * active.uy;
             const heightDiff = Math.abs(fontHeight - active.fontHeight) / active.fontHeight;
+            const horizScaleDiff = Math.abs(scale - active.horizScale) / active.horizScale;
             const dx = x - active.endX;
             const dy = y - active.endY;
             const along = dx * active.ux + dy * active.uy;
@@ -932,6 +964,7 @@ function coalesceInlineTextLayerSlice(
             if (
                 axisDot >= INLINE_COALESCE_MIN_AXIS_DOT &&
                 heightDiff <= INLINE_COALESCE_MAX_HEIGHT_DIFF_RATIO &&
+                horizScaleDiff <= INLINE_COALESCE_MAX_HORIZ_SCALE_DIFF_RATIO &&
                 across <= active.fontHeight * INLINE_COALESCE_MAX_ACROSS_RATIO &&
                 canMergeSpace &&
                 spaceConsistent
@@ -969,6 +1002,7 @@ function coalesceInlineTextLayerSlice(
             dir: item.dir,
             ux,
             uy,
+            horizScale: scale,
             fontHeight,
             startX: x,
             startY: y,

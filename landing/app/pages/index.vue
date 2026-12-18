@@ -114,14 +114,7 @@
             >
           </p>
           <div
-            v-if="status === 'pending' || status === 'idle'"
-            class="installer-state"
-          >
-            <p>{{ t('home.installers.loading') }}</p>
-          </div>
-
-          <div
-            v-else-if="error"
+            v-if="error && !loadingInstallers"
             class="installer-state"
           >
             <p>{{ t('home.installers.error') }}</p>
@@ -134,10 +127,19 @@
           </div>
 
           <div
-            v-else-if="selectedInstallerTab === 'chrome' || installersForSelectedPlatform.length"
+            v-else-if="loadingInstallers || selectedInstallerTab === 'chrome' || installersForSelectedPlatform.length"
             class="installer-content"
           >
-            <div class="installer-platforms">
+            <span
+              v-if="loadingInstallers"
+              role="status"
+              class="landing-visually-hidden"
+              >{{ t('home.installers.loading') }}</span
+            >
+            <div
+              class="installer-platforms"
+              :inert="loadingInstallers"
+            >
               <LandingButton
                 v-for="tab in installerTabs"
                 :key="tab"
@@ -153,8 +155,21 @@
 
             <div
               class="installer-list"
-              :class="{ 'installer-list-mirrored': hasMirrorForSelectedPlatform }"
+              :class="{
+                'installer-list-mirrored': hasMirrorForSelectedPlatform || (loadingInstallers && selectedInstallerTab !== 'chrome'),
+              }"
+              :aria-busy="loadingInstallers"
             >
+              <template v-if="loadingInstallers && selectedInstallerTab !== 'chrome'">
+                <div
+                  v-for="row in pendingRowCount"
+                  :key="row"
+                  aria-hidden="true"
+                  class="installer-row installer-placeholder"
+                >
+                  <span class="installer-item-info"><span /><span /><span /></span>
+                </div>
+              </template>
               <div
                 v-for="installer in installersForSelectedPlatform"
                 :key="installer.id"
@@ -282,7 +297,10 @@
               </div>
             </div>
 
-            <p class="installer-hint">
+            <p
+              class="installer-hint"
+              :class="{ 'installer-hint-pending': loadingInstallers && !isMounted }"
+            >
               {{ installerPlatformHint }}
             </p>
             <template v-if="selectedInstallerTab === 'android'">
@@ -465,28 +483,11 @@ const nuxtApp = useNuxtApp();
 const runtimeConfig = useRuntimeConfig();
 const colorMode = useLandingColorMode();
 const requestUrl = useRequestURL();
-const browserEntryUrl = new URL('/app', requestUrl).href;
-const requestHeaders = useRequestHeaders(['user-agent', 'sec-ch-ua-platform', 'sec-ch-ua-arch', 'sec-ch-prefers-color-scheme']);
-// Hold SSR theme until initial hydration finishes, then follow live colorMode immediately across client navigations.
+const browserEntryUrl = new URL('/app', runtimeConfig.public.siteUrl).href;
 const isMounted = ref(import.meta.client && !nuxtApp.isHydrating);
-const ssrColorSchemeHint = useState<'dark' | 'light' | null>('landing-ssr-color-scheme', () => {
-  if (colorMode.preference.value === 'dark' || colorMode.preference.value === 'light') {
-    return colorMode.preference.value;
-  }
-  const chScheme = requestHeaders['sec-ch-prefers-color-scheme']
-    ?.trim()
-    .replace(/^"+|"+$/gu, '')
-    .toLowerCase();
-  if (chScheme === 'dark' || chScheme === 'light') {
-    return chScheme;
-  }
-  return null;
-});
-const filmTheme = computed<'dark' | 'light' | 'system'>(() => {
-  if (isMounted.value && (colorMode.value.value === 'dark' || colorMode.value.value === 'light')) {
-    return colorMode.value.value;
-  }
-  return ssrColorSchemeHint.value ?? 'system';
+const filmTheme = computed(() => {
+  const theme = colorMode.value.value;
+  return isMounted.value && theme !== 'unknown' ? theme : 'system';
 });
 
 const FEATURE_ICONS = [
@@ -569,13 +570,8 @@ const clientProfileCookie = useCookie<string | null>(CLIENT_PROFILE_COOKIE_KEY, 
   secure: requestUrl.protocol === 'https:',
 });
 
-const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () =>
-  resolveInitialClientProfile(requestHeaders, clientProfileCookie.value),
-);
-
-const browserOnlyPlatform = useState('landing-browser-only', () =>
-  detectBrowserOnlyPlatform(import.meta.server ? (requestHeaders['user-agent'] ?? '') : navigator.userAgent),
-);
+const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () => ({ platform: 'unknown', arch: 'unknown' }));
+const browserOnlyPlatform = computed(() => (isMounted.value ? detectBrowserOnlyPlatform(navigator.userAgent) : null));
 
 const browserOnlyWebAppHint = computed(() => {
   if (browserOnlyPlatform.value === 'ios') {
@@ -605,7 +601,13 @@ const { canonicalUrl, ogImage } = useLandingPageSeo({
   ogTitle: () => t('home.seo.ogTitle'),
 });
 
-const installerTabs = computed<TInstallerTab[]>(() => [...selectablePlatforms.value, 'chrome']);
+const loadingInstallers = computed(() => !releaseData.value && (status.value === 'pending' || status.value === 'idle'));
+const installerTabs = computed<TInstallerTab[]>(() => {
+  const platforms = loadingInstallers.value
+    ? INSTALLER_PLATFORM_ORDER.filter((platform) => platform !== 'unknown')
+    : selectablePlatforms.value;
+  return [...platforms, 'chrome'];
+});
 
 const recommendedInstaller = computed<IReleaseInstaller | null>(() => {
   if (!installers.value.length || clientProfile.value.platform === 'unknown') {
@@ -626,6 +628,10 @@ const selectedInstallerTab = computed<TInstallerTab>(() => {
     return 'chrome';
   }
 
+  if (loadingInstallers.value) {
+    return clientProfile.value.platform === 'unknown' ? 'macos' : clientProfile.value.platform;
+  }
+
   const recPlatform = recommendedInstaller.value?.platform ?? 'unknown';
   if (selectablePlatforms.value.includes(recPlatform)) {
     return recPlatform;
@@ -633,6 +639,9 @@ const selectedInstallerTab = computed<TInstallerTab>(() => {
 
   return selectablePlatforms.value[0] ?? 'chrome';
 });
+
+// Reserve x64 and ARM64 rows where usual. The Windows Store link is rendered separately.
+const pendingRowCount = computed(() => (selectedInstallerTab.value === 'windows' || selectedInstallerTab.value === 'linux' ? 2 : 1));
 
 const installersForSelectedPlatform = computed(() =>
   selectedInstallerTab.value === 'chrome' ? [] : selectInstallersForPlatform(installers.value, selectedInstallerTab.value),
@@ -709,6 +718,7 @@ useHead(() => ({
 
 onMounted(async () => {
   isMounted.value = true;
+  clientProfile.value = resolveInitialClientProfile({ 'user-agent': navigator.userAgent }, clientProfileCookie.value);
   const detected = await detectClientProfile();
   if (detected.platform !== clientProfile.value.platform || detected.arch !== clientProfile.value.arch) {
     clientProfile.value = detected;

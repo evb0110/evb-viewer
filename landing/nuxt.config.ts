@@ -42,12 +42,6 @@ const withLandingSecurityHeaders = (headers: Record<string, string> = {}) => ({
     ...landingSecurityHeaders,
     ...headers,
 });
-const landingHomePageHeaders = withLandingSecurityHeaders({
-    'accept-ch': 'Sec-CH-UA-Platform, Sec-CH-UA-Arch, Sec-CH-Prefers-Color-Scheme',
-    'cache-control': 'private, no-store, max-age=0',
-    vary: 'Cookie, User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Arch, Sec-CH-Prefers-Color-Scheme',
-});
-
 // Each page also exists under every other locale's prefix (`prefix_except_default`);
 // route names carry the locale so the app can read it from the matched route.
 function localizePage(page: NuxtPage, locale: TLocale, isRoot: boolean): NuxtPage {
@@ -152,7 +146,7 @@ export default defineNuxtConfig({
             LOCALE_CODES.flatMap((code) =>
                 LANDING_PAGE_PATHS.map((path) => [
                     localizeLandingPath(path, code),
-                    path === '/' ? { headers: landingHomePageHeaders } : { prerender: true, headers: withLandingSecurityHeaders() },
+                    { prerender: true, headers: withLandingSecurityHeaders() },
                 ]),
             ),
         ),

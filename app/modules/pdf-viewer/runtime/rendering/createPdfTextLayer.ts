@@ -2,6 +2,7 @@ import { ensurePdfPageIdentityScope, formatPdfMarkedContentDomId } from '@app/mo
 import type { IPdfMarkedContent, IPdfTextContent, IPdfTextItem, IPdfTextStyle, IPdfViewport } from '@app/types/pdfDocument';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { isUniformGlyphlessOcrStyle } from '@pdf-core/pdfTextItems';
 import {
     ensurePdfMetricsFont,
     measureMetricsFontTextWidth,
@@ -455,6 +456,125 @@ function extractValidTransform(transform: readonly number[] | undefined): TMatri
     return [a, b, c, d, e, f];
 }
 
+const PROPORTIONAL_OCR_CHAR_WIDTHS = {
+    ' ': 250,
+    '!': 333,
+    '"': 408,
+    "'": 180,
+    '‘': 222,
+    '’': 222,
+    '“': 444,
+    '”': 444,
+    '(': 333,
+    ')': 333,
+    '[': 333,
+    ']': 333,
+    ',': 250,
+    '-': 333,
+    '.': 250,
+    '/': 278,
+    ':': 278,
+    ';': 278,
+    '\\': 278,
+    '|': 200,
+    '1': 444,
+    i: 278,
+    j: 278,
+    l: 278,
+    t: 278,
+    f: 333,
+    r: 333,
+    s: 389,
+    a: 444,
+    c: 444,
+    e: 444,
+    z: 444,
+    m: 778,
+    w: 722,
+    I: 333,
+    J: 389,
+    F: 556,
+    P: 556,
+    S: 556,
+    E: 611,
+    L: 611,
+    T: 611,
+    Z: 611,
+    B: 667,
+    C: 667,
+    R: 667,
+    A: 722,
+    D: 722,
+    G: 722,
+    H: 722,
+    K: 722,
+    N: 722,
+    O: 722,
+    Q: 722,
+    U: 722,
+    V: 722,
+    X: 722,
+    Y: 722,
+    M: 889,
+    W: 944,
+    ι: 278,
+    ς: 389,
+    τ: 400,
+    μ: 556,
+    ω: 680,
+    ψ: 680,
+    Ω: 744,
+    Ψ: 744,
+    і: 278,
+    ї: 278,
+    ј: 278,
+    г: 389,
+    м: 667,
+    ж: 680,
+    ю: 680,
+    ф: 700,
+    ш: 722,
+    щ: 744,
+    Ф: 760,
+    Ж: 820,
+    М: 833,
+    Ю: 833,
+    Ш: 889,
+    Щ: 900,
+} as const satisfies Readonly<Record<string, number>>;
+
+const PROPORTIONAL_OCR_CHAR_WIDTH_MAP: ReadonlyMap<string, number> = new Map(Object.entries(PROPORTIONAL_OCR_CHAR_WIDTHS));
+
+function lookupProportionalOcrWidth(ch: string, fallback: number): number {
+    const direct = PROPORTIONAL_OCR_CHAR_WIDTH_MAP.get(ch);
+    if (direct !== undefined) {
+        return direct;
+    }
+    const base = ch.normalize('NFD')[0];
+    if (base && base !== ch) {
+        const baseWidth = PROPORTIONAL_OCR_CHAR_WIDTH_MAP.get(base);
+        if (baseWidth !== undefined) {
+            return baseWidth;
+        }
+    }
+    return fallback;
+}
+
+/**
+ * Tesseract / EVB invisible GlyphlessFont declares a uniform 500-unit advance
+ * for every glyph. Since each OCR word span is independently scaled to its
+ * exact PDF word box (`scaleX = targetAdvance / metricsMeasuredWidth`), using
+ * proportional relative weights keeps word boundaries exact while aligning
+ * sub-word search highlights and selections (e.g. `'Syrische`, `syrischer`).
+ */
+function buildProportionalOcrCharWidths(charWidths: Readonly<Record<string, number>>): Record<string, number> {
+    const adjusted: Record<string, number> = Object.create(null) as Record<string, number>;
+    for (const [key, rawAdvance] of Object.entries(charWidths)) {
+        adjusted[key] = rawAdvance > 0 ? lookupProportionalOcrWidth(key, rawAdvance) : rawAdvance;
+    }
+    return adjusted;
+}
+
 /**
  * Independent DOM text layer for selectable and searchable PDF text.
  *
@@ -623,7 +743,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 }
                 const ascent = isFiniteNumber(style.ascent) ? style.ascent : DEFAULT_FONT_ASCENT;
                 const descent = isFiniteNumber(style.descent) ? style.descent : -0.2;
-                const charWidths = style.charWidths;
+                const charWidths = isUniformGlyphlessOcrStyle(style) ? buildProportionalOcrCharWidths(style.charWidths) : style.charWidths;
                 pending.push(
                     ensurePdfMetricsFont(doc, { ascent, descent, charWidths }).then(
                         (loaded) => {
