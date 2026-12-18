@@ -196,11 +196,11 @@ pub(super) fn syriac<'a>(
     pieces: impl Iterator<Item = &'a Piece>,
     passes: &[Reading],
 ) -> Option<usize> {
-    if passes.len() != 2 || !passes.iter().any(|p| p.script == Script::Latin) {
+    if passes.len() < 2 {
         return None;
     }
     let syr = passes.iter().position(|p| p.script == Script::Syriac)?;
-    let (mut weak, mut support, mut words, mut count, mut latin) = (0, 0, 0, 0, 0);
+    let (mut weak, mut support, mut words, mut count, mut other) = (0, 0, 0, 0, 0);
     for p in pieces.filter(|p| p.owned()) {
         let n = letters(&p.word.text);
         if p.pass == syr && p.word.confidence >= 45. {
@@ -212,19 +212,22 @@ pub(super) fn syriac<'a>(
                 count += n;
                 words += 1
             } else {
-                latin += n
+                other += n
             }
         }
     }
-    (latin == 0 && weak >= 2 && support >= 12 || words >= 3 && count >= 12 && count > 2 * latin)
+    (other == 0 && weak >= 2 && support >= 12 || words >= 3 && count >= 12 && count > 2 * other)
         .then_some(syr)
 }
 
-fn margin(pieces: &mut [Piece], syr: usize, axis: Axis) {
+fn margin(pieces: &mut [Piece], syr: usize, axis: Axis, passes: &[Reading]) {
     if !axis.horizontal() {
         return;
     }
-    let mut latin = pieces.iter().rev().filter(|p| p.pass != syr);
+    let mut latin = pieces
+        .iter()
+        .rev()
+        .filter(|p| p.pass != syr && passes[p.pass].script == Script::Latin);
     let (Some(marker), Some(neighbor)) = (latin.next(), latin.next()) else {
         return;
     };
@@ -249,10 +252,9 @@ fn margin(pieces: &mut [Piece], syr: usize, axis: Axis) {
     }
 }
 
-fn body(spans: &mut [Span], syr: usize) {
-    let latin = 1 - syr;
-    let confidence = |s: &Span| {
-        if s.winner == Some(latin) {
+fn body(spans: &mut [Span], syr: usize, passes: &[Reading]) {
+    let confidence = |s: &Span, pass: usize| {
+        if s.winner == Some(pass) {
             s.score()
         } else {
             0.
@@ -260,18 +262,22 @@ fn body(spans: &mut [Span], syr: usize) {
     };
     for i in 0..spans.len() {
         let s = &spans[i];
-        let score = confidence(s);
-        if s.winner != Some(latin)
-            || !s.scores.contains_key(&syr)
+        let Some(other) = s.winner.filter(|&w| w != syr) else {
+            continue;
+        };
+        let score = s.score();
+        if !s.scores.contains_key(&syr)
             || score >= 90.
-            || i + 1 == spans.len() && s.pieces.iter().any(|p| p.pass == latin && p.capital())
+            || (i + 1 == spans.len()
+                && passes[other].script == Script::Latin
+                && s.pieces.iter().any(|p| p.pass == other && p.capital()))
         {
             continue;
         }
         let neighbor = spans
             .get(i.wrapping_sub(1))
-            .map_or(0., confidence)
-            .max(spans.get(i + 1).map_or(0., confidence));
+            .map_or(0., |n| confidence(n, other))
+            .max(spans.get(i + 1).map_or(0., |n| confidence(n, other)));
         if score.min(neighbor) < 75. || score.max(neighbor) < 85. {
             spans[i].winner = Some(syr)
         }
@@ -294,7 +300,7 @@ pub(super) fn decide(work: &mut WorkLine, passes: &[Reading]) {
     });
     work.syr = syriac(pieces.iter(), passes);
     if let Some(id) = work.syr {
-        margin(&mut pieces, id, work.axis)
+        margin(&mut pieces, id, work.axis, passes)
     }
     let mut spans = group(pieces);
     slivers(&mut spans);
@@ -355,7 +361,7 @@ pub(super) fn resolve(
 ) {
     lookalike::resolve(spans, dominant, passes);
     if let Some(id) = syr {
-        body(spans, id)
+        body(spans, id, passes)
     }
     let mut next = vec![None; spans.len()];
     let mut after = None;
