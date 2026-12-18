@@ -119,9 +119,9 @@ import {
     documentViewerRuntimeKey,
     DocumentViewportHost,
     createDocumentOpeningPageFrame,
+    readScrollbarGutterThickness,
     resolveDocumentPinchZoomDeltaPx,
 } from '@app/modules/document-viewer/public/viewerRuntime';
-import { readScrollbarGutterThickness } from '@app/modules/document-viewer/public';
 import { observeDocumentViewportWheelInteraction } from '@app/modules/document-viewer/public/viewportWritePort';
 import type { TDocumentPageSourceKind } from '@app/modules/document-viewer/public/pageSource';
 import type { IDocumentWheelInteraction } from '@app/modules/document-viewer/public/viewerRuntime';
