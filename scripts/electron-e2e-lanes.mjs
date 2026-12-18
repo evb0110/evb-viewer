@@ -128,6 +128,7 @@ export const E2E_FILE_DURATION_SECONDS = new Map(
         djvuBookmarkDestinations: 17,
         djvuConversionLifecycle: 31,
         djvuConvertScratch: 13,
+        djvuOpeningPageRead: 3,
         djvuVisiblePageIndicator: 11,
         fileOpenLoaderContinuity: 13,
         inactivePdfTabs: 34,
