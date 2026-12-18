@@ -19,6 +19,7 @@ import {
     PDF_PAGE_IMAGE_REQUEST_SCHEMA,
     resolvePdfPageImageEffectiveDimensions,
     type TPdfPageImageResult,
+    type TPdfPageTileRequest,
 } from '@contracts/pdfPageImage';
 import {
     isMatchingPdfViewerDataResult,
@@ -67,6 +68,100 @@ export { readExactPageGeometry, registerNativePdfSenderCleanup };
 
 const logger = createLogger('native-pdf-metadata');
 const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
+// Matches `evb_pdf_tile::MAX_TILE_PIXELS` and `evb-pdf-rs` subtile overlap so desktop
+// `pdf:pageImage` requests up to `PDF_PAGE_IMAGE_MAX_PIXELS` render identically to browser WASM.
+const NATIVE_PDF_TILE_MAX_PIXELS = 8_500_000;
+const NATIVE_PDF_TILE_GUTTER_PX = 2;
+
+function chooseNativePdfSubtileGrid(width: number, height: number) {
+    let best = {
+        innerWidth: width,
+        innerHeight: height,
+        total: Number.POSITIVE_INFINITY,
+        seamPixels: Number.POSITIVE_INFINITY,
+    };
+    for (let cols = 1; cols <= Math.min(width, best.total); cols += 1) {
+        const innerWidth = Math.ceil(width / cols);
+        const subWidth = Math.min(width, innerWidth + (cols > 1 ? 2 * NATIVE_PDF_TILE_GUTTER_PX : 0));
+        const maxHeight = Math.floor(NATIVE_PDF_TILE_MAX_PIXELS / subWidth);
+        const rows = height <= maxHeight ? 1 : Math.ceil(height / (maxHeight - 2 * NATIVE_PDF_TILE_GUTTER_PX));
+        const total = cols * rows;
+        const seamPixels = (cols - 1) * height + (rows - 1) * width;
+        if (total < best.total || (total === best.total && seamPixels < best.seamPixels)) {
+            best = { innerWidth, innerHeight: Math.ceil(height / rows), total, seamPixels };
+        }
+    }
+    return best;
+}
+
+async function renderDesktopPdfTilePixels(physicalPath: string, request: TPdfPageTileRequest, signal: AbortSignal): Promise<Uint8Array> {
+    const { pageNumber, width, height, matrix, opaque, ...slice } = request;
+    const renderSubtile = async (subWidth: number, subHeight: number, left: number, top: number) => {
+        throwIfAborted(signal);
+        const expectedBytes = subWidth * subHeight * 4;
+        const { output } = await runDesktopEngine(
+            {
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'renderPageTile',
+                    pages: [pageNumber],
+                    payload: {
+                        width: subWidth,
+                        height: subHeight,
+                        matrix: [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4] - left, matrix[5] - top],
+                        opaque,
+                        slice,
+                    },
+                },
+            },
+            [physicalPath],
+            { signal },
+        );
+        try {
+            if (output === null) {
+                throw new Error('Native PDF tile produced no pixels');
+            }
+            const pixels = await readFile(output);
+            if (pixels.byteLength !== expectedBytes) {
+                throw new Error('PDF tile renderer returned unexpected pixel byte length');
+            }
+            return new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+        } finally {
+            if (output !== null) {
+                await rm(output, { force: true }).catch(() => undefined);
+            }
+        }
+    };
+
+    if (width * height <= NATIVE_PDF_TILE_MAX_PIXELS) {
+        return renderSubtile(width, height, 0, 0);
+    }
+
+    const { innerWidth, innerHeight } = chooseNativePdfSubtileGrid(width, height);
+    const pixels = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y += innerHeight) {
+        const top = Math.max(0, y - NATIVE_PDF_TILE_GUTTER_PX);
+        const bottom = Math.min(height, y + innerHeight + NATIVE_PDF_TILE_GUTTER_PX);
+        const outHeight = Math.min(height - y, innerHeight);
+        for (let x = 0; x < width; x += innerWidth) {
+            const left = Math.max(0, x - NATIVE_PDF_TILE_GUTTER_PX);
+            const right = Math.min(width, x + innerWidth + NATIVE_PDF_TILE_GUTTER_PX);
+            const subWidth = right - left;
+            const subtile = await renderSubtile(subWidth, bottom - top, left, top);
+            if (innerWidth === width) {
+                const start = (y - top) * width * 4;
+                pixels.set(subtile.subarray(start, start + outHeight * width * 4), y * width * 4);
+            } else {
+                const lineLength = Math.min(width - x, innerWidth) * 4;
+                for (let row = y; row < y + outHeight; row += 1) {
+                    const start = ((row - top) * subWidth + (x - left)) * 4;
+                    pixels.set(subtile.subarray(start, start + lineLength), (row * width + x) * 4);
+                }
+            }
+        }
+    }
+    return pixels;
+}
 
 const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
     'encrypted',
@@ -358,33 +453,7 @@ export async function handlePdfPageImage(
                     }
                 }
             }
-            const { pageNumber, width, height, matrix, opaque, ...slice } = request;
-            const { output } = await runDesktopEngine(
-                {
-                    kind: 'pdf-operation',
-                    options: {
-                        operation: 'renderPageTile',
-                        pages: [pageNumber],
-                        payload: { width, height, matrix, opaque, slice },
-                    },
-                },
-                [physicalPath],
-                { signal },
-            );
-            try {
-                if (output === null) {
-                    throw new Error('Native PDF tile produced no pixels');
-                }
-                const pixels = await readFile(output);
-                if (pixels.byteLength !== expectedByteLength) {
-                    throw new Error('PDF tile renderer returned unexpected pixel byte length');
-                }
-                return { pixels: new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength) };
-            } finally {
-                if (output !== null) {
-                    await rm(output, { force: true }).catch(() => undefined);
-                }
-            }
+            return { pixels: await renderDesktopPdfTilePixels(physicalPath, request, signal) };
         },
     );
 }
