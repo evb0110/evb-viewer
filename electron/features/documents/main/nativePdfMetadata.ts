@@ -356,14 +356,22 @@ export async function handlePdfPageImage(
                     }
                 }
             }
-            const { pageNumber, width, height, matrix, opaque, ...slice } = request;
-            const { output } = await runDesktopEngine(
+            const { pageNumber, width, height, matrix, opaque, acceptPixelRuns, ...slice } = request;
+            const { output, report } = await runDesktopEngine(
                 {
                     kind: 'pdf-operation',
                     options: {
                         operation: 'renderPageTile',
                         pages: [pageNumber],
-                        payload: { width, height, matrix, opaque, slice, revision: expectedRevisionToken },
+                        payload: {
+                            width,
+                            height,
+                            matrix,
+                            opaque,
+                            slice,
+                            revision: expectedRevisionToken,
+                            ...(acceptPixelRuns ? { pixelRuns: true } : {}),
+                        },
                     },
                 },
                 [physicalPath],
@@ -375,10 +383,14 @@ export async function handlePdfPageImage(
                 }
                 throwIfAborted(signal);
                 const pixels = await readFile(output);
-                if (pixels.byteLength !== expectedByteLength) {
+                const packed = acceptPixelRuns && report.data === 'rgba-rle';
+                if (packed ? pixels.byteLength >= expectedByteLength : pixels.byteLength !== expectedByteLength) {
                     throw new Error('PDF tile renderer returned unexpected pixel byte length');
                 }
-                return { pixels: new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength) };
+                return {
+                    pixels: new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength),
+                    ...(packed ? { encoding: 'rgba-rle' as const } : {}),
+                };
             } finally {
                 if (output !== null) {
                     await rm(output, { force: true }).catch(() => undefined);

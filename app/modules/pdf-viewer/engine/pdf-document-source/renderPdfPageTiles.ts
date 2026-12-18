@@ -42,6 +42,47 @@ function captureEdits(plan: TPdfPageRenderOptions['nativeAnnotationAppearance'])
     };
 }
 
+// Desktop can send solid color spans instead of cloning a mostly empty
+// RGBA surface across processes. The request sets the allocation limit.
+export function decodePdfPageTile({ pixels, encoding }: TPdfPageImageResult, size: number): Uint8ClampedArray<ArrayBuffer> {
+    if (!pixels || !(pixels.buffer instanceof ArrayBuffer)) {
+        throw new Error('Incomplete PDF page tile');
+    }
+    if (!encoding) {
+        if (pixels.length !== size * 4) {
+            throw new Error('Incomplete PDF page tile');
+        }
+        return new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+    }
+    const input = new Int32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4);
+    const output = new Int32Array(size);
+    let written = 0;
+    let cursor = 0;
+    while (cursor < input.length) {
+        const count = input[cursor++]!;
+        const end = written + Math.abs(count);
+        if (!count || end > size || cursor + (count < 0 ? 1 : count) > input.length) {
+            throw new Error('Invalid PDF tile run');
+        }
+        if (count < 0) {
+            output.fill(input[cursor++]!, written, end);
+        } else if (count <= 24) {
+            // Inline short spans to avoid allocating a view per glyph edge.
+            while (written < end) {
+                output[written++] = input[cursor++]!;
+            }
+        } else {
+            output.set(input.subarray(cursor, cursor + count), written);
+            cursor += count;
+        }
+        written = end;
+    }
+    if (written !== size) {
+        throw new Error('Incomplete PDF page tile');
+    }
+    return new Uint8ClampedArray(output.buffer);
+}
+
 /** Translate the same PDF-to-device matrix for each bounded transfer. The
  * worker subdivides these regions further while retaining the open page. */
 export function renderPdfPageTiles(
@@ -100,12 +141,9 @@ export function renderPdfPageTiles(
                     ...(hiddenAnnotationIds?.length ? { hiddenAnnotationIds } : {}),
                     ...(edits ? { edits } : {}),
                 };
-                const { pixels } = await awaitWithAbort(read(request, signal, multiRegion), signal);
+                const result = await awaitWithAbort(read(request, signal, multiRegion), signal);
                 signal.throwIfAborted();
-                if (!pixels || !(pixels.buffer instanceof ArrayBuffer) || pixels.length !== request.width * request.height * 4) {
-                    throw new Error('Incomplete PDF page tile');
-                }
-                const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+                const rgba = decodePdfPageTile(result, request.width * request.height);
                 if (rasterTarget) {
                     await rasterTarget.write(rgba);
                     signal.throwIfAborted();

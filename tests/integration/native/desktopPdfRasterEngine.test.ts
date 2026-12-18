@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { createPdfPageViewport } from 'evb-pdf-rs';
 import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decodePdfPageTile } from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
 import { decodePageGeometry } from '@contracts/decodePageGeometry';
 import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 import { isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime } from '@electron/utils/processIdentity';
@@ -533,10 +534,10 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
         { width: 16384, height: 600 },
     ])('renders a $width × $height viewer tile without a seam at the raster limit', async ({ width, height }) => {
         // Compare the join with an independent, small render through the diagonal on page 5.
-        const render = async (top: number, rows: number) => {
+        const render = async (top: number, rows: number, pixelRuns = false) => {
             const outputPath = join(scratchDir, `viewer-${width}-${rows}.rgba`);
             try {
-                await runDesktopEngine(
+                const { report } = await runDesktopEngine(
                     {
                         kind: 'pdf-operation',
                         options: {
@@ -545,6 +546,7 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
                             payload: {
                                 width,
                                 height: rows,
+                                ...(pixelRuns ? { pixelRuns } : {}),
                                 matrix: [4, 0, 0, -4, width / 2 - 600, height / 2 + 600 - top],
                                 opaque: true,
                                 slice: { intent: 'none' },
@@ -555,6 +557,12 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
                     { outputPath },
                 );
                 const pixels = await readFile(outputPath);
+                if (pixelRuns) {
+                    expect(report.data).toBe('rgba-rle');
+                    expect(pixels.byteLength).toBeLessThan(width * rows * 4);
+                    const decoded = decodePdfPageTile({ pixels, encoding: 'rgba-rle' }, width * rows);
+                    return Buffer.from(decoded.buffer);
+                }
                 expect(pixels.byteLength).toBe(width * rows * 4);
                 return pixels;
             } finally {
@@ -562,6 +570,9 @@ describe('desktop evb-engine PDF raster fidelity, geometry, isolation, and lifec
             }
         };
         const whole = await render(0, height);
+        // The transfer crosses the same strip boundary and must preserve
+        // every pixel, including the diagonal's antialiased edge.
+        expect(whole.equals(await render(0, height, true))).toBe(true);
         const top = height / 2 - 16;
         const strip = await render(top, 32);
         const offset = top * width * 4;

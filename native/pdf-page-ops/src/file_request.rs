@@ -3,6 +3,10 @@ use super::*;
 use std::{cell::Cell, io};
 use FileOperation::*;
 
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+#[path = "tile_runs.rs"]
+mod tile_runs;
+
 /// Operations that take positionally readable sources and an optional sink.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -249,6 +253,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     matrix: [f64; 6],
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     revision: Option<String>,
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    #[serde(default, rename = "pixelRuns")]
+                    pixel_runs: bool,
                     #[serde(borrow)]
                     slice: &'a serde_json::value::RawValue,
                 }
@@ -329,21 +336,47 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     height.div_ceil(2)
                 };
                 let stride = width as usize * 4;
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let mut runs = tile.pixel_runs;
                 for y in (0..height).step_by(rows as usize) {
                     let top = y.saturating_sub(GUTTER);
                     let end = (y + rows).min(height);
                     let bottom = (end + GUTTER).min(height);
                     let mut matrix = tile.matrix;
                     matrix[5] -= f64::from(top);
-                    let pixels = page.render_tile(width, bottom - top, background, matrix)?;
-                    self.sink()
-                        .write_all(
-                            &pixels[(y - top) as usize * stride..(end - top) as usize * stride],
-                        )
-                        .map_err(io_domain_error)?;
+                    let mut pixels = page.render_tile(width, bottom - top, background, matrix)?;
+                    let strip =
+                        &mut pixels[(y - top) as usize * stride..(end - top) as usize * stride];
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    if runs {
+                        if let Some(size) = tile_runs::encode(strip) {
+                            self.sink()
+                                .write_all(&strip[..size])
+                                .map_err(io_domain_error)?;
+                            continue;
+                        }
+                        if y == 0 {
+                            runs = false;
+                        } else {
+                            // A second strip without repeats is one literal run.
+                            let count = (strip.len() / 4) as u32;
+                            self.sink()
+                                .write_all(&count.to_le_bytes())
+                                .map_err(io_domain_error)?;
+                        }
+                    }
+                    self.sink().write_all(strip).map_err(io_domain_error)?;
                 }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                PREPARED_PAGE.set(key.map(|key| (key, page)));
+                {
+                    PREPARED_PAGE.set(key.map(|key| (key, page)));
+                    if runs {
+                        return Ok(FileReport {
+                            page_count: 1,
+                            data: br#""rgba-rle""#.to_vec(),
+                        });
+                    }
+                }
                 return Ok(written_response(1));
             }
             DecodePageImageFile => return self.decode_page_image_file(pages, tail, source_count),
