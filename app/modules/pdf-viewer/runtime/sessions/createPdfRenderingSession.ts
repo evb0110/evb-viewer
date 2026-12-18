@@ -1516,6 +1516,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         );
     }
     let frameId: number | null = null;
+    let movingClipFrames = 0;
     let pendingFrameKind: 'none' | 'detail' | 'demand' = 'none';
     let disposed = false;
     let mandatoryDemandTaskId: number | null = null;
@@ -1729,10 +1730,19 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getSourceMaxPixels: (pageNumber) => resolvePdfRasterSourceMaxPixels(options.rasterDisplayProfile.value, pageNumber),
         // A rotation preview turns the old raster; a detail of it would not.
         isCommittedVisual: (pageNumber) => !rotationPreviewCanvases.has(pageNumber) && isCommittedVisual(pageNumber),
-        // A strip stays useful through a pan. A full view of an intermediate
-        // position can occupy the painter for longer than the whole fling.
-        canStartWork: (strip) =>
-            (strip && options.performancePolicy.clampedVisibleRefineMode === 'immediate') || qualityRefineGate.canRefineVisibleRaster(),
+        canStartWork(strip) {
+            if (options.performancePolicy.clampedVisibleRefineMode !== 'immediate') {
+                return qualityRefineGate.canRefineVisibleRaster();
+            }
+            // A strip stays useful through a pan. Start a full replacement
+            // after two stationary frames, even when wheel momentum continues
+            // against a scroll limit. No separate timer or motion tracker.
+            if (!strip && movingClipFrames > 0 && !viewport.zoomPresentation.pending) {
+                queueDetailReconcileFrame();
+                return false;
+            }
+            return true;
+        },
         requestReconcileFrame: queueDetailReconcileFrame,
         onCanvasContextLost: () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -1760,6 +1770,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         frameId = window.requestAnimationFrame(() => {
+            if (movingClipFrames > 0) {
+                movingClipFrames -= 1;
+            }
             const scheduledKind = pendingFrameKind;
             pendingFrameKind = 'none';
             frameId = null;
@@ -2180,6 +2193,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const stopScrollClipWatch = watch(
         () => viewport.scrollClipRevision?.value,
         () => {
+            movingClipFrames = 3;
             detailRaster.synchronizeVisibility();
             queueDetailReconcileFrame();
         },

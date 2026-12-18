@@ -1,6 +1,6 @@
 import { pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 
-// Bound the time a discrete enlargement may appear unanswered. Continuous
+// Bound the time a discrete zoom may appear unanswered. Continuous
 // input hands control back to the viewport immediately, even on a slow page.
 const MAX_HOLD_MS = 100;
 
@@ -9,7 +9,7 @@ function intersects(box: DOMRect, clip: DOMRect) {
 }
 
 /**
- * Keep the last reading frame in place for a discrete enlargement. Layout
+ * Keep the last reading frame in place for a discrete zoom. Layout
  * and native scrolling already have their final geometry. Project only
  * the page contents, including text and annotations, back to the old boxes.
  */
@@ -19,8 +19,11 @@ export function createPdfZoomPresentation() {
     function clear() {
         if (pending) {
             pending.deadline.removeEventListener('abort', clear);
-            for (const { content } of pending.frames) {
+            for (const { content, regions } of pending.frames) {
                 content.style.transform = '';
+                for (const canvas of regions) {
+                    canvas.style.visibility = '';
+                }
             }
             pending = undefined;
         }
@@ -34,7 +37,14 @@ export function createPdfZoomPresentation() {
             }
             const before = box.getBoundingClientRect();
             const content = box.querySelector<HTMLElement>('.page_presentation');
-            return content && intersects(before, clip) ? [{ box, content, before, page: Number(box.dataset.page) }] : [];
+            if (!content || !intersects(before, clip)) {
+                return [];
+            }
+            // A reduction can expose more of a large sheet than its sharp window
+            // covers. Keep just the currently presented canvases in the old frame.
+            const detail = content.querySelector<HTMLElement>('.page_canvas__detail-layer');
+            const regions = detail && detail.style.visibility !== 'hidden' ? Array.from(detail.querySelectorAll('canvas')) : [];
+            return [{ box, content, before, regions, page: Number(box.dataset.page) }];
         });
         if (!frames.length) {
             return;
@@ -67,8 +77,12 @@ export function createPdfZoomPresentation() {
                     return;
                 }
                 const positions = current.frames.map((frame) => ({ ...frame, after: frame.box.getBoundingClientRect() }));
-                for (const { page, before, after } of positions) {
-                    if (after.width <= before.width || !intersects(after, current.clip)) {
+                for (const { page, before, after, regions } of positions) {
+                    if (
+                        after.width === before.width ||
+                        (after.width < before.width && !regions.length) ||
+                        !intersects(after, current.clip)
+                    ) {
                         current.waiting.delete(page);
                     }
                 }
@@ -76,7 +90,10 @@ export function createPdfZoomPresentation() {
                     clear();
                     return;
                 }
-                for (const { before, after, content } of positions) {
+                for (const { before, after, content, regions } of positions) {
+                    for (const canvas of regions) {
+                        canvas.style.visibility = 'visible';
+                    }
                     content.style.transform = `translate(${before.left - after.left}px, ${before.top - after.top}px) scale(${before.width / after.width}, ${before.height / after.height})`;
                 }
             };

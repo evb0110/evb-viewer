@@ -92,7 +92,7 @@ function start(mode: 'run' | 'serve') {
                 options.signal?.removeEventListener('abort', abort);
                 if (mode === 'run' || stopped) {
                     await closed.promise;
-                } else {
+                } else if (warm === engine) {
                     // Release the parsed page, image caches and rasterizer high-water
                     // allocations once the desktop has stopped submitting work.
                     idle = setTimeout(() => void stop(), 30_000).unref();
