@@ -785,15 +785,8 @@ interface ICoalescedInlineRun {
     mergedCount: number;
 }
 
-function isCoalesceableInlineItem(
-    item: TPdfTextLayerContentItem,
-    styles?: Readonly<Record<string, IPdfTextRunStyle>>,
-): item is IPdfTextLayerRawItem {
-    if (!isRawTextLayerItem(item) || item.actualText === true || !item.fontName) {
-        return false;
-    }
-    const style = styles?.[item.fontName];
-    if (!style || style.vertical === true || !style.charWidths || isUniformGlyphlessOcrStyle(style)) {
+function isCoalesceableInlineItem(item: TPdfTextLayerContentItem, inlineFonts: ReadonlySet<string>): item is IPdfTextLayerRawItem {
+    if (!isRawTextLayerItem(item) || item.actualText === true || !item.fontName || !inlineFonts.has(item.fontName)) {
         return false;
     }
     const [a, b, c, d] = item.transform;
@@ -809,7 +802,7 @@ function isCoalesceableInlineItem(
 
 function coalesceInlineTextLayerSlice(
     slice: readonly IPdfTextLayerRawItem[],
-    styles: Readonly<Record<string, IPdfTextRunStyle>> | undefined,
+    inlineFonts: ReadonlySet<string>,
     output: TPdfTextLayerContentItem[],
 ): void {
     let active: ICoalescedInlineRun | null = null;
@@ -889,7 +882,7 @@ function coalesceInlineTextLayerSlice(
             continue;
         }
 
-        if (!isCoalesceableInlineItem(item, styles)) {
+        if (!isCoalesceableInlineItem(item, inlineFonts)) {
             flush();
             output.push(item);
             continue;
@@ -1050,14 +1043,15 @@ export function coalescePdfTextLayerItems<TItem extends TPdfTextLayerContentItem
     styles?: Readonly<Record<string, IPdfTextRunStyle>>,
 ): TItem[] {
     const rtlCoalesced = coalesceMirroredRtlTextLayerItems(items, styles);
-    let hasCoalesceable = false;
-    for (const item of rtlCoalesced) {
-        if (isCoalesceableInlineItem(item, styles) || isIdlessMarkedContentBegin(item)) {
-            hasCoalesceable = true;
-            break;
+    // Classify a font's width table once, even on pages with thousands of
+    // positioned words. OCR words can only be joined after font loading.
+    const inlineFonts = new Set<string>();
+    for (const [name, style] of Object.entries(styles ?? {})) {
+        if (!style.vertical && style.charWidths && !isUniformGlyphlessOcrStyle(style)) {
+            inlineFonts.add(name);
         }
     }
-    if (!hasCoalesceable) {
+    if (!rtlCoalesced.some((item) => isCoalesceableInlineItem(item, inlineFonts) || isIdlessMarkedContentBegin(item))) {
         return rtlCoalesced;
     }
 
@@ -1068,7 +1062,7 @@ export function coalescePdfTextLayerItems<TItem extends TPdfTextLayerContentItem
         if (rawSlice.length === 0) {
             return;
         }
-        coalesceInlineTextLayerSlice(rawSlice, styles, output);
+        coalesceInlineTextLayerSlice(rawSlice, inlineFonts, output);
         rawSlice = [];
     };
 
