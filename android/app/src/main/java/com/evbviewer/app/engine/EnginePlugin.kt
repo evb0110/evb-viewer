@@ -213,14 +213,14 @@ abstract class EnginePlugin : UpdaterPlugin() {
             "visibility" -> R.string.engine_visibility
             "timeout" -> R.string.engine_timeout
             "failed" -> R.string.engine_failed
-            "review-unavailable" -> R.string.engine_review_unavailable
+            "review" -> R.string.engine_review_unavailable
             "complete" -> R.string.engine_finished
             else -> R.string.engine_paused
         }
         fun answer(action: String) = call.resolve(JSObject().put("action", action))
         val dialog = AlertDialog.Builder(activity).setMessage(message)
         when (reason) {
-            "failed", "complete", "review-unavailable" -> dialog.setPositiveButton(android.R.string.ok) { _, _ -> answer("ok") }
+            "failed", "complete", "review" -> dialog.setPositiveButton(android.R.string.ok) { _, _ -> answer("ok") }
             else -> dialog.setPositiveButton(R.string.engine_resume) { _, _ -> answer("resume") }
                 .setNegativeButton(R.string.engine_discard) { _, _ -> answer("discard") }
         }

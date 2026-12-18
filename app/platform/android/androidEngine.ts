@@ -115,16 +115,13 @@ async function refresh() {
             if (!caller) {
                 // A replacement renderer has no authority to edit the current
                 // tab. Only PDF-producing jobs can be imported as a new
-                // document; scan-detect produces internal page records, not a PDF,
-                // and its review lived in the replaced renderer.
+                // document; scan-detect produces internal page records, not a PDF.
                 if (PDF_OUTPUT_KINDS.has(job.kind) && job.size && recover) {
                     const output = await readOutput(job);
                     if (output) {
                         await recover(output);
                     }
-                } else if (
-                    (await evbShell.promptEngine(job.kind === 'scan-detect' ? 'review-unavailable' : 'complete')).action === 'later'
-                ) {
+                } else if ((await evbShell.promptEngine(job.kind === 'scan-detect' ? 'review' : 'complete')).action === 'later') {
                     return;
                 }
                 await evbShell.acknowledgeEngine(id);

@@ -148,12 +148,12 @@ describe('Android SAF publication', () => {
         const stop = observeAndroidEngine(open);
         try {
             await vi.waitFor(() => expect(shell.promptEngine).toHaveBeenCalledTimes(1));
-            expect(shell.promptEngine).toHaveBeenLastCalledWith('review-unavailable');
+            expect(shell.promptEngine).toHaveBeenLastCalledWith('review');
             expect(open).not.toHaveBeenCalled();
             expect(fetchMock).not.toHaveBeenCalled();
             expect(shell.acknowledgeEngine).not.toHaveBeenCalled();
 
-            // User acknowledges the rerun guidance: still never opens as PDF, then acknowledges.
+            // User explicitly acknowledges the review prompt: still never opens as PDF, then acknowledges.
             onJobEvent?.({ route: 'job' });
             await vi.waitFor(() => expect(shell.acknowledgeEngine).toHaveBeenCalledWith('detect-job'));
             expect(open).not.toHaveBeenCalled();
