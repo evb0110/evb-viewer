@@ -36,3 +36,8 @@ budget error.
 `sources/browser-tiff-5-pages.djvu` repeats the same 300-DPI bitonal page five
 times for bounded TIFF grouping acceptance. The corpus generator recreates it
 with `djvm`; tests need no host generator tools or 501-page document setup.
+
+`limits/dense-jb2-records.djvu` is not part of the corpus. It is DjVuLibre
+3.5.30 `cjb2 -dpi 300` of a 1500 by 1500 bitonal page with 3 by 3 dots on a
+5-pixel pitch. Its single JB2 stream holds 90,001 records, more than the
+65,536 the upstream decoder accepts, as dense 400 DPI scans do.

@@ -21,4 +21,5 @@ doc = false
 
 [patch.crates-io]
 djvu-iw44 = { path = "../vendor/djvu-iw44" }
+djvu-jb2 = { path = "../vendor/djvu-jb2" }
 zune-jpeg = { path = "../../jpeg-decoder-compat" }

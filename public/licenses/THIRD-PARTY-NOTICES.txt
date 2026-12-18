@@ -204,7 +204,9 @@ The application bundles `djvu-rs` 0.46.0 and its BZZ, IFF, IW44, and JB2 codecs
 in `evb-djvu.wasm` and `evb-engine`. The local `djvu-iw44` 0.46.0 patch at
 `native/evb-djvu/vendor/djvu-iw44` (upstream commit
 `c8e86c93214f9f10093c2c696945cfef0c9e500d`) adjusts the grayscale plane
-admission check for large grayscale images.
+admission check for large grayscale images. The local `djvu-jb2` 0.46.0 patch
+at `native/evb-djvu/vendor/djvu-jb2` (same upstream commit) scales the page
+record limit with page area for dense pages.
 Upstream: https://github.com/matyushkin/djvu-rs
 MIT license, Copyright (c) 2026 Lev Matyushkin.
 See `licenses/djvu-rs-MIT.txt`.
