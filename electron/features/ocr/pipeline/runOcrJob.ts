@@ -22,7 +22,7 @@ import {
 } from '@contracts/ocrJob';
 import { isAvailableOcrLanguageCode, withOcrModelSublanguages, type TOcrModelCode } from '@contracts/ocrLanguages';
 import { getLastOcrSelectionPage } from '@contracts/ocrRequestValidation';
-import { runDesktopEngine } from '@electron/engine';
+import { withDesktopEngine, type runDesktopEngine } from '@electron/engine';
 import type { IOcrPipelinePaths, TOcrJobResult, TOcrPdfPageSelection, TWorkerLog } from '@electron/features/ocr/pipeline/types';
 import { isAbortError } from '@electron/utils/abort';
 import { withResumableEngineScratch } from '@electron/utils/engineCheckpoints';
@@ -61,14 +61,18 @@ function throwIfAborted(signal: AbortSignal) {
 }
 
 export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
+    throwIfAborted(job.signal);
+    return withDesktopEngine((run) => recognize(job, run));
+}
+
+async function recognize(job: IOcrJob, run: typeof runDesktopEngine): Promise<TOcrJobResult> {
     const { sourcePdfPath, documentRevision, pages, options, paths, signal, publish, log } = job;
     let requestedPageCount = getOcrPageSelectionCount(pages);
     const firstPage = getFirstOcrSelectionPage(pages);
     const lastPage = getLastOcrSelectionPage(pages);
 
-    throwIfAborted(signal);
     const preflightOptions = buildEngineOcrOptions(pages, options, [], { selectOnly: true });
-    const preflight = await runDesktopEngine<'ocr'>({ kind: 'ocr', options: preflightOptions }, [sourcePdfPath], { signal });
+    const preflight = await run<'ocr'>({ kind: 'ocr', options: preflightOptions }, [sourcePdfPath], { signal });
     throwIfAborted(signal);
 
     const preflightDiagnostics = toOcrDiagnostics(preflight.report.diagnostics);
@@ -167,7 +171,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             engineJob,
             inputs,
             async (scratch) => {
-                const engineResult = await runDesktopEngine<'ocr'>(engineJob, inputs, {
+                const engineResult = await run<'ocr'>(engineJob, inputs, {
                     outputPath,
                     scratch,
                     signal,
@@ -186,7 +190,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                 throwIfAborted(signal);
                 return engineResult;
             },
-            { baseDir: paths.tempDir },
+            { baseDir: paths.tempDir, signal },
         );
 
         const diagnostics = toOcrDiagnostics(report.diagnostics);

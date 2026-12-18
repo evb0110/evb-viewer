@@ -100,7 +100,7 @@ function createSession(sender: WebContents) {
                         signal,
                         onProgress,
                     });
-                const result = resumable ? await withResumableEngineScratch(job, inputs, execute) : await execute();
+                const result = resumable ? await withResumableEngineScratch(job, inputs, execute, { signal }) : await execute();
                 if (result.output !== outputPath) {
                     throw new Error('Scan job did not publish its output');
                 }

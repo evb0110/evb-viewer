@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, open, readdir, readFile, rm, utimes } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, rm, rmdir, utimes } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Job } from '@contracts/engine.generated';
 import { isErrnoException } from '@contracts/runtimeGuards';
@@ -139,13 +139,14 @@ async function tryAcquireLockFile(slotDir: string, profile: string): Promise<boo
 export interface IResumableEngineScratchOptions {
     baseDir?: string;
     profile?: string;
+    signal?: AbortSignal;
 }
 
 /**
  * Provides a persistent, private checkpoint root for a resumable desktop engine
  * job. Concurrent writers of the same identity fall back to an isolated
  * disposable scope so they never collide on checkpoint or output files.
- * Completed jobs discard their retired checkpoint directory; interrupted jobs
+ * Completed and explicitly canceled jobs discard their retired checkpoint directory; interrupted jobs
  * keep it for the next retry until completion or stale-sweep expiry.
  */
 export async function withResumableEngineScratch<T>(
@@ -187,19 +188,21 @@ export async function withResumableEngineScratch<T>(
         completed = true;
         return result;
     } finally {
-        activeSlots.delete(slotId);
-        if (completed) {
+        if (completed || options.signal?.aborted) {
             await rm(slotDir, { recursive: true, force: true }).catch((error: unknown) => {
                 logger.warn('Failed to remove completed engine checkpoint directory', {
                     slotDir,
                     errorMessage: getErrorMessage(error),
                 });
             });
+            // A sibling or interrupted job may still own another slot.
+            await rmdir(rootDir).catch(() => undefined);
         } else {
             await rm(join(slotDir, CHECKPOINT_LOCK_FILE), { force: true }).catch(() => undefined);
             const now = new Date();
             await utimes(slotDir, now, now).catch(() => undefined);
         }
+        activeSlots.delete(slotId);
     }
 }
 

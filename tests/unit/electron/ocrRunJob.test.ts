@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@electron/engine', () => ({
-    runDesktopEngine: mocks.runDesktopEngine,
+    withDesktopEngine: (use: (run: typeof mocks.runDesktopEngine) => Promise<unknown>) => use(mocks.runDesktopEngine),
 }));
 
 const { runOcrJob } = await import('@electron/features/ocr/pipeline/runOcrJob');
