@@ -157,8 +157,16 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
                 { pageNumber: 3, cropStatus: 'unknown' },
             ],
         });
+    });
 
-        // The engine client owns cancellation. Exercise its real queue before a worker can start.
+    it('rejects pre-aborted PDF operations without interrupting the open prefetch or starting a worker', async () => {
+        const source = new Blob(['%PDF']);
+        const fetch = vi.fn(async (_path: string, _init: RequestInit) => new Response(null));
+        vi.stubGlobal('fetch', fetch);
+        const { warmBrowserPdfOpenEngines } = await import('@app/platform/browser-api/warmBrowserPdfOpenEngines');
+        warmBrowserPdfOpenEngines();
+        const prefetch = fetch.mock.calls[0]?.[1].signal;
+        expect(prefetch?.aborted).toBe(false);
         const { runBrowserEngine } = await vi.importActual<typeof import('@app/platform/browser-api/runBrowserEngine')>(
             '@app/platform/browser-api/runBrowserEngine',
         );
@@ -171,6 +179,7 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
             name: 'AbortError',
         });
         expect(worker).not.toHaveBeenCalled();
+        expect(prefetch?.aborted).toBe(false);
     });
 
     it('stages incremental mutations, handles no-op appends, appearance sources, placed images, and engine errors', async () => {

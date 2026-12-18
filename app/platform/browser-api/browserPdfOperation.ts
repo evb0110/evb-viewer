@@ -1,7 +1,6 @@
 import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
 import { openStoreFileBlob } from '@app/platform/browser/browserStorePort';
-import { stopPrefetchingBrowserPdfOpenEngines } from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { getErrorMessage } from '@app/utils/error';
 import type { IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
@@ -107,14 +106,11 @@ export async function blobToUint8Array(blob: Blob): Promise<Uint8Array<ArrayBuff
 }
 
 export function runBrowserPdfOperation(options: PdfOptions, inputs: readonly Blob[], runOptions?: IBrowserPdfOperationRunOptions) {
-    stopPrefetchingBrowserPdfOpenEngines();
     return runBrowserEngine({ kind: 'pdf-operation', options }, inputs, runOptions);
 }
 
 /** Computes the streaming SHA-256 and byte length of `source` via the engine's `fingerprint` job. */
 export async function runBrowserFingerprint(source: Blob, signal?: AbortSignal): Promise<{ sha256: string; byteLength: number }> {
-    signal?.throwIfAborted();
-    stopPrefetchingBrowserPdfOpenEngines();
     const { report } = await runBrowserEngine({ kind: 'fingerprint' }, [source], signal ? { signal } : {});
     return {
         sha256: report.sha256,

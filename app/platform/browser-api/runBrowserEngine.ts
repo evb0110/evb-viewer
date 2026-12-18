@@ -5,6 +5,7 @@ import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { engineError, type IEngineOptions, type IEngineResult } from '@contracts/engine';
 import type { Job } from '@contracts/engine.generated';
 import type { IEngineWorkerRequest, TEngineWorkerReply } from './engine.worker';
+import { stopPrefetchingBrowserPdfOpenEngines } from './warmBrowserPdfOpenEngines';
 
 interface IBrowserOptions extends IEngineOptions {
     /** A new private stage in the browser document store. */
@@ -13,6 +14,7 @@ interface IBrowserOptions extends IEngineOptions {
 
 async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOptions) {
     options.signal?.throwIfAborted();
+    stopPrefetchingBrowserPdfOpenEngines();
     const worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
     const ports: MessagePort[] = [];
     const { promise, resolve, reject } = Promise.withResolvers<IEngineResult<Job['kind'], Blob>>();
@@ -70,7 +72,9 @@ export function runBrowserEngine<K extends Job['kind']>(
     inputs: readonly Blob[],
     options?: IBrowserOptions,
 ): Promise<IEngineResult<K, Blob>>;
-export function runBrowserEngine(job: Job, inputs: readonly Blob[], options: IBrowserOptions = {}) {
+export async function runBrowserEngine(job: Job, inputs: readonly Blob[], options: IBrowserOptions = {}) {
+    // A cancelled request must not wait behind a long job. Check again when its worker starts.
+    options.signal?.throwIfAborted();
     if (
         isInstalledAndroidApp() &&
         'options' in job &&
