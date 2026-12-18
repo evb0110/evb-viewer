@@ -392,7 +392,7 @@ fn decode_page_image_from_doc<'d>(
 
     let mut writer = BufWriter::with_capacity(SINK_BUF_CAPACITY, output);
     if out_width == spec.width && out_height == spec.height {
-        stream_rgba8_rows(
+        for_each_rgba8_row(
             spec.width,
             spec.height,
             &spec.color,
@@ -401,7 +401,7 @@ fn decode_page_image_from_doc<'d>(
             soft_mask_samples
                 .as_ref()
                 .map(|(samples, mask_spec)| (samples, *mask_spec)),
-            &mut writer,
+            |row| writer.write_all(row).map_err(io_domain_error),
         )?;
     } else {
         stream_downsampled_rgba8_rows(
@@ -1307,15 +1307,15 @@ fn expand_1bit_row_lut(
     }
 }
 
-/// Streams top-down straight-alpha RGBA8888 pixels row-by-row into `writer`.
-fn stream_rgba8_rows(
+/// Expands one top-down row of straight-alpha RGBA8888 at a time.
+fn for_each_rgba8_row(
     width: u32,
     height: u32,
     color: &ImageColorKind,
     base: &DecodedSamples,
     indexed_palette: Option<&[u8]>,
     soft_mask: Option<(&DecodedSamples, SoftMaskSpec)>,
-    writer: &mut impl Write,
+    mut emit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     let w = width as usize;
     let h = height as usize;
@@ -1454,7 +1454,7 @@ fn stream_rgba8_rows(
             }
         }
 
-        writer.write_all(&row_buf).map_err(io_domain_error)?;
+        emit(&row_buf)?;
     }
 
     Ok(())
@@ -1492,14 +1492,14 @@ fn build_axis_spans(src_len: usize, out_len: usize) -> Vec<AxisSpan> {
 }
 
 #[inline]
-fn for_each_y_row(y_span: AxisSpan, out_h: u32, mut f: impl FnMut(usize, u64)) {
-    f(y_span.first, u64::from(y_span.w_first));
-    let full_w = u64::from(out_h);
-    for sy in y_span.full_start..y_span.full_end {
-        f(sy, full_w);
+fn for_each_span_sample(span: AxisSpan, out_len: u32, mut f: impl FnMut(usize, u64)) {
+    f(span.first, u64::from(span.w_first));
+    let full_w = u64::from(out_len);
+    for i in span.full_start..span.full_end {
+        f(i, full_w);
     }
-    if y_span.w_last != 0 {
-        f(y_span.full_end, u64::from(y_span.w_last));
+    if span.w_last != 0 {
+        f(span.full_end, u64::from(span.w_last));
     }
 }
 
@@ -1613,6 +1613,61 @@ fn build_prefix_rgb(vert: &[[u32; 3]], sw: usize, prefix: &mut [[u64; 3]]) {
     }
 }
 
+/// Filter masked pixels in premultiplied form. Reuse the straight-alpha row
+/// decoder so packed samples, palettes and inverted masks have just one meaning.
+fn masked_box_filter(
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    writer: &mut impl Write,
+) -> impl FnMut(&[u8]) -> Result<()> + '_ {
+    let spans = build_axis_spans(src_w as usize, out_w as usize);
+    let area = u64::from(src_w) * u64::from(src_h);
+    // Each channel sums at most 255 * 255 * MAX_IMAGE_PIXELS, below 2^40.
+    let mut sums = vec![[0u64; 4]; spans.len()];
+    let mut output = vec![0u8; spans.len() * 4];
+    let mut remaining = src_h;
+    move |row| {
+        // In scaled coordinates a source row contributes out_h units and an
+        // output row needs src_h. A boundary can split one row across two bins.
+        let used = remaining.min(out_h);
+        remaining -= used;
+        let pixels = row.as_chunks::<4>().0;
+        for ((&span, sum), dst) in spans.iter().zip(&mut sums).zip(output.chunks_exact_mut(4)) {
+            let mut horizontal = [0u64; 4];
+            for_each_span_sample(span, out_w, |x, weight| {
+                let [r, g, b, a] = pixels[x];
+                let alpha = weight * u64::from(a);
+                horizontal[0] += alpha * u64::from(r);
+                horizontal[1] += alpha * u64::from(g);
+                horizontal[2] += alpha * u64::from(b);
+                horizontal[3] += alpha;
+            });
+            for i in 0..4 {
+                sum[i] += horizontal[i] * u64::from(used);
+            }
+            if remaining == 0 {
+                let alpha = sum[3];
+                dst[3] = ((alpha + area / 2) / area) as u8;
+                if dst[3] == 0 {
+                    dst[..3].fill(0);
+                } else {
+                    for i in 0..3 {
+                        dst[i] = ((sum[i] + alpha / 2) / alpha) as u8;
+                    }
+                }
+                *sum = horizontal.map(|value| value * u64::from(out_h - used));
+            }
+        }
+        if remaining == 0 {
+            writer.write_all(&output).map_err(io_domain_error)?;
+            remaining = src_h - (out_h - used);
+        }
+        Ok(())
+    }
+}
+
 /// Streams exact area/box-filtered RGBA8888 pixels directly from native samples
 /// to `(out_w, out_h)` using only `O(out_w + src_w)` scratch memory.
 #[allow(clippy::too_many_arguments)]
@@ -1627,32 +1682,36 @@ fn stream_downsampled_rgba8_rows(
     soft_mask: Option<(&DecodedSamples, SoftMaskSpec)>,
     writer: &mut impl Write,
 ) -> Result<()> {
+    if soft_mask.is_some() {
+        return for_each_rgba8_row(
+            src_w,
+            src_h,
+            color,
+            base,
+            indexed_palette,
+            soft_mask,
+            masked_box_filter(src_w, src_h, out_w, out_h, writer),
+        );
+    }
+
     let sw = src_w as usize;
     let sh = src_h as usize;
     let ow = out_w as usize;
     let oh = out_h as usize;
-
-    let row_rgba_bytes = ow
-        .checked_mul(4)
-        .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "RGBA8 row byte length overflow"))?;
-    let mut row_buf = vec![0u8; row_rgba_bytes];
 
     let base_stride = sw
         .checked_mul(color.sample_components())
         .and_then(|v| v.checked_mul(usize::from(color.bits_per_component())))
         .map(|v| v.div_ceil(8))
         .ok_or("image row stride overflow")?;
-    let mask_stride =
-        soft_mask.map(|(_, mask_spec)| sw.saturating_mul(usize::from(mask_spec.bits)).div_ceil(8));
-
     if base.data.len() < base_stride.saturating_mul(sh) {
         return Err("decoded base image buffer is shorter than expected".into());
     }
-    if let (Some((mask_samples, _)), Some(stride)) = (soft_mask, mask_stride) {
-        if mask_samples.data.len() < stride.saturating_mul(sh) {
-            return Err("decoded soft mask buffer is shorter than expected".into());
-        }
-    }
+
+    let row_rgba_bytes = ow
+        .checked_mul(4)
+        .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "RGBA8 row byte length overflow"))?;
+    let mut row_buf = vec![0u8; row_rgba_bytes];
 
     let x_spans = build_axis_spans(sw, ow);
     let y_spans = build_axis_spans(sh, oh);
@@ -1667,14 +1726,14 @@ fn stream_downsampled_rgba8_rows(
     let needs_1bit_scratch = matches!(
         *color,
         ImageColorKind::Stencil { .. } | ImageColorKind::DeviceGray { bits: 1, .. }
-    ) || matches!(soft_mask, Some((_, SoftMaskSpec { bits: 1, .. })));
+    );
     let needs_gray_scratch = matches!(
         *color,
         ImageColorKind::DeviceGray {
             bits: 2 | 4 | 8,
             ..
         }
-    ) || matches!(soft_mask, Some((_, SoftMaskSpec { bits: 8, .. })));
+    );
     let needs_rgb_scratch = matches!(
         *color,
         ImageColorKind::DeviceRGB | ImageColorKind::Indexed { .. }
@@ -1723,7 +1782,7 @@ fn stream_downsampled_rgba8_rows(
         match *color {
             ImageColorKind::Stencil { inverted } => {
                 vert_1bit[..sw].fill(0);
-                for_each_y_row(y_span, out_h, |sy, wy| {
+                for_each_span_sample(y_span, out_h, |sy, wy| {
                     let base_row = &base.data[sy * base_stride..(sy + 1) * base_stride];
                     accumulate_1bit_vertical(base_row, sw, wy as u16, &mut vert_1bit);
                 });
@@ -1752,7 +1811,7 @@ fn stream_downsampled_rgba8_rows(
             ImageColorKind::DeviceGray { bits, inverted } => match bits {
                 1 => {
                     vert_1bit[..sw].fill(0);
-                    for_each_y_row(y_span, out_h, |sy, wy| {
+                    for_each_span_sample(y_span, out_h, |sy, wy| {
                         let base_row = &base.data[sy * base_stride..(sy + 1) * base_stride];
                         accumulate_1bit_vertical(base_row, sw, wy as u16, &mut vert_1bit);
                     });
@@ -1780,7 +1839,7 @@ fn stream_downsampled_rgba8_rows(
                 }
                 2 => {
                     vert_gray[..sw].fill(0);
-                    for_each_y_row(y_span, out_h, |sy, wy| {
+                    for_each_span_sample(y_span, out_h, |sy, wy| {
                         let base_row = &base.data[sy * base_stride..(sy + 1) * base_stride];
                         for (x, dst) in unpack_gray.iter_mut().enumerate() {
                             let shift = 6 - (x & 3) * 2;
@@ -1813,7 +1872,7 @@ fn stream_downsampled_rgba8_rows(
                 }
                 4 => {
                     vert_gray[..sw].fill(0);
-                    for_each_y_row(y_span, out_h, |sy, wy| {
+                    for_each_span_sample(y_span, out_h, |sy, wy| {
                         let base_row = &base.data[sy * base_stride..(sy + 1) * base_stride];
                         for (x, dst) in unpack_gray.iter_mut().enumerate() {
                             let shift = 4 - (x & 1) * 4;
@@ -1846,7 +1905,7 @@ fn stream_downsampled_rgba8_rows(
                 }
                 8 => {
                     vert_gray[..sw].fill(0);
-                    for_each_y_row(y_span, out_h, |sy, wy| {
+                    for_each_span_sample(y_span, out_h, |sy, wy| {
                         let base_row = &base.data[sy * base_stride..(sy + 1) * base_stride];
                         accumulate_8bit_gray_vertical(base_row, sw, wy as u32, &mut vert_gray);
                     });
@@ -1877,7 +1936,7 @@ fn stream_downsampled_rgba8_rows(
             },
             ImageColorKind::DeviceRGB => {
                 vert_rgb[..sw].fill([0, 0, 0]);
-                for_each_y_row(y_span, out_h, |sy, wy| {
+                for_each_span_sample(y_span, out_h, |sy, wy| {
                     let base_row = &base.data[sy * base_stride..(sy + 1) * base_stride];
                     accumulate_rgb_vertical(base_row, sw, wy as u32, &mut vert_rgb);
                 });
@@ -1914,7 +1973,7 @@ fn stream_downsampled_rgba8_rows(
                     return Err("unsupported Indexed bit depth".into());
                 }
                 vert_rgb[..sw].fill([0, 0, 0]);
-                for_each_y_row(y_span, out_h, |sy, wy| {
+                for_each_span_sample(y_span, out_h, |sy, wy| {
                     let base_row = &base.data[sy * base_stride..(sy + 1) * base_stride];
                     for (x, dst) in unpack_rgb.chunks_exact_mut(3).enumerate() {
                         let code = match bits {
@@ -1955,62 +2014,6 @@ fn stream_downsampled_rgba8_rows(
                     dst[2] = div_exact_u8((b as f64) + half_total_f64, inv_total);
                     dst[3] = 255;
                 }
-            }
-        }
-
-        if let (Some((mask_samples, mask_spec)), Some(stride)) = (soft_mask, mask_stride) {
-            match mask_spec.bits {
-                1 => {
-                    vert_1bit[..sw].fill(0);
-                    for_each_y_row(y_span, out_h, |sy, wy| {
-                        let mask_row = &mask_samples.data[sy * stride..(sy + 1) * stride];
-                        accumulate_1bit_vertical(mask_row, sw, wy as u16, &mut vert_1bit);
-                    });
-                    build_prefix_u16(&vert_1bit, sw, &mut prefix_1bit);
-                    for (dst, span) in row_buf.chunks_exact_mut(4).zip(&x_spans) {
-                        let full =
-                            prefix_1bit[span.full_end].wrapping_sub(prefix_1bit[span.full_start]);
-                        let ones = u32::from(vert_1bit[span.first])
-                            .wrapping_mul(span.w_first)
-                            .wrapping_add(full.wrapping_mul(out_w))
-                            .wrapping_add(
-                                u32::from(vert_1bit[span.full_end]).wrapping_mul(span.w_last),
-                            );
-                        let active = if mask_spec.inverted {
-                            total_weight_u32.wrapping_sub(ones)
-                        } else {
-                            ones
-                        };
-                        dst[3] =
-                            div_exact_u8(f64::from(active) * 255.0 + half_total_f64, inv_total);
-                    }
-                }
-                8 => {
-                    vert_gray[..sw].fill(0);
-                    for_each_y_row(y_span, out_h, |sy, wy| {
-                        let mask_row = &mask_samples.data[sy * stride..(sy + 1) * stride];
-                        accumulate_8bit_gray_vertical(mask_row, sw, wy as u32, &mut vert_gray);
-                    });
-                    build_prefix_u32(&vert_gray, sw, &mut prefix_gray);
-                    for (dst, span) in row_buf.chunks_exact_mut(4).zip(&x_spans) {
-                        let full =
-                            prefix_gray[span.full_end].wrapping_sub(prefix_gray[span.full_start]);
-                        let sum = u64::from(vert_gray[span.first])
-                            .wrapping_mul(u64::from(span.w_first))
-                            .wrapping_add(full.wrapping_mul(ow_u64))
-                            .wrapping_add(
-                                u64::from(vert_gray[span.full_end])
-                                    .wrapping_mul(u64::from(span.w_last)),
-                            );
-                        let effective = if mask_spec.inverted {
-                            max_8bit_total.wrapping_sub(sum)
-                        } else {
-                            sum
-                        };
-                        dst[3] = div_exact_u8((effective as f64) + half_total_f64, inv_total);
-                    }
-                }
-                _ => return Err("unsupported SMask bit depth".into()),
             }
         }
 

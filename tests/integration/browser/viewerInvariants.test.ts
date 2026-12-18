@@ -1,14 +1,117 @@
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { build } from 'esbuild';
-import { PDFDocument, PDFName } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNumber } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { IEngineWorkerRequest, TEngineWorkerReply } from '@app/platform/browser-api/engine.worker';
 import { renderPdfPageTile } from '@wasm-runtime/pdfPageTile';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 let dispatchEngineWorker: ((event: { data: IEngineWorkerRequest }) => void) | undefined;
+
+async function withNodeEngineWorker<T>(
+    run: (ops: {
+        tryRunBrowserPageOpsWithWasm: typeof import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm').tryRunBrowserPageOpsWithWasm;
+        createRangeBlob: (bytes: Uint8Array) => Blob;
+    }) => Promise<T>,
+): Promise<T> {
+    const engineWasm = readFileSync(resolve(process.cwd(), 'public/wasm/evb-engine.wasm'));
+    const tileWasm = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')));
+    class SyncEngineBlob extends Blob {
+        public readonly dataBytes: Uint8Array<ArrayBuffer>;
+
+        public constructor(parts: ReadonlyArray<BlobPart | Uint8Array | SyncEngineBlob> = [], options?: BlobPropertyBag | undefined) {
+            const chunks = parts.map((part) => {
+                if (part instanceof SyncEngineBlob) {
+                    return part.dataBytes;
+                }
+                if (part instanceof Uint8Array) {
+                    return part;
+                }
+                if (ArrayBuffer.isView(part)) {
+                    return new Uint8Array(part.buffer, part.byteOffset, part.byteLength);
+                }
+                if (part instanceof ArrayBuffer) {
+                    return new Uint8Array(part);
+                }
+                return new TextEncoder().encode(String(part));
+            });
+            const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+            const combined = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) {
+                combined.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            super([combined], options);
+            this.dataBytes = combined;
+        }
+
+        public override slice(start?: number, end?: number, contentType?: string) {
+            return new SyncEngineBlob([this.dataBytes.subarray(start, end)], contentType ? { type: contentType } : undefined);
+        }
+    }
+    const workerSelf: {
+        location: { href: string };
+        crossOriginIsolated: boolean;
+        addEventListener: (_name: string, listener: (event: { data: IEngineWorkerRequest }) => void) => void;
+        postMessage: (reply: TEngineWorkerReply) => void;
+    } = {
+        location: { href: 'https://viewer.test/workspace' },
+        crossOriginIsolated: false,
+        addEventListener: (_name, listener) => {
+            dispatchEngineWorker = listener;
+        },
+        postMessage: () => undefined,
+    };
+    vi.stubGlobal('self', workerSelf);
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(
+            async (url: string) =>
+                new Response(url.endsWith('/evb-pdf-tile.wasm') ? tileWasm : engineWasm, {
+                    headers: { 'content-type': 'application/wasm' },
+                }),
+        ),
+    );
+    vi.stubGlobal('Blob', SyncEngineBlob);
+    vi.stubGlobal(
+        'FileReaderSync',
+        class {
+            readAsArrayBuffer(blob: SyncEngineBlob) {
+                return blob.dataBytes.slice().buffer;
+            }
+        },
+    );
+    if (!dispatchEngineWorker) {
+        await import('@app/platform/browser-api/engine.worker');
+    }
+    vi.stubGlobal(
+        'Worker',
+        class {
+            public onmessage: ((event: { data: TEngineWorkerReply }) => void) | null = null;
+
+            public postMessage(data: IEngineWorkerRequest) {
+                workerSelf.postMessage = (reply: TEngineWorkerReply) => this.onmessage?.({ data: reply });
+                dispatchEngineWorker?.({ data });
+            }
+
+            public terminate() {}
+        },
+    );
+    try {
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        return await run({
+            tryRunBrowserPageOpsWithWasm,
+            createRangeBlob: (bytes) => new SyncEngineBlob([bytes]),
+        });
+    } finally {
+        vi.unstubAllGlobals();
+    }
+}
 
 const BROWSER_TEST_TIMEOUT_MS = 120_000;
 
@@ -461,99 +564,9 @@ describe('stencil mask painting in Chromium', () => {
             );
             const pdfBytes = await doc.save();
 
-            const engineWasm = readFileSync(resolve(process.cwd(), 'public/wasm/evb-engine.wasm'));
             const tileWasm = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')));
-            class SyncEngineBlob extends Blob {
-                public readonly dataBytes: Uint8Array<ArrayBuffer>;
-
-                public constructor(
-                    parts: ReadonlyArray<BlobPart | Uint8Array | SyncEngineBlob> = [],
-                    options?: BlobPropertyBag | undefined,
-                ) {
-                    const chunks = parts.map((part) => {
-                        if (part instanceof SyncEngineBlob) {
-                            return part.dataBytes;
-                        }
-                        if (part instanceof Uint8Array) {
-                            return part;
-                        }
-                        if (ArrayBuffer.isView(part)) {
-                            return new Uint8Array(part.buffer, part.byteOffset, part.byteLength);
-                        }
-                        if (part instanceof ArrayBuffer) {
-                            return new Uint8Array(part);
-                        }
-                        return new TextEncoder().encode(String(part));
-                    });
-                    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
-                    const combined = new Uint8Array(total);
-                    let offset = 0;
-                    for (const chunk of chunks) {
-                        combined.set(chunk, offset);
-                        offset += chunk.byteLength;
-                    }
-                    super([combined], options);
-                    this.dataBytes = combined;
-                }
-
-                public override slice(start?: number, end?: number, contentType?: string) {
-                    return new SyncEngineBlob([this.dataBytes.subarray(start, end)], contentType ? { type: contentType } : undefined);
-                }
-            }
-            const workerSelf: {
-                location: { href: string };
-                crossOriginIsolated: boolean;
-                addEventListener: (_name: string, listener: (event: { data: IEngineWorkerRequest }) => void) => void;
-                postMessage: (reply: TEngineWorkerReply) => void;
-            } = {
-                location: { href: 'https://viewer.test/workspace' },
-                crossOriginIsolated: false,
-                addEventListener: (_name, listener) => {
-                    dispatchEngineWorker = listener;
-                },
-                postMessage: () => undefined,
-            };
-            vi.stubGlobal('self', workerSelf);
-            vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
-            vi.stubGlobal(
-                'fetch',
-                vi.fn(
-                    async (url: string) =>
-                        new Response(url.endsWith('/evb-pdf-tile.wasm') ? tileWasm : engineWasm, {
-                            headers: { 'content-type': 'application/wasm' },
-                        }),
-                ),
-            );
-            vi.stubGlobal('Blob', SyncEngineBlob);
-            vi.stubGlobal(
-                'FileReaderSync',
-                class {
-                    readAsArrayBuffer(blob: SyncEngineBlob) {
-                        return blob.dataBytes.slice().buffer;
-                    }
-                },
-            );
-            if (!dispatchEngineWorker) {
-                await import('@app/platform/browser-api/engine.worker');
-            }
-            vi.stubGlobal(
-                'Worker',
-                class {
-                    public onmessage: ((event: { data: TEngineWorkerReply }) => void) | null = null;
-
-                    public postMessage(data: IEngineWorkerRequest) {
-                        workerSelf.postMessage = (reply: TEngineWorkerReply) => this.onmessage?.({ data: reply });
-                        dispatchEngineWorker?.({ data });
-                    }
-
-                    public terminate() {}
-                },
-            );
-            let commands: Array<Record<string, unknown>>;
-            const decodedImages: Record<string, number[]> = {};
-            try {
-                const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-                const rangeBlob = new SyncEngineBlob([pdfBytes]);
+            const { commands, decodedImages } = await withNodeEngineWorker(async ({ tryRunBrowserPageOpsWithWasm, createRangeBlob }) => {
+                const rangeBlob = createRangeBlob(pdfBytes);
                 const displayListResult = await tryRunBrowserPageOpsWithWasm('readPageDisplayList', {
                     source: rangeBlob,
                     pageNumber: 1,
@@ -561,20 +574,20 @@ describe('stencil mask painting in Chromium', () => {
                 if (!displayListResult || !('commands' in displayListResult) || !Array.isArray(displayListResult.commands)) {
                     throw new Error('Expected display list commands for shared stencil mask PDF');
                 }
-                commands = displayListResult.commands as Array<Record<string, unknown>>;
-                const maskDraws = commands.filter((entry) => entry.op === 'image' && entry.mask === true);
+                const cmds = displayListResult.commands as Array<Record<string, unknown>>;
+                const maskDraws = cmds.filter((entry) => entry.op === 'image' && entry.mask === true);
                 expect(maskDraws).toHaveLength(6);
+                const imgs: Record<string, number[]> = {};
                 for (const resource of ['ImShared', 'ImBlack']) {
                     const decoded = (await tryRunBrowserPageOpsWithWasm('decodePageImage', {
                         source: rangeBlob,
                         request: { pageNumber: 1, resource, width: 16, height: 16 },
                     })) as { pixels: Uint8Array | null };
                     expect(decoded.pixels).not.toBeNull();
-                    decodedImages[resource] = Array.from(decoded.pixels!);
+                    imgs[resource] = Array.from(decoded.pixels!);
                 }
-            } finally {
-                vi.unstubAllGlobals();
-            }
+                return { commands: cmds, decodedImages: imgs };
+            });
 
             const width = 480;
             const height = 320;
@@ -735,6 +748,249 @@ describe('stencil mask painting in Chromium', () => {
                     }
                 }
                 expect(negativeMaxDiff).toBeGreaterThan(150);
+            } finally {
+                await closeChromiumBrowser(browser);
+            }
+        },
+        BROWSER_TEST_TIMEOUT_MS,
+    );
+
+    it(
+        'downsamples soft-masked images without leaking transparent RGB into painted pixels',
+        async () => {
+            const width = 64;
+            const height = 32;
+            const pageWidth = 32;
+            const pageHeight = 16;
+            const buildPdf = async (hiddenRgb: readonly [number, number, number], withSoftMask: boolean) => {
+                const pdf = await PDFDocument.create();
+                const page = pdf.addPage([pageWidth, pageHeight]);
+                const rgbBytes = new Uint8Array(width * height * 3);
+                const maskBytes = new Uint8Array(width * height);
+                for (let y = 0; y < height; y++) {
+                    for (let x = 0; x < width; x++) {
+                        const i = y * width + x;
+                        const isHidden = (x & 1) === 0;
+                        const rgb = isHidden ? hiddenRgb : ([0, 0, 255] as const);
+                        rgbBytes[i * 3] = rgb[0];
+                        rgbBytes[i * 3 + 1] = rgb[1];
+                        rgbBytes[i * 3 + 2] = rgb[2];
+                        maskBytes[i] = isHidden ? 0 : 255;
+                    }
+                }
+                const smaskRef = withSoftMask
+                    ? pdf.context.register(
+                          pdf.context.stream(deflateSync(maskBytes), {
+                              Type: PDFName.of('XObject'),
+                              Subtype: PDFName.of('Image'),
+                              Width: PDFNumber.of(width),
+                              Height: PDFNumber.of(height),
+                              ColorSpace: PDFName.of('DeviceGray'),
+                              BitsPerComponent: PDFNumber.of(8),
+                              Filter: PDFName.of('FlateDecode'),
+                          }),
+                      )
+                    : undefined;
+                const imageRef = pdf.context.register(
+                    pdf.context.stream(deflateSync(rgbBytes), {
+                        Type: PDFName.of('XObject'),
+                        Subtype: PDFName.of('Image'),
+                        Width: PDFNumber.of(width),
+                        Height: PDFNumber.of(height),
+                        ColorSpace: PDFName.of('DeviceRGB'),
+                        BitsPerComponent: PDFNumber.of(8),
+                        Filter: PDFName.of('FlateDecode'),
+                        ...(smaskRef ? { SMask: smaskRef } : {}),
+                    }),
+                );
+                page.node.set(
+                    PDFName.of('Resources'),
+                    pdf.context.obj({
+                        XObject: {
+                            Im0: imageRef,
+                        },
+                    }),
+                );
+                page.node.set(
+                    PDFName.of('Contents'),
+                    pdf.context.register(pdf.context.stream(Buffer.from(`q ${pageWidth} 0 0 ${pageHeight} 0 0 cm /Im0 Do Q`))),
+                );
+                return new Uint8Array(await pdf.save({ useObjectStreams: false }));
+            };
+
+            const fixtures = [
+                { name: 'hidden-red', bytes: await buildPdf([255, 0, 0], true) },
+                { name: 'hidden-green', bytes: await buildPdf([0, 255, 0], true) },
+                { name: 'opaque-red-blue', bytes: await buildPdf([255, 0, 0], false) },
+            ] as const;
+
+            const prepared = await withNodeEngineWorker(async ({ tryRunBrowserPageOpsWithWasm, createRangeBlob }) => {
+                const results: Array<{ name: string; commands: Array<Record<string, unknown>>; pixels: number[]; byteLength: number }> = [];
+                for (const fixture of fixtures) {
+                    const rangeBlob = createRangeBlob(fixture.bytes);
+                    const displayListResult = await tryRunBrowserPageOpsWithWasm('readPageDisplayList', {
+                        source: rangeBlob,
+                        pageNumber: 1,
+                    });
+                    if (!displayListResult || !('commands' in displayListResult) || !Array.isArray(displayListResult.commands)) {
+                        throw new Error(`Expected display list commands for ${fixture.name}`);
+                    }
+                    const commands = displayListResult.commands as Array<Record<string, unknown>>;
+                    const decoded = (await tryRunBrowserPageOpsWithWasm('decodePageImage', {
+                        source: rangeBlob,
+                        request: {
+                            pageNumber: 1,
+                            resource: 'Im0',
+                            width,
+                            height,
+                            targetWidth: pageWidth,
+                            targetHeight: pageHeight,
+                        },
+                    })) as { pixels: Uint8Array | null };
+                    expect(decoded.pixels).not.toBeNull();
+                    expect(decoded.pixels!.byteLength).toBe(pageWidth * pageHeight * 4);
+                    results.push({
+                        name: fixture.name,
+                        commands,
+                        pixels: Array.from(decoded.pixels!),
+                        byteLength: decoded.pixels!.byteLength,
+                    });
+                }
+                return results;
+            });
+
+            const bundle = join(temporaryDirectory, 'soft-mask-downsample-painter.js');
+            await build({
+                bundle: true,
+                stdin: {
+                    resolveDir: process.cwd(),
+                    contents: `
+                    import * as Vue from 'vue';
+                    Object.assign(globalThis, Vue);
+                    import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+                    import { recordPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+                    import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+                    import { requireDocumentRef } from '@contracts/documentRef';
+                    import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+
+                    globalThis.runSoftMaskDownsamplePainter = async (name, cmds, rawPixels) => {
+                        const docProxy = {};
+                        const rev = requireDocumentRevisionToken('smask-downsample-' + name);
+                        const path = requireDocumentRef('/managed/smask-' + name + '.pdf');
+                        recordPdfDocumentLoadedRevision(docProxy, rev);
+                        let fallbackCalls = 0;
+                        let requestedTarget = null;
+                        globalThis.__smaskDownsampleCap = {
+                            getPdfPageDisplayList: async () => ({ commands: cmds }),
+                            getPdfPageImage: async (_p, { request }) => {
+                                requestedTarget = {
+                                    width: request.width,
+                                    height: request.height,
+                                    targetWidth: request.targetWidth,
+                                    targetHeight: request.targetHeight,
+                                };
+                                return { pixels: new Uint8Array(rawPixels) };
+                            },
+                        };
+                        const canvas = document.createElement('canvas');
+                        canvas.width = ${pageWidth};
+                        canvas.height = ${pageHeight};
+                        const paint = createPdfPagePainter(() => ({
+                            document: docProxy,
+                            source: new Blob(['PDF']),
+                            path,
+                            revision: rev,
+                        }));
+                        const pageProxy = {
+                            pageNumber: 1,
+                            render: () => {
+                                fallbackCalls += 1;
+                                return { promise: Promise.resolve(), cancel() {} };
+                            },
+                        };
+                        await paint(pageProxy, {
+                            canvas,
+                            viewport: createPdfPageViewport({ viewBox: [0, 0, ${pageWidth}, ${pageHeight}], scale: 1, rotation: 0 }),
+                        }).promise;
+                        const data = Array.from(canvas.getContext('2d').getImageData(0, 0, ${pageWidth}, ${pageHeight}).data);
+                        const idx = (3 * ${pageWidth} + 3) * 4;
+                        return {
+                            fallbackCalls,
+                            requestedTarget,
+                            pixelAt3x3: data.slice(idx, idx + 4),
+                            data,
+                        };
+                    };
+                `,
+                },
+                format: 'iife',
+                outfile: bundle,
+                platform: 'browser',
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                plugins: [
+                    {
+                        name: 'mock-platform-documents',
+                        setup(builder) {
+                            builder.onResolve({ filter: /^@app\/utils\/platformDocuments$/ }, () => ({
+                                path: 'mock-platform-documents',
+                                namespace: 'smask-downsample',
+                            }));
+                            builder.onLoad({ filter: /.*/, namespace: 'smask-downsample' }, () => ({
+                                contents: 'export function getDocumentFilesCapability() { return globalThis.__smaskDownsampleCap; }',
+                            }));
+                        },
+                    },
+                ],
+            });
+
+            const browser = await connectOrLaunchChromium();
+            try {
+                const browserPage = await browser.newPage();
+                await browserPage.route('http://smask-downsample.test/', (route) =>
+                    route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
+                );
+                await browserPage.goto('http://smask-downsample.test/');
+                await browserPage.addScriptTag({ path: bundle });
+                const painted: Record<
+                    string,
+                    {
+                        fallbackCalls: number;
+                        requestedTarget: { width: number; height: number; targetWidth?: number; targetHeight?: number } | null;
+                        pixelAt3x3: number[];
+                        data: number[];
+                    }
+                > = {};
+                for (const fixture of prepared) {
+                    painted[fixture.name] = await browserPage.evaluate(
+                        ({ name, cmds, rawPixels }) =>
+                            (
+                                Reflect.get(globalThis, 'runSoftMaskDownsamplePainter') as (
+                                    n: string,
+                                    c: unknown,
+                                    p: number[],
+                                ) => Promise<{
+                                    fallbackCalls: number;
+                                    requestedTarget: { width: number; height: number; targetWidth?: number; targetHeight?: number } | null;
+                                    pixelAt3x3: number[];
+                                    data: number[];
+                                }>
+                            )(name, cmds, rawPixels),
+                        { name: fixture.name, cmds: fixture.commands, rawPixels: fixture.pixels },
+                    );
+                }
+                expect(painted['hidden-red']!.fallbackCalls).toBe(0);
+                expect(painted['hidden-green']!.fallbackCalls).toBe(0);
+                expect(painted['opaque-red-blue']!.fallbackCalls).toBe(0);
+                expect(painted['hidden-red']!.requestedTarget).toEqual({
+                    width,
+                    height,
+                    targetWidth: pageWidth,
+                    targetHeight: pageHeight,
+                });
+                expect(painted['hidden-red']!.pixelAt3x3).toEqual([127, 127, 255, 255]);
+                expect(painted['hidden-green']!.pixelAt3x3).toEqual([127, 127, 255, 255]);
+                expect(painted['hidden-red']!.data).toEqual(painted['hidden-green']!.data);
+                expect(painted['opaque-red-blue']!.pixelAt3x3).toEqual([128, 0, 128, 255]);
             } finally {
                 await closeChromiumBrowser(browser);
             }
