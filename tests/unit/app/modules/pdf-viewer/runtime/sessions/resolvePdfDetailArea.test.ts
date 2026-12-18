@@ -427,6 +427,17 @@ describe('resolvePdfDetailArea', () => {
 });
 
 describe('coverage of the visible PDF page', () => {
+    it('keeps the first compositor pan sharp across a fully painted margin', () => {
+        const visible = { x0: 0.35, y0: 0.4, x1: 0.65, y1: 0.6 };
+        const painted = [
+            { x0: 0.3, x1: 0.7, y0: 0.2, y1: 0.35 },
+            { x0: 0.7, x1: 0.9, y0: 0.2, y1: 0.8 },
+            { x0: 0.1, x1: 0.3, y0: 0.2, y1: 0.8 },
+            { x0: 0.3, x1: 0.7, y0: 0.35, y1: 0.65 },
+        ];
+        expect(coveredWindow(visible, painted)).toEqual({ x0: 0.1, x1: 0.9, y0: 0.2, y1: 0.65 });
+    });
+
     it('allows a native scroll across adjacent strips but stops before an unpainted corner', () => {
         const center = { x0: 0.25, x1: 0.55, y0: 0.25, y1: 0.55 };
         const painted = [

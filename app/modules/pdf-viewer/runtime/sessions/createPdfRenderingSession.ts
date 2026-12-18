@@ -1730,6 +1730,12 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getSourceMaxPixels: (pageNumber) => resolvePdfRasterSourceMaxPixels(options.rasterDisplayProfile.value, pageNumber),
         // A rotation preview turns the old raster; a detail of it would not.
         isCommittedVisual: (pageNumber) => !rotationPreviewCanvases.has(pageNumber) && isCommittedVisual(pageNumber),
+        canExtendCoverage: () =>
+            performanceProfile.tier === 'high' &&
+            options.performancePolicy.clampedVisibleRefineMode === 'immediate' &&
+            !viewport.zoomPresentation.pending &&
+            !viewport.viewportWork.activeWorkKind.value &&
+            qualityRefineGate.canRefineVisibleRaster(),
         canStartWork(strip) {
             if (options.performancePolicy.clampedVisibleRefineMode !== 'immediate') {
                 return qualityRefineGate.canRefineVisibleRaster();

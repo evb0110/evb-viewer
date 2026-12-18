@@ -18,12 +18,11 @@ import type { TPdfPageResources } from '@app/modules/pdf-viewer/runtime/renderin
 import { DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import { resolvePdfPagePixelGrid, resolvePdfRegionPixelDimensions } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import type { IPdfLayerRenderResult } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import { coveredWindow, intersects, missingRegion } from './pdfRasterCoverage';
+import { coveredWindow, intersects, missingRegion, uncoveredRegions } from './pdfRasterCoverage';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 const SCALE_RELATIVE_TOLERANCE = 0.000_1;
-// A side keeps at most half the visible size as margin, so a pan renders at
-// most four times the visible area.
+// A foreground pan draws at most four times the visible area.
 const MAX_MARGIN_FRACTION = 0.5;
 // A complex page is expensive even off screen. Keep a little overdraw for
 // small pans while staying close to the cost of just the visible pixels.
@@ -87,6 +86,7 @@ export function resolvePdfDetailArea(input: {
     maxUsefulDensity?: number | undefined;
     baseDensity: number;
     preferDetail?: boolean | undefined;
+    extendMargin?: boolean;
 }): IPdfPageRegion | null {
     const { visible } = input;
     const pageGrid = resolvePdfPagePixelGrid(input.pageWidth, input.pageHeight, input.outputScale);
@@ -99,14 +99,15 @@ export function resolvePdfDetailArea(input: {
         typeof input.maxDimension === 'number' && Number.isFinite(input.maxDimension) && input.maxDimension > 0
             ? input.maxDimension
             : DEFAULT_MAX_RASTER_DIMENSION;
-    const margin = Math.min(
-        input.preferDetail ? SLOW_PAGE_MARGIN_FRACTION : MAX_MARGIN_FRACTION,
-        Math.max(0, (Math.sqrt(input.budgetPixels / visiblePixels) - 1) / 2),
-    );
+    const headroom = Math.max(0, (Math.sqrt(input.budgetPixels / visiblePixels) - 1) / 2);
+    const margin = input.preferDetail ? SLOW_PAGE_MARGIN_FRACTION : MAX_MARGIN_FRACTION;
+    // At rest, use spare capacity on the shorter axis too. A wheel movement
+    // travels the same distance in CSS pixels regardless of the page shape.
+    const extent = input.extendMargin ? Math.max(visibleDeviceWidth, visibleDeviceHeight) : 0;
     const marginXLimit = Math.max(0, (maxDimension / visibleDeviceWidth - 1) / 2);
     const marginYLimit = Math.max(0, (maxDimension / visibleDeviceHeight - 1) / 2);
-    const marginX = visibleWidthFraction * Math.min(margin, marginXLimit);
-    const marginY = visibleHeightFraction * Math.min(margin, marginYLimit);
+    const marginX = visibleWidthFraction * Math.min(headroom, marginXLimit, 1, margin * Math.max(1, extent / visibleDeviceWidth));
+    const marginY = visibleHeightFraction * Math.min(headroom, marginYLimit, 1, margin * Math.max(1, extent / visibleDeviceHeight));
     const snapAxisToPixelGrid = (
         rawStart: number,
         rawEnd: number,
@@ -212,6 +213,7 @@ export function createPdfDetailRaster(options: {
     getHiddenAnnotationIds: () => ReadonlySet<string>;
     getSourceMaxPixels: (pageNumber: TPageNumber) => number | null;
     isCommittedVisual: (pageNumber: TPageNumber) => boolean;
+    canExtendCoverage?: () => boolean;
     canStartWork: (strip: boolean) => boolean;
     requestReconcileFrame: () => void;
     onCanvasContextLost?: (() => void) | undefined;
@@ -387,7 +389,7 @@ export function createPdfDetailRaster(options: {
                 },
                 pageRenderCoordination: {
                     owner: options.sourceId,
-                    priority: 110,
+                    priority: job.demand.lane === 'viewport-nearby' ? 50 : 110,
                     signal,
                     shouldStart: shouldContinue,
                     shouldContinue,
@@ -607,7 +609,8 @@ export function createPdfDetailRaster(options: {
         const rotation = options.getRotation();
         const current = (shown.get(pageNumber) ?? []).filter((part) => sameView(part, pageNumber));
         const painted = current.map((region) => region.area);
-        if (!missingRegion(visible, painted)) {
+        const covered = !missingRegion(visible, painted);
+        if (covered && (!base?.preferDetail || current.length >= MAX_REGIONS || !options.canExtendCoverage?.())) {
             return 'keep';
         }
         const pageGrid = resolvePdfPagePixelGrid(visible.width, visible.height, outputScale);
@@ -637,16 +640,35 @@ export function createPdfDetailRaster(options: {
             maxDimension: options.maxCanvasDimension,
             maxUsefulDensity,
             baseDensity: quality?.pixelScaleFactor ?? 0,
-            preferDetail: !base || base.preferDetail,
+            preferDetail: !covered && (!base || base.preferDetail),
+            extendMargin: covered,
         });
         if (!window) {
-            return 'drop';
+            return covered ? 'keep' : 'drop';
         }
         // A strip must fit alongside every region on which it depends. If
         // there is no headroom, replace the entire visible area in one paint.
         let area = window;
         const live = current.filter((part) => intersects(part.area, visible));
-        if (live.length > 0 && live.length < MAX_REGIONS && live.every((part) => !part.render.wasClamped)) {
+        if (covered) {
+            // After the visible paint, fill one adjacent strip at a time.
+            // Never displace a previously painted region to warm the margins.
+            const gap = uncoveredRegions(window, painted)[0];
+            if (!gap || current.some((part) => part.render.wasClamped)) {
+                return 'keep';
+            }
+            const size = resolvePdfRegionPixelDimensions(pageGrid, gap);
+            const extraPixels = size.pixelWidth * size.pixelHeight;
+            const budget = activeScheduler.surfaceBudget?.getSnapshot();
+            if (
+                !budget ||
+                budget.reservedBytes + 4 * extraPixels > budget.effectiveMaxBytes ||
+                current.reduce((n, part) => n + part.render.grantedPixels, extraPixels) > options.budgetPixels
+            ) {
+                return 'keep';
+            }
+            area = gap;
+        } else if (live.length > 0 && live.length < MAX_REGIONS && live.every((part) => !part.render.wasClamped)) {
             const missing = missingRegion(window, painted);
             if (missing) {
                 const size = resolvePdfRegionPixelDimensions(pageGrid, missing);
@@ -682,7 +704,7 @@ export function createPdfDetailRaster(options: {
             demand: {
                 pageNumber,
                 renderKey,
-                lane: 'viewport-detail',
+                lane: covered ? 'viewport-nearby' : 'viewport-detail',
                 ordinal,
                 estimatedPixels: boundedDetail.pixels,
                 retention: 'render-cache',

@@ -6,7 +6,7 @@ export function intersects(a: TRegion, b: TRegion) {
     return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 }
 
-function holes(wanted: TRegion, painted: readonly TRegion[]) {
+export function uncoveredRegions(wanted: TRegion, painted: readonly TRegion[]) {
     let remaining = [wanted];
     for (const rect of painted) {
         const next: TRegion[] = [];
@@ -40,7 +40,7 @@ function holes(wanted: TRegion, painted: readonly TRegion[]) {
 
 /** The smallest single paint that fills all holes. Usually just one strip. */
 export function missingRegion(wanted: TRegion, painted: readonly TRegion[]): TRegion | null {
-    const remaining = holes(wanted, painted);
+    const remaining = uncoveredRegions(wanted, painted);
     return remaining.length
         ? remaining.reduce((a, b) => ({
               x0: Math.min(a.x0, b.x0),
@@ -57,17 +57,29 @@ export function missingRegion(wanted: TRegion, painted: readonly TRegion[]): TRe
  */
 export function coveredWindow(visible: TRegion, painted: readonly TRegion[]): TRegion | null {
     const window = { x0: 0, y0: 0, x1: 1, y1: 1 };
-    for (const gap of holes(window, painted)) {
-        if (gap.x1 <= visible.x0) {
-            window.x0 = Math.max(window.x0, gap.x1);
-        } else if (gap.x0 >= visible.x1) {
-            window.x1 = Math.min(window.x1, gap.x0);
-        } else if (gap.y1 <= visible.y0) {
+    const gaps = uncoveredRegions(window, painted);
+    // Find the full vertical extent first. A hole above or below that band
+    // must not hide an already painted strip to the left or right.
+    for (const gap of gaps) {
+        if (gap.x1 <= visible.x0 || gap.x0 >= visible.x1) {
+            continue;
+        }
+        if (gap.y1 <= visible.y0) {
             window.y0 = Math.max(window.y0, gap.y1);
         } else if (gap.y0 >= visible.y1) {
             window.y1 = Math.min(window.y1, gap.y0);
         } else {
             return null;
+        }
+    }
+    for (const gap of gaps) {
+        if (gap.y1 <= window.y0 || gap.y0 >= window.y1) {
+            continue;
+        }
+        if (gap.x1 <= visible.x0) {
+            window.x0 = Math.max(window.x0, gap.x1);
+        } else {
+            window.x1 = Math.min(window.x1, gap.x0);
         }
     }
     return window;
