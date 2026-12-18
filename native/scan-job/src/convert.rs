@@ -986,28 +986,24 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             let workers = host.workers().clamp(1, 4);
             let mut pos = 0usize;
             while pos < window.len() {
-                let first_page = &window[pos];
-                let first_s = &conversion.sheets[first_page.index];
-                let first_media = conversion.records[first_page.index]["alternateView"] == true;
-                let (pw, ph) = dimensions(
-                    physical(first_s.view(first_media)),
-                    first_page.options.dpi as u32,
-                );
-                let has_dewarp = first_page.options.dewarp.is_some()
-                    || first_page.options.experimental.auto_dewarp;
-                let batch_limit = if pw.saturating_mul(ph) > 16_000_000 {
-                    1
-                } else if has_dewarp {
-                    workers.clamp(1, 2)
-                } else {
-                    workers
-                };
-                let batch_end = (pos + batch_limit).min(window.len());
-                let mut batch = Vec::with_capacity(batch_end - pos);
+                let mut batch = Vec::with_capacity(workers);
+                let mut batch_limit = workers;
                 let mut render_count = 0usize;
-                for idx in pos..batch_end {
+                for idx in pos..(pos + workers).min(window.len()) {
                     let p = &window[idx];
                     let index = p.index;
+                    let s = &conversion.sheets[index];
+                    let media = conversion.records[index]["alternateView"] == true;
+                    // A low-resolution cover can precede large or dewarped pages.
+                    let (pw, ph) = dimensions(physical(s.view(media)), p.options.dpi as u32);
+                    if pw.saturating_mul(ph) > 16_000_000 {
+                        batch_limit = 1;
+                    } else if p.options.dewarp.is_some() || p.options.experimental.auto_dewarp {
+                        batch_limit = batch_limit.min(2);
+                    }
+                    if batch.len() >= batch_limit {
+                        break;
+                    }
                     let key = format!("page-{}", index + 1);
                     let cached_mask = cached_masks[idx].take();
                     if let Some(bytes) = host.scratch(&key)? {
@@ -1021,8 +1017,6 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                             receipt: json!({"outputs":[],"excluded":true}),
                         });
                     } else {
-                        let s = &conversion.sheets[index];
-                        let media = conversion.records[index]["alternateView"] == true;
                         let rasters = fetch_page_rasters(
                             &mut conversion.source,
                             s,
@@ -1042,6 +1036,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         }));
                     }
                 }
+                let batch_end = pos + batch.len();
                 let export_workers = if render_count > 1 { 1 } else { workers };
                 let batch_canvas = conversion.canvas;
                 let outcomes = job::par_map_results(batch, |item| match item {
