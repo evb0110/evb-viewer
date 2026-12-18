@@ -540,7 +540,9 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
         if use_streaming_pool {
             let lane_count = workers.min(ordered.len());
-            let continuation_threads = PageThreads::new(1)?;
+            // Driver continuations and pages admitted under a one-worker allowance
+            // share this budget. Such a page is admitted only when nothing else runs.
+            let one_thread = PageThreads::new(1)?;
             let (done_tx, done_rx) = std::sync::mpsc::channel::<(
                 usize,
                 &PolicyPageRequest,
@@ -565,7 +567,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                 init_diags,
                                 result,
                                 &mut pdf,
-                                &continuation_threads,
+                                &one_thread,
                                 &mut completed,
                             ) {
                                 stream_res = Err(err);
@@ -587,7 +589,14 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                             let ord_idx = next_submit;
                             let page = &ordered_ref[ord_idx];
                             let (page_dpi, init_diags, prepared) = prepare_page(&mut pdf, page);
-                            submit(ord_idx, page, page_dpi, init_diags, prepared);
+                            submit(
+                                ord_idx,
+                                page,
+                                page_dpi,
+                                init_diags,
+                                prepared,
+                                admit_cap == 1,
+                            );
                             next_submit += 1;
                             in_flight += 1;
                         } else if in_flight > 0 {
@@ -600,7 +609,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                         init_diags,
                                         result,
                                         &mut pdf,
-                                        &continuation_threads,
+                                        &one_thread,
                                         &mut completed,
                                     ) {
                                         stream_res = Err(err);
@@ -625,6 +634,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     f64,
                     Vec<OcrDiagnostic>,
                     std::result::Result<evb_pdf_page_ops::ocr_job::PreparedOcrPageRaster, String>,
+                    bool,
                 );
 
                 struct WorkQueue<T> {
@@ -642,6 +652,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     Condvar::new(),
                 );
                 let queue_ref = &queue;
+                let one_thread_ref = &one_thread;
 
                 std::thread::scope(|scope| {
                     for _ in 0..lane_count {
@@ -660,21 +671,34 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                     guard = cv.wait(guard).expect("ocr queue wait poisoned");
                                 }
                             };
-                            let Some((ord_idx, page, page_dpi, init_diags, prepared)) = item else {
+                            let Some((ord_idx, page, page_dpi, init_diags, prepared, one_worker)) =
+                                item
+                            else {
                                 break;
                             };
                             let result = match prepared {
-                                Ok(raster) => recognize_page_cpu(
-                                    page,
-                                    raster,
-                                    page_dpi,
-                                    0,
-                                    None,
-                                    init_diags.clone(),
-                                    cfg_ref,
-                                    store_ref,
-                                    1,
-                                ),
+                                Ok(raster) => {
+                                    let recognize = |threads| {
+                                        recognize_page_cpu(
+                                            page,
+                                            raster,
+                                            page_dpi,
+                                            0,
+                                            None,
+                                            init_diags.clone(),
+                                            cfg_ref,
+                                            store_ref,
+                                            threads,
+                                        )
+                                    };
+                                    // Lanes otherwise share the process-wide Rayon pool for
+                                    // `evb-ml` loops, which a one-worker allowance must not use.
+                                    if one_worker {
+                                        one_thread_ref.run(recognize)
+                                    } else {
+                                        recognize(1)
+                                    }
+                                }
                                 Err(err) => Err(err),
                             };
                             let _ = tx.send((ord_idx, page, init_diags, result));
@@ -685,12 +709,13 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                    page,
                                    page_dpi,
                                    init_diags: Vec<OcrDiagnostic>,
-                                   prepared| {
+                                   prepared,
+                                   one_worker| {
                         let (lock, cv) = queue_ref;
                         let mut guard = lock.lock().expect("ocr queue lock poisoned");
                         guard
                             .items
-                            .push_back((ord_idx, page, page_dpi, init_diags, prepared));
+                            .push_back((ord_idx, page, page_dpi, init_diags, prepared, one_worker));
                         cv.notify_one();
                     });
 
@@ -710,7 +735,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                    page,
                                    page_dpi,
                                    init_diags: Vec<OcrDiagnostic>,
-                                   prepared| {
+                                   prepared,
+                                   _one_worker: bool| {
                         let tx = done_tx.clone();
                         scope.spawn(move |_| {
                             let result = match prepared {
