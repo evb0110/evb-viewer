@@ -1,5 +1,4 @@
 import * as v from 'valibot';
-import { DJVU_COMPACT_FOREGROUND_SUBSAMPLE, DJVU_COMPACT_REAL_MASK_MIN_BYTES } from '@contracts/djvuConversionPolicy';
 import { DJVU_SEARCH_MAX_PAGE_ZONES } from '@contracts/djvuResourceLimits';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import type {
@@ -7,7 +6,6 @@ import type {
     IDjvuDocInfo,
     IDjvuOutlineRawItem,
     IDjvuPageInfo,
-    IDjvuPageLayerSummary,
     IDjvuPageStructure,
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
@@ -15,10 +13,8 @@ import type {
     IDjvuScopedRenderedPage,
 } from '@djvu-core/djvuTypes';
 
-export type { IDjvuPageLayerSummary };
 import { DJVU_OUTLINE_MAX_BYTES } from '@djvu-core/djvuOutline';
 import { DJVU_MAX_COMPONENT_BYTES, DJVU_MAX_LEGACY_BUNDLED_BYTES } from '@djvu-core/djvuSourceLayout';
-import { analyzeForegroundColorRaster, encodePbmP4, encodePpmP6 } from '@djvu-core/djvuPnm';
 
 import { callNativeWasmToolWithWriter, instantiateNativeWasmTool, type INativeWasmTool } from '@wasm-runtime/nativeWasmTool';
 
@@ -138,27 +134,12 @@ export interface IDjvuDocument {
     getComponentDirectory(): Promise<IDjvuComponentDirectory | null>;
     getPageInfo(pageNumber: number): Promise<IDjvuPageInfo>;
     getPageStructure(pageNumber: number): Promise<IDjvuPageStructure>;
-    getPageLayerSummary(pageNumber: number, defaultForegroundSubsample?: number): Promise<IDjvuPageLayerSummary>;
     renderPage(pageNumber: number, options?: IDjvuRenderPageOptions): Promise<IDjvuRenderedPage>;
     renderPageScoped<T>(
         pageNumber: number,
         options: IDjvuRenderPageOptions | undefined,
         consume: (rendered: IDjvuScopedRenderedPage) => T,
     ): Promise<T>;
-    renderMaskPbm(pageNumber: number): Promise<Uint8Array | null>;
-    renderBackgroundRgb(pageNumber: number): Promise<{
-        width: number;
-        height: number;
-        rgb: Uint8Array;
-    } | null>;
-    renderPagePpm(
-        pageNumber: number,
-        options?: Omit<IDjvuRenderPageOptions, 'pixelFormat'>,
-    ): Promise<{
-        width: number;
-        height: number;
-        ppm: Uint8Array;
-    } | null>;
     getOutline(): Promise<IDjvuOutlineRawItem[]>;
     getPageText(
         pageNumber: number,
@@ -184,15 +165,6 @@ export interface IDjvuEngine {
      */
     readMemorySample(): IWasmLinearMemorySample;
     dispose(): void;
-}
-
-function deriveLayerSubsample(pageWidth: number, pageHeight: number, layerWidth: number | null, layerHeight: number | null) {
-    if (!layerWidth || !layerHeight || layerWidth <= 0 || layerHeight <= 0) {
-        return null;
-    }
-    const sx = Math.max(1, Math.round(pageWidth / layerWidth));
-    const sy = Math.max(1, Math.round(pageHeight / layerHeight));
-    return Math.min(64, Math.max(1, Math.round((sx + sy) / 2)));
 }
 
 export function createDjvuEngine(source: IDjvuEngineSource): IDjvuEngine {
@@ -313,52 +285,6 @@ export function createDjvuEngine(source: IDjvuEngineSource): IDjvuEngine {
                 getPageStructure(pageNumber) {
                     return callJson({ op: 'structure', page: pageNumber }, DJVU_PAGE_STRUCTURE_SCHEMA);
                 },
-                async getPageLayerSummary(pageNumber, defaultForegroundSubsample = DJVU_COMPACT_FOREGROUND_SUBSAMPLE) {
-                    const structure = await doc.getPageStructure(pageNumber);
-                    const info = structure.info ?? (await doc.getPageInfo(pageNumber));
-                    const width = info.width;
-                    const height = info.height;
-                    const dpi = info.dpi;
-                    const rotation = structure.rotation;
-                    const maskChunkBytes = structure.hasMask ? structure.maskBytes : null;
-                    const hasBackground = Boolean(structure.background?.present);
-                    const backgroundWidth = structure.background?.width ?? null;
-                    const backgroundHeight = structure.background?.height ?? null;
-
-                    let foreground = null;
-                    if (maskChunkBytes !== null && maskChunkBytes >= DJVU_COMPACT_REAL_MASK_MIN_BYTES && structure.foreground?.present) {
-                        const fgSubsample =
-                            deriveLayerSubsample(width, height, structure.foreground.width, structure.foreground.height) ??
-                            Math.max(1, Math.trunc(defaultForegroundSubsample));
-                        const targetWidth = Math.max(1, Math.ceil(width / fgSubsample));
-                        const targetHeight = Math.max(1, Math.ceil(height / fgSubsample));
-                        foreground = await doc.renderPageScoped(
-                            pageNumber,
-                            {
-                                mode: 'foreground',
-                                pixelFormat: 'rgb',
-                                targetWidth,
-                                targetHeight,
-                            },
-                            (rendered) =>
-                                rendered.present && rendered.bytes.byteLength > 0
-                                    ? analyzeForegroundColorRaster(rendered.bytes, rendered.width, rendered.height, 3)
-                                    : null,
-                        );
-                    }
-
-                    return {
-                        width,
-                        height,
-                        dpi,
-                        rotation,
-                        maskChunkBytes,
-                        hasBackground,
-                        backgroundWidth,
-                        backgroundHeight,
-                        foreground,
-                    };
-                },
                 async renderPageScoped(pageNumber, renderOptions, consume) {
                     return consume(await doc.renderPage(pageNumber, renderOptions));
                 },
@@ -377,61 +303,6 @@ export function createDjvuEngine(source: IDjvuEngineSource): IDjvuEngine {
                         throw new Error('Invalid DjVu raster length');
                     }
                     return { width, height, present, format, bytes: output.subarray(0, -9) };
-                },
-                renderMaskPbm(pageNumber) {
-                    return doc.renderPageScoped(
-                        pageNumber,
-                        {
-                            mode: 'mask',
-                            pixelFormat: 'pbm',
-                        },
-                        (rendered) =>
-                            rendered.present && rendered.bytes.byteLength > 0
-                                ? encodePbmP4(rendered.width, rendered.height, rendered.bytes)
-                                : null,
-                    );
-                },
-                async renderBackgroundRgb(pageNumber) {
-                    const structure = await doc.getPageStructure(pageNumber);
-                    if (!structure.background?.present) {
-                        return null;
-                    }
-                    const pageInfo = structure.info ?? (await doc.getPageInfo(pageNumber));
-                    const bgSubsample =
-                        deriveLayerSubsample(pageInfo.width, pageInfo.height, structure.background.width, structure.background.height) ?? 1;
-                    const targetWidth = Math.max(1, Math.ceil(pageInfo.width / bgSubsample));
-                    const targetHeight = Math.max(1, Math.ceil(pageInfo.height / bgSubsample));
-                    const rendered = await doc.renderPage(pageNumber, {
-                        mode: 'background',
-                        pixelFormat: 'rgb',
-                        targetWidth,
-                        targetHeight,
-                    });
-                    if (!rendered.present || rendered.bytes.byteLength === 0) {
-                        return null;
-                    }
-                    return {
-                        width: rendered.width,
-                        height: rendered.height,
-                        rgb: rendered.bytes,
-                    };
-                },
-                renderPagePpm(pageNumber, renderOptions = {}) {
-                    return doc.renderPageScoped(
-                        pageNumber,
-                        {
-                            ...renderOptions,
-                            pixelFormat: 'rgb',
-                        },
-                        (rendered) =>
-                            rendered.present && rendered.bytes.byteLength > 0
-                                ? {
-                                      width: rendered.width,
-                                      height: rendered.height,
-                                      ppm: encodePpmP6(rendered.width, rendered.height, rendered.bytes),
-                                  }
-                                : null,
-                    );
                 },
                 getOutline() {
                     return request({ op: 'outline' }).then(decodeDjvuOutline);

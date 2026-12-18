@@ -1,7 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
-import type { IBrowserPageOpsWorkerRequestMap } from '@contracts/browserPageOpsWorker';
 import type { TJobId } from '@contracts/shared';
 
 const { NoWholeReadBlob } = vi.hoisted(() => {
@@ -300,13 +299,12 @@ describe('browser composed print through evb-engine printLayoutFile', () => {
         expect(prepared.pageCount).toBe(2);
         expect(prepared.report).toEqual(expectedReport);
 
-        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const buffered = (await tryRunBrowserPageOpsWithWasm('printLayout', {
-            data: pdf,
+        const { layoutPdfForPrint } = await import('@app/platform/browser-api/browserPageOpsCore');
+        const buffered = await layoutPdfForPrint(pdf, {
             pageNumbers: [1, 3],
             viewMode: 'single',
             orientation: 'auto',
-        } satisfies IBrowserPageOpsWorkerRequestMap['printLayout'])) as { data: Uint8Array; report: unknown; pageCount: number };
+        });
         expect(prepared.pageCount).toBe(buffered.pageCount);
         expect(prepared.report).toEqual(buffered.report);
         expect(await sheetSizes(laidOut)).toEqual(await sheetSizes(buffered.data));

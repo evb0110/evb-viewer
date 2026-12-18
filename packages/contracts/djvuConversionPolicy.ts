@@ -97,29 +97,3 @@ export function evaluateDjvuPdfConversionPolicy(
             normalizedSubsample >= source.recommendedSubsample || effectivePixels <= DJVU_PDF_DIRECT_CONVERSION_EFFECTIVE_PIXEL_LIMIT,
     };
 }
-
-/** A JB2 mask chunk smaller than this carries no real foreground. */
-export const DJVU_COMPACT_REAL_MASK_MIN_BYTES = 128;
-/** Sampling step of the foreground layer when it has no resolution of its own. */
-export const DJVU_COMPACT_FOREGROUND_SUBSAMPLE = 12;
-
-export interface IDjvuCompactForegroundColor {
-    dominantColor: [number, number, number];
-    colorRatio: number;
-}
-
-const FOREGROUND_COLOR_RATIO_MIN = 0.05;
-const FOREGROUND_COLOR_SATURATION_MIN = 24;
-const FOREGROUND_NEAR_BLACK_MAX = 80;
-/** Foreground pixels this light or lighter do not count toward its dominant color. */
-export const DJVU_COMPACT_FOREGROUND_DOMINANT_NON_WHITE_MAX = 230;
-
-export function hasDjvuCompactForegroundColor(analysis: IDjvuCompactForegroundColor) {
-    const spread = Math.max(...analysis.dominantColor) - Math.min(...analysis.dominantColor);
-    const maxChannel = Math.max(...analysis.dominantColor);
-    return (
-        analysis.colorRatio > FOREGROUND_COLOR_RATIO_MIN &&
-        spread > FOREGROUND_COLOR_SATURATION_MIN &&
-        maxChannel >= FOREGROUND_NEAR_BLACK_MAX
-    );
-}

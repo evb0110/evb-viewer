@@ -1,5 +1,3 @@
-import type { IDjvuCompactForegroundColor } from '@contracts/djvuConversionPolicy';
-
 export type TDjvuRenderMode = 'color' | 'black' | 'mask' | 'background' | 'foreground';
 
 export type TDjvuPixelFormat = 'rgba' | 'rgb' | 'pbm';
@@ -53,18 +51,6 @@ export interface IDjvuPageStructure {
     maskBytes: number | null;
     background: IDjvuPageLayerChunk | null;
     foreground: IDjvuPageLayerChunk | null;
-}
-
-export interface IDjvuPageLayerSummary {
-    width: number;
-    height: number;
-    dpi: number;
-    rotation: TDjvuRotationDegrees;
-    maskChunkBytes: number | null;
-    hasBackground: boolean;
-    backgroundWidth: number | null;
-    backgroundHeight: number | null;
-    foreground: IDjvuCompactForegroundColor | null;
 }
 
 export interface IDjvuRenderRect {

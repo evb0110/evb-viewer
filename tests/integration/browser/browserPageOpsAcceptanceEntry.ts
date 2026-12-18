@@ -14,7 +14,6 @@ import { validateBrowserPdfFile } from '@app/platform/browser-api/browserPdfVali
 import { repairBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyService';
 import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import { layoutPdfForPrint, preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
-import { readPdfCatalog } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { requireDocumentRef, type TLegacyDocumentRef } from '@contracts/documentRef';
 import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
@@ -296,7 +295,7 @@ async function runBrowserCatalogPartsAcceptance() {
                     broken,
                     bookmarks: await settleCatalogPart(async () => (await pageOps.readOutline(workingPath)).map((entry) => entry.title)),
                     pageLabels: await settleCatalogPart(async () => {
-                        const catalog = await readPdfCatalog(new Blob([bytes]));
+                        const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', { source: new Blob([bytes]) });
                         if (!catalog.pageLabels) {
                             throw new Error(catalog.pageLabelsError);
                         }
@@ -601,7 +600,9 @@ async function runBrowserBookmarkSaveAcceptance() {
                     throw new Error(`Bookmark fixture (${count}) failed to open`);
                 }
                 workingPath = opened.workingPath;
-                const catalog = await readPdfCatalog(await browserDocumentStore.readableBlob(workingPath));
+                const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', {
+                    source: await browserDocumentStore.readableBlob(workingPath),
+                });
                 const items = v.parse(v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA), catalog.bookmarks);
                 items[items.length - 1] = {
                     ...items.at(-1)!,

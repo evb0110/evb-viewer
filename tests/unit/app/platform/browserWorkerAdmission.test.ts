@@ -8,7 +8,7 @@ import {
 import type { IAcquireRendererHeavyWorkResult, IRendererHeavyWorkReclaimEvent } from '@contracts/systemPlatformFeature';
 
 describe('browserHeavyWorkerAdmission', () => {
-    it('enforces the aggregate concurrency cap across OCR, scan cleanup, search, and page ops while reserving an interactive slot', async () => {
+    it('enforces the aggregate concurrency cap across DjVu and search while reserving an interactive slot', async () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 3);
         const gates = [
             Promise.withResolvers<string>(),
@@ -19,40 +19,40 @@ describe('browserHeavyWorkerAdmission', () => {
         const started: string[] = [];
 
         // With limit=3 and interactive reserve=1, batch tasks can hold at most 2 slots.
-        const ocr1 = admission.run({ category: 'ocr', priority: 'batch' }, () => {
-            started.push('ocr-1');
+        const djvu1 = admission.run({ category: 'djvu', priority: 'batch' }, () => {
+            started.push('djvu-1');
             return gates[0]!.promise;
         });
-        const cleanup1 = admission.run({ category: 'scan-cleanup', priority: 'batch' }, () => {
-            started.push('cleanup-1');
+        const djvu2 = admission.run({ category: 'djvu', priority: 'batch' }, () => {
+            started.push('djvu-2');
             return gates[1]!.promise;
         });
-        const ocrQueued = admission.run({ category: 'ocr', priority: 'batch' }, () => {
-            started.push('ocr-2');
+        const djvuQueued = admission.run({ category: 'djvu', priority: 'batch' }, () => {
+            started.push('djvu-3');
             return gates[2]!.promise;
         });
 
-        expect(started).toEqual(['ocr-1', 'cleanup-1']);
+        expect(started).toEqual(['djvu-1', 'djvu-2']);
         expect(admission.snapshot()).toMatchObject({
             active: 2,
-            activeByCategory: { ocr: 1, 'scan-cleanup': 1, search: 0, 'page-ops': 0 },
+            activeByCategory: { djvu: 2, search: 0 },
             queuedInteractive: 0,
             queuedBatch: 1,
             limit: 3,
         });
 
-        // Interactive search claims the reserved 3rd slot immediately without waiting behind queued OCR.
+        // Interactive search claims the reserved 3rd slot immediately without waiting behind queued batch work.
         const search1 = admission.run({ category: 'search', priority: 'interactive' }, () => {
             started.push('search-1');
             return gates[3]!.promise;
         });
-        expect(started).toEqual(['ocr-1', 'cleanup-1', 'search-1']);
+        expect(started).toEqual(['djvu-1', 'djvu-2', 'search-1']);
 
-        // A second interactive page-ops request queues ahead of the waiting batch OCR task.
-        const pageOpsGate = Promise.withResolvers<string>();
-        const pageOps1 = admission.run({ category: 'page-ops', priority: 'interactive' }, () => {
-            started.push('page-ops-1');
-            return pageOpsGate.promise;
+        // A second interactive request queues ahead of the waiting batch task.
+        const interactiveGate = Promise.withResolvers<string>();
+        const djvuInteractive = admission.run({ category: 'djvu', priority: 'interactive' }, () => {
+            started.push('djvu-interactive');
+            return interactiveGate.promise;
         });
         expect(admission.snapshot()).toMatchObject({
             active: 3,
@@ -60,30 +60,30 @@ describe('browserHeavyWorkerAdmission', () => {
             queuedBatch: 1,
         });
 
-        // Releasing search-1 admits queued interactive page-ops-1 BEFORE queued batch ocr-2.
+        // Releasing search-1 admits queued interactive djvu BEFORE queued batch djvu-3.
         gates[3]!.resolve('search-done');
         await expect(search1).resolves.toBe('search-done');
         await Promise.resolve();
-        expect(started).toEqual(['ocr-1', 'cleanup-1', 'search-1', 'page-ops-1']);
+        expect(started).toEqual(['djvu-1', 'djvu-2', 'search-1', 'djvu-interactive']);
 
-        // Releasing cleanup-1 leaves active=2 (ocr-1 + page-ops-1), which still fills the batch ceiling (2).
-        // Releasing ocr-1 drops active to 1, allowing queued batch ocr-2 to start.
-        gates[1]!.resolve('cleanup-done');
-        await expect(cleanup1).resolves.toBe('cleanup-done');
-        expect(started).toEqual(['ocr-1', 'cleanup-1', 'search-1', 'page-ops-1']);
+        // Releasing djvu-2 leaves active=2 (djvu-1 + djvu-interactive), which still fills the batch ceiling (2).
+        // Releasing djvu-1 drops active to 1, allowing queued batch djvu-3 to start.
+        gates[1]!.resolve('djvu-2-done');
+        await expect(djvu2).resolves.toBe('djvu-2-done');
+        expect(started).toEqual(['djvu-1', 'djvu-2', 'search-1', 'djvu-interactive']);
 
-        gates[0]!.resolve('ocr-1-done');
-        await expect(ocr1).resolves.toBe('ocr-1-done');
+        gates[0]!.resolve('djvu-1-done');
+        await expect(djvu1).resolves.toBe('djvu-1-done');
         await Promise.resolve();
-        expect(started).toEqual(['ocr-1', 'cleanup-1', 'search-1', 'page-ops-1', 'ocr-2']);
+        expect(started).toEqual(['djvu-1', 'djvu-2', 'search-1', 'djvu-interactive', 'djvu-3']);
 
-        gates[2]!.resolve('ocr-2-done');
-        pageOpsGate.resolve('page-ops-done');
-        await expect(ocrQueued).resolves.toBe('ocr-2-done');
-        await expect(pageOps1).resolves.toBe('page-ops-done');
+        gates[2]!.resolve('djvu-3-done');
+        interactiveGate.resolve('djvu-interactive-done');
+        await expect(djvuQueued).resolves.toBe('djvu-3-done');
+        await expect(djvuInteractive).resolves.toBe('djvu-interactive-done');
         expect(admission.snapshot()).toMatchObject({
             active: 0,
-            activeByCategory: { ocr: 0, 'scan-cleanup': 0, search: 0, 'page-ops': 0 },
+            activeByCategory: { djvu: 0, search: 0 },
             queuedInteractive: 0,
             queuedBatch: 0,
         });
@@ -91,8 +91,8 @@ describe('browserHeavyWorkerAdmission', () => {
 
     it('evicts aborted queued requests immediately and makes release idempotent', async () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 2);
-        const holdRelease = await admission.acquire({ category: 'ocr', priority: 'batch' });
-        const interactiveRelease = await admission.acquire({ category: 'page-ops', priority: 'interactive' });
+        const holdRelease = await admission.acquire({ category: 'djvu', priority: 'batch' });
+        const interactiveRelease = await admission.acquire({ category: 'djvu', priority: 'interactive' });
 
         const controller = new AbortController();
         let ran = false;
@@ -120,13 +120,13 @@ describe('browserHeavyWorkerAdmission', () => {
         holdRelease();
         expect(admission.snapshot()).toMatchObject({
             active: 1,
-            activeByCategory: { ocr: 0, 'ocr-preprocess': 0, 'scan-cleanup': 0, search: 0, 'page-ops': 1 },
+            activeByCategory: { search: 0, djvu: 1 },
         });
         interactiveRelease();
         interactiveRelease();
         expect(admission.snapshot()).toMatchObject({
             active: 0,
-            activeByCategory: { ocr: 0, 'ocr-preprocess': 0, 'scan-cleanup': 0, search: 0, 'page-ops': 0 },
+            activeByCategory: { search: 0, djvu: 0 },
         });
     });
 
@@ -135,57 +135,57 @@ describe('browserHeavyWorkerAdmission', () => {
         const gates = [Promise.withResolvers<string>(), Promise.withResolvers<string>(), Promise.withResolvers<string>()];
         const started: string[] = [];
 
-        const p1 = admission.run({ category: 'page-ops', priority: 'interactive', categoryLimit: 2 }, () => {
-            started.push('page-ops-1');
+        const p1 = admission.run({ category: 'djvu', priority: 'interactive', categoryLimit: 2 }, () => {
+            started.push('djvu-1');
             return gates[0]!.promise;
         });
-        const p2 = admission.run({ category: 'page-ops', priority: 'interactive', categoryLimit: 2 }, () => {
-            started.push('page-ops-2');
+        const p2 = admission.run({ category: 'djvu', priority: 'interactive', categoryLimit: 2 }, () => {
+            started.push('djvu-2');
             return gates[1]!.promise;
         });
-        const p3 = admission.run({ category: 'page-ops', priority: 'interactive', categoryLimit: 2 }, () => {
-            started.push('page-ops-3');
+        const p3 = admission.run({ category: 'djvu', priority: 'interactive', categoryLimit: 2 }, () => {
+            started.push('djvu-3');
             return gates[2]!.promise;
         });
 
-        expect(started).toEqual(['page-ops-1', 'page-ops-2']);
+        expect(started).toEqual(['djvu-1', 'djvu-2']);
         expect(admission.snapshot()).toMatchObject({
             active: 2,
-            activeByCategory: { 'page-ops': 2 },
+            activeByCategory: { djvu: 2 },
             queuedInteractive: 1,
         });
 
-        // A queued page-ops waiter blocked only by its own categoryLimit must not block
-        // an interactive search OR an unrelated batch OCR job when aggregate slots are free.
+        // A queued djvu waiter blocked only by its own categoryLimit must not block
+        // an interactive search OR a batch search when aggregate slots are free.
         const searchGate = Promise.withResolvers<string>();
         const search = admission.run({ category: 'search', priority: 'interactive', categoryLimit: 1 }, () => {
             started.push('search-1');
             return searchGate.promise;
         });
-        const ocrGate = Promise.withResolvers<string>();
-        const ocr = admission.run({ category: 'ocr', priority: 'batch' }, () => {
-            started.push('ocr-1');
-            return ocrGate.promise;
+        const batchSearchGate = Promise.withResolvers<string>();
+        const batchSearch = admission.run({ category: 'search', priority: 'batch' }, () => {
+            started.push('search-batch');
+            return batchSearchGate.promise;
         });
-        expect(started).toEqual(['page-ops-1', 'page-ops-2', 'search-1']);
+        expect(started).toEqual(['djvu-1', 'djvu-2', 'search-1']);
 
-        // With limit=4 (batch ceiling=3), once search-1 finishes (active=2), ocr-1 can claim a batch slot
-        // while page-ops-3 stays queued on page-ops categoryLimit=2.
+        // With limit=4 (batch ceiling=3), once search-1 finishes (active=2), search-batch can claim a batch slot
+        // while djvu-3 stays queued on djvu categoryLimit=2.
         searchGate.resolve('search-done');
         await expect(search).resolves.toBe('search-done');
         await Promise.resolve();
-        expect(started).toEqual(['page-ops-1', 'page-ops-2', 'search-1', 'ocr-1']);
+        expect(started).toEqual(['djvu-1', 'djvu-2', 'search-1', 'search-batch']);
 
-        // Finishing page-ops-1 admits page-ops-3 immediately.
+        // Finishing djvu-1 admits djvu-3 immediately.
         gates[0]!.resolve('p1');
         await expect(p1).resolves.toBe('p1');
         await Promise.resolve();
-        expect(started).toEqual(['page-ops-1', 'page-ops-2', 'search-1', 'ocr-1', 'page-ops-3']);
+        expect(started).toEqual(['djvu-1', 'djvu-2', 'search-1', 'search-batch', 'djvu-3']);
 
         gates[1]!.resolve('p2');
         gates[2]!.resolve('p3');
-        ocrGate.resolve('ocr-done');
-        await Promise.all([p2, p3, ocr]);
+        batchSearchGate.resolve('batch-done');
+        await Promise.all([p2, p3, batchSearch]);
         expect(admission.snapshot().active).toBe(0);
     });
 
@@ -203,13 +203,13 @@ describe('browserHeavyWorkerAdmission', () => {
             });
 
             const firstGate = Promise.withResolvers<string>();
-            const first = admission.runDeferred({ category: 'scan-cleanup', priority: 'interactive' }, (release) => {
+            const first = admission.runDeferred({ category: 'search', priority: 'interactive' }, (release) => {
                 firstRelease = release;
                 return firstGate.promise;
             });
 
             let queuedStarted = false;
-            const queued = admission.runDeferred({ category: 'scan-cleanup', priority: 'interactive' }, (release) => {
+            const queued = admission.runDeferred({ category: 'search', priority: 'interactive' }, (release) => {
                 queuedStarted = true;
                 release();
                 return Promise.resolve('should-not-start');
@@ -232,108 +232,38 @@ describe('browserHeavyWorkerAdmission', () => {
             Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: previousWindow });
         }
     });
-
-    it('counts ocr-preprocess separately from ocr recognition and bounds synchronous drain passes across combined threaded pools', async () => {
-        const admission = new BrowserHeavyWorkerAdmission(() => 8);
-        const ocrReleases = await Promise.all(Array.from({ length: 5 }, () => admission.acquire({ category: 'ocr', priority: 'batch' })));
-
-        // Five Tesseract recognition slots must not block threaded OCR preprocessing (limit=5).
-        const threadedLimit = () => {
-            const { activeByCategory } = admission.snapshot();
-            return activeByCategory['scan-cleanup'] + activeByCategory['ocr-preprocess'] >= 5 ? 0 : 5;
-        };
-        const preprocessRelease = await admission.acquire({
-            category: 'ocr-preprocess',
-            priority: 'batch',
-            categoryLimit: threadedLimit,
-        });
-        expect(admission.snapshot()).toMatchObject({
-            active: 6,
-            activeByCategory: { ocr: 5, 'ocr-preprocess': 1 },
-        });
-        for (const release of ocrReleases) {
-            release();
-        }
-        preprocessRelease();
-
-        // Fill 5 threaded slots (4 scan-cleanup + 1 ocr-preprocess) and queue 2 more ocr-preprocess waiters.
-        const held = [
-            ...(await Promise.all(
-                Array.from({ length: 4 }, () =>
-                    admission.acquire({ category: 'scan-cleanup', priority: 'batch', categoryLimit: threadedLimit }),
-                ),
-            )),
-            await admission.acquire({ category: 'ocr-preprocess', priority: 'batch', categoryLimit: threadedLimit }),
-        ];
-        const admitted: string[] = [];
-        const queued1 = admission
-            .acquire({ category: 'ocr-preprocess', priority: 'batch', categoryLimit: threadedLimit })
-            .then((release) => {
-                admitted.push('queued-1');
-                return release;
-            });
-        const queued2 = admission
-            .acquire({ category: 'ocr-preprocess', priority: 'batch', categoryLimit: threadedLimit })
-            .then((release) => {
-                admitted.push('queued-2');
-                return release;
-            });
-        expect(admission.snapshot()).toMatchObject({
-            active: 5,
-            queuedBatch: 2,
-        });
-
-        // Releasing ONE threaded slot must admit ONLY ONE queued waiter synchronously (not both).
-        held[0]!();
-        const r1 = await queued1;
-        await Promise.resolve();
-        expect(admitted).toEqual(['queued-1']);
-        expect(admission.snapshot()).toMatchObject({
-            active: 5,
-            activeByCategory: { 'scan-cleanup': 3, 'ocr-preprocess': 2 },
-            queuedBatch: 1,
-        });
-
-        held[1]!();
-        const r2 = await queued2;
-        expect(admitted).toEqual(['queued-1', 'queued-2']);
-        for (const release of [...held.slice(2), r1, r2]) {
-            release();
-        }
-        expect(admission.snapshot().active).toBe(0);
-    });
 });
 
 const MIB = 1024 ** 2;
 
 describe('weighted browser worker admission', () => {
-    it('shares slots with OCR and PageOps and reserves a slot and 256 MiB from batch work', async () => {
+    it('shares slots with search and reserves a slot and 256 MiB from batch work', async () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 3);
-        const ocr = await admission.acquire({ category: 'ocr', priority: 'batch' });
-        const combine = await admission.acquireLane({ category: 'pdf-image-combine', priority: 'batch', estimateBytes: 900 * MIB });
-        expect(combine.residentBytes).toBe(512 * MIB);
+        const searchBatch = await admission.acquire({ category: 'search', priority: 'batch' });
+        const djvuLarge = await admission.acquireLane({ category: 'djvu', priority: 'batch', estimateBytes: 900 * MIB });
+        expect(djvuLarge.residentBytes).toBe(512 * MIB);
 
         const djvu = admission.acquireLane({ category: 'djvu', priority: 'batch', estimateBytes: 64 * MIB });
         const foregroundLane = await admission.acquireLane({ category: 'djvu', estimateBytes: 256 * MIB });
-        const pageOps = admission.acquire({ category: 'page-ops', priority: 'interactive' });
+        const searchInteractive = admission.acquire({ category: 'search', priority: 'interactive' });
         expect(admission.snapshot()).toMatchObject({
             limit: 3,
             residentBudgetBytes: 768 * MIB,
             activeResidentBytes: 768 * MIB,
             active: 3,
-            activeByCategory: { ocr: 1, 'pdf-image-combine': 1, djvu: 1, 'page-ops': 0 },
+            activeByCategory: { search: 1, djvu: 2 },
             queuedBatch: 1,
             queuedInteractive: 1,
         });
 
-        ocr();
-        const releasePageOps = await pageOps;
+        searchBatch();
+        const releaseSearch = await searchInteractive;
         expect(admission.snapshot()).toMatchObject({ active: 3, queuedBatch: 1, queuedInteractive: 0 });
         foregroundLane.release();
         // Free slots alone cannot admit another batch when the byte ceiling is full.
-        releasePageOps();
+        releaseSearch();
         expect(admission.snapshot()).toMatchObject({ active: 1, queuedBatch: 1 });
-        combine.release();
+        djvuLarge.release();
         (await djvu).release();
         expect(admission.snapshot()).toMatchObject({ active: 0, queuedBatch: 0, activeResidentBytes: 0 });
     });
@@ -344,7 +274,7 @@ describe('weighted browser worker admission', () => {
         const reclaim = vi.fn(() => parked.release());
         parked.park(64 * MIB, reclaim);
         const running = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
-        const oversized = admission.acquireLane({ category: 'pdf-image-combine', estimateBytes: 600 * MIB });
+        const oversized = admission.acquireLane({ category: 'djvu', estimateBytes: 600 * MIB });
         expect(admission.snapshot()).toMatchObject({ active: 1, queuedInteractive: 1 });
         running.release();
         const exclusive = await oversized;
@@ -363,7 +293,7 @@ describe('weighted browser worker admission', () => {
         const oldest = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
         const oldestReclaim = vi.fn(() => oldest.release());
         oldest.park(64 * MIB, oldestReclaim);
-        const youngest = await admission.acquireLane({ category: 'pdf-image-combine', estimateBytes: 64 * MIB });
+        const youngest = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
         const youngestReclaim = vi.fn(() => youngest.release());
         youngest.park(64 * MIB, youngestReclaim);
 
@@ -375,7 +305,7 @@ describe('weighted browser worker admission', () => {
 
         const controller = new AbortController();
         const resume = admission.acquireLane({
-            category: 'pdf-image-combine',
+            category: 'djvu',
             estimateBytes: 80 * MIB,
             resume: youngest,
             signal: controller.signal,
@@ -388,7 +318,7 @@ describe('weighted browser worker admission', () => {
         expect(youngest).toMatchObject({ state: 'parked', residentBytes: 64 * MIB, pinned: false });
 
         foregroundLane.release();
-        expect(await admission.acquireLane({ category: 'pdf-image-combine', estimateBytes: 80 * MIB, resume: youngest })).toBe(youngest);
+        expect(await admission.acquireLane({ category: 'djvu', estimateBytes: 80 * MIB, resume: youngest })).toBe(youngest);
         expect(admission.snapshot()).toMatchObject({ activeResidentBytes: 80 * MIB, parkedResidentBytes: 128 * MIB });
         youngest.report(400 * MIB);
         expect(admission.snapshot().activeResidentBytes).toBe(400 * MIB);
@@ -405,7 +335,7 @@ describe('weighted browser worker admission', () => {
             const admission = new BrowserHeavyWorkerAdmission(() => 1);
             const parked = await admission.acquireLane({ category: 'djvu', estimateBytes: 64 * MIB });
             parked.park(64 * MIB);
-            const release = await admission.acquire({ category: 'page-ops', priority: 'interactive' });
+            const release = await admission.acquire({ category: 'search', priority: 'interactive' });
             const controller = new AbortController();
             const wait = admission.acquireLane({
                 category: 'djvu',
@@ -543,7 +473,7 @@ describe('desktop renderer heavy work lease integration', () => {
 
         try {
             // Synchronous tryAcquire must refuse while the window holds no desktop lease.
-            expect(admission.tryAcquire('scan-cleanup')).toBeNull();
+            expect(admission.tryAcquire('djvu')).toBeNull();
             expect(admission.snapshot()).toMatchObject({
                 limit: 1,
                 residentBudgetBytes: DESKTOP_RENDERER_HEAVY_WORK_ENVELOPE_BYTES,
@@ -555,12 +485,12 @@ describe('desktop renderer heavy work lease integration', () => {
             const firstGate = Promise.withResolvers<string>();
             const secondGate = Promise.withResolvers<string>();
 
-            const firstTask = admission.run({ category: 'scan-cleanup' }, () => {
+            const firstTask = admission.run({ category: 'djvu' }, () => {
                 started.push('first');
                 firstStarted.resolve();
                 return firstGate.promise;
             });
-            const secondTask = admission.run({ category: 'page-ops' }, () => {
+            const secondTask = admission.run({ category: 'search' }, () => {
                 started.push('second');
                 secondStarted.resolve();
                 return secondGate.promise;
@@ -578,32 +508,19 @@ describe('desktop renderer heavy work lease integration', () => {
             expect(admission.snapshot()).toMatchObject({ active: 1, queuedInteractive: 1 });
             expect(harness.releaseCalls).toHaveLength(0);
 
-            // Finishing `first` retires only its scan-cleanup-preview workload tag and hands the same busy cycle directly to `second`.
+            // Finishing `first` hands the same busy cycle directly to `second`.
             firstGate.resolve('first-done');
             await expect(firstTask).resolves.toBe('first-done');
-            await Promise.all([secondStarted.promise, harness.waitForReleaseCount(1)]);
+            await secondStarted.promise;
             expect(started).toEqual(['first', 'second']);
             expect(harness.acquireCalls).toHaveLength(1);
-            expect(harness.releaseCalls).toEqual([
-                {
-                    cycleId: grant.cycleId,
-                    leaseId: grant.leaseId,
-                    retainDjvuDecoder: false,
-                    workload: 'scan-cleanup-preview',
-                },
-            ]);
+            expect(harness.releaseCalls).toHaveLength(0);
 
             // Finishing the last active hold tears down the desktop busy cycle.
             secondGate.resolve('second-done');
             await expect(secondTask).resolves.toBe('second-done');
-            await harness.waitForReleaseCount(2);
+            await harness.waitForReleaseCount(1);
             expect(harness.releaseCalls).toEqual([
-                {
-                    cycleId: grant.cycleId,
-                    leaseId: grant.leaseId,
-                    retainDjvuDecoder: false,
-                    workload: 'scan-cleanup-preview',
-                },
                 {
                     cycleId: grant.cycleId,
                     leaseId: grant.leaseId,
@@ -624,7 +541,7 @@ describe('desktop renderer heavy work lease integration', () => {
         try {
             const controller = new AbortController();
             const task = vi.fn(async () => 'never');
-            const pending = admission.run({ category: 'scan-cleanup', signal: controller.signal }, task);
+            const pending = admission.run({ category: 'djvu', signal: controller.signal }, task);
 
             expect(harness.pendingGrants).toHaveLength(1);
             expect(harness.pendingGrants[0]!.signal?.aborted).toBe(false);
@@ -827,13 +744,13 @@ describe('desktop renderer heavy work lease integration', () => {
         const admission = new BrowserHeavyWorkerAdmission(() => 3, { desktopLease: client });
 
         expect(client.isEnabled()).toBe(false);
-        const hold = await client.acquire('scan-cleanup-preview');
+        const hold = await client.acquire('djvu-decode');
         expect(hold.isDesktopLeased).toBe(false);
         await hold.release();
 
         // Browser concurrency limit (3) and synchronous tryAcquire stay intact.
-        const r1 = admission.tryAcquire('ocr', 'batch');
-        const r2 = admission.tryAcquire('scan-cleanup', 'batch');
+        const r1 = admission.tryAcquire('djvu', 'batch');
+        const r2 = admission.tryAcquire('djvu', 'batch');
         const r3 = admission.tryAcquire('search', 'interactive');
         expect(r1).not.toBeNull();
         expect(r2).not.toBeNull();

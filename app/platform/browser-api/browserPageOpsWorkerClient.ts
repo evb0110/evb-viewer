@@ -1,6 +1,4 @@
 import type { FileOperation } from '@contracts/engine.generated';
-import { canUseBrowserWorker } from '@app/platform/browser-api/browserWorkerClient';
-import type { TBrowserHeavyWorkerPriority } from '@app/platform/browser-api/browserWorkerAdmission';
 import {
     blobToUint8Array,
     createBrowserPageOpsFailure,
@@ -26,14 +24,9 @@ import * as v from 'valibot';
 
 export { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 
-export function canUseBrowserPageOpsWorker() {
-    return canUseBrowserWorker();
-}
-
 export interface IRunBrowserPageOpsWorkerRequestOptions {
     signal?: AbortSignal;
     dedicated?: boolean;
-    admissionPriority?: TBrowserHeavyWorkerPriority;
     timeoutMs?: number;
     requireWorker?: boolean;
     onEngineIdentity?: (sha256: string) => void;
@@ -116,25 +109,6 @@ async function runHostFileWriterRequest(
                     ...(data ? { data } : {}),
                 };
             }
-            case 'printAppearances': {
-                const result = await runBrowserPdfOperation(
-                    { operation: 'printLayoutFile', pages: [], payload: 'single auto' },
-                    [request.payload.source],
-                    signal ? { signal } : undefined,
-                );
-                const data =
-                    result.output && result.output.size > request.payload.source.size
-                        ? await blobToUint8Array(result.output.slice(request.payload.source.size))
-                        : new Uint8Array(0);
-                const parsed = v.safeParse(
-                    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.printAppearances,
-                    { data, pageCount: result.report.pageCount, report: result.report.data },
-                    { abortEarly: true },
-                );
-                return parsed.success
-                    ? parsed.output
-                    : createBrowserPageOpsFailure('invalid-request', 'Document engine returned malformed print appearances output');
-            }
             case 'printLayoutFile': {
                 const { source, pageNumbers, viewMode, orientation, output } = request.payload;
                 const result = await runBrowserPdfOperation(
@@ -165,77 +139,6 @@ async function runHostFileWriterRequest(
                     ? parsed.output
                     : createBrowserPageOpsFailure('invalid-request', 'Document engine returned malformed print layout output');
             }
-            case 'recompressImages':
-            case 'replacePageImages': {
-                const isReplace = request.type === 'replacePageImages';
-                const inputs = isReplace ? [request.payload.source, ...request.payload.replacementPdfs] : [request.payload.source];
-                const { output } = request.payload;
-                const result = await runBrowserPdfOperation(
-                    {
-                        operation: isReplace ? 'replacePageImagesFile' : 'recompressImagesFile',
-                        payload: request.payload.instructions,
-                    },
-                    inputs,
-                    {
-                        ...(signal ? { signal } : {}),
-                        ...(output !== null ? { outputPath: output } : {}),
-                    },
-                );
-                const data =
-                    output === null
-                        ? result.output && result.output.size > request.payload.source.size
-                            ? await blobToUint8Array(result.output.slice(request.payload.source.size))
-                            : new Uint8Array(0)
-                        : undefined;
-                const length = result.report.appended ? Math.max(0, result.report.bytes - request.payload.source.size) : 0;
-                const parsed = v.safeParse(
-                    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[request.type],
-                    {
-                        status: 'written',
-                        pageCount: result.report.pageCount,
-                        length,
-                        report: result.report.data,
-                        ...(data ? { data } : {}),
-                    },
-                    { abortEarly: true },
-                );
-                return parsed.success
-                    ? parsed.output
-                    : createBrowserPageOpsFailure('invalid-request', 'Document engine returned malformed output');
-            }
-            case 'splitPagesFile':
-            case 'overlayTextFile': {
-                const isOverlay = request.type === 'overlayTextFile';
-                const inputs = isOverlay ? [request.payload.target, request.payload.source] : [request.payload.source];
-                const { output } = request.payload;
-                const result = await runBrowserPdfOperation(
-                    {
-                        operation: isOverlay ? 'overlayTextFile' : 'splitPagesFile',
-                        payload: request.payload.instructions,
-                    },
-                    inputs,
-                    {
-                        ...(signal ? { signal } : {}),
-                        ...(output !== null ? { outputPath: output } : {}),
-                    },
-                );
-                const data = output === null && result.output ? await blobToUint8Array(result.output) : undefined;
-                const parsed = v.safeParse(
-                    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[request.type],
-                    {
-                        status: 'written',
-                        pageCount: result.report.pageCount,
-                        length: result.report.bytes,
-                        appendedTo: 0,
-                        report: result.report.data,
-                        ...(data ? { data } : {}),
-                    },
-                    { abortEarly: true },
-                );
-                return parsed.success
-                    ? parsed.output
-                    : createBrowserPageOpsFailure('invalid-request', 'Document engine returned malformed output');
-            }
             default:
                 return assertNever(request);
         }
@@ -252,15 +155,7 @@ async function runHostFileWriterRequest(
 }
 
 function isHostFileWriterType(type: TBrowserPageOpsWorkerRequestType): type is THostFileWriterType {
-    return (
-        type === 'pageStructure' ||
-        type === 'printAppearances' ||
-        type === 'printLayoutFile' ||
-        type === 'splitPagesFile' ||
-        type === 'overlayTextFile' ||
-        type === 'recompressImages' ||
-        type === 'replacePageImages'
-    );
+    return type === 'pageStructure' || type === 'printLayoutFile';
 }
 
 function throwsOnFailure(type: TBrowserPageOpsWorkerRequestType): boolean {

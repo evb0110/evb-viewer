@@ -500,7 +500,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     ],
     'settings:save': [{ theme: 'dark' }],
     'shell:openExternal': ['https://example.test/'],
-    'system:rendererHeavyWork:acquire': [{ cycleId: 'cycle-fixture-1', workload: 'scan-cleanup-preview' }],
+    'system:rendererHeavyWork:acquire': [{ cycleId: 'cycle-fixture-1', workload: 'djvu-decode' }],
     'system:rendererHeavyWork:release': [{ cycleId: 'cycle-fixture-1', leaseId: 'rhw-7-1', retainDjvuDecoder: false }],
     'updates:setChannel': ['nightly'],
     'updates:skipVersion': ['1.2.3'],

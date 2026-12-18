@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import { encodePbmP4Header, encodePgmP5Header, encodePpmP6Header } from '@djvu-core/djvuPnm';
 import { shutdownDesktopEngine } from '@electron/engine';
 import { convertDjvuPageToImage } from '@electron/features/djvu/main/ddjvuConversion';
 import { readDjvuDocInfo, readDjvuPageTextRaw } from '@electron/features/djvu/main/djvuRead';
@@ -388,8 +387,8 @@ describe('Desktop DjVu interactive reads via evb-engine djvu-read', () => {
             });
             expect(ppmResult).toMatchObject({ success: true, width: oddWidth, height: oddHeight, present: true });
             const ppmBytes = await readFile(ppmOut);
-            const ppmHeader = encodePpmP6Header(oddWidth, oddHeight);
-            expect(ppmBytes.subarray(0, ppmHeader.byteLength).equals(Buffer.from(ppmHeader))).toBe(true);
+            const ppmHeader = Buffer.from(`P6\n${oddWidth} ${oddHeight}\n255\n`, 'ascii');
+            expect(ppmBytes.subarray(0, ppmHeader.byteLength).equals(ppmHeader)).toBe(true);
             expect(ppmBytes.byteLength).toBe(ppmHeader.byteLength + oddWidth * oddHeight * 3);
 
             const pbmResult = await convertDjvuPageToImage(layeredPath, pbmOut, 1, 'odd-pbm', {
@@ -400,8 +399,8 @@ describe('Desktop DjVu interactive reads via evb-engine djvu-read', () => {
             });
             expect(pbmResult).toMatchObject({ success: true, width: oddWidth, height: oddHeight, present: true });
             const pbmBytes = await readFile(pbmOut);
-            const pbmHeader = encodePbmP4Header(oddWidth, oddHeight);
-            expect(pbmBytes.subarray(0, pbmHeader.byteLength).equals(Buffer.from(pbmHeader))).toBe(true);
+            const pbmHeader = Buffer.from(`P4\n${oddWidth} ${oddHeight}\n`, 'ascii');
+            expect(pbmBytes.subarray(0, pbmHeader.byteLength).equals(pbmHeader)).toBe(true);
             expect(pbmBytes.byteLength).toBe(pbmHeader.byteLength + Math.ceil(oddWidth / 8) * oddHeight);
 
             const pgmResult = await convertDjvuPageToImage(layeredPath, pgmOut, 1, 'odd-pgm', {
@@ -412,8 +411,8 @@ describe('Desktop DjVu interactive reads via evb-engine djvu-read', () => {
             });
             expect(pgmResult).toMatchObject({ success: true, width: oddWidth, height: oddHeight, present: true });
             const pgmBytes = await readFile(pgmOut);
-            const pgmHeader = encodePgmP5Header(oddWidth, oddHeight);
-            expect(pgmBytes.subarray(0, pgmHeader.byteLength).equals(Buffer.from(pgmHeader))).toBe(true);
+            const pgmHeader = Buffer.from(`P5\n${oddWidth} ${oddHeight}\n255\n`, 'ascii');
+            expect(pgmBytes.subarray(0, pgmHeader.byteLength).equals(pgmHeader)).toBe(true);
             expect(pgmBytes.byteLength).toBe(pgmHeader.byteLength + oddWidth * oddHeight);
 
             // Missing mask layer fills P4 with zeros and P5/P6 with 0xff white.
@@ -431,7 +430,7 @@ describe('Desktop DjVu interactive reads via evb-engine djvu-read', () => {
             ).toMatchObject({ success: true, width: oddWidth, height: oddHeight, present: false });
             expect(
                 (await readFile(missingPbmOut)).equals(
-                    Buffer.from(concatBytes([encodePbmP4Header(oddWidth, oddHeight), new Uint8Array(Math.ceil(oddWidth / 8) * oddHeight)])),
+                    Buffer.from(concatBytes([pbmHeader, new Uint8Array(Math.ceil(oddWidth / 8) * oddHeight)])),
                 ),
             ).toBe(true);
 
@@ -445,7 +444,7 @@ describe('Desktop DjVu interactive reads via evb-engine djvu-read', () => {
             ).toMatchObject({ success: true, width: oddWidth, height: oddHeight, present: false });
             expect(
                 (await readFile(missingPgmOut)).equals(
-                    Buffer.from(concatBytes([encodePgmP5Header(oddWidth, oddHeight), new Uint8Array(oddWidth * oddHeight).fill(255)])),
+                    Buffer.from(concatBytes([pgmHeader, new Uint8Array(oddWidth * oddHeight).fill(255)])),
                 ),
             ).toBe(true);
 
@@ -459,7 +458,7 @@ describe('Desktop DjVu interactive reads via evb-engine djvu-read', () => {
             ).toMatchObject({ success: true, width: oddWidth, height: oddHeight, present: false });
             expect(
                 (await readFile(missingPpmOut)).equals(
-                    Buffer.from(concatBytes([encodePpmP6Header(oddWidth, oddHeight), new Uint8Array(oddWidth * oddHeight * 3).fill(255)])),
+                    Buffer.from(concatBytes([ppmHeader, new Uint8Array(oddWidth * oddHeight * 3).fill(255)])),
                 ),
             ).toBe(true);
         },
