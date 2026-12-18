@@ -43,14 +43,24 @@ export const FORBIDDEN_PREFIXES = [
     '/vendor',
     '/poppler',
     '/resources/poppler',
+    '/resources/wasm',
     '/scan-cleanup',
     '/resources/scan-cleanup',
+    '/dist-electron/pdf-raster',
     '/nuxt-output/public/wasm/by-content',
     '/nuxt-output/public/pdf',
     '/nuxt-output/public/pdfjs',
 ];
 
 export const EXPECTED_UNPACKED_DIST_ELECTRON = ['package.json'];
+
+const DESKTOP_VIEWER_WASM_SET = new Set(DESKTOP_VIEWER_WASM);
+const ALLOWED_PACKAGED_DIST_ELECTRON_EXACT = new Set([
+    '/dist-electron/main.js',
+    '/dist-electron/preload.cjs',
+    '/dist-electron/package.json',
+]);
+const ALLOWED_PACKAGED_MAIN_CHUNK_PATTERN = /^\/dist-electron\/main-chunk-[^/]+\.js$/u;
 
 /** @param {string} rootDir */
 function findAsarArchives(rootDir) {
@@ -170,6 +180,21 @@ export function collectEntryViolations(entries) {
         }
         if (path.posix.basename(entry).startsWith('favicon-dev')) {
             problems.push(`dev favicon should not ship: ${entry}`);
+            continue;
+        }
+        if (entry.startsWith('/nuxt-output/public/wasm/')) {
+            const relativeWasmEntry = entry.slice('/nuxt-output/public/wasm/'.length);
+            if (!DESKTOP_VIEWER_WASM_SET.has(relativeWasmEntry)) {
+                problems.push(`forbidden entry present: ${entry}`);
+            }
+            continue;
+        }
+        if (
+            entry.startsWith('/dist-electron/') &&
+            !ALLOWED_PACKAGED_DIST_ELECTRON_EXACT.has(entry) &&
+            !ALLOWED_PACKAGED_MAIN_CHUNK_PATTERN.test(entry)
+        ) {
+            problems.push(`unexpected dist-electron entry: ${entry}`);
         }
     }
 
@@ -232,6 +257,23 @@ export function collectUnpackedViolations(asarPath) {
         } catch {
             problems.push(`missing unpacked file: nuxt-output/public/wasm/${wasmFile}`);
         }
+    }
+    try {
+        for (const present of readdirSync(unpackedWasmDir).sort()) {
+            if (!DESKTOP_VIEWER_WASM_SET.has(present)) {
+                problems.push(`unexpected unpacked file: nuxt-output/public/wasm/${present}`);
+            }
+        }
+    } catch {
+        // Missing unpacked WASM files are already reported above.
+    }
+
+    const retiredDesktopWasmDir = path.join(`${asarPath}.unpacked`, 'resources', 'wasm');
+    try {
+        statSync(retiredDesktopWasmDir);
+        problems.push('forbidden unpacked directory: resources/wasm');
+    } catch {
+        // Retired resources/wasm directory is absent as expected.
     }
     return problems;
 }

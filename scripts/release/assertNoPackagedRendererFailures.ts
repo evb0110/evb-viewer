@@ -13,7 +13,7 @@ const RETIRED_NATIVE_TOOL_ENV_VARS = [
 const EXTRA_RETIRED_NATIVE_TOOL_BINARIES = ['evb-scan-cleanup', 'evb-pdf-image-combine'] as const;
 
 const RETIRED_NATIVE_TOOL_PATTERN =
-    /(?:^|[\s"'/\\=:(])(?:pdftoppm|pdftotext|pdfinfo|pdfimages|pdftocairo)(?:\.exe)?(?=$|[\s"'/\\):,;])|(?:^|[\s"'/\\=:(])evb-(?:scan-cleanup|pdf-image-combine)(?:\.exe)?(?=$|[\s"'/\\):,;])(?![.-](?:wasm|threads|host))/iu;
+    /(?:^|[\s"'/\\=:(])(?:(?:pdftoppm|pdftotext|pdfinfo|pdfimages|pdftocairo|evb-scan-cleanup|evb-pdf-image-combine)(?:\.exe)?|evb-(?:qpdf|tesseract(?:-[^\s"'/\\):,;]+)?|djvulibre)\.(?:mjs|wasm)|evb-(?:scan-cleanup(?:-threads)?|pdf-image-combine-host|pdf-page-ops|raster-io)\.wasm)(?=$|[\s"'/\\):,;])/iu;
 
 export function stripRetiredNativeToolEnv(
     env: NodeJS.ProcessEnv,

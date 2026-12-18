@@ -467,27 +467,85 @@ windows_pe_allowed_machines_for_release_arch() {
   esac
 }
 
-# A version number cannot tell a current cleanup module from one built before the
-# fields its consumers now read. This runs the unpacked scan-cleanup worker and
-# WASM module over a synthesized spread and asserts the fold-clip terms come back
-# in both leaves' metadata.
+# A version number cannot tell a current evb-engine binary from one built before
+# the scan-cleanup geometry fields its consumers read. This runs the packaged
+# evb-engine binary over a synthesized spread/cohort PDF via scan-detect and
+# scan-convert and asserts the fold-clip terms come back in both leaves'
+# renderGeometry diagnostics.
 run_packaged_scan_cleanup_fold_clip_smoke() {
-  local worker_path="$resource_root/app.asar.unpacked/dist-electron/scan-cleanup-engine-worker.js"
-  local wasm_path="$resource_root/app.asar.unpacked/nuxt-output/public/wasm/evb-scan-cleanup.wasm"
+  local engine_path
+  engine_path="$(packaged_entry_path evb-engine)"
 
-  if [ ! -f "$worker_path" ]; then
-    echo "Error: Missing packaged scan-cleanup worker for fold-clip smoke test ($worker_path)"
-    exit 1
-  fi
-  if [ ! -f "$wasm_path" ]; then
-    echo "Error: Missing packaged scan-cleanup WASM module for fold-clip smoke test ($wasm_path)"
+  if [ ! -f "$engine_path" ]; then
+    echo "Error: Missing packaged evb-engine binary for fold-clip smoke test ($engine_path)"
     exit 1
   fi
 
-  echo "Functionally smoke testing packaged scan-cleanup WASM metadata: $worker_path ($wasm_path)"
-  if ! node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs "$worker_path" "$wasm_path"; then
+  echo "Functionally smoke testing packaged evb-engine scan-cleanup fold-clip metadata: $engine_path"
+  local exit_code=0
+  if node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs "$engine_path"; then
+    return 0
+  else
+    exit_code=$?
+  fi
+
+  if [ "$platform" = "mac" ] && [ "$exit_code" -eq 137 ] && is_macos_app_adhoc_signed "$mac_app_path"; then
+    local relative_tool_path="${engine_path#"$native_tool_root"/}"
+    local tool_family="${relative_tool_path%%/*}"
+    local remaining_path="${relative_tool_path#*/}"
+    local tool_tag="${remaining_path%%/*}"
+    local payload_root="$native_tool_root/$tool_family/$tool_tag"
+    local temp_dir
+    temp_dir="$(mktemp -d)"
+    local mirror_root="$temp_dir/native-tools"
+    local mirror_payload_root="$mirror_root/$tool_family/$tool_tag"
+    local mirror_engine_path="$mirror_root/$relative_tool_path"
+    mkdir -p "$(dirname "$mirror_payload_root")"
+    cp -R "$payload_root" "$mirror_payload_root"
+    echo "Ad-hoc macOS app execution was killed by provenance policy; fold-clip smoke testing copied signed payload outside .app: $mirror_engine_path"
+    if node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs "$mirror_engine_path"; then
+      rm -rf "$temp_dir"
+      return 0
+    else
+      exit_code=$?
+      rm -rf "$temp_dir"
+      exit "$exit_code"
+    fi
+  fi
+
+  exit "$exit_code"
+}
+
+run_packaged_tool_version_smoke() {
+  local tool_name="$1"
+  local tool_path="$2"
+  local output_file
+  output_file="$(mktemp)"
+
+  if [ ! -f "$tool_path" ]; then
+    echo "Error: Missing packaged tool for smoke test ($tool_path)"
+    rm -f "$output_file"
     exit 1
   fi
+
+  echo "Smoke testing packaged tool: $tool_path --version"
+  local exit_code=0
+  if "$tool_path" --version >"$output_file" 2>&1; then
+    exit_code=0
+  else
+    exit_code=$?
+  fi
+
+  if ! node scripts/release/assert-packaged-tool-smoke.mjs "$tool_name" "$exit_code" "$output_file"; then
+    cat "$output_file"
+    rm -f "$output_file"
+    if [ "$exit_code" -eq 0 ]; then
+      exit 1
+    fi
+    exit "$exit_code"
+  fi
+
+  rm -f "$output_file"
 }
 
 if [ "$platform" = "mac" ]; then
@@ -579,6 +637,7 @@ if [ "$platform" = "linux" ]; then
     fi
   fi
 
+  run_packaged_tool_version_smoke "evb-engine" "$(packaged_entry_path evb-engine)"
   run_packaged_scan_cleanup_fold_clip_smoke
 fi
 
@@ -598,6 +657,7 @@ if [ "$platform" = "win" ]; then
   rm -f "$windows_pe_files"
   windows_pe_files=""
 
+  run_packaged_tool_version_smoke "evb-engine" "$(packaged_entry_path evb-engine)"
   run_packaged_scan_cleanup_fold_clip_smoke
 fi
 

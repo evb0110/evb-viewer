@@ -18,16 +18,34 @@ describe('packaged core PDF smoke renderer failure policy', () => {
         ).toThrow(/reported 2 error\(s\).*failed to load workspace.*render crashed/su);
     });
 
-    it('rejects product logs referencing retired native tools while allowing shipped WASM modules', () => {
+    it('rejects product logs referencing retired native tools or obsolete C/WASM engines while allowing current desktop artifacts', () => {
         expect(() =>
             assertNoRetiredNativeToolRequests([
-                'loaded evb-scan-cleanup.wasm and evb-scan-cleanup-threads.wasm',
-                'loaded evb-pdf-image-combine-host.wasm',
+                'spawned evb-engine serve',
+                'loaded evb-pdf-reader.wasm, evb-pdf-tile.wasm, evb-pdf-search.wasm, and evb-djvu.wasm',
+                'created /tmp/.evb-scan-cleanup-sidecars/journal.json',
+                'recorded /tmp/.evb-scan-cleanup-completed-outputs.json',
             ]),
         ).not.toThrow();
-        expect(() => assertNoRetiredNativeToolRequests(['spawn pdftoppm ENOENT'])).toThrow(/retired native tool/u);
-        expect(() => assertNoRetiredNativeToolRequests(['exec evb-scan-cleanup --manifest foo.json'])).toThrow(/retired native tool/u);
-        expect(() => assertNoRetiredNativeToolRequests(['spawn pdftotext.exe failed'])).toThrow(/retired native tool/u);
+        const retiredLines = [
+            'spawn pdftoppm ENOENT',
+            'exec evb-scan-cleanup --manifest foo.json',
+            'spawn pdftotext.exe failed',
+            'loaded evb-scan-cleanup.wasm',
+            'loaded evb-scan-cleanup-threads.wasm',
+            'loaded evb-pdf-image-combine-host.wasm',
+            'loaded evb-qpdf.wasm',
+            'loaded evb-qpdf.mjs',
+            'loaded evb-tesseract.wasm',
+            'loaded evb-tesseract-threads.mjs',
+            'loaded evb-tesseract-5.5.3-r5.wasm',
+            'loaded evb-djvulibre.wasm',
+            'loaded evb-pdf-page-ops.wasm',
+            'loaded evb-raster-io.wasm',
+        ];
+        for (const line of retiredLines) {
+            expect(() => assertNoRetiredNativeToolRequests([line]), line).toThrow(/retired native tool/u);
+        }
     });
 
     it('reports active phase and elapsed seconds on timeout failures and termination signals', () => {
@@ -55,10 +73,11 @@ describe('packaged core PDF smoke renderer failure policy', () => {
         expect(logs).toEqual(['[packaged-smoke] [phase] open core PDF and wait for interactive viewer']);
     });
 
-    it('rejects text-probe, WASM integrity, missing page-ops module, and legacy PDF.js log failures', () => {
+    it('rejects text-probe, missing engine, WASM integrity, missing viewer WASM, and legacy PDF.js log failures', () => {
         expect(() =>
             assertNoPackagedTextProbeFailures([
-                'loaded evb-pdf-page-ops.wasm for search and OCR probing',
+                'started evb-engine for search and OCR probing',
+                'loaded evb-pdf-reader.wasm and evb-pdf-tile.wasm',
                 'Packaged core-PDF smoke passed',
             ]),
         ).not.toThrow();
@@ -66,7 +85,9 @@ describe('packaged core PDF smoke renderer failure policy', () => {
         const failureLines = [
             'Existing-text probe failed for page 2: timeout',
             'Painted-text box probe failed for hybrid pages: broken stream',
-            'WASM integrity check failed for page-ops: SHA-256 mismatch',
+            'WASM integrity check failed for pdf-reader: SHA-256 mismatch',
+            'The document engine is missing. Rebuild native tools.',
+            'evb-pdf-reader.wasm was not found',
             'evb-pdf-page-ops.wasm was not found',
             'Rust viewer text query returned unsupported for page 2',
             'PDF.js snapshot manifest is unreadable',

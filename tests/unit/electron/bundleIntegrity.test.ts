@@ -3,51 +3,25 @@ import { existsSync } from 'fs';
 import { readFile, readdir, stat } from 'fs/promises';
 import { basename, join } from 'path';
 import { promisify } from 'util';
-import { pathToFileURL } from 'url';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { WORKER_BUNDLES } from '@electron-worker-bundles/electronWorkerBundles.js';
 import type { Metafile } from 'esbuild';
 
 const execFileAsync = promisify(execFile);
 
-interface IDynamicCodeAnalysis {
-    allowedIdioms: string[];
-    violations: Array<{
-        excerpt: string;
-        kind: string;
-    }>;
-}
-
-interface IWorkerDynamicCodePolicyModule {
-    analyzeDynamicCodeConstruction: (content: string) => IDynamicCodeAnalysis;
-}
-
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
-
-// Resolved from this file, not the working directory, so the suite behaves the
-// same however the runner was launched.
-const { analyzeDynamicCodeConstruction } = (await import(
-    pathToFileURL(join(REPO_ROOT, 'scripts/lib/worker-dynamic-code-policy.mjs')).href
-)) as IWorkerDynamicCodePolicyModule;
-
 const DIST_DIR = join(REPO_ROOT, 'dist-electron');
 const MAIN_METAFILE = 'main.meta.json';
 const PRELOAD_METAFILE = 'preload.meta.json';
-const PDF_SEARCH_METAFILE = 'pdf-search-worker.meta.json';
 const SOURCE_ROOTS = [
     join(REPO_ROOT, 'electron'),
     join(REPO_ROOT, 'packages', 'contracts'),
-    join(REPO_ROOT, 'packages', 'electron-worker-bundles'),
+    join(REPO_ROOT, 'packages', 'document-store'),
     join(REPO_ROOT, 'packages', 'i18n-app'),
     join(REPO_ROOT, 'packages', 'i18n-core'),
     join(REPO_ROOT, 'packages', 'node-runtime'),
     join(REPO_ROOT, 'packages', 'pdf-core'),
     join(REPO_ROOT, 'packages', 'wasm-runtime'),
 ];
-
-interface IBundleCheck {
-    file: string;
-}
 
 interface IElectronBundleMetafileFixture {
     metafile: Metafile;
@@ -60,22 +34,17 @@ interface IElectronBundleMetafileFixture {
 type TMetafileOutputMap = Metafile['outputs'];
 type TMetafileImportKind = Metafile['outputs'][string]['imports'][number]['kind'];
 
-const MAIN_BUNDLE_CHECK: IBundleCheck = {
-    file: 'main.js',
-};
+const BASE_BUILD_OUTPUT_FILES = ['main.js', 'preload.cjs', 'package.json', MAIN_METAFILE, PRELOAD_METAFILE];
+const ALLOWED_DIST_ELECTRON_EXACT = new Set([
+    'main.js',
+    'preload.cjs',
+    'package.json',
+    MAIN_METAFILE,
+    PRELOAD_METAFILE,
+    'ephemeral-session-entry.mjs',
+]);
+const ALLOWED_DIST_ELECTRON_PATTERNS = [/^main-chunk-[^/]+\.js$/u, /^main(?:-chunk-[^/]+)?\.js\.map$/u];
 
-const PRELOAD_BUNDLE_CHECK: IBundleCheck = {
-    file: 'preload.cjs',
-};
-
-const BUNDLE_CHECKS: IBundleCheck[] = [
-    MAIN_BUNDLE_CHECK,
-    PRELOAD_BUNDLE_CHECK,
-    ...WORKER_BUNDLES.map((bundle) => ({
-        file: bundle.fileName,
-    })),
-];
-const BASE_BUILD_OUTPUT_FILES = [...BUNDLE_CHECKS.map((check) => check.file), MAIN_METAFILE, PRELOAD_METAFILE, PDF_SEARCH_METAFILE];
 const MAIN_FORBIDDEN_EAGER_INPUT_SUBSTRINGS = [
     '/node_modules/@anthropic-ai/claude-agent-sdk/',
     '/node_modules/@sentry/core/',
@@ -101,33 +70,14 @@ const MAIN_FORBIDDEN_CLOSURE_INPUT_SUBSTRINGS = [
     '/electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter.ts',
     '/electron/native-tools/pdfImageCombineHostAdapter.ts',
     '/packages/wasm-runtime/nativeWasmTool.ts',
+    '/packages/electron-worker-bundles/',
 ];
 
 let latestSourceMtimeMs = 0;
 let mainBundleFixture: IElectronBundleMetafileFixture;
 
-const WORKER_BUNDLE_FILES = new Set(WORKER_BUNDLES.map((bundle) => bundle.fileName));
-const ELECTRON_FREE_WORKER_BUNDLE_FILES = new Set(
-    WORKER_BUNDLES
-        // The utility process hosts and engine threads run outside Electron main.
-        .filter(
-            (bundle) =>
-                bundle.id === 'desktop-engine-host' ||
-                bundle.id === 'pdf-search' ||
-                bundle.id === 'pdf-text' ||
-                bundle.id === 'pdf-image-combine-staged-host' ||
-                bundle.id === 'pdf-image-combine-prepare' ||
-                bundle.id === 'djvu-engine' ||
-                bundle.id === 'ocr-engine-host' ||
-                bundle.id === 'ocr-engine',
-        )
-        .map((bundle) => bundle.fileName),
-);
 // Preload binds platform features from their schema-free transport rows; main owns every validator.
 const PRELOAD_FORBIDDEN_INPUT_PATTERN = /\/valibot\/|PlatformFeature(?:Schemas)?\.ts$|\/platformFeature\.ts$/;
-const STATIC_ELECTRON_IMPORT_PATTERN =
-    /\bimport\s*(?:\{[^}]*\}|\*\s*as\s+\w+|[\w$]+(?:\s*,\s*(?:\{[^}]*\}|\*\s*as\s+\w+))?)\s*from\s*["']electron["']|\bimport\s*["']electron["']/;
-const CJS_ELECTRON_REQUIRE_PATTERN = /\brequire\(\s*["']electron["']\s*\)/;
 
 function shouldTrackSourceFile(fileName: string) {
     return (
@@ -158,7 +108,8 @@ async function collectSourceFiles(dirPath: string): Promise<string[]> {
 }
 
 async function getLatestSourceMtimeMs() {
-    const sourceFiles = (await Promise.all(SOURCE_ROOTS.map(collectSourceFiles))).flat();
+    const existingRoots = SOURCE_ROOTS.filter((dirPath) => existsSync(dirPath));
+    const sourceFiles = (await Promise.all(existingRoots.map(collectSourceFiles))).flat();
     const freshnessReferenceFiles = [...sourceFiles, join(REPO_ROOT, 'package.json'), join(REPO_ROOT, 'scripts', 'build-electron.mjs')];
 
     let newestMtimeMs = 0;
@@ -312,39 +263,16 @@ describe('Electron bundle static integrity', () => {
         mainBundleFixture = await loadMainBundleFixture();
     }, 180_000);
 
-    for (const check of BUNDLE_CHECKS.filter((bundle) => WORKER_BUNDLE_FILES.has(bundle.file))) {
-        describe(check.file, () => {
-            const bundlePath = join(DIST_DIR, check.file);
-
-            it('has no bare eval or Function construction call site outside the vendored allowlist', async () => {
-                if (!existsSync(bundlePath)) {
-                    throw new Error(`${check.file} not found — run "pnpm run build:electron"`);
-                }
-                const content = await readFile(bundlePath, 'utf-8');
-                const { violations } = analyzeDynamicCodeConstruction(content);
-
-                expect(
-                    violations.map(({ excerpt, kind }) => `${kind} — ${excerpt}`),
-                    `${check.file} contains a bare or explicitly prefixed eval/Function call site ` +
-                        'outside the vendored allowlist. This is a textual tripwire over this bundle ' +
-                        'only, not a proof that the bundle constructs no code at runtime.',
-                ).toEqual([]);
-            });
-
-            if (ELECTRON_FREE_WORKER_BUNDLE_FILES.has(check.file)) {
-                it('does not statically import Electron runtime APIs', async () => {
-                    if (!existsSync(bundlePath)) {
-                        throw new Error(`${check.file} not found — run "pnpm run build:electron"`);
-                    }
-                    const content = await readFile(bundlePath, 'utf-8');
-                    expect(
-                        STATIC_ELECTRON_IMPORT_PATTERN.test(content) || CJS_ELECTRON_REQUIRE_PATTERN.test(content),
-                        `${check.file} must not statically import "electron"; workers cannot rely on Electron main-process exports`,
-                    ).toBe(false);
-                });
-            }
+    describe('dist-electron layout', () => {
+        it('emits only main, preload, package metadata, and harness entry with no worker bundles or pdf-raster directory', async () => {
+            const entries = (await readdir(DIST_DIR)).sort();
+            const unexpected = entries.filter(
+                (entry) =>
+                    !ALLOWED_DIST_ELECTRON_EXACT.has(entry) && !ALLOWED_DIST_ELECTRON_PATTERNS.some((pattern) => pattern.test(entry)),
+            );
+            expect(unexpected).toEqual([]);
         });
-    }
+    });
 
     describe('preload.cjs', () => {
         it('imports no validator or schema-bearing platform contract', async () => {
@@ -406,15 +334,6 @@ describe('Electron bundle static integrity', () => {
                 normalizeMetafilePath(inputPath).includes('/valibot/dist/index.'),
             );
             expect(valibotInputs.length).toBeLessThanOrEqual(1);
-        });
-
-        it('keeps nativeWasmTool.ts inside pdf-search-worker.js', async () => {
-            const searchMetafile = JSON.parse(await readFile(join(DIST_DIR, PDF_SEARCH_METAFILE), 'utf8')) as Metafile;
-            const searchInputs = Object.keys(searchMetafile.inputs).map((inputPath) => `/${normalizeMetafilePath(inputPath)}`);
-            expect(
-                searchInputs.some((inputPath) => inputPath.includes('/packages/wasm-runtime/nativeWasmTool.ts')),
-                'pdf-search-worker.js must bundle /packages/wasm-runtime/nativeWasmTool.ts',
-            ).toBe(true);
         });
     });
 });

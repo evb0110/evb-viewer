@@ -149,10 +149,11 @@ const OCR_FIXTURE_FONT = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     '../../scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf',
 );
-// Lines the packaged main process or workers log when text extraction,
-// existing-text / painted-text probing, or packaged WASM loading fails.
+// Lines the packaged main process or engine log when text extraction,
+// existing-text / painted-text probing, engine startup, or packaged WASM
+// loading fails.
 const TEXT_PROBE_FAILURE_PATTERN =
-    /Existing-text probe failed|Painted-text box probe failed|WASM integrity check failed|evb-pdf-page-ops\.wasm was not found|Rust viewer (?:document|page geometry|text|structure) query (?:returned unsupported|is unsupported)|PDF\.js asset|PDF\.js snapshot|pdfjsAssetRoot/u;
+    /Existing-text probe failed|Painted-text box probe failed|WASM integrity check failed|The document engine is missing|evb-(?:pdf-page-ops|pdf-reader|pdf-tile|pdf-search|djvu)\.wasm was not found|Rust viewer (?:document|page geometry|text|structure) query (?:returned unsupported|is unsupported)|PDF\.js asset|PDF\.js snapshot|pdfjsAssetRoot/u;
 
 export function assertNoPackagedTextProbeFailures(sources: readonly string[]) {
     const failures = sources.flatMap((text) => text.split(/\r?\n/u)).filter((line) => TEXT_PROBE_FAILURE_PATTERN.test(line));
@@ -571,8 +572,8 @@ async function run() {
         await assertOcrPdfSemanticOutput(ocr.pdfPath, 'lantern');
 
         // Run scan-cleanup detection and preview against the 1-page scanned PDF
-        // while it is active so the worker, UI surface, and preview rendering
-        // run without paying the 3-page hybrid fixture raster cost.
+        // while it is active so evb-engine, the UI surface, and preview
+        // rendering run without paying the 3-page hybrid fixture raster cost.
         phaseTracker.setPhase('run scan-cleanup detection and preview');
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface', {

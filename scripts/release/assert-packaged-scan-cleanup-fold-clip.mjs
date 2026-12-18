@@ -1,34 +1,45 @@
-import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 
-/** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineWorkerData} IWorkerData */
-/** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineRequest} IEngineRequest */
-/** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineWorkerCallMessage} IWorkerCall */
-
-// A packaged cleanup module that is merely stale reports the same protocol
-// version as a fresh one: the batch manifest stays v3 across schema-additive
-// changes and the crate version is not bumped per change. This smoke runs the
-// packaged scan-cleanup Wasm module through its unpacked worker on a
-// synthesized spread and asserts the exact fold-clip terms in both leaves'
-// metadata.
+// A packaged evb-engine binary that is merely stale reports the same CLI
+// version as a fresh one: the crate version is not bumped per geometry change.
+// This smoke synthesizes a multi-page PDF with Node builtins (one 400x120
+// spread at 100 DPI plus a dominant 320x400 cohort at 100 DPI so the engine's
+// matched canvas equals 230.4x288 pt / 320x400 px), runs the packaged
+// evb-engine `scan-detect` and `scan-convert` jobs, and asserts the exact
+// fold-clip terms in both leaves' renderGeometry diagnostics.
 //
 // Marker (D10): `foldClipRightPx` on the left leaf and `foldClipLeftPx` on the
 // right leaf must both equal 37 px on the 320x400 / 230.4x288 pt canvas.
 const SPREAD_WIDTH_PX = 400;
 const SPREAD_HEIGHT_PX = 120;
+const SPREAD_WIDTH_PT = 288;
+const SPREAD_HEIGHT_PT = 86.4;
+const COHORT_WIDTH_PX = 320;
+const COHORT_HEIGHT_PX = 400;
+const COHORT_WIDTH_PT = 230.4;
+const COHORT_HEIGHT_PT = 288;
+const COHORT_PAGE_COUNT = 6;
+const MARGIN_LEFT_MM = 20;
+const MARGIN_RIGHT_MM = 20;
+const MARGIN_TOP_MM = 5;
+const MARGIN_BOTTOM_MM = 5;
 const PAPER_LEVEL = 240;
 const INK_LEVEL = 20;
 const EXPECTED_FOLD_CLIP_PX = 37;
-const WORKER_TIMEOUT_MS = 120_000;
+const ENGINE_TIMEOUT_MS = 120_000;
 
-// A P6 raster is written rather than committed so the input stays reviewable
-// as source: two inked leaves with a white fold tail on each side of the cut.
-/** @param {string} path */
-function writeSyntheticSpread(path) {
+/**
+ * @typedef {{imageKey: string; widthPx: number; heightPx: number; widthPt: number; heightPt: number; pixels: Buffer}} ISyntheticPdfPage
+ */
+
+/** @returns {ISyntheticPdfPage} */
+function createSyntheticSpreadPage() {
     const pixels = Buffer.alloc(SPREAD_WIDTH_PX * SPREAD_HEIGHT_PX * 3, PAPER_LEVEL);
     /** @param {number} startX @param {number} endX */
     function inkLeaf(startX, endX) {
@@ -49,11 +60,133 @@ function writeSyntheticSpread(path) {
     }
     inkLeaf(20, 156);
     inkLeaf(244, 380);
-    const header = Buffer.from(`P6\n${SPREAD_WIDTH_PX} ${SPREAD_HEIGHT_PX}\n255\n`);
-    writeFileSync(path, Buffer.concat([header, pixels]));
+    return {
+        imageKey: 'spread',
+        widthPx: SPREAD_WIDTH_PX,
+        heightPx: SPREAD_HEIGHT_PX,
+        widthPt: SPREAD_WIDTH_PT,
+        heightPt: SPREAD_HEIGHT_PT,
+        pixels,
+    };
 }
 
-function buildSpreadOptions() {
+/** @returns {ISyntheticPdfPage} */
+function createSyntheticCohortPage() {
+    const pixels = Buffer.alloc(COHORT_WIDTH_PX * COHORT_HEIGHT_PX * 3, PAPER_LEVEL);
+    for (let y = 100; y < 300; y += 1) {
+        for (let x = 100; x < 220; x += 1) {
+            const offset = (y * COHORT_WIDTH_PX + x) * 3;
+            pixels[offset] = INK_LEVEL;
+            pixels[offset + 1] = INK_LEVEL;
+            pixels[offset + 2] = INK_LEVEL;
+        }
+    }
+    return {
+        imageKey: 'cohort',
+        widthPx: COHORT_WIDTH_PX,
+        heightPx: COHORT_HEIGHT_PX,
+        widthPt: COHORT_WIDTH_PT,
+        heightPt: COHORT_HEIGHT_PT,
+        pixels,
+    };
+}
+
+/** @param {ISyntheticPdfPage[]} pages @returns {Buffer} */
+function encodeSyntheticPdf(pages) {
+    /** @type {Array<Buffer | null>} */
+    const objects = [null, null];
+    /** @type {string[]} */
+    const pageRefs = [];
+    /** @type {Map<string, number>} */
+    const imageIds = new Map();
+    let nextObjectId = 3;
+
+    for (const page of pages) {
+        let imageId = imageIds.get(page.imageKey);
+        if (imageId === undefined) {
+            imageId = nextObjectId;
+            nextObjectId += 1;
+            imageIds.set(page.imageKey, imageId);
+            const compressed = deflateSync(page.pixels);
+            objects.push(
+                Buffer.concat([
+                    Buffer.from(
+                        `${imageId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${page.widthPx} /Height ${page.heightPx} ` +
+                            `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${compressed.length} >>\nstream\n`,
+                    ),
+                    compressed,
+                    Buffer.from('\nendstream\nendobj\n'),
+                ]),
+            );
+        }
+
+        const pageId = nextObjectId;
+        const contentId = nextObjectId + 1;
+        nextObjectId += 2;
+        pageRefs.push(`${pageId} 0 R`);
+
+        const contentStream = Buffer.from(`q\n${page.widthPt} 0 0 ${page.heightPt} 0 0 cm\n/Im0 Do\nQ\n`);
+        objects.push(
+            Buffer.from(
+                `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.widthPt} ${page.heightPt}] ` +
+                    `/Resources << /XObject << /Im0 ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>\nendobj\n`,
+            ),
+            Buffer.concat([
+                Buffer.from(`${contentId} 0 obj\n<< /Length ${contentStream.length} >>\nstream\n`),
+                contentStream,
+                Buffer.from('\nendstream\nendobj\n'),
+            ]),
+        );
+    }
+
+    objects[0] = Buffer.from('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+    objects[1] = Buffer.from(`2 0 obj\n<< /Type /Pages /Kids [${pageRefs.join(' ')}] /Count ${pages.length} >>\nendobj\n`);
+
+    const header = Buffer.from('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
+    /** @type {Buffer[]} */
+    const chunks = [header];
+    /** @type {number[]} */
+    const offsets = [];
+    let offset = header.length;
+    for (const objectBuffer of objects) {
+        if (!objectBuffer) {
+            throw new Error('Synthetic PDF object table is incomplete');
+        }
+        offsets.push(offset);
+        chunks.push(objectBuffer);
+        offset += objectBuffer.length;
+    }
+
+    const xrefOffset = offset;
+    let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (const objectOffset of offsets) {
+        xref += `${String(objectOffset).padStart(10, '0')} 00000 n \n`;
+    }
+    xref += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+    chunks.push(Buffer.from(xref));
+    return Buffer.concat(chunks);
+}
+
+/** @param {string} pdfPath */
+export function writeSyntheticSpreadCohortPdf(pdfPath) {
+    const spread = createSyntheticSpreadPage();
+    const cohort = createSyntheticCohortPage();
+    const pages = [spread];
+    for (let index = 0; index < COHORT_PAGE_COUNT; index += 1) {
+        pages.push(cohort);
+    }
+    writeFileSync(pdfPath, encodeSyntheticPdf(pages));
+}
+
+// Every layout decision is dictated rather than detected: the spread split,
+// content boxes, cohort canvas, and margins are fixed, so the smoke measures
+// fold-clipping and geometry serialization rather than spread heuristics.
+// Six single 320x400 px (@100 DPI, 230.4x288 pt) cohort pages hold 6/8 = 75%
+// of leaf votes, establishing the 320x400 px matched canvas. Minus 20 mm
+// (~79 px) side margins, that leaves a 162 px inner width below each 200 px
+// leaf, yielding foldClipRightPx === 37 on the left leaf and
+// foldClipLeftPx === 37 on the right leaf.
+function buildScanSettings() {
     const fullBox = {
         xNormalized: 0,
         yNormalized: 0,
@@ -61,202 +194,205 @@ function buildSpreadOptions() {
         heightNormalized: 1,
         rotationDegrees: 0,
     };
+    const horizontalMarginsPt = ((MARGIN_LEFT_MM + MARGIN_RIGHT_MM) * 72) / 25.4;
+    const verticalMarginsPt = ((MARGIN_TOP_MM + MARGIN_BOTTOM_MM) * 72) / 25.4;
+    const cohortBox = {
+        xNormalized: 0,
+        yNormalized: 0,
+        widthNormalized: (COHORT_WIDTH_PT - horizontalMarginsPt) / COHORT_WIDTH_PT,
+        heightNormalized: (COHORT_HEIGHT_PT - verticalMarginsPt) / COHORT_HEIGHT_PT,
+        rotationDegrees: 0,
+    };
+    /** @type {Record<string, unknown>} */
+    const pageOverrides = {
+        1: {
+            layoutOverride: 'spread',
+            manualSplit: {
+                xNormalized: 0.5,
+                rotationDegrees: 0,
+            },
+            manualContentBoxes: {
+                left: fullBox,
+                right: fullBox,
+            },
+        },
+    };
+    for (let pageNumber = 2; pageNumber <= COHORT_PAGE_COUNT + 1; pageNumber += 1) {
+        pageOverrides[String(pageNumber)] = {
+            layoutOverride: 'single',
+            manualContentBoxes: {
+                full: cohortBox,
+            },
+        };
+    }
     return {
-        dpi: 100,
-        layout: 'force-two-page',
-        despeckle: true,
-        manualSplit: {
-            xNormalized: 0.5,
-            rotationDegrees: 0,
-        },
-        matchPageSize: true,
-        cropContent: true,
-        pageAlignment: 'top-center',
-        manualContentBoxes: {
-            left: fullBox,
-            right: fullBox,
-        },
-        margins: {
-            leftMm: 20,
-            topMm: 5,
-            rightMm: 20,
-            bottomMm: 5,
-        },
+        layoutMode: 'auto',
         outputMode: 'bw',
+        despeckle: true,
+        crop: true,
+        matchPageSize: true,
+        pageAlignment: 'top-center',
+        marginsMm: {
+            leftMm: MARGIN_LEFT_MM,
+            topMm: MARGIN_TOP_MM,
+            rightMm: MARGIN_RIGHT_MM,
+            bottomMm: MARGIN_BOTTOM_MM,
+        },
+        pageOverrides,
     };
 }
 
-function buildDocumentCanvas() {
-    return {
-        widthPoints: 230.4,
-        heightPoints: 288,
-        widthPx: 320,
-        heightPx: 400,
-    };
-}
-
-// Every layout decision is dictated rather than detected: the cut, both content
-// boxes, and the margins are given, so the smoke measures serialization and not
-// the tuning of the spread heuristics. Cropped matched canvases place leaves at
-// native physical scale (1.0), so the 320x400 px canvas at 100 DPI minus 20 mm
-// (~79 px) side margins leaves a 162 px inner width below each 200 px leaf,
-// yielding foldClipRightPx === 37 on the left leaf and foldClipLeftPx === 37 on
-// the right leaf.
 /** @param {unknown} metadata @param {string} field @param {string} label */
-function assertExpectedFoldClip(metadata, field, label) {
+export function assertExpectedFoldClip(metadata, field, label) {
     const value = metadata && typeof metadata === 'object' ? /** @type {Record<string, unknown>} */ (metadata)[field] : undefined;
     if (value !== EXPECTED_FOLD_CLIP_PX) {
         throw new Error(
             `${label} emitted unexpected ${field} for the fold-clipped spread ` +
                 `(expected ${EXPECTED_FOLD_CLIP_PX}, got ${JSON.stringify(value)}). ` +
-                'The packaged scan-cleanup artifact predates or broke the fold-clip contract; rebuild the packaged artifacts.',
+                'The packaged evb-engine artifact predates or broke the fold-clip contract; rebuild the packaged artifacts.',
         );
     }
 }
 
-/** @param {string} workerPath @param {string} wasmPath @param {string} workDir @param {string} inputPath */
-async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
-    const resolvedWorkerPath = resolve(workerPath);
-    const resolvedWasmPath = resolve(wasmPath);
-    const wasmBytes = readFileSync(resolvedWasmPath);
-    const expectedSha256 = createHash('sha256').update(wasmBytes).digest('hex');
-    // The worker accepts only the host-verified compiled module and its digest
-    // (IScanCleanupEngineWorkerData), exactly as the app's engine client posts it.
-    /** @type {IWorkerData} */
-    const workerData = {
-        module: await WebAssembly.compile(wasmBytes),
-        moduleSha256: expectedSha256,
-    };
-    const worker = new Worker(resolvedWorkerPath, { workerData });
-    const requestJson = JSON.stringify({
-        options: buildSpreadOptions(),
-        sourcePageIndex: 0,
-        canvasScope: 'document',
-        renderMode: 'final',
-        documentCanvas: buildDocumentCanvas(),
-        outputs: [{}, {}],
-    });
-    /** @type {IEngineRequest} */
-    const request = {
-        operation: 'render-page',
-        planesMode: 'encoded',
-        requestJson,
-        attachments: [{ role: 'input', path: inputPath }],
-        outputs: [
-            { outputIndex: 0, role: 'composite', path: join(workDir, 'left.png'), encoding: 'png' },
-            { outputIndex: 1, role: 'composite', path: join(workDir, 'right.png'), encoding: 'png' },
-        ],
-    };
-
-    try {
-        const result = await new Promise((resolveResult, rejectResult) => {
-            let settled = false;
-            const timer = setTimeout(() => {
-                if (!settled) {
-                    settled = true;
-                    rejectResult(new Error(`Packaged scan-cleanup worker timed out after ${WORKER_TIMEOUT_MS}ms`));
-                }
-            }, WORKER_TIMEOUT_MS);
-            /** @param {Error} error */
-            const fail = (error) => {
-                if (!settled) {
-                    settled = true;
-                    clearTimeout(timer);
-                    rejectResult(error);
-                }
-            };
-            worker.on('error', (error) => fail(new Error(`Packaged scan-cleanup worker failed: ${getCliErrorMessage(error)}`)));
-            worker.on('exit', (code) => {
-                if (!settled) {
-                    fail(new Error(`Packaged scan-cleanup worker exited unexpectedly (${code})`));
-                }
-            });
-            worker.on('message', (reply) => {
-                if (settled || !reply || typeof reply !== 'object') {
-                    return;
-                }
-                if (reply.type === 'ready') {
-                    if (reply.moduleSha256 !== expectedSha256) {
-                        fail(new Error('Packaged scan-cleanup WASM digest mismatch between host and worker'));
-                        return;
-                    }
-                    /** @type {IWorkerCall} */
-                    const callMessage = {
-                        type: 'call',
-                        callId: 1,
-                        request,
-                    };
-                    worker.postMessage(callMessage);
-                    return;
-                }
-                if (reply.type === 'result' && reply.ok === false) {
-                    fail(new Error(`Packaged scan-cleanup worker startup error: ${reply.error}`));
-                    return;
-                }
-                if (reply.type === 'call-result' && reply.callId === 1) {
-                    if (!reply.ok) {
-                        fail(new Error(`Packaged scan-cleanup WASM call failed (${reply.code}): ${reply.error}`));
-                        return;
-                    }
-                    settled = true;
-                    clearTimeout(timer);
-                    resolveResult(reply.result);
-                }
-            });
-        });
-
-        const outputs = result && typeof result === 'object' && Array.isArray(result.outputs) ? result.outputs : [];
-        if (outputs.length !== 2) {
-            throw new Error(`Packaged scan-cleanup WASM produced ${outputs.length} outputs for a 2-leaf spread (expected 2)`);
-        }
-        const leftMetadata = JSON.parse(outputs[0].metadataJson);
-        const rightMetadata = JSON.parse(outputs[1].metadataJson);
-        assertExpectedFoldClip(leftMetadata, 'foldClipRightPx', 'Packaged scan-cleanup WASM');
-        assertExpectedFoldClip(rightMetadata, 'foldClipLeftPx', 'Packaged scan-cleanup WASM');
-    } finally {
-        await worker.terminate();
-    }
-}
-
 /**
- * @param {string[]} argv
- * @returns {{workerPath: string; wasmPath: string}}
+ * @param {string} enginePath
+ * @param {{inputs: string[]; scratch: string; job: Record<string, unknown>}} request
+ * @param {string} label
  */
-function parseArgs(argv) {
-    const first = argv[0];
-    const second = argv[1];
-    if (argv.length === 2 && first !== undefined && second !== undefined && !first.startsWith('--') && !second.startsWith('--')) {
-        return { workerPath: first, wasmPath: second };
+function runEngineJob(enginePath, request, label) {
+    const result = spawnSync(enginePath, ['run'], {
+        input: `${JSON.stringify(request)}\n`,
+        encoding: 'utf8',
+        timeout: ENGINE_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
+    });
+
+    if (result.error) {
+        throw new Error(`Packaged evb-engine ${label} failed to launch: ${getCliErrorMessage(result.error)}`);
     }
-    /** @type {string | null} */
-    let workerPath = null;
-    /** @type {string | null} */
-    let wasmPath = null;
-    for (let index = 0; index < argv.length; index += 1) {
-        const arg = argv[index];
-        const next = argv[index + 1];
-        if (arg === '--worker' && next !== undefined) {
-            workerPath = next;
-            index += 1;
-        } else if (arg === '--wasm' && next !== undefined) {
-            wasmPath = next;
-            index += 1;
+    if (result.signal === 'SIGKILL') {
+        const killed = new Error(`Packaged evb-engine ${label} was killed by SIGKILL`);
+        /** @type {Error & { exitCode?: number }} */ (killed).exitCode = 137;
+        throw killed;
+    }
+    if (result.status !== 0) {
+        const stderr = (result.stderr ?? '').trim();
+        const stdout = (result.stdout ?? '').trim();
+        throw new Error(
+            `Packaged evb-engine ${label} exited with code ${String(result.status)} (signal: ${String(result.signal)}): ` +
+                `${stderr || stdout || 'no output'}`,
+        );
+    }
+
+    const lines = (result.stdout ?? '')
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+    /** @type {Record<string, unknown> | null} */
+    let finalResult = null;
+    for (const line of lines) {
+        let parsed;
+        try {
+            parsed = JSON.parse(line);
+        } catch (error) {
+            throw new Error(`Packaged evb-engine ${label} emitted non-JSON stdout line "${line}": ${getCliErrorMessage(error)}`, {
+                cause: error,
+            });
+        }
+        if (parsed && typeof parsed === 'object') {
+            if (parsed.type === 'error') {
+                throw new Error(`Packaged evb-engine ${label} returned error (${String(parsed.code)}): ${String(parsed.message)}`);
+            }
+            if (parsed.type === 'result' && parsed.result && typeof parsed.result === 'object') {
+                finalResult = /** @type {Record<string, unknown>} */ (parsed.result);
+            }
         }
     }
-    if (workerPath !== null && wasmPath !== null) {
-        return { workerPath, wasmPath };
+
+    if (!finalResult) {
+        throw new Error(`Packaged evb-engine ${label} completed without emitting a result event`);
     }
-    throw new Error('Usage: node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs <worker-path> <wasm-module-path>');
+    return finalResult;
 }
 
-/** @returns {Promise<void>} */
-async function main() {
-    const parsed = parseArgs(process.argv.slice(2));
+/** @param {string} enginePath */
+export function runPackagedEngineFoldClipSmoke(enginePath) {
+    const resolvedEnginePath = resolve(enginePath);
     const workDir = mkdtempSync(join(tmpdir(), 'evb-scan-cleanup-smoke-'));
     try {
-        const inputPath = join(workDir, 'spread.ppm');
-        writeSyntheticSpread(inputPath);
-        await runWasmWorkerSmoke(parsed.workerPath, parsed.wasmPath, workDir, inputPath);
+        const inputPdfPath = join(workDir, 'spread-cohort.pdf');
+        const detectScratch = join(workDir, 'detect');
+        const convertScratch = join(workDir, 'convert');
+        writeSyntheticSpreadCohortPdf(inputPdfPath);
+        const settings = buildScanSettings();
+
+        const detectResult = runEngineJob(
+            resolvedEnginePath,
+            {
+                inputs: [inputPdfPath],
+                scratch: detectScratch,
+                job: { kind: 'scan-detect', options: { settings } },
+            },
+            'scan-detect',
+        );
+        if (typeof detectResult.output !== 'string' || detectResult.output.length === 0) {
+            throw new Error('Packaged evb-engine scan-detect did not emit a detection records output');
+        }
+        const recordsPath = join(detectScratch, detectResult.output);
+
+        const convertResult = runEngineJob(
+            resolvedEnginePath,
+            {
+                inputs: [inputPdfPath, recordsPath],
+                scratch: convertScratch,
+                job: { kind: 'scan-convert', options: { settings, detection: true, diagnostics: true } },
+            },
+            'scan-convert',
+        );
+        if (typeof convertResult.output !== 'string' || convertResult.output.length === 0) {
+            throw new Error('Packaged evb-engine scan-convert did not emit an output PDF');
+        }
+        const outputPdfPath = join(convertScratch, convertResult.output);
+        if (statSync(outputPdfPath).size <= 0) {
+            throw new Error(`Packaged evb-engine scan-convert emitted an empty PDF at ${outputPdfPath}`);
+        }
+
+        const report = /** @type {Record<string, unknown> | undefined} */ (convertResult.report);
+        const streamSizes = Array.isArray(report?.perPageStreamSizes) ? report.perPageStreamSizes : [];
+        const spreadLeaves = streamSizes.filter(
+            (entry) => entry && typeof entry === 'object' && /** @type {Record<string, unknown>} */ (entry).sourcePageNumber === 1,
+        );
+        if (spreadLeaves.length !== 2) {
+            throw new Error(`Packaged evb-engine scan-convert produced ${spreadLeaves.length} spread outputs for page 1 (expected 2)`);
+        }
+
+        const leftLeaf = /** @type {Record<string, unknown>} */ (spreadLeaves[0]);
+        const rightLeaf = /** @type {Record<string, unknown>} */ (spreadLeaves[1]);
+        if (leftLeaf.half !== 'left' || rightLeaf.half !== 'right') {
+            throw new Error(
+                `Packaged evb-engine scan-convert emitted unexpected spread halves: ${String(leftLeaf.half)}, ${String(rightLeaf.half)}`,
+            );
+        }
+        const leftGeometry = /** @type {Record<string, unknown> | undefined} */ (leftLeaf.renderGeometry);
+        const rightGeometry = /** @type {Record<string, unknown> | undefined} */ (rightLeaf.renderGeometry);
+        if (
+            leftGeometry?.canvasWidthPx !== COHORT_WIDTH_PX ||
+            leftGeometry?.canvasHeightPx !== COHORT_HEIGHT_PX ||
+            rightGeometry?.canvasWidthPx !== COHORT_WIDTH_PX ||
+            rightGeometry?.canvasHeightPx !== COHORT_HEIGHT_PX
+        ) {
+            throw new Error(
+                `Packaged evb-engine scan-convert emitted unexpected matched canvas dimensions ` +
+                    `(expected ${COHORT_WIDTH_PX}x${COHORT_HEIGHT_PX}, got ` +
+                    `${String(leftGeometry?.canvasWidthPx)}x${String(leftGeometry?.canvasHeightPx)} and ` +
+                    `${String(rightGeometry?.canvasWidthPx)}x${String(rightGeometry?.canvasHeightPx)})`,
+            );
+        }
+
+        assertExpectedFoldClip(leftGeometry, 'foldClipRightPx', 'Packaged evb-engine scan-convert (left leaf)');
+        assertExpectedFoldClip(rightGeometry, 'foldClipLeftPx', 'Packaged evb-engine scan-convert (right leaf)');
+        return { leftGeometry, rightGeometry };
     } finally {
         rmSync(workDir, {
             recursive: true,
@@ -265,9 +401,43 @@ async function main() {
     }
 }
 
-try {
-    await main();
-} catch (error) {
-    process.stderr.write(`${getCliErrorMessage(error)}\n`);
-    process.exit(1);
+/**
+ * @param {string[]} argv
+ * @returns {{enginePath: string}}
+ */
+export function parseArgs(argv) {
+    const first = argv[0];
+    if (argv.length === 1 && first !== undefined && !first.startsWith('--')) {
+        return { enginePath: first };
+    }
+    /** @type {string | null} */
+    let enginePath = null;
+    for (let index = 0; index < argv.length; index += 1) {
+        const arg = argv[index];
+        const next = argv[index + 1];
+        if (arg === '--engine' && next !== undefined) {
+            enginePath = next;
+            index += 1;
+        }
+    }
+    if (enginePath !== null) {
+        return { enginePath };
+    }
+    throw new Error('Usage: node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs <evb-engine-path>');
+}
+
+const isDirectInvocation = process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isDirectInvocation) {
+    try {
+        const parsed = parseArgs(process.argv.slice(2));
+        runPackagedEngineFoldClipSmoke(parsed.enginePath);
+    } catch (error) {
+        process.stderr.write(`${getCliErrorMessage(error)}\n`);
+        const code =
+            error && typeof error === 'object' && typeof (/** @type {{ exitCode?: unknown }} */ (error).exitCode) === 'number'
+                ? /** @type {{ exitCode: number }} */ (error).exitCode
+                : 1;
+        process.exit(code);
+    }
 }
