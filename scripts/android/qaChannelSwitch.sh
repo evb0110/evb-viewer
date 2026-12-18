@@ -121,7 +121,7 @@ from pathlib import Path
 import sys
 source = Path(sys.argv[1])
 text = source.read_text()
-original = 'ReleaseFeed(context, Ota.verifier, track = track)'
+original = 'ReleaseFeed(context, Ota.verifier, signal = signal, track = track)'
 if text.count(original) != 1:
     raise SystemExit('QA transport injection point changed; refusing to patch')
 text = text.replace(original, f'(QaChannelSwitch.source(track) ?: {original})')
