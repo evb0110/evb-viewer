@@ -101,6 +101,20 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     record
 }
 
+fn preserved_record_len(host: &impl Host, index: usize) -> Result<Option<u64>> {
+    let Some(bytes) = host.scratch(&format!("record-{index}"))? else {
+        return Ok(None);
+    };
+    let Ok(record) = serde_json::from_slice::<V>(&bytes) else {
+        return Ok(None);
+    };
+    if record["pageNumber"] == index + 1 {
+        Ok(Some(bytes.len() as u64))
+    } else {
+        Ok(None)
+    }
+}
+
 /// A little-endian u64 offset table followed by UTF-8 records. The first
 /// offset equals (page_count + 1) * 8. Two adjacent offsets locate a page.
 pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
@@ -111,6 +125,23 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     let mut offsets = vec![(count as u64 + 1) * 8];
     for (window, chunk) in sheets.chunks(WINDOW).enumerate() {
         let base = window * WINDOW;
+        let mut preserved = Vec::with_capacity(chunk.len());
+        let mut all_preserved = true;
+        for i in 0..chunk.len() {
+            if let Some(len) = preserved_record_len(host, base + i)? {
+                preserved.push(len);
+            } else {
+                all_preserved = false;
+                break;
+            }
+        }
+        if all_preserved {
+            for len in preserved {
+                offsets.push(offsets.last().ok_or("Missing index")? + len);
+            }
+            host.progress((base + chunk.len()) as u32, count)?;
+            continue;
+        }
         let pages = chunk
             .iter()
             .enumerate()
@@ -142,15 +173,21 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             |done| Ok(host.progress((base + done) as u32, count)?),
         )?;
         for (i, m) in metadata.iter().enumerate() {
-            let record = project(
-                m,
-                &chunk[i],
-                base + i + 1,
-                options.settings["autoDewarp"] != true,
-            );
-            let data = serde_json::to_vec(&record)?;
-            host.checkpoint(&format!("record-{}", base + i), &data)?;
-            offsets.push(offsets.last().ok_or("Missing index")? + data.len() as u64);
+            let index = base + i;
+            let len = if let Some(existing_len) = preserved_record_len(host, index)? {
+                existing_len
+            } else {
+                let record = project(
+                    m,
+                    &chunk[i],
+                    index + 1,
+                    options.settings["autoDewarp"] != true,
+                );
+                let data = serde_json::to_vec(&record)?;
+                host.checkpoint(&format!("record-{index}"), &data)?;
+                data.len() as u64
+            };
+            offsets.push(offsets.last().ok_or("Missing index")? + len);
         }
     }
     let mut file = host.create("output")?;

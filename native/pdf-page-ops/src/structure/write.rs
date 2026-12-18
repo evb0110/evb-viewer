@@ -130,6 +130,122 @@ pub(super) fn save(
     write_xref(doc, entries, last, out.offset, &mut out)
 }
 
+fn write_raw_stream_object<S: ByteSource>(
+    out: &mut impl Write,
+    id: ObjectId,
+    dict: &Dictionary,
+    reals: &Reals,
+    source: &S,
+    offset: u64,
+    len: u64,
+) -> Result<()> {
+    let mut dict = dict.clone();
+    dict.set("Length", i64::try_from(len)?);
+    if reals.contains_key(&id) {
+        let mut header = Vec::new();
+        write_indirect_object_with_spelling(
+            &mut header,
+            id,
+            &Object::Dictionary(dict),
+            |path, value| lookup_real_spelling(reals, id, path, value),
+        )?;
+        let prefix = header
+            .strip_suffix(b"\nendobj\n")
+            .or_else(|| header.strip_suffix(b"endobj\n"))
+            .ok_or("Unexpected dictionary serialization")?;
+        out.write_all(prefix)?;
+    } else {
+        writeln!(out, "{} {} obj", id.0, id.1)?;
+        crate::write_direct_dictionary(out, &dict)?;
+    }
+    out.write_all(b"\nstream\n")?;
+    source
+        .copy_range(offset, len, out)
+        .map_err(io_domain_error)?;
+    out.write_all(b"\nendstream\nendobj\n")?;
+    Ok(())
+}
+
+pub(super) fn save_modern_indexed<S: ByteSource>(
+    doc: &Document,
+    reals: &Reals,
+    source: &S,
+    raw: impl Fn(ObjectId) -> Option<(u64, u64)>,
+    recompress_streams: bool,
+    output: &mut impl Write,
+) -> Result<()> {
+    let output = io::BufWriter::with_capacity(1 << 20, output);
+    let mut out = Count {
+        sink: output,
+        offset: 0,
+    };
+    let version = doc.version.as_str().max("1.5");
+    writeln!(out, "%PDF-{version}")?;
+    out.write_all(b"%\xE2\xE3\xCF\xD3\n")?;
+    let mut entries = Vec::new();
+    let mut packed = Vec::new();
+    let mut last = doc.max_id;
+    for (&id, obj) in &doc.objects {
+        if !reals.contains_key(&id) && ObjectStream::can_be_compressed(id, obj, doc) {
+            packed.push((id, obj));
+            continue;
+        }
+        entries.push((id, (1, out.offset, id.1)));
+        if let Object::Stream(stream) = obj {
+            if let Some((offset, raw_len)) = raw(id) {
+                if recompress_streams {
+                    if let Some(recompressed) =
+                        recompress_source_stream(doc, stream, source, offset, raw_len)?
+                    {
+                        write_indirect_object_with_spelling(
+                            &mut out,
+                            id,
+                            &Object::Stream(recompressed),
+                            |path, value| lookup_real_spelling(reals, id, path, value),
+                        )?;
+                        continue;
+                    }
+                }
+                write_raw_stream_object(
+                    &mut out,
+                    id,
+                    &stream.dict,
+                    reals,
+                    source,
+                    offset,
+                    raw_len,
+                )?;
+                continue;
+            }
+            if recompress_streams {
+                if let Some(updated) = recompress_loaded_stream(doc, stream)? {
+                    write_indirect_object_with_spelling(
+                        &mut out,
+                        id,
+                        &Object::Stream(updated),
+                        |path, value| lookup_real_spelling(reals, id, path, value),
+                    )?;
+                    continue;
+                }
+            }
+        }
+        write_indirect_object_with_spelling(&mut out, id, obj, |path, value| {
+            lookup_real_spelling(reals, id, path, value)
+        })?;
+    }
+    for chunk in packed.chunks(ObjectStream::builder().get_max_objects()) {
+        last = last.checked_add(1).ok_or("PDF object id overflow")?;
+        let mut pack = ObjectStream::builder().build();
+        for (i, &(id, obj)) in chunk.iter().enumerate() {
+            entries.push((id, (2, u64::from(last), u16::try_from(i)?)));
+            pack.add_object(id, obj.clone())?;
+        }
+        entries.push(((last, 0), (1, out.offset, 0)));
+        crate::write_indirect_object(&mut out, (last, 0), &pack.to_stream_object()?.into())?;
+    }
+    write_xref(doc, entries, last, out.offset, &mut out)
+}
+
 type XrefRow = (ObjectId, (u8, u64, u16));
 
 fn write_xref(

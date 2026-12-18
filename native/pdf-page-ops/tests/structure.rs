@@ -244,6 +244,10 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
             },
             &[
                 "--empty",
+                // qpdf's default compression can put /FlateDecode on a
+                // zero-byte appearance. Poppler versions disagree on how
+                // to display that invalid stream. Keep the authored form.
+                "--stream-data=preserve",
                 "--coalesce-contents",
                 "--pages",
                 "in.pdf",
@@ -270,6 +274,13 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
                 )
             {
                 oracle.compare(op.clone(), &[&input], args);
+                if path.ends_with("synthetic-annotation-interoperability.pdf")
+                    && matches!(op, AssemblePages { primary: None, .. })
+                {
+                    // A legacy note with an intentionally blank appearance
+                    // must remain invisible after importing its page.
+                    assert!(oracle.render("rust.pdf", 1) == oracle.render("in.pdf", 1));
+                }
                 outputs += 1;
             }
         }

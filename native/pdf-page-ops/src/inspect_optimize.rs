@@ -92,7 +92,8 @@ struct PageSummary {
 struct InspectPdfOptimizeReport {
     format: &'static str,
     page_count: u32,
-    recommended_preset: OptimizePreset,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recommended_preset: Option<OptimizePreset>,
     bytes_breakdown: BytesBreakdown,
     is_partial: bool,
     image_summary: ImageSummary,
@@ -124,7 +125,7 @@ pub(crate) fn inspect_pdf_optimize_from_source<S: ByteSource>(
     let classify = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
     let mut pdf = SourcePdf::open_append_base(source, len).map_err(classify)?;
     let mut incremental = pdf.take_append_base().map_err(classify)?;
-    let report = inspect_pdf_optimize_in(&mut incremental, &pdf, MAX_INSPECT_PAGES)?;
+    let report = inspect_pdf_optimize_in(&mut incremental, &pdf, len, MAX_INSPECT_PAGES)?;
     Ok(serde_json::to_vec(&report)?)
 }
 
@@ -266,6 +267,7 @@ fn rounded(value: f64) -> f64 {
 fn inspect_pdf_optimize_in<S: ByteSource>(
     incremental: &mut IncrementalDocument,
     source: &SourcePdf<S>,
+    source_len: u64,
     max_pages: u32,
 ) -> Result<InspectPdfOptimizeReport> {
     assert_plaintext_base(
@@ -276,6 +278,7 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
     let resolver = PageTreeResolver::new(&incremental.previous_document)?;
     let page_count = resolver.page_count();
     let mut is_partial = false;
+    let mut has_oversize_stream = false;
 
     // Inventory every stream once by object.
     let mut breakdown = BytesBreakdown::default();
@@ -297,6 +300,9 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
             let bytes = source
                 .stream_range(id)
                 .map_or(stream.content.len() as u64, |(_, _, len)| len);
+            if bytes > MAX_ENCODED_PDF_BYTES as u64 {
+                has_oversize_stream = true;
+            }
             if roles.get(&id) == Some(&StreamRole::Thumbnail) && !xobjects.contains(&id) {
                 breakdown.thumbnails += bytes;
                 continue;
@@ -408,14 +414,28 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
         }
     }
 
-    Ok(InspectPdfOptimizeReport {
-        format: INSPECT_PDF_OPTIMIZE_FORMAT,
-        page_count,
-        recommended_preset: breakdown.recommend(
+    let recommended_preset = if source_len > MAX_ENCODED_PDF_BYTES as u64 {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = has_oversize_stream;
+            None
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            (!has_oversize_stream).then_some(OptimizePreset::Lossless)
+        }
+    } else {
+        Some(breakdown.recommend(
             page_count,
             summary.image_count,
             pages.scanned_eligible_pages,
-        ),
+        ))
+    };
+
+    Ok(InspectPdfOptimizeReport {
+        format: INSPECT_PDF_OPTIMIZE_FORMAT,
+        page_count,
+        recommended_preset,
         bytes_breakdown: breakdown,
         is_partial,
         image_summary: summary,
@@ -655,7 +675,7 @@ mod tests {
         let len = fixture.bytes.len() as u64;
         let mut pdf = SourcePdf::open_append_base(&fixture.bytes[..], len).unwrap();
         let mut incremental = pdf.take_append_base().unwrap();
-        let report = inspect_pdf_optimize_in(&mut incremental, &pdf, 2).unwrap();
+        let report = inspect_pdf_optimize_in(&mut incremental, &pdf, len, 2).unwrap();
         assert!(report.is_partial);
         assert_eq!(report.page_count, 4);
         assert_eq!(report.page_summary.scanned_eligible_pages, 1);

@@ -31,6 +31,7 @@ import { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/
 
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createLogger } from '@electron/utils/createLogger';
+import { withResumableEngineScratch } from '@electron/utils/engineCheckpoints';
 import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
 
 const settingsStore = createScanCleanupSettingsStore({
@@ -85,13 +86,21 @@ function createSession(sender: WebContents) {
                 const result = await runDesktopEngine(job, inputs, { signal, onProgress });
                 return { output: null, report: result.report };
             }
+            const resumable = job.kind === 'scan-detect' || (job.kind === 'scan-convert' && job.options.preview === undefined);
             // reserve() creates the output root. Stage final exports on the
             // same volume for atomic publication after the revision check.
             const root = job.kind === 'scan-convert' && job.options.preview === undefined ? getScanCleanupOutputRoot() : getAppTempDir();
             const dir = await mkdtemp(join(root, 'scan-job-'));
             try {
                 const outputPath = join(dir, 'result');
-                const result = await runDesktopEngine(job, inputs, { outputPath, signal, onProgress });
+                const execute = (scratch?: string) =>
+                    runDesktopEngine(job, inputs, {
+                        outputPath,
+                        ...(scratch ? { scratch } : {}),
+                        signal,
+                        onProgress,
+                    });
+                const result = resumable ? await withResumableEngineScratch(job, inputs, execute, { signal }) : await execute();
                 if (result.output !== outputPath) {
                     throw new Error('Scan job did not publish its output');
                 }
