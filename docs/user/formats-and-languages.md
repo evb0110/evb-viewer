@@ -15,6 +15,12 @@ capabilities need the desktop app.
 | Auto-updates               | Packaged macOS arm64 and standalone Windows x64/ARM64 | No                                                     |
 | Tabs, splits, recent files | Yes                                                   | Yes                                                    |
 
+The Android app packages the same browser workspace for interactive viewing and
+edits while running long document jobs (images to PDF, Optimize PDF, scan
+cleanup, DjVu to PDF, and OCR) in its native Rust background service. See
+[EVB Viewer for Android](../../android/README.md) for Android saving,
+background processing, and update details.
+
 ## Supported Formats
 
 ### Open / Import
@@ -25,13 +31,25 @@ capabilities need the desktop app.
 - JPEG 2000 (`.jp2`): 8-bit grayscale or RGB without transparency. Original compressed bytes are preserved in the PDF.
 - Desktop image insertion also supports file and clipboard-based image workflows through the app menu
 
-### Export
+### Export and Save Behavior
 
 - PDF
 - DOCX
 - PNG
 - JPG
 - TIFF / multi-page TIFF
+
+Save writes validated PDF bytes back to the open file. Save As and Optimize PDF
+use the Rust document engine (`evb-engine`) for lossless structural rewrites
+(compressed object streams and cross-reference streams) and image optimization,
+keeping a rewritten copy only when it stays structurally valid and is strictly
+smaller than the source. PDF linearization (Fast Web View) is not produced by
+Save As or Optimize PDF.
+
+DjVu-to-PDF conversion maps DjVu bookmarks to output pages and falls back from
+compact layered encoding to direct JPEG when a page's compact output exceeds the
+size limit. Conversion does not copy a DjVu source text layer into the PDF; run
+OCR on the resulting PDF when searchable text is needed.
 
 ### OCR Languages
 
@@ -40,15 +58,16 @@ marked **Primary** and guides layout and reading order; click **Make primary** o
 any other selected language to promote it to the primary slot without clearing
 your selection. Select only the languages the pages actually contain: extra
 languages across different writing systems run additional recognition passes,
-and extra same-script models give Tesseract more ways to misread a word.
+and extra same-script models give the recognizer more ways to misread a word.
 
 Pages that mix several right-to-left scripts are the weakest case. Arabic, Hebrew
 and Syriac selected together measured about 5% character error on clean
 synthetic pages, against under 1.3% for any single language. Recognizing such a
 document one script at a time gives better text.
 
-English and Russian work offline out of the box. Other supported models download on
-demand the first time they are selected:
+On desktop, English and Russian work offline out of the box and other supported
+models download on demand the first time they are selected. In the browser and
+on Android, every language model downloads on demand:
 
 - English
 - French
@@ -101,27 +120,32 @@ each paragraph joined.
 
 ### Browser OCR
 
-The browser workspace recognizes text with the same Tesseract version, models
-and settings as the desktop app, running inside the page; the document never
-leaves the device. Its differences:
+The browser workspace runs the same Rust document engine, language models, and
+OCR settings as the desktop and Android apps, compiled to WebAssembly inside the
+page; the document never leaves the device. Its differences:
 
 - Languages: every language listed above, as in the desktop app.
-- Each language model (4 to 15 MB; Latin's is 101 MB) downloads from GitHub's
-  copy of the upstream models the first time a page that needs recognition is
-  read in it, which tells GitHub which language was chosen, and stays in the
-  browser's storage afterwards. A run whose pages all keep their own text
-  downloads nothing.
+- Each language model (2.2 to 10.6 MB; Latin is about 95 MB) downloads from
+  EVB's pinned `evb-ocr-models` repository on GitHub (verified by size and
+  SHA-256) the first time a page that needs recognition is read in it, which
+  tells GitHub which language was chosen, and stays in browser storage
+  afterwards (or app storage on Android). A run whose pages all keep their own
+  text downloads nothing.
 - Large jobs depend on available browser memory, storage, and page raster limits.
 - Image cleanup works as in the desktop app: inverted (light on dark) pages
   are turned dark on light first, and Clean scan straightens and cleans the
-  page before recognition. Cleanup can use multiple cores in supported 64-bit,
-  cross-origin-isolated browsers. When threading is unavailable, it uses a
-  single-threaded engine.
+  page before recognition. Scan cleanup uses `evb-engine-threads.wasm` across
+  multiple cores (up to 4 workers) in supported 64-bit, cross-origin-isolated
+  browsers, falling back to single-threaded `evb-engine.wasm` when threading is
+  unavailable. Browser OCR runs in the single-threaded `evb-engine.wasm` worker.
 - Early-print reading (ſ, æ, œ) works as in the desktop app; its three extra
-  models (about 24 MB) download the first time a page needs them.
-- Both apps render pages for OCR with the same Rust WebAssembly engine.
-  The desktop app uses an isolated Electron renderer and stages page
-  rasters on disk. The browser renders pages within the web workspace.
+  models (`ita_old`, `fra`, `lat_dictionary`, about 14.5 MB total) download the
+  first time a page needs them.
+- Desktop, browser, and Android all render pages for OCR inside the same Rust
+  document engine (`evb-engine`), without using a separate browser renderer for
+  rasterization: desktop runs the native `evb-engine` executable, Android runs
+  `libevb_engine.so` in its private `:engine` service, and the browser runs
+  `evb-engine.wasm` in a dedicated Web Worker.
 - The browser needs WebAssembly SIMD (Chrome 91, Firefox 89, Safari 16.4 or
   later) and storage for the models; a private window may not allow it.
 
