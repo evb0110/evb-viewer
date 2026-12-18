@@ -326,11 +326,24 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                         continue;
                     }
                     for (const index of [0, testCase.count - 1]) {
+                        const expectedPage = index === 0 ? 1 : 2;
                         const expectedText = index === 0 ? testCase.text : (testCase.lastText ?? testCase.text);
                         await page.locator('.document-search-result:visible').nth(index).click();
                         await expect
-                            .poll(async () => (await current()).map((range) => range.text).join(''), { timeout: 10000 })
-                            .toBe(expectedText);
+                            .poll(
+                                async () => {
+                                    const ranges = await current();
+                                    return {
+                                        pages: [...new Set(ranges.map((range) => range.page))],
+                                        text: ranges.map((range) => range.text).join(''),
+                                    };
+                                },
+                                { timeout: 10000 },
+                            )
+                            .toEqual({
+                                pages: [expectedPage],
+                                text: expectedText,
+                            });
                         // The monitor still requires unchanged geometry and rendered
                         // pages; only its 500 ms no-input interval uses virtual time.
                         await page.clock.fastForward(600);
@@ -347,7 +360,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                             }
                         });
                         const paint = await current();
-                        expect([...new Set(paint.map((range) => range.page))]).toEqual([index === 0 ? 1 : 2]);
+                        expect([...new Set(paint.map((range) => range.page))]).toEqual([expectedPage]);
                         expect(paint[0]?.offset).toBe(
                             index === 0 ? paint[0]?.sourceText.indexOf(expectedText) : paint[0]?.sourceText.lastIndexOf(expectedText),
                         );
