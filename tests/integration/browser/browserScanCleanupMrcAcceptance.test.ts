@@ -58,12 +58,13 @@ beforeAll(async () => {
         bundle('app/platform/browser-api/engine.worker.ts', SERVED['/engine.worker.ts']),
         bundle('app/platform/browser/nativeWasmThread.worker.ts', SERVED['/nativeWasmThread.worker.ts']),
     ]);
+    // The JBIG2 masks encode PBM ink as 1 (black). In PDF DeviceGray /SMask,
+    // JBIG2Decode maps 1 -> 0 (transparent), so /Decode [1 0] selects dark ink
+    // over the light paper background (verified against Poppler pdftoppm).
     const pages = Array.from({ length: PAGE_COUNT }, (_, index): IScanCleanupMrcFixturePage => {
         const pageNumber = index + 1;
-        if (pageNumber === GLOBALS_PAGE) {
-            return { mask: 'globals' };
-        }
-        return THIN_PAGES.has(pageNumber) ? { mask: 'thin', maskDecode: 'inverted' } : { mask: 'thick' };
+        const mask = pageNumber === GLOBALS_PAGE ? 'globals' : THIN_PAGES.has(pageNumber) ? 'thin' : 'thick';
+        return { mask, maskDecode: 'inverted' };
     });
     fixtureBytes = (await createScanCleanupMrcPdf(pages)).bytes;
     await writeFile(join(temporaryDirectory, 'fixture.pdf'), fixtureBytes);

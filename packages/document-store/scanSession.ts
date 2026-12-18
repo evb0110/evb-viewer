@@ -118,6 +118,9 @@ const previewSchema = v.object({
 function owns(a: IScanCleanupOwnerContext, b: IScanCleanupOwnerContext) {
     return a.ownerId === b.ownerId && a.documentRevision === b.documentRevision;
 }
+function lifecycleKey(request: Pick<IScanCleanupOwnerContext, 'ownerId'> & { sourcePdfPath: string }) {
+    return `${request.ownerId}\0${request.sourcePdfPath}`;
+}
 function progress(stage: TScanCleanupProgress['stage'], completedUnits = 0, totalUnits = 1): TScanCleanupProgress {
     return { stage, completedUnits, totalUnits, percent: totalUnits ? (100 * completedUnits) / totalUnits : 0 };
 }
@@ -414,6 +417,9 @@ export function createScanSession<T>(port: IScanPort<T>) {
             return { summary, placementAnchors };
         },
         async cancelPreview(request) {
+            if (request.invalidateRawCache) {
+                bases.delete(lifecycleKey(request));
+            }
             let canceled = false;
             for (const { request: active, controller } of previews.values()) {
                 if (
@@ -431,10 +437,10 @@ export function createScanSession<T>(port: IScanPort<T>) {
             const controller = new AbortController();
             const { signal } = controller;
             const detail = request.detail;
-            const base = detail ? bases.get(detail.basePreviewId) : undefined;
+            const base = detail ? bases.get(lifecycleKey(request)) : undefined;
             if (
                 detail &&
-                (!base || !owns(base, request) || base.sourcePdfPath !== request.sourcePdfPath || base.pageNumber !== request.pageNumber)
+                (!base || base.requestId !== detail.basePreviewId || !owns(base, request) || base.pageNumber !== request.pageNumber)
             ) {
                 return { canceled: true, staleBase: true };
             }
@@ -506,13 +512,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                     if (detail) {
                         return { ...raw, outputs, pageMetadata: preview.pageMetadata };
                     }
-                    bases.set(request.requestId, request);
-                    if (bases.size > 8) {
-                        const oldest = bases.keys().next();
-                        if (!oldest.done) {
-                            bases.delete(oldest.value);
-                        }
-                    }
+                    bases.set(lifecycleKey(request), request);
                     return { ...raw, outputs, pageMetadata: preview.pageMetadata, basePreviewId: request.requestId };
                 } finally {
                     await port.release(file);

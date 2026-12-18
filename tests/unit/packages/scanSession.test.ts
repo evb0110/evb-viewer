@@ -287,6 +287,57 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         expect(runSpy).toHaveBeenCalledTimes(2);
         expect(rawEvents).toHaveLength(1);
         expect(released).toHaveLength(2);
+
+        // Another lifecycle's base does not evict this lifecycle's current base.
+        const otherBase = await session.api.preview(makeReq({ ownerId: 'owner-2', sourcePdfPath: requireDocumentRef('/docs/other.pdf') }));
+        expect(otherBase.canceled).not.toBe(true);
+        const stillCurrent = await session.api.preview(makeReq({ detail: { basePreviewId, viewports: HALF_VIEWPORT, outputMode: 'bw' } }));
+        expect(stillCurrent.canceled).not.toBe(true);
+        expect(runSpy).toHaveBeenCalledTimes(4);
+
+        // A newer base in the same lifecycle replaces the previous base, making old detail ids stale.
+        const replacedBase = await session.api.preview(makeReq({ options: { ...DEFAULT_OPTIONS, pageAlignment: 'center' } }));
+        expect(replacedBase.canceled).not.toBe(true);
+        const replacedBaseId = replacedBase.canceled ? '' : replacedBase.basePreviewId!;
+        expect(replacedBaseId).not.toBe(basePreviewId);
+        await expect(
+            session.api.preview(makeReq({ detail: { basePreviewId, viewports: HALF_VIEWPORT, outputMode: 'bw' } })),
+        ).resolves.toEqual(stale);
+        const detailOnReplacement = await session.api.preview(
+            makeReq({ detail: { basePreviewId: replacedBaseId, viewports: HALF_VIEWPORT, outputMode: 'bw' } }),
+        );
+        expect(detailOnReplacement.canceled).not.toBe(true);
+        expect(runSpy).toHaveBeenCalledTimes(6);
+
+        // Soft cancel keeps the current base; invalidating raw cache clears it for that lifecycle only.
+        await session.api.cancelPreview({
+            ownerId: 'owner-1',
+            documentRevision: 'rev-1',
+            sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
+            invalidateRawCache: false,
+        });
+        const detailAfterSoftCancel = await session.api.preview(
+            makeReq({ detail: { basePreviewId: replacedBaseId, viewports: HALF_VIEWPORT, outputMode: 'bw' } }),
+        );
+        expect(detailAfterSoftCancel.canceled).not.toBe(true);
+        await session.api.cancelPreview({
+            ownerId: 'owner-1',
+            documentRevision: 'rev-1',
+            sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
+            invalidateRawCache: true,
+        });
+        await expect(
+            session.api.preview(makeReq({ detail: { basePreviewId: replacedBaseId, viewports: HALF_VIEWPORT, outputMode: 'bw' } })),
+        ).resolves.toEqual(stale);
+        const otherBaseId = otherBase.canceled ? '' : otherBase.basePreviewId!;
+        const otherDetail = await session.api.preview(
+            makeReq({
+                ownerId: 'owner-2',
+                sourcePdfPath: requireDocumentRef('/docs/other.pdf'),
+                detail: { basePreviewId: otherBaseId, viewports: HALF_VIEWPORT, outputMode: 'bw' },
+            }),
+        );
+        expect(otherDetail.canceled).not.toBe(true);
     });
 
     it('refuses start with unavailable detection store, publishes completed output, and cancels active jobs', async () => {
