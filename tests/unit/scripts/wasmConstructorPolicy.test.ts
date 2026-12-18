@@ -12,33 +12,6 @@ const SCANNED_SOURCE_GLOBS = [
 ];
 const SYNC_WASM_CONSTRUCTORS = new Set(['Module', 'Instance']);
 const WASM_BYTE_COMPILERS = new Set(['compile', 'compileStreaming', 'instantiate', 'instantiateStreaming']);
-const VERIFIED_LOADER = 'packages/node-runtime/verifiedWasmLoader.ts';
-const MODULE_ONLY_INSTANTIATIONS = new Map([
-    ['packages/node-runtime/qpdfWasmRunner.ts', 'wasmModule'],
-    ['packages/node-runtime/rasterIoWasm.ts', 'wasmModule'],
-    ['packages/djvu-core/djvuLibreEngine.ts', 'engine.module'],
-    ['packages/ocr-core/tesseractEngine.ts', 'engine.module'],
-]);
-const HOST_COMBINE_RUNNER = 'packages/node-runtime/pdfImageCombineHostWasmRunner.ts';
-const HOST_COMBINE_GATEWAY = 'packages/node-runtime/pdfImageCombineHostBindings.ts';
-
-// Dedicated worker threads may instantiate compiled modules synchronously.
-const WORKER_ENTRY_FILES = new Set([
-    'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
-    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
-    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadWorker.ts',
-]);
-
-// Shared runners that still construct synchronously on a caller's thread.
-// Each entry must still contain a violation, so a migrated file fails here
-// until its exemption is removed.
-const PENDING_MIGRATION_FILES = new Set([
-    // TODO(PW-00 D1): async PageOps runner `getTool` instantiation.
-    'packages/node-runtime/pdfPageOpsWasmRunner.ts',
-    // TODO(PW-00 D3): serialized async Desktop Search runner instantiation.
-    'packages/wasm-runtime/nativeWasmTool.ts',
-]);
-
 interface IWasmConstructorViolation {
     path: string;
     line: number;
@@ -132,11 +105,7 @@ function analyzeSource(path: string, text: string, lineOffset = 0, workerSource?
                 if (ts.isNewExpression(node) && SYNC_WASM_CONSTRUCTORS.has(method)) {
                     violations.push(findingAtNode);
                 }
-                const moduleOnly =
-                    method === 'instantiate' &&
-                    node.arguments?.[0]?.getText(sourceFile) === MODULE_ONLY_INSTANTIATIONS.get(path) &&
-                    MODULE_ONLY_INSTANTIATIONS.has(path);
-                if (method === 'Module' || (WASM_BYTE_COMPILERS.has(method) && !moduleOnly)) {
+                if (method === 'Module' || WASM_BYTE_COMPILERS.has(method)) {
                     byteCompilers.push(findingAtNode);
                 }
             }
@@ -178,32 +147,13 @@ function listScannedSourcePaths(): string[] {
 function analyzeRepository() {
     const reported: IWasmConstructorViolation[] = [];
     const compileSites: IWasmConstructorViolation[] = [];
-    const pendingWithViolations = new Set<string>();
-    const pendingHostInstances: IWasmConstructorViolation[] = [];
     for (const path of listScannedSourcePaths()) {
         const { violations, byteCompilers } = analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8'));
         compileSites.push(...byteCompilers);
 
-        if (violations.length === 0 || WORKER_ENTRY_FILES.has(path)) {
-            continue;
-        }
-        if (PENDING_MIGRATION_FILES.has(path)) {
-            pendingWithViolations.add(path);
-            continue;
-        }
-        for (const violation of violations) {
-            // PW-00b migrated compilation. Track the existing instantiations separately.
-            if (path === VERIFIED_LOADER && violation.finding === 'new WebAssembly.Module') {
-                continue;
-            }
-            if (path === HOST_COMBINE_GATEWAY && violation.finding === 'new WebAssembly.Instance') {
-                pendingHostInstances.push(violation);
-            } else {
-                reported.push(violation);
-            }
-        }
+        reported.push(...violations);
     }
-    return { reported, pendingWithViolations, pendingHostInstances, compileSites };
+    return { reported, compileSites };
 }
 
 // Both tree-wide assertions read one scan.
@@ -260,33 +210,14 @@ describe('Wasm constructor policy', () => {
         ]);
     });
 
-    it('rejects eval launches in the host-combine runner, including the injected constructor', () => {
-        const path = HOST_COMBINE_RUNNER;
-        const source = readFileSync(`${repoRoot}${path}`, 'utf8');
-        const { workerSources, violations } = analyzeSource(path, source);
-
-        expect(workerSources).toEqual([]);
-        expect(violations.filter(({ workerSource }) => workerSource !== undefined)).toEqual([]);
-        expect(source).not.toMatch(/\beval\s*:\s*true\b/u);
-    });
-
-    it('reports synchronous constructors outside dedicated workers and known pending migrations', () => {
-        for (const path of WORKER_ENTRY_FILES) {
-            expect(analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8')).violations).not.toHaveLength(0);
-        }
-
-        const { reported, pendingWithViolations, pendingHostInstances } = analyzeRepositoryOnce();
-
-        expect(reported.map(formatViolation)).toEqual([]);
-        expect([...pendingWithViolations].sort()).toEqual([...PENDING_MIGRATION_FILES].sort());
-        expect(pendingHostInstances).toMatchObject([{ path: HOST_COMBINE_GATEWAY, finding: 'new WebAssembly.Instance' }]);
-        expect(pendingHostInstances.map(({ workerSource }) => workerSource)).toEqual([undefined]);
-    });
-    it('allows byte compilation only in the verified loader', () => {
-        const { compileSites } = analyzeRepositoryOnce();
-        expect(compileSites.map(({ path, finding, workerSource }) => [path, finding, workerSource])).toEqual([
-            [VERIFIED_LOADER, 'new WebAssembly.Module', undefined],
-            [VERIFIED_LOADER, 'WebAssembly.compile', undefined],
+    it('instantiates precompiled viewer modules only in the browser runtime gateway', () => {
+        const { reported } = analyzeRepositoryOnce();
+        expect(reported.map(({ path, finding, workerSource }) => [path, finding, workerSource])).toEqual([
+            ['packages/wasm-runtime/nativeWasmTool.ts', 'new WebAssembly.Instance', undefined],
         ]);
+    });
+
+    it('keeps byte compilation out of the desktop and shared runtimes', () => {
+        expect(analyzeRepositoryOnce().compileSites.map(formatViolation)).toEqual([]);
     });
 });

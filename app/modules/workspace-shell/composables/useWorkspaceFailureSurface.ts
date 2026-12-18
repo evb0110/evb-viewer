@@ -11,7 +11,7 @@ import {
     describeBrowserEngineLimit,
 } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
-import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { isFailurePresentation, getNonEmptyDetails, useFailureToast, type IFailurePresentation } from '@app/composables/useFailureToast';
 
 /**
@@ -278,7 +278,9 @@ export const useWorkspaceFailureSurface = () => {
         toast.add({
             color: 'warning',
             title: t('errors.browser.validationLimitedTitle'),
-            description: t('errors.browser.validationLimited', { limitMiB: Math.round(BROWSER_QPDF_MAX_INPUT_BYTES / (1024 * 1024)) }),
+            description: t('errors.browser.validationLimited', {
+                limitMiB: Math.round(BROWSER_PAGE_OPS_MAX_REQUEST_BYTES / (1024 * 1024)),
+            }),
         });
     }
 

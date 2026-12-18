@@ -1,6 +1,6 @@
 import type { TOcrIndexRotation } from '@contracts/ocrIndex';
 import type { IOcrWord } from '@contracts/shared';
-import type { IDjvuPageInfo, IDjvuTextRawZone, TDjvuRotationDegrees } from '@djvu-core/djvuLibreTypes';
+import type { IDjvuPageInfo, IDjvuTextRawZone, TDjvuRotationDegrees } from '@djvu-core/djvuTypes';
 
 export interface IDjvuSearchPageGeometry {
     pageWidth: number;
@@ -9,7 +9,7 @@ export interface IDjvuSearchPageGeometry {
 }
 
 /**
- * DjVuLibre reports intrinsic page orientation in counterclockwise degrees,
+ * DjVu reports intrinsic page orientation in counterclockwise degrees,
  * while the shared page-source search overlay rotates normalized word boxes
  * clockwise into the rendered upright frame.
  */

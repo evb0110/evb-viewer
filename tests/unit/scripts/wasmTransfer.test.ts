@@ -25,14 +25,21 @@ const { buildExpectedRestoreTransfer } = (await import(pathToFileURL(path.resolv
         env?: Record<string, string | undefined>;
     }) => IExpectedTransfer;
 };
-const { BROWSER_WASM_PUBLIC_PATHS, getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS } =
-    (await import(pathToFileURL(path.resolve('scripts/wasm-artifacts.mjs')).href)) as {
-        BROWSER_WASM_PUBLIC_PATHS: string[];
-        getPrebuiltWasmPublicPaths: (pin: unknown) => string[];
-        PREBUILT_WASM_FILES: unknown[];
-        REQUIRED_WEB_WASM_ASSETS: unknown[];
-        WASM_ARTIFACTS: { id: string; desktopRelativePath?: string; publicRelativePath: string }[];
-    };
+const {
+    BROWSER_WASM_PUBLIC_PATHS,
+    DESKTOP_VIEWER_WASM,
+    getPrebuiltWasmPublicPaths,
+    PREBUILT_WASM_FILES,
+    REQUIRED_WEB_WASM_ASSETS,
+    WASM_ARTIFACTS,
+} = (await import(pathToFileURL(path.resolve('scripts/wasm-artifacts.mjs')).href)) as {
+    BROWSER_WASM_PUBLIC_PATHS: string[];
+    DESKTOP_VIEWER_WASM: string[];
+    getPrebuiltWasmPublicPaths: (pin: unknown) => string[];
+    PREBUILT_WASM_FILES: unknown[];
+    REQUIRED_WEB_WASM_ASSETS: unknown[];
+    WASM_ARTIFACTS: { id: string; publicRelativePath: string }[];
+};
 const prebuiltWasmPathSet = new Set(PREBUILT_WASM_FILES.flatMap((pin) => getPrebuiltWasmPublicPaths(pin)));
 
 const buildIdsPath = '.tmp/wasm-build-ids.json';
@@ -47,12 +54,11 @@ const expected: IExpectedTransfer = { kind: 'browser', commits: [commit], tree, 
 const sharedWasmPaths = [...BROWSER_WASM_PUBLIC_PATHS, buildIdsPath];
 const browserPaths = [...sharedWasmPaths, simdOraclePath, evbMlSimdOraclePath];
 const modelPaths = BUNDLED_OCR_LANGUAGE_CODES.map((code) => `resources/tesseract/tessdata/${code}.traineddata`);
-const pdfWasmPaths = ['public/wasm/evb-pdf-tile.wasm', 'public/wasm/evb-pdf-page-ops.wasm'];
+const desktopViewerWasmPaths = DESKTOP_VIEWER_WASM.map((name) => `public/wasm/${name}`);
 const releaseContents: Record<string, string | Uint8Array> = {
     'dist-electron/main.js': 'main',
     'dist-electron/preload.cjs': 'preload',
     'dist-electron/package.json': '{}',
-    'dist-electron/pdf-raster/rangePdf.worker.js': 'range-pdf-worker',
     'nuxt-output/public/electron/index.html': '<html></html>',
 };
 const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-transfer-test-'));
@@ -167,7 +173,10 @@ let sharedReleaseArchive = '';
 let sharedReleaseManifestOnlyArchive = '';
 
 beforeAll(() => {
-    const buildIds = JSON.parse(readFileSync(buildIdsPath, 'utf8')) as Record<string, { buildId: string; sha256: string }>;
+    const existingBuildIds = existsSync(buildIdsPath)
+        ? (JSON.parse(readFileSync(buildIdsPath, 'utf8')) as Record<string, { buildId: string; sha256: string }>)
+        : {};
+    const buildIds: Record<string, { buildId: string; sha256: string }> = {};
     const artifactByPublicPath = new Map(WASM_ARTIFACTS.map((artifact) => [artifact.publicRelativePath, artifact]));
     for (const [index, relative] of BROWSER_WASM_PUBLIC_PATHS.entries()) {
         if (prebuiltWasmPathSet.has(relative)) {
@@ -180,8 +189,15 @@ beforeAll(() => {
         const synthetic = new Uint8Array([...simdOracleFixtureBytes, index & 0xff]);
         write(source, relative, synthetic);
         const artifact = artifactByPublicPath.get(relative);
-        if (artifact && buildIds[artifact.id]) {
-            buildIds[artifact.id] = { ...buildIds[artifact.id]!, sha256: sha256(synthetic) };
+        if (artifact) {
+            const existingBuildId = existingBuildIds[artifact.id]?.buildId;
+            buildIds[artifact.id] = {
+                buildId:
+                    typeof existingBuildId === 'string' && /^[a-f0-9]{64}$/u.test(existingBuildId)
+                        ? existingBuildId
+                        : sha256(Buffer.from(`fixture-build-id:${artifact.id}`)),
+                sha256: sha256(synthetic),
+            };
         }
     }
     write(source, buildIdsPath, `${JSON.stringify(buildIds, null, 2)}\n`);
@@ -190,7 +206,7 @@ beforeAll(() => {
     for (const relative of modelPaths) {
         linkOrCopy(relative, path.join(source, relative));
     }
-    for (const relative of pdfWasmPaths) {
+    for (const relative of desktopViewerWasmPaths) {
         releaseContents['nuxt-output/' + relative] = readFileSync(path.join(source, relative));
     }
     for (const [relative, data] of Object.entries(releaseContents)) {
@@ -215,7 +231,6 @@ describe('WASM transfer verification', () => {
             archive: file,
             destination: root,
             expected,
-            desktop: true,
             verify: (subject: string, workflow: string) => {
                 expect(workflow).toBe('ci.yml');
                 return attest(subject, sharedBrowserDigest);
@@ -226,12 +241,12 @@ describe('WASM transfer verification', () => {
         expect(sha256(readFileSync(path.join(root, simdOraclePath)))).toBe(sha256(simdOracleFixtureBytes));
         expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(true);
         expect(sha256(readFileSync(path.join(root, evbMlSimdOraclePath)))).toBe(sha256(simdOracleFixtureBytes));
-        for (const rustPdfWasm of pdfWasmPaths) {
-            expect(sha256(readFileSync(path.join(root, rustPdfWasm)))).toBe(readFileMetadata(rustPdfWasm).sha256);
+        expect(BROWSER_WASM_PUBLIC_PATHS).toHaveLength(6);
+        for (const browserWasmPath of BROWSER_WASM_PUBLIC_PATHS) {
+            expect(sha256(readFileSync(path.join(root, browserWasmPath)))).toBe(readFileMetadata(browserWasmPath).sha256);
         }
-        const host = WASM_ARTIFACTS.find((artifact) => artifact.desktopRelativePath)!;
-        expect(sha256(readFileSync(path.join(root, host.desktopRelativePath!)))).toBe(readFileMetadata(host.publicRelativePath).sha256);
-        write(root, host.publicRelativePath, 'stale');
+        const engine = WASM_ARTIFACTS.find((artifact) => artifact.id === 'evb-engine')!;
+        write(root, engine.publicRelativePath, 'stale');
         expect(() => assertTransferredWasm(root)).toThrow(/stale transferred WASM/u);
     });
 
@@ -270,8 +285,7 @@ describe('WASM transfer verification', () => {
             expect(bytes.length).toBe(OCR_LANGUAGE_MODEL_BYTES[code]);
             expect(sha256(bytes)).toBe(OCR_LANGUAGE_MODEL_SHA256[code]);
         }
-        expect(readFileSync(path.join(root, 'dist-electron/pdf-raster/rangePdf.worker.js'), 'utf8')).toBe('range-pdf-worker');
-        for (const relative of pdfWasmPaths) {
+        for (const relative of desktopViewerWasmPaths) {
             expect(sha256(readFileSync(path.join(root, 'nuxt-output', relative)))).toBe(readFileMetadata(relative).sha256);
         }
         expect(existsSync(path.join(root, simdOraclePath))).toBe(false);
@@ -279,9 +293,12 @@ describe('WASM transfer verification', () => {
         expect(existsSync(path.join(root, 'resources/tesseract/tessdata/deu.traineddata'))).toBe(false);
 
         for (const missingPath of [
-            'dist-electron/pdf-raster/rangePdf.worker.js',
+            'dist-electron/main.js',
+            'nuxt-output/public/electron/index.html',
+            'nuxt-output/public/wasm/evb-pdf-reader.wasm',
             'nuxt-output/public/wasm/evb-pdf-tile.wasm',
-            'nuxt-output/public/wasm/evb-pdf-page-ops.wasm',
+            'nuxt-output/public/wasm/evb-pdf-search.wasm',
+            'nuxt-output/public/wasm/evb-djvu.wasm',
         ]) {
             const incompleteArchive = archive(
                 `release-missing-${path.basename(missingPath)}`,
@@ -301,38 +318,43 @@ describe('WASM transfer verification', () => {
             ).rejects.toThrow(`Transfer is missing required members: ${missingPath}`);
         }
 
-        const staleTilePath = 'nuxt-output/public/wasm/evb-pdf-tile.wasm';
-        const mismatchedTile = manifest('release', releasePaths);
-        mismatchedTile.files.find((entry) => entry.path === staleTilePath)!.sha256 = '0'.repeat(64);
-        const mismatchedTileArchive = archive('release-mismatched-tile', mismatchedTile, { manifestOnly: true });
-        await expect(
-            restoreWasmTransfer({
-                archive: mismatchedTileArchive,
-                destination: destination('release-mismatched-tile-out'),
-                expected: release,
-                verify: (subject: string) => attest(subject),
-            }),
-        ).rejects.toThrow(`Release renderer WASM differs from transferred public WASM: ${staleTilePath}`);
+        for (const staleRendererPath of ['nuxt-output/public/wasm/evb-pdf-reader.wasm', 'nuxt-output/public/wasm/evb-pdf-tile.wasm']) {
+            const mismatchedRenderer = manifest('release', releasePaths);
+            mismatchedRenderer.files.find((entry) => entry.path === staleRendererPath)!.sha256 = '0'.repeat(64);
+            const mismatchedRendererArchive = archive(`release-mismatched-${path.basename(staleRendererPath)}`, mismatchedRenderer, {
+                manifestOnly: true,
+            });
+            await expect(
+                restoreWasmTransfer({
+                    archive: mismatchedRendererArchive,
+                    destination: destination(`release-mismatched-${path.basename(staleRendererPath)}-out`),
+                    expected: release,
+                    verify: (subject: string) => attest(subject),
+                }),
+            ).rejects.toThrow(`Release renderer WASM differs from transferred public WASM: ${staleRendererPath}`);
+        }
 
-        for (const forbiddenPdfjsPath of [
+        for (const forbiddenReleasePath of [
+            'nuxt-output/public/wasm/evb-engine.wasm',
+            'nuxt-output/public/wasm/evb-engine-threads.wasm',
             'nuxt-output/public/pdf/assets.json',
             'nuxt-output/public/pdf/pdf.worker.min.mjs',
             'nuxt-output/public/pdfjs/web/viewer.mjs',
         ]) {
-            write(source, forbiddenPdfjsPath, 'legacy pdfjs');
-            const pdfjsArchive = archive(
-                `release-pdfjs-${path.basename(forbiddenPdfjsPath)}`,
-                manifest('release', [...releasePaths, forbiddenPdfjsPath]),
+            write(source, forbiddenReleasePath, 'forbidden release member');
+            const forbiddenArchive = archive(
+                `release-forbidden-${path.basename(forbiddenReleasePath)}`,
+                manifest('release', [...releasePaths, forbiddenReleasePath]),
                 { manifestOnly: true },
             );
             await expect(
                 restoreWasmTransfer({
-                    archive: pdfjsArchive,
-                    destination: destination(`release-pdfjs-${path.basename(forbiddenPdfjsPath)}-out`),
+                    archive: forbiddenArchive,
+                    destination: destination(`release-forbidden-${path.basename(forbiddenReleasePath)}-out`),
                     expected: release,
                     verify: (subject: string) => attest(subject),
                 }),
-            ).rejects.toThrow(`Invalid or duplicate transfer member: ${forbiddenPdfjsPath}`);
+            ).rejects.toThrow(`Invalid or duplicate transfer member: ${forbiddenReleasePath}`);
         }
 
         const pollutedRelease = archive(
@@ -381,7 +403,6 @@ describe('WASM transfer verification', () => {
             archive: file,
             destination: root,
             expected: crossRunExpected,
-            desktop: true,
             verify: (subject: string) => attest(subject, sharedBrowserDigest),
         });
         expect(() => assertTransferredWasm(root)).not.toThrow();
@@ -391,7 +412,6 @@ describe('WASM transfer verification', () => {
                 archive: file,
                 destination: destination('cross-run-bad-tree'),
                 expected: { ...crossRunExpected, tree: 'e'.repeat(40) },
-                desktop: true,
                 verify: (subject: string) => attest(subject, sharedBrowserDigest),
             }),
         ).rejects.toThrow(/expected checkout/u);
@@ -401,7 +421,6 @@ describe('WASM transfer verification', () => {
                 archive: file,
                 destination: destination('cross-run-bad-run'),
                 expected: { ...crossRunExpected, runId: '456' },
-                desktop: true,
                 verify: (subject: string) => attest(subject, sharedBrowserDigest),
             }),
         ).rejects.toThrow(/producer run/u);
@@ -456,7 +475,7 @@ describe('WASM transfer verification', () => {
         };
 
         const root = destination('digest-pinned-out');
-        await restoreWasmTransfer({ archive: file, destination: root, expected: pinned, desktop: true, verify });
+        await restoreWasmTransfer({ archive: file, destination: root, expected: pinned, verify });
         expect(() => assertTransferredWasm(root)).not.toThrow();
 
         for (const archiveSha256 of ['0'.repeat(64), digest.slice(1), `${digest.slice(0, 63)}g`]) {
@@ -578,7 +597,6 @@ describe('WASM transfer verification', () => {
             archive: paddedArchive,
             destination: root,
             expected: { ...expected, archiveSha256: paddedDigest },
-            desktop: true,
             verify: () => {
                 throw new Error('digest mode must not verify provenance');
             },

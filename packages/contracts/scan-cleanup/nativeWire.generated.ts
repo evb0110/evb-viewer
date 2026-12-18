@@ -1,36 +1,10 @@
-// Generated from the evb-scan-cleanup Rust types; do not edit.
-// Regenerate with `EVB_UPDATE_GENERATED=1 cargo test --manifest-path native/Cargo.toml -p evb-scan-cleanup generated_typescript`.
+// Scan-cleanup contract wire types trimmed to the live surface.
 
 /**
  * Row-major affine mapping whose final row is `[0, 0, 1]`.
  */
 
 export type Affine = { matrix: [[number, number, number], [number, number, number], [number, number, number]], };
-
-/**
- * A wider view of the page than the one its primary analysis reads: the PDF
- * MediaBox around a CropBox. Sizes are in PDF points.
- */
-
-export type AlternateView = { primaryWidthPoints: number, primaryHeightPoints: number, widthPoints: number, heightPoints: number, 
-/**
- * The options the alternate raster is analyzed with, at its resolution.
- */
-options: CleanupOptions, };
-
-/**
- * One page analysis the engine needs next.
- */
-
-export type AnalysisJob = { 
-/**
- * The page's position in the document.
- */
-index: number, view: AnalysisView, 
-/**
- * Whether this analyzes the view again under the prior reconciliation chose.
- */
-rerun: boolean, documentPrior?: DocumentPrior, };
 
 export type AnalysisOutputMetadata = { half: PageHalf, sourceRegion: PixelRect, contentBox: PixelRect | null, contentDiagnostics?: ContentDiagnostics, textToneDiagnostics?: TextToneDiagnostics, cropRect: PixelRect, appliedMargins: AppliedMargins, inputWidthPx: number, inputHeightPx: number, 
 /**
@@ -44,26 +18,9 @@ pdfPlacement?: LosslessPlacement,
  */
 printLandmarks?: PrintLandmarks, };
 
-export type AnalysisPurpose = "classification" | "page-plan";
-
-/**
- * Which raster of the page a job reads.
- */
-
-export type AnalysisView = "primary" | "alternate";
-
 export type AppliedMargins = { leftPx: number, topPx: number, rightPx: number, bottomPx: number, };
 
 export type AutomaticSkewDegrees = { full?: number | null, left?: number | null, right?: number | null, };
-
-/**
- * The file type of an output's background destination: PPM or PGM by its
- * extension, PNG otherwise. A continuous-tone PPM is the managed handoff to
- * the PDF assembler, which JPEG-encodes it at once; a lossless PNG would be
- * encoded here only to be decoded again there.
- */
-
-export type BackgroundFile = "png" | "ppm" | "pgm";
 
 /**
  * Raw Auto-routing measurements from the canonical, at-most-256px routing
@@ -251,24 +208,6 @@ export type CutterCorridor = { lowRatio: number, highRatio: number, expectedRati
 
 export type DespeckleLevel = "off" | "cautious" | "normal" | "aggressive";
 
-export type DetailPixelRect = { xPx: number, yPx: number, widthPx: number, heightPx: number, };
-
-/**
- * Where a detail render's crop sits in the page it refines. The manifest
- * carries it beside the base files' paths; the browser engine's request
- * carries it beside the base rasters themselves.
- */
-
-export type DetailRenderGeometry = { sourceCrop: DetailPixelRect, fullSourceWidthPx: number, fullSourceHeightPx: number, scale: number, renderRegion: DetailPixelRect, sampledRegion: DetailPixelRect, };
-
-export type DetailRenderPlan = { baseMetadataPath: string, baseRasterPath: string, 
-/**
- * Canonical cleaned base-preview raster for this output half. Detail
- * rendering replays its source-to-cleaned transfer instead of rebuilding
- * illumination and text-tone decisions from a viewport crop.
- */
-baseCleanedRasterPath?: string | null, sourceCrop: DetailPixelRect, fullSourceWidthPx: number, fullSourceHeightPx: number, scale: number, renderRegion: DetailPixelRect, sampledRegion: DetailPixelRect, };
-
 export type DewarpMappingGrid = { columns: number, rows: number, outputOrigin: Point, outputWidth: number, outputHeight: number, outputToSource: Array<Point>, sourceToOutput: Array<Point>, };
 
 export type DewarpOptions = { 
@@ -277,16 +216,6 @@ export type DewarpOptions = {
  * orthogonal rotation, before region placement, deskew, dewarp, or crop.
  */
 topCurve: Array<Point>, bottomCurve: Array<Point>, depth: number, };
-
-/**
- * The one rectangle and pixel grid every matched output of this document is
- * normalized onto. The owning process measures it from the source page
- * geometry so a preview and the final run place their pages identically.
- */
-
-export type DocumentCanvas = { widthPoints: number, heightPoints: number, widthPx: number, heightPx: number, };
-
-export type DocumentInkSample = { metrics: StrokeMassMetrics, width: number, height: number, };
 
 export type DocumentPrior = { dominantLayout: LayoutClassification, cutterRatioMedian?: number | null, clusterDims: ClusterDimensions, agreementStrength: number, 
 /**
@@ -315,14 +244,6 @@ export type ExperimentalOptions = { autoDewarp: boolean, autoDewarpDepth?: numbe
 export type FoldBand = { "status": "measured", leftXPx: number, rightXPx: number, } | { "status": "unmeasured", reason: FoldBandUnmeasuredReason, nominalHalfWidthPx: number, };
 
 export type FoldBandUnmeasuredReason = "not-applicable" | "no-fold-evidence" | "fold-evidence-unquantified" | "cutter-invalidated" | "measurement-unavailable";
-
-/**
- * Full-batch eligible MRC page entry supplied when a chunked render manifest
- * calibrates `DocumentInkPrior` across the whole batch before later chunks
- * reuse that resolved prior directly.
- */
-
-export type InkCalibrationPage = { sourcePageIndex: number, trustedForegroundMaskPath: string, trustedMrcBackgroundPath: string, maxPixels: number, maxDimensionPx: number, };
 
 export type InkConsistencyDiagnostics = { priorSampleCount: number, priorSurvivalMedian: number, survivalBefore: number, survivalAfter: number, addedInkPixels: number, applied: boolean, };
 
@@ -371,49 +292,6 @@ sourceClipRect?: PdfRect,
  */
 contentScaled: boolean, warningEvents?: Array<CleanupWarningEvent>, preview?: PreviewPlacement, };
 
-export type ManifestV3 = { version: number, operation: Operation, analysisPurpose?: AnalysisPurpose, renderMode: RenderMode, canvasScope: CanvasScope, documentCanvas?: DocumentCanvas | null, 
-/**
- * Physical memory of the host that authored this manifest. The sidecar has
- * no portable way to read it, so the owning process reports it here and the
- * worker pool and stage cache are sized from it. Absent for direct CLI
- * invocations, which then size themselves conservatively.
- */
-hostMemoryBytes?: number | null, 
-/**
- * Number of Analyze page inputs the owning process keeps staged at once.
- *
- * Present only when that process stages replayable page rasters through
- * the lease protocol: the sidecar announces `page-input-required` for an
- * absent input, waits for the producer to publish it, and announces
- * `page-input-released` once it has finished reading it. Because the
- * producer can always re-render the same deterministic raster, an input
- * released here is replayable rather than consumed, which is what keeps a
- * bounded window from changing any classification. Absent means every
- * Analyze input must already exist, which is the direct-CLI contract.
- */
-stagedInputWindow?: number | null, 
-/**
- * Largest staged Analyze input the owning process will publish, in pixels.
- *
- * The sidecar sizes its page pool from the largest input it can measure,
- * but under a staged window most inputs are still unrendered when that
- * decision is made. The producer already knows every page's raster
- * geometry, so it declares the document's peak here and the memory-derived
- * bound stays a document fact instead of a staging-order accident.
- */
-stagedInputPeakPixels?: number | null, 
-/**
- * Optional full-batch eligible MRC page list used to calibrate the
- * document-level ink prior when rendering a batch in bounded chunks.
- */
-inkCalibrationPages?: Array<InkCalibrationPage> | null, 
-/**
- * Optional resolved document-level ink prior returned by an earlier
- * calibrating chunk (or loaded from a checkpoint) and reused verbatim by
- * later chunks so chunked rendering matches a monolithic batch.
- */
-documentInkPrior?: ResolvedDocumentInkPrior | null, pages: Array<Page>, };
-
 export type ManualContentBoxes = { full?: NormalizedRect | null, left?: NormalizedRect | null, right?: NormalizedRect | null, };
 
 /**
@@ -438,8 +316,6 @@ export type NormalizedZonePoint = { xNormalized: number, yNormalized: number, };
 
 export type NormalizedZonePolygon = { points: Array<NormalizedZonePoint>, rotationDegrees: OrthogonalRotation, };
 
-export type Operation = "analyze" | "render";
-
 export type OrthogonalRotation = 0 | 90 | 180 | 270;
 
 export type OuterMarginSide = "left" | "right";
@@ -460,62 +336,15 @@ export type OutputModeRecommendationReason = "blank" | "color-chroma" | "text-wi
 export type OutputModeRule = "blank" | "color-text-with-pictures" | "color" | "text-with-pictures" | "picture" | "sparse-text" | "continuous-tone" | "confident-text" | "dense-text" | "strong-single-line-text" | "spatial-tone" | "bilevel-fidelity" | "mixed-ownership-veto" | "uncertain-fallback";
 
 /**
- * The planes one output's destination takes besides its composite and
- * metadata, which every destination takes. The CLI reads them off a manifest
- * output's paths; the browser engine off its request.
- */
-
-export type OutputPlanes = { allowPdfPlacement?: boolean, bilevel?: boolean, background?: BackgroundFile | null, foregroundMask?: boolean, foregroundAlpha?: boolean, pictureMask?: boolean, tonePreservationAlpha?: boolean, };
-
-/**
  * One owned ribbon: base64 of packed little-endian u16 `(y, left, right)`
  * knots in strictly increasing `y`.
  */
 
 export type OwnershipRibbon = { knots: string, };
 
-export type Page = { inputPath: string, 
-/**
- * Fixed-resolution PDF render that owns analysis and Auto-routing.
- * Raster/image callers omit it because input_path is already canonical.
- */
-analysisInputPath?: string | null, analysisDpi?: number | null, 
-/**
- * White samples in this extracted one-bit PDF soft mask select the
- * source MRC foreground. It shares input_path's unrotated page grid.
- */
-trustedForegroundMaskPath?: string | null, 
-/**
- * Native-resolution continuous-tone background extracted from the same
- * compact MRC page as trusted_foreground_mask_path.
- */
-trustedMrcBackgroundPath?: string | null, sourcePageIndex: number, pageMetadataPath: string, 
-/**
- * Any serialized dewarp directrices inside `options` are authored in
- * source-rotated page coordinates (before deskew, dewarp, and crop).
- */
-options: CleanupOptions, documentPrior?: DocumentPrior | null, detailRenderPlan?: DetailRenderPlan | null, 
-/**
- * The source page's PDF geometry. When present, outputs also report their
- * placement in PDF points for the lossless assembler.
- */
-pdfPage?: PdfPageGeometry | null, 
-/**
- * Where the owning process publishes the page's alternate view raster
- * once the engine announces that lease; an empty file declines it.
- */
-alternateInputPath?: string | null, 
-/**
- * A wider view an analysis may read when the primary one seems to hide
- * a spread.
- */
-alternateView?: AlternateView | null, outputs: Array<PageOutput>, };
-
 export type PageAlignment = "top-left" | "top-center" | "top-right" | "center-left" | "center" | "center-right" | "bottom-left" | "bottom-center" | "bottom-right" | "ink";
 
 export type PageHalf = "full" | "left" | "right";
-
-export type PageOutput = { outputPath: string, metadataPath: string, allowPdfPlacement?: boolean, bilevelOutputPath?: string | null, backgroundOutputPath?: string | null, foregroundMaskOutputPath?: string | null, foregroundAlphaOutputPath?: string | null, pictureMaskOutputPath?: string | null, tonePreservationAlphaOutputPath?: string | null, };
 
 /**
  * One page's result metadata, as a manifest writes it to the page's metadata
@@ -555,16 +384,7 @@ suggestedKeepHalf?: KeepHalfSuggestion,
  */
 sourceCleanupGeometry?: SourceCleanupGeometry, };
 
-export type PageStageTimings = { decodeMs?: number, analysisLevelMs?: number, normalizationMs?: number, illuminationPreparationMs?: number, layoutNormalizationMs?: number, calibrationMs?: number, pictureMaskMs?: number, modeRecommendationMs?: number, qualityNormalizationMs?: number, textAxisMs?: number, splitMs?: number, deskewMs?: number, contentMs?: number, rasterizationMs?: number, maskRasterizationMs?: number, binarizationMs?: number, thresholdPreparationMs?: number, thresholdingMs?: number, binaryPostprocessMs?: number, mixedCompositionMs?: number, outputProcessingMs?: number, renderMs?: number, writeMs?: number, };
-
 export type PdfImagePlacement = { xPoints: number, yPoints: number, widthPoints: number, heightPoints: number, };
-
-/**
- * The source page's view box in PDF user space, its display rotation, and the
- * resolution of its raster, which is the grid margins are fitted on.
- */
-
-export type PdfPageGeometry = { xPoints: number, yPoints: number, widthPoints: number, heightPoints: number, rotation: number, sourceDpi: number, userUnit?: number, };
 
 export type PdfRect = { x: number, y: number, width: number, height: number, };
 
@@ -623,21 +443,6 @@ export type PrintLandmarkKind = "body-left" | "body-right" | "head-center";
 
 export type PrintLandmarks = { bodyLeft?: SheetPoint, bodyRight?: SheetPoint, headCenter?: SheetPoint, estimatedFrame?: EstimatedFrame, bodyRows: number, leftSupport: number, rightSupport: number, };
 
-export type Progress = { stage: ProgressStage, 
-/**
- * Distinct completed (or analyzed) page count, monotone across concurrent
- * workers even when `page_number` finishes out of source order.
- */
-completedPages: number, totalPages: number, pageNumber?: number, subPageStage?: SubPageStage, outputPaths?: Array<string>, classification?: LayoutClassification, confidence?: number, cutterXPx?: number, tier1Verdict?: LayoutClassification, reconciled?: boolean, clusterAgreement?: number, documentPrior?: DocumentPrior, textAxis?: TextAxisHint, stageTimings?: PageStageTimings, recommendedOutputMode?: OutputMode, recommendedOutputModeConfidence?: number, recommendedOutputModeReason?: OutputModeRecommendationReason, softAlphaForegroundRecommendation?: boolean, outputModeDiagnostics?: OutputModeDiagnostics, 
-/**
- * A lease of the page's alternate view raster rather than its input.
- */
-alternateView?: boolean, };
-
-export type ProgressEnvelope = { version: number, type: string, progress: Progress, };
-
-export type ProgressStage = "started" | "page-started" | "page-stage" | "page-analyzed" | "page-complete" | "page-input-required" | "page-input-released" | "completed";
-
 /**
  * What document reconciliation reads from one analyzed page. The browser
  * engine returns it beside the page's metadata, which does not carry it.
@@ -649,21 +454,7 @@ export type ReconciliationCandidate = { cutterX: number | null, tier1Verdict: La
  */
 tier1Basis: LayoutDecisionBasis, };
 
-export type RenderMode = "preview" | "final";
-
-/**
- * Resolved document-level ink prior transferred across chunked render
- * manifests and witness-bound checkpoints so chunked and resumed renders match
- * a monolithic batch bit-for-bit.
- */
-
-export type ResolvedDocumentInkPrior = { "status": "none" } | { "status": "calibrated", sampleCount: number, survivalP10: number, survivalMedian: number, survivalP90: number, referenceWidth: number, referenceHeight: number, };
-
 export type ResolvedTextToneDiagnostics = { full?: TextToneDiagnostics | null, left?: TextToneDiagnostics | null, right?: TextToneDiagnostics | null, };
-
-export type ResultEnvelope = { version: number, type: string, result: ResultPayload, };
-
-export type ResultPayload = { "status": "success", completedPages: number, totalPages: number, documentInkPrior?: ResolvedDocumentInkPrior, } | { "status": "failure", code: NativeErrorCode, message: string, };
 
 /**
  * A point on the entire upright source sheet, normalized on its width and
@@ -700,8 +491,6 @@ export type SpreadBinarizationPlanDecision = "sharedJoint" | "perLeafAnchorDrift
 
 export type SpreadBinarizationPlanDiagnostics = { route: BinarizationMode, thresholdAnchor: number, thresholdRadius: number, strokeWidthAnchorPx: number, xHeightAnchorPx: number, documentAnchor: boolean, jointCandidateRoute: BinarizationMode, leftCandidateRoute: BinarizationMode, rightCandidateRoute: BinarizationMode, decision: SpreadBinarizationPlanDecision, };
 
-export type StrokeMassMetrics = { inkFraction: number, erosionSurvival: number, };
-
 /**
  * Fine-grained processing stage inside a single page's analysis or render.
  */
@@ -721,132 +510,3 @@ export type TextToneRule = "applied" | "picture-evidence" | "insufficient-text" 
  */
 
 export type WarningExtentUnit = "px" | "pt";
-
-/**
- * One page of a document analysis.
- */
-
-export type WasmAnalysisPageV3 = { 
-/**
- * The options its primary analysis runs with.
- */
-options: CleanupOptions, sourcePageIndex: number, documentPrior?: DocumentPrior, 
-/**
- * Where the finished analysis is placed on the PDF page.
- */
-pdfPage?: PdfPageGeometry, alternateView?: AlternateView, };
-
-/**
- * What an analysis returns beside its page metadata.
- */
-
-export type WasmAnalyzePageDetailsV2 = { reconciliation: ReconciliationCandidate, };
-
-/**
- * An analyze request: one page of an analyze manifest's first pass, or its
- * rerun under the document prior reconciliation chose.
- */
-
-export type WasmAnalyzePageRequestV2 = { options: CleanupOptions, sourcePageIndex: number, canvasScope: CanvasScope, analysisPurpose?: AnalysisPurpose, documentPrior?: DocumentPrior | null, };
-
-/**
- * One analysis a plan asked for, as the analyze operation returned it: its
- * page metadata JSON verbatim, so every value round-trips exactly, or none
- * where the host could not supply an alternate raster.
- */
-
-export type WasmPageAnalysisV3 = { job: AnalysisJob, pageMetadataJson?: string, reconciliation?: ReconciliationCandidate, };
-
-/**
- * One analyze manifest's pages and the analyses its plan has asked for.
- */
-
-export type WasmPlanAnalysisRequestV3 = { renderMode: RenderMode, documentCanvas?: DocumentCanvas, pages: Array<WasmAnalysisPageV3>, analyses?: Array<WasmPageAnalysisV3>, };
-
-/**
- * The analyses to run next, or every page's finished metadata JSON, exactly
- * as an analyze manifest writes its page files.
- */
-
-export type WasmPlanAnalysisResultV3 = { "kind": "analyze", jobs: Array<AnalysisJob>, } | { "kind": "finished", pages: Array<string>, };
-
-/**
- * The resolved document-level ink prior reduced from page samples.
- */
-
-export type WasmReduceInkPriorDetailsV3 = { documentInkPrior: ResolvedDocumentInkPrior, };
-
-/**
- * Reduces per-page ink samples into a document-level ink prior.
- */
-
-export type WasmReduceInkPriorRequestV3 = { samples: Array<DocumentInkSample | null>, };
-
-/**
- * Per-page document ink consistency evidence passed to a render request.
- */
-
-export type WasmRenderInkConsistencyV3 = { documentInkPrior: ResolvedDocumentInkPrior, sourceSample?: DocumentInkSample | null, };
-
-/**
- * A render request: one page of a render manifest. Its input raster is the
- * `input` attachment; the separate analysis plane, the producer MRC layers
- * and a detail render's base are their own attachments.
- */
-
-export type WasmRenderPageRequestV2 = { options: CleanupOptions, sourcePageIndex: number, canvasScope: CanvasScope, renderMode: RenderMode, 
-/**
- * The resolution of the fixed analysis plane: the `analysis` attachment,
- * or the input itself when `analysisIsInput` is set.
- */
-analysisDpi?: number | null, analysisIsInput?: boolean, documentPrior?: DocumentPrior | null, documentCanvas?: DocumentCanvas | null, 
-/**
- * The trusted foreground selection is a PDF JBIG2 generic region, which
- * the CLI recognizes by its `.jb2e` file type, rather than a raster.
- */
-trustedForegroundJbig2?: boolean, detailRenderPlan?: DetailRenderGeometry | null, pdfPage?: PdfPageGeometry | null, 
-/**
- * Each output destination's planes, as a manifest page's `outputs` list
- * them. Absent, every output takes its composite only, as the direct
- * CLI's destinations do.
- */
-outputs?: Array<OutputPlanes> | null, 
-/**
- * Optional document-wide ink prior and source sample for stabilizing a
- * thin producer-authored bilevel foreground. Absent keeps uncalibrated
- * rendering behavior.
- */
-inkConsistency?: WasmRenderInkConsistencyV3 | null, 
-/**
- * When true on a single-output render, runs `OrientationNet` on the
- * published composite plane and returns `{"orientation": ...}` in
- * `detailsJson`. Orientation errors are isolated so preprocessing still
- * succeeds with `orientation: null`.
- */
-detectOrientation?: boolean, 
-/**
- * When true on a single-output render, runs `PageLayoutNet` on the
- * published composite plane in-memory (unless `detectOrientation` was also
- * requested and predicted a high-confidence non-zero rotation) and returns
- * `{"layoutAnalysis": ...}` in `detailsJson`. Layout errors are isolated
- * so preprocessing still succeeds with `layoutAnalysis: null`.
- */
-analyzeLayout?: boolean, };
-
-/**
- * The ink sample returned for one producer MRC page, or null when ineligible,
- * incomplete, or carrying no body text.
- */
-
-export type WasmSampleInkDetailsV3 = { sample: DocumentInkSample | null, };
-
-/**
- * Samples one producer MRC page for document-wide ink calibration.
- */
-
-export type WasmSampleInkRequestV3 = { sourcePageIndex: number, outputMode: OutputMode, sourceHasBilevelLayer: boolean, thickness: number, maxPixels: number, maxDimensionPx: number, 
-/**
- * The trusted foreground selection is a PDF JBIG2 generic region, which
- * the CLI recognizes by its `.jb2e` file type, rather than a raster.
- */
-trustedForegroundJbig2?: boolean, };

@@ -55,6 +55,29 @@ const manifest = JSON.parse(String.raw`{
             "stagedRootSegments": [
                 "windows-job-launcher"
             ]
+        },
+        {
+            "binaryName": "evb-engine",
+            "id": "evb-engine",
+            "label": "Document engine",
+            "packagedEntries": [
+                {
+                    "id": "evb-engine",
+                    "label": "evb-engine binary",
+                    "pathSegments": [
+                        "bin",
+                        "evb-engine{exeSuffix}"
+                    ],
+                    "type": "file"
+                }
+            ],
+            "sourceRootSegments": [
+                ".tmp",
+                "evb-engine"
+            ],
+            "stagedRootSegments": [
+                "evb-engine"
+            ]
         }
     ],
     "globalResources": [
@@ -121,6 +144,9 @@ const manifest = JSON.parse(String.raw`{
             ],
             [
                 "windows-job-launcher"
+            ],
+            [
+                "evb-engine"
             ]
         ],
         "platforms": [

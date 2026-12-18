@@ -410,7 +410,6 @@ export default {
             cancelDetection: 'Seitenerkennung stoppen – bereits erkannte Seiten behalten ihr Ergebnis',
             canceling: 'Wird abgebrochen…',
             failed: 'Die Seitenerkennung ist fehlgeschlagen.',
-            cancelTimeout: 'Die Erkennung wurde nicht rechtzeitig beendet. Versuchen Sie es erneut.',
             evidenceMissing:
                 'Für die Bereinigung ist eine abgeschlossene einheitliche Seitenanalyse erforderlich. Führen Sie die Erkennung erneut aus.',
         },
@@ -445,10 +444,6 @@ export default {
             insufficientScratch: 'Auf dem temporären Datenträger ist nicht genug freier Speicher, um dieses Dokument zu analysieren.',
             insufficientScratchSpace:
                 'Geben Sie Speicherplatz frei und versuchen Sie es erneut: {required} werden benötigt, {available} sind frei.',
-            previewFrameDropped:
-                'Die bereinigte Vorschau wurde vor Beginn der Bereinigung verworfen. Prüfen Sie die Vorschau und versuchen Sie es erneut.',
-            previewFrameTimeout:
-                'Die bereinigte Vorschau wurde vor Beginn der Bereinigung nicht rechtzeitig geladen. Versuchen Sie es erneut.',
         },
         documentChangedBeforeRun:
             'Das Dokument wurde geändert, während die Erkennung beendet wurde. Prüfen Sie es und starten Sie die Bereinigung erneut.',
@@ -601,7 +596,6 @@ export default {
         savedUnnamed: 'Kopie gespeichert',
         openCopy: 'Kopie öffnen',
         openFailed: 'Die gespeicherte Kopie konnte nicht geöffnet werden',
-        conflict: 'Das EVB-Dokument wurde geändert. Exportieren Sie stattdessen eine Kopie.',
         library: 'EVB-Dokumente',
         description:
             'Exportieren Sie wichtige Änderungen. Bei Platzmangel können lokale Kopien verloren gehen. Das Löschen der App-Daten oder die Deinstallation entfernt sie.',
@@ -626,7 +620,23 @@ export default {
         shareCurrentFailed: 'Die PDF-Datei konnte nicht geteilt werden.',
     },
     androidShell: {
-        foregroundJobHint: 'Lassen Sie EVB Viewer geöffnet. App-Wechsel oder Bildschirmsperre können die Verarbeitung unterbrechen.',
+        foregroundJobHint:
+            'Erlauben Sie Benachrichtigungen zur Verarbeitung, damit sie bei App-Wechsel oder Bildschirmsperre weiterläuft. Das Entfernen aus der App-Übersicht bricht den Auftrag ab.',
+        alertChannel: 'Dokumente und Updates',
+        engineFinished: 'Dokument verarbeitet',
+        engineReview: 'Scan zur Prüfung bereit',
+        engineFailed: 'Verarbeitung fehlgeschlagen',
+        enginePaused: 'Verarbeitung pausiert',
+        engineInterrupted: 'Verarbeitung unterbrochen. Prüfen Sie bei erneutem Auftreten die Akkubeschränkungen für EVB Viewer in Android.',
+        engineThermal: 'Gerät zu heiß. Lassen Sie es abkühlen.',
+        engineBattery: 'Akku fast leer. Schließen Sie ein Ladegerät an.',
+        engineSaver: 'Deaktivieren Sie den Energiesparmodus.',
+        engineVisibility: 'Verarbeitung pausiert. Lassen Sie EVB Viewer sichtbar oder aktivieren Sie Benachrichtigungen zur Verarbeitung.',
+        engineTimeout: 'Android hat das Zeitlimit für die Hintergrundverarbeitung erreicht.',
+        engineResume: 'Fortsetzen',
+        engineDiscard: 'Verwerfen',
+        updateReady: 'Update bereit. Zum Installieren tippen.',
+        updateFailed: 'Update-Download fehlgeschlagen',
         engineChannel: 'Dokumentverarbeitung',
         engineNotification: 'Dokument wird verarbeitet…',
         installRationale: 'Erlauben Sie EVB Viewer, Updates aus dieser Quelle zu installieren.',
@@ -688,11 +698,7 @@ export default {
         stateError: 'Fehler',
         stateDisabled: 'Deaktiviert',
         stateMissing: 'Fehlt',
-        providerInstances: 'Anbieterinstanzen',
-        instanceEnabled: 'Aktiviert',
         binaryPath: 'Programmpfad',
-        version: 'Version',
-        homePath: 'Home-Verzeichnis',
         shadowHomePath: 'Shadow-Home-Verzeichnis',
         launchArgs: 'Startargumente',
         secretConfigured: 'Konfiguriert; leer lassen, um das Geheimnis zu behalten',
@@ -703,12 +709,9 @@ export default {
         removeEnvironment: 'Variable entfernen',
         addEnvironment: 'Variable hinzufügen',
         deleteInstance: 'Löschen',
-        editInstance: 'Bearbeiten',
         displayName: 'Anzeigename',
         driver: 'Treiber',
         instanceId: 'Instanz-ID',
-        addInstance: 'Instanz hinzufügen',
-        saveInstances: 'Instanzen speichern',
         invalidInstanceId:
             'Verwenden Sie eine eindeutige ID aus Kleinbuchstaben, Zahlen, Bindestrichen oder Unterstrichen (höchstens 64 Zeichen).',
         status: 'Status',
@@ -799,10 +802,7 @@ export default {
         speedFast: 'Schnell',
         speedStandard: 'Standard',
         newChat: 'Neuer Chat',
-        checkingTitle: 'EVB Assistant wird geprüft',
-        checkingDescription: 'Ihre lokale Codex-Sitzung und EVB-Werkzeuge werden geladen.',
         unsupportedTitle: 'Desktop-App erforderlich',
-        unsupportedDescription: 'EVB Assistant läuft in der Desktop-App, da er lokale Codex- und EVB-Dokumentwerkzeuge nutzt.',
         runtimeErrorTitle: 'EVB Assistant konnte nicht gestartet werden',
         emptyDocumentTitle: 'Zum aktuellen Dokument fragen',
         emptyDocumentDescription: 'Themen finden, Seiten prüfen, OCR-Bereitschaft kontrollieren oder zu Suchergebnissen navigieren.',
@@ -849,7 +849,6 @@ export default {
                 other: '{count} Schritte',
             }),
         },
-        interrupting: 'Wird gestoppt',
         roleUser: 'Sie',
         roleAssistant: 'Assistent',
         imageAttachments: 'Angehängte Bilder',
@@ -924,7 +923,6 @@ export default {
         docxSavedDescription: '{name}',
         docxPartialDescription: 'In {name} fehlt der nicht lesbare Text folgender Seiten ({pages}).',
         documentBusyTitle: 'Dokument ist beschäftigt',
-        closingAfterPageProcessing: 'Das Schließen wird nach der Seitenverarbeitung fortgesetzt.',
         closingWhenFinished: 'Wird geschlossen, sobald dieser Vorgang beendet ist.',
         cancelBlockingActivity: '{activity} abbrechen',
         switchingAfterPageProcessing: 'Diese Aktion wird nach der Seitenverarbeitung fortgesetzt.',
@@ -1098,17 +1096,9 @@ export default {
         cancelImagePlacement: 'Abbrechen',
     },
     annotationProperties: {
-        close: 'Schließen',
-        delete: 'Löschen',
         color: 'Farbe',
         fill: 'Füllung',
-        stroke: 'Kontur',
         opacity: 'Deckkraft',
-        rectangle: 'Rechteck',
-        ellipse: 'Ellipse',
-        line: 'Linie',
-        arrow: 'Pfeil',
-        shape: 'Form',
     },
     ocr: {
         recognitionOptions: 'Erkennungsoptionen',
@@ -1131,17 +1121,7 @@ export default {
                 repeat: 'Alle ausgeblendeten Erkennungsergebnisse auf den ausgewählten gescannten Seiten ersetzen, auch die anderer Programme. Originaler Dokumenttext bleibt erhalten.',
             },
             advanced: 'Erweiterte Wiederholungsoptionen',
-            options: {
-                'missing-only': 'Nur fehlenden OCR-Text erfassen',
-                'replace-evb': 'EVB-Text erneut per OCR erfassen',
-                'replace-all': 'Alle ausgeblendeten OCR-Texte ersetzen',
-            },
             onlyEvb: 'Erkennung anderer Programme behalten; nur EVB-Erkennung ersetzen',
-            descriptions: {
-                'missing-only': 'Vorhandene Texte beibehalten und nur Seiten ohne Text per OCR erfassen.',
-                'replace-evb': 'Nur die aktive EVB-OCR-Generation ersetzen.',
-                'replace-all': 'EVB-OCR und fremde ausgeblendete OCR ersetzen; sichtbarer nativer Text bleibt unverändert.',
-            },
         },
         qualityProfile: {
             label: 'Erkennungsmodus',
@@ -1541,7 +1521,6 @@ export default {
                 'Für Pi sind keine Anbieter-Zugangsdaten eingerichtet. Starten Sie `{command}` mit PI_CODING_AGENT_DIR auf {home} und verwenden Sie `/login` oder richten Sie einen API-Schlüssel ein, und aktualisieren Sie dann den Status.',
             instanceUnavailable: 'Diese Anbieterinstanz ist deaktiviert oder nicht mehr eingerichtet. Wählen Sie eine andere.',
             emptyMessage: 'Die Nachricht ist leer.',
-            otherDocumentBusy: 'EVB Assistant arbeitet noch in einem anderen Dokument. Beenden Sie zuerst diese Antwort.',
             noDocumentTab: 'Öffnen Sie einen Dokument-Tab, bevor Sie EVB Assistant fragen.',
             freshContext:
                 '{provider} konnte das frühere Gespräch in dieser Einrichtung nicht fortsetzen und beginnt mit einem neuen Kontext.',
@@ -1632,7 +1611,6 @@ export default {
             compressingImages: 'Bilder werden komprimiert...',
             optimizing: 'Struktur wird optimiert...',
             validating: 'PDF wird geprüft...',
-            complete: 'Fertig',
         },
         presets: {
             lossless: {
@@ -1684,7 +1662,6 @@ export default {
             recompressFlateImages: 'Unkomprimierte/Flate-Fotos in JPEG umwandeln',
             losslessImageOptimization: 'Verlustfreie Bilder optimieren (JPEG-Metadaten und 1 Bit)',
             stripThumbnails: 'Eingebettete Seitenminiaturen entfernen',
-            linearize: 'Für schnelle Webanzeige optimieren (linearisieren)',
         },
         ready: {
             title: 'Optimierte Kopie bereit',
@@ -1711,7 +1688,6 @@ export default {
                 one: '{count} Miniaturansicht entfernt',
                 other: '{count} Miniaturansichten entfernt',
             }),
-            linearized: 'Linearisiert',
             pdfaRemoved: 'PDF/A entfernt',
             inspectSample: 'Beispielseite prüfen',
             comparePresets: 'Voreinstellungen vergleichen',
@@ -1743,8 +1719,6 @@ export default {
             notSmallerTitle: 'Keine kleinere Kopie mit diesen Einstellungen',
             notSmallerSizes: 'Die Kopie wäre {optimized} groß und damit nicht kleiner als die aktuellen {original}.',
             alreadyCompact: 'Dieses PDF ist bereits so kompakt, wie diese Einstellungen es machen können.',
-            linearize:
-                'Bei dieser Datei fügt die Linearisierung für schnelle Webanzeige mehr Daten hinzu, als diese Einstellungen einsparen.',
             losslessNothing:
                 'Die verlustfreie Optimierung hat nichts zum Entfernen gefunden. Durch Komprimieren der Bilder kann diese Datei kleiner werden.',
             mostlyText:
@@ -1757,7 +1731,6 @@ export default {
             failedTitle: 'Optimierung fehlgeschlagen',
             failed: 'Die optimierte Kopie konnte nicht erstellt werden.',
             unavailable: 'Optimieren ist für dieses Dokument nicht verfügbar.',
-            tryWithoutLinearize: 'Ohne Linearisierung versuchen',
             tryHighQuality: 'Hohe Qualität versuchen (300 DPI)',
             customize: 'Einstellungen anpassen',
         },
@@ -1908,7 +1881,6 @@ export default {
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
         preparingBatch: 'Dokument wird vorbereitet...',
-        preparingBatchProgress: 'Verarbeitete Quelldateien: {processed}/{total}',
         preparingBatchEta: 'Geschätzte Restzeit: {eta}',
         start: 'Start',
         workspace: 'Arbeitsbereich',
@@ -2049,7 +2021,6 @@ export default {
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
         fileSizeValue: 'Größe: {size}',
-        zoomUnknown: 'Zoom: -',
         zoomValue: 'Zoom: {zoom}%',
         showInDownloads: 'In Downloads speichern und anzeigen',
         showInFolder: 'Im Ordner anzeigen',
@@ -2179,7 +2150,7 @@ export default {
         pdfSaveAs: 'PDF speichern unter',
         optimizePdfOnSaveAs: 'Gespeicherte PDFs optimieren',
         optimizePdfOnSaveAsDescription:
-            'Führt beim Speichern unter eine verlustfreie linearisierte qpdf-Neuschreibung aus, wenn das PDF gültig bleibt, und priorisiert schnelleres Öffnen statt Dateigröße.',
+            'Führt beim Speichern unter eine verlustfreie Neuschreibung aus und behält sie nur, wenn das PDF gültig bleibt und kleiner wird.',
         defaultAnnotationColor: 'Standard-Anmerkungsfarbe',
         annotationColorLabel: 'Standard-Anmerkungsfarbe auf {color} festlegen',
         shortcuts: 'Tastenkürzel',

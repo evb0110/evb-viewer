@@ -385,6 +385,7 @@ describe('changed-area classifier', () => {
             'packages/document-store/documentDirectory.ts',
             'packages/wasm-runtime/verified.ts',
             'android/app/src/main/AndroidManifest.xml',
+            'native/evb-engine/src/android.rs',
             'nuxt.config.ts',
         ]) {
             const result = classifyChangedFiles([file], pr);
@@ -435,7 +436,7 @@ describe('changed-area classifier', () => {
         });
         expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-electron', 'unit-scripts', 'integration-wasm']);
         expect(selectLocalPrelandChecks([desktopManifest]).commands).toContain(
-            'node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && node scripts/build-native-tool.mjs windows-job-launcher && pnpm run build:electron && pnpm exec vitest run --project unit-electron --project unit-scripts --project integration-wasm',
+            'node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && node scripts/build-native-tool.mjs --all && pnpm run build:electron && pnpm exec vitest run --project unit-electron --project unit-scripts --project integration-wasm',
         );
         expect(classifyChangedFiles([lintPlugin, desktopManifest, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
     });
@@ -609,7 +610,6 @@ describe('changed-area classifier', () => {
         { file: 'scripts/native-build-id.mjs', jobs: ALL_JOBS },
         { file: '.tmp/wasm-build-ids.json', jobs: ALL_JOBS },
         { file: 'native/windows-job-launcher/src/windows.rs', jobs: NATIVE_RUNTIME_JOBS },
-        { file: 'packages/electron-worker-bundles/electronWorkerBundles.js', jobs: PRODUCT_JOBS },
         { file: 'scripts/build-electron.mjs', jobs: PRODUCT_JOBS },
         { file: 'scripts/check-electron-builder-asar-unpack.mjs', jobs: PRODUCT_JOBS },
         { file: 'patches/@electron__asar@3.4.1.patch', jobs: ALL_JOBS },
@@ -636,18 +636,11 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it('keeps electron/native-tools/qpdfWasmWorkerClient.ts broad on desktop lanes while scoping browser specs to @electron/ importers', () => {
-        const expectedElectronImportingBrowserSpecs = [
-            'tests/integration/browser/browserAnnotationSaveAcceptance.test.ts',
-            'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
-            'tests/integration/browser/browserScanCleanupUi.test.ts',
-            'tests/integration/browser/browserSearchCanonicalParityUi.test.ts',
-            'tests/integration/browser/documentOptimizeSaveUi.test.ts',
-        ];
-        const selection = classifyChangedFiles(['electron/native-tools/qpdfWasmWorkerClient.ts'], RUST_PR);
+    it('keeps electron/engine.ts broad on desktop lanes while scoping browser specs to @electron/ importers', () => {
+        const selection = classifyChangedFiles(['electron/engine.ts'], RUST_PR);
         expect(selection.selected).toEqual(PRODUCT_JOBS);
         expect(selection.lanes).toEqual(ALL_LANES);
-        expect(selection.browser_specs).toEqual(expectedElectronImportingBrowserSpecs);
+        expect(selection.browser_specs).toEqual(['tests/integration/browser/browserAnnotationSaveAcceptance.test.ts']);
     });
 
     it.concurrent.each(['public/wasm', 'resources/wasm'])(
@@ -728,26 +721,23 @@ describe('changed-area classifier', () => {
 
     it.each([
         'electron-builder.yml',
-        'electron/pdf/pdfRasterHost.ts',
+        'electron/pdf/pdfPageSizes.ts',
         'electron/features/search/pdfTextExtraction.ts',
-        'packages/electron-worker-bundles/electronWorkerBundles.js',
         'app/platform/browser-api/rangePdf.worker.ts',
-        'app/platform/pdf-raster/entry.ts',
+        'app/platform/browser-api/engine.worker.ts',
         'scripts/run-build-strict.mjs',
         'scripts/build-electron.mjs',
         'scripts/check-build-warnings.mjs',
         'scripts/build-warning-allowlist.json',
         'scripts/prune-build-artifacts.mjs',
         'scripts/generateBuildArtifacts.ts',
-        'electron/features/search/rustPdfViewerSource.ts',
         'scripts/verify-pdfjs-provenance.mjs',
         'scripts/upload-sentry-sourcemaps.mjs',
         'scripts/check-electron-builder-asar-unpack.mjs',
         'scripts/check-electron-install.mjs',
     ])('selects the product gates and full real-app selection for %s', (file) => {
         expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
-            selected:
-                file === 'app/platform/browser-api/rangePdf.worker.ts' ? [...PRODUCT_JOBS, 'android_build', 'android_e2e'] : PRODUCT_JOBS,
+            selected: file.startsWith('app/platform/browser-api/') ? [...PRODUCT_JOBS, 'android_build', 'android_e2e'] : PRODUCT_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
             packaged_smoke: true,
@@ -783,7 +773,7 @@ describe('changed-area classifier', () => {
     });
 
     it('requests packaged smoke only for PR gates with packaging changes or an unavailable diff', () => {
-        const packaging = 'app/platform/pdf-raster/entry.ts';
+        const packaging = 'app/platform/browser-api/engine.worker.ts';
         const pullRequest = { event: 'pull_request' };
         expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
             selected: DESKTOP_PRODUCT_JOBS,
@@ -819,13 +809,11 @@ describe('changed-area classifier', () => {
             browser_specs: [],
         });
 
-        expect(classifyChangedFiles(['tests/integration/native/pdfRasterHostElectronHarness.ts'], { event: 'pull_request' })).toMatchObject(
-            {
-                selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
-                lanes: [],
-                browser_specs: [],
-            },
-        );
+        expect(classifyChangedFiles(['tests/integration/native/desktopPdfRasterEngine.test.ts'], { event: 'pull_request' })).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
+            lanes: [],
+            browser_specs: [],
+        });
 
         expect(classifyChangedFiles(['tests/integration/wasm/browserWasmHostShim.ts'], { event: 'pull_request' })).toMatchObject({
             selected: BASE_JOBS,
@@ -1008,7 +996,9 @@ describe('changed-area classifier', () => {
         }
 
         // 4. Scan-cleanup-only files under packages/scan-cleanup/ stay scoped to scan-cleanup lanes, specs, and oracles.
-        const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/detection.ts'], { event: 'pull_request' });
+        const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/formatScanCleanupOutputName.ts'], {
+            event: 'pull_request',
+        });
         expect(scanCleanupOnly.selected).toEqual([
             ...BASE_JOBS,
             'strict_build',

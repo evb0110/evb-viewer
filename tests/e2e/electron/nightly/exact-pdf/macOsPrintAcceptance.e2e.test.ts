@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { decodePng as decode } from '@scripts/lib/raster-io-codec.mjs';
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { checkPdfWithEngineAndExternalQpdf, getPdfPageCountWithEngine } from '@tests/e2e/electron/helpers/externalQpdf';
 import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
 import {
     resolveExactPdfFixtureExpectation,
@@ -356,21 +356,8 @@ acceptanceDescribe('Electron E2E - macOS PDF print acceptance', () => {
             expect(printResult).toEqual(expect.objectContaining({ success: true }));
             expect(existsSync(outputPath)).toBe(true);
 
-            await runDesktopQpdfWasm(
-                { command: 'check', inputPath: outputPath },
-                {
-                    timeoutMs: 60_000,
-                    commandLabel: 'qpdf(e2e-macos-print-check)',
-                },
-            );
-            const { stdout: pageCountOutput } = await runDesktopQpdfWasm(
-                { command: 'page-count', inputPath: outputPath },
-                {
-                    timeoutMs: 60_000,
-                    commandLabel: 'qpdf(e2e-macos-print-page-count)',
-                },
-            );
-            expect(Number.parseInt(pageCountOutput.trim(), 10)).toBe(1);
+            await checkPdfWithEngineAndExternalQpdf(outputPath, { timeoutMs: 60_000 });
+            expect(await getPdfPageCountWithEngine(outputPath, { timeoutMs: 60_000 })).toBe(1);
 
             await renderPdfPage(outputPath, 1);
             const rasterMetrics = inspectPrintedPageRaster(renderedFirstPagePath);

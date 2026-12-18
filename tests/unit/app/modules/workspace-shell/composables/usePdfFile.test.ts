@@ -155,7 +155,7 @@ function stagedMutation(size: number) {
                 inode: '2',
             },
             validations: {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: true,
                 semanticCheck: false,
                 fsynced: true,
@@ -226,6 +226,8 @@ describe('usePdfFile façade', () => {
     });
 
     it.each(['blob', 'path'])('commits the saved replacement while previous-copy cleanup is pending (source: %s)', async (sourceKind) => {
+        // Only the browser backend replaces its working copy on Save As.
+        mocks.hasElectronApi.mockReturnValue(false);
         mocks.getRevision.mockImplementation(async (path: string) => ({
             version: 1,
             documentRef: path,
@@ -449,7 +451,13 @@ describe('usePdfFile façade', () => {
 
         expect(file.workingCopyPath.value).toBe('/tmp/fresh.pdf');
         expect(file.originalPath.value).toBe('/fresh.pdf');
-        expect(file.pdfData.value).toEqual(PDF_BYTES);
+        expect(file.pdfSrc.value).toMatchObject({
+            kind: 'path',
+            path: '/tmp/fresh.pdf',
+            size: PDF_BYTES.byteLength,
+            revision: 'revision-token',
+        });
+        expect(file.pdfData.value).toBeNull();
         expect(mocks.cleanup).toHaveBeenCalledWith('/tmp/stale.pdf');
         expect(mocks.cleanup).not.toHaveBeenCalledWith('/tmp/fresh.pdf');
     });
@@ -478,12 +486,12 @@ describe('usePdfFile façade', () => {
     });
 
     it.each([
-        { desktop: true, growth: 4096 },
-        { desktop: true, growth: 0 },
-        { desktop: false, growth: 4096 },
-    ])('adopts the new revision after a path-backed mutation ($desktop, $growth bytes added)', async ({ desktop, growth }) => {
+        { desktop: true, size: PDF_BYTES.byteLength, growth: 0 },
+        { desktop: true, size: 32 * 1024 * 1024, growth: 4096 },
+        { desktop: true, size: 32 * 1024 * 1024, growth: 0 },
+        { desktop: false, size: 32 * 1024 * 1024, growth: 4096 },
+    ])('adopts a path-backed mutation (desktop=$desktop, size=$size, growth=$growth)', async ({ desktop, size, growth }) => {
         mocks.hasElectronApi.mockReturnValue(desktop);
-        const size = 32 * 1024 * 1024;
         mocks.stat.mockResolvedValue({ size });
         const file = createFacade();
         await file.openFile(pdfResult('large-mutation'));
@@ -525,6 +533,36 @@ describe('usePdfFile façade', () => {
         expect(file.documentRevisionToken.value).toBe('saved-revision');
         expect(loaded).toEqual(original);
         expect(mocks.read).not.toHaveBeenCalled();
+    });
+
+    it('keeps a refused native save dirty and reopens the committed working revision for Save As', async () => {
+        const file = createFacade();
+        await file.openFile(pdfResult('write-refused'));
+        const path = file.workingCopyPath.value;
+        file.isDirty.value = true;
+        mocks.nativeApply.mockResolvedValueOnce(stagedMutation(PDF_BYTES.byteLength));
+        mocks.nativeCommit.mockImplementationOnce(async () => {
+            const revision = { ...file.documentRevisionInfo.value, token: 'unpublished', contentRevision: 2 };
+            mocks.getRevision.mockResolvedValue(revision);
+            file.documentRevisionInfo.value = await mocks.getRevision(path);
+            return { applied: false, validation: null, externalWriteCommitted: false, error: { code: 'io', message: 'EACCES' } };
+        });
+
+        const result = await file.trySavePdfNativeMutations(
+            { bookmarks: { totalPages: 1, untitledLabel: 'Untitled', items: [] } },
+            {
+                preserveLoadedSource: true,
+                saveMode: 'incremental',
+                modifiedAt: requirePdfDateString('D:20261008000000Z'),
+                expectedWorkingPath: path,
+            },
+        );
+
+        expect(result).toMatchObject({ success: false, failure: { reason: 'write-failed', message: 'EACCES' } });
+        expect(file.isDirty.value).toBe(true);
+        expect(file.pdfSrc.value).toMatchObject({ kind: 'path', path, revision: 'unpublished' });
+        expect(file.pdfReloadSrc.value).toBe(file.pdfSrc.value);
+        expect(file.admittedIntents.at(-1)).toBe('adopt-preserved');
     });
 
     it('publishes non-preserved adopt when a path-backed save does not preserve the loaded source', async () => {
@@ -616,7 +654,8 @@ describe('usePdfFile façade', () => {
         expect(mocks.read).not.toHaveBeenCalled();
     });
 
-    it('preserves immutable bytes across an in-place save that changes the working copy', async () => {
+    it('preserves immutable browser bytes across an in-place save that changes the working copy', async () => {
+        mocks.hasElectronApi.mockReturnValue(false);
         const file = createFacade();
         await file.openFile(pdfResult('small-mutation'));
         const loaded = file.pdfSrc.value;
@@ -671,7 +710,8 @@ describe('usePdfFile façade', () => {
             });
             expect(file.workingCopyPath.value).toBe('/tmp/staged-save-cleanup.pdf');
             expect(file.isDirty.value).toBe(false);
-            expect(file.pdfData.value).toEqual(PDF_BYTES);
+            expect(file.pdfSrc.value).toMatchObject({ kind: 'path', path: '/tmp/staged-save-cleanup.pdf', size: PDF_BYTES.byteLength });
+            expect(file.pdfData.value).toBeNull();
         } finally {
             cleanup.resolve(true);
         }

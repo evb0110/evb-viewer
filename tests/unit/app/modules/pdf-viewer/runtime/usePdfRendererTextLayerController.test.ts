@@ -8,7 +8,7 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TPdfViewerData } from '@contracts/pdfViewerData';
 import { UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
-import type { IPdfSearchMatch } from '@app/types/pdfUi';
+import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
 import { describe, expect, it, vi } from 'vitest';
 import { cast } from '@tests/helpers/cast';
 import { usePdfRendererTextLayerController } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererTextLayerController';
@@ -728,6 +728,107 @@ describe('usePdfRendererTextLayerController', () => {
             await sharedDoc.loadingTask.destroy();
             paneA.dispose();
             paneB.dispose();
+        }
+    });
+
+    it('clears the outgoing page current search mark synchronously when the target page paints its replacement', () => {
+        const previousHighlightMode = window.localStorage.getItem('pdfHighlightMode');
+        window.localStorage.setItem('pdfHighlightMode', 'dom');
+        const viewport = document.createElement('div');
+        viewport.className = 'pdfViewer';
+        const makePage = (pageNumber: number, ready: boolean) => {
+            const pageContainer = document.createElement('div');
+            pageContainer.className = 'page_container';
+            pageContainer.dataset.page = String(pageNumber);
+            const textLayer = document.createElement('div');
+            textLayer.className = 'text-layer';
+            if (ready) {
+                textLayer.dataset.pdfTextLayerReady = 'true';
+            }
+            const span = document.createElement('span');
+            span.textContent = 'office';
+            textLayer.append(span);
+            pageContainer.append(textLayer);
+            viewport.append(pageContainer);
+            return {
+                pageContainer,
+                textLayer,
+            };
+        };
+        const page1 = makePage(1, true);
+        const page2 = makePage(2, false);
+        document.body.append(viewport);
+
+        const matches = (index: number): IPdfPageMatches => ({
+            pageIndex: requirePageIndex(index),
+            pageText: 'office',
+            searchQuery: 'office',
+            signatureToken: `office:${index}`,
+            matches: [{ start: 0, end: 6, matchIndex: index, pageMatchIndex: 0 }],
+        });
+        const searchPageMatches = new Map([
+            [0, matches(0)],
+            [1, matches(1)],
+        ]);
+        const match = (index: number): IPdfSearchMatch => ({
+            pageIndex: requirePageIndex(index),
+            matchIndex: index,
+            pageMatchIndex: 0,
+            startOffset: 0,
+            endOffset: 6,
+        });
+        let currentSearchMatch = match(0);
+        const textLayerRenderer = usePdfTextLayerRenderer({
+            searchPageMatches: () => searchPageMatches,
+            currentSearchMatch: () => currentSearchMatch,
+            workingCopyPath: null,
+            documentRevisionToken: null,
+            viewportContainer: () => viewport,
+        });
+
+        const queuedRafs: FrameRequestCallback[] = [];
+        const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+            queuedRafs.push(callback);
+            return queuedRafs.length;
+        });
+        const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+        const currentPages = () => [
+            ...new Set(
+                Array.from(viewport.querySelectorAll('.pdf-search-highlight--current')).map((element) =>
+                    Number(element.closest<HTMLElement>('.page_container')?.dataset.page),
+                ),
+            ),
+        ];
+
+        try {
+            textLayerRenderer.applyPageSearchHighlights(page1.pageContainer, page1.textLayer, 1);
+            expect(currentPages()).toEqual([1]);
+
+            currentSearchMatch = match(1);
+            textLayerRenderer.applyAllSearchHighlights(viewport);
+            while (queuedRafs.length > 0) {
+                queuedRafs.shift()?.(16);
+            }
+            // Page 2 is not ready yet, so page 1 keeps its outgoing current mark during handoff.
+            expect(currentPages()).toEqual([1]);
+
+            // Once page 2 commits its text layer and paints its mark, page 1's outgoing mark
+            // must clear in the same turn, before any follow-up animation frame runs.
+            page2.textLayer.dataset.pdfTextLayerReady = 'true';
+            textLayerRenderer.applyPageSearchHighlights(page2.pageContainer, page2.textLayer, 2);
+            expect(currentPages()).toEqual([2]);
+        } finally {
+            rafSpy.mockRestore();
+            cancelRafSpy.mockRestore();
+            textLayerRenderer.cleanupTextLayerDom(page1.textLayer);
+            textLayerRenderer.cleanupTextLayerDom(page2.textLayer);
+            viewport.remove();
+            if (previousHighlightMode === null) {
+                window.localStorage.removeItem('pdfHighlightMode');
+            } else {
+                window.localStorage.setItem('pdfHighlightMode', previousHighlightMode);
+            }
         }
     });
 });

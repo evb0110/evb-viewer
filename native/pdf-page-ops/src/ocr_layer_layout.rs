@@ -24,13 +24,25 @@ const MAX_LINE_BAND_WORD_HEIGHT_RATIO: f64 = 2.4;
 /// Maximum vertical distance (in multiples of reference word height) from the
 /// line's median vertical center for a word to join the shared line band.
 const MAX_WORD_CENTER_OFFSET_RATIO: f64 = 1.0;
+/// Minimum height ratio above a line's reference word height for a neighbor-row
+/// intrusion to isolate a word (such as a multi-line drop cap) instead of
+/// ejecting normal ascender/descender body words on tight-leading pages.
+const ROW_INTRUSION_OUTLIER_HEIGHT_RATIO: f64 = 1.70;
+/// Minimum vertical center shift (as a share of reference word height) for a
+/// neighbor-row intrusion to isolate a floating mark or speckle.
+const ROW_INTRUSION_OUTLIER_CENTER_RATIO: f64 = 0.40;
 /// Maximum baseline slope (|dy/dx|, ~14 degrees) trusted when projecting words
 /// onto a skewed upright line's baseline.
 const MAX_TRUSTED_BASELINE_SLOPE: f64 = 0.25;
 /// Maximum baseline vertical drift across a line (as a share of line band
-/// height) that collapses to one flat horizontal band so PDF.js merges the
-/// line into a single span.
+/// height) that collapses to the unsloped flat candidate directly.
 const FLAT_BASELINE_DRIFT_RATIO: f64 = 0.25;
+/// Maximum baseline slope (|dy/dx|, ~2.6 degrees) for a mildly skewed scan line
+/// to emit a single centered horizontal band instead of staircase steps.
+/// Keeps Poppler and other external PDF readers from splitting a gently skewed
+/// line into reversed or interleaved vertical fragments while keeping every
+/// word's box overlapping its ink.
+const MAX_FLAT_BASELINE_SLOPE: f64 = 0.045;
 /// Vertical quantization step (as a share of line band height) for sloped
 /// upright lines. Exceeds PDF.js's 0.25 `VERTICAL_SHIFT_RATIO` so PDF.js
 /// flushes a new horizontal span instead of accumulating tens of pixels of
@@ -99,11 +111,13 @@ impl LineRowEdge {
 struct UprightBandCandidate {
     slope: f64,
     core: Vec<bool>,
+    core_count: usize,
     min_rel_top: f64,
     band_rel_bottom: f64,
     max_rel_bottom: f64,
     band_height: f64,
     min_mid_x: f64,
+    max_mid_x: f64,
     drift: f64,
 }
 
@@ -379,10 +393,18 @@ fn evaluate_upright_band(
         if (rel_center - med_center).abs() > ref_height * MAX_WORD_CENTER_OFFSET_RATIO {
             continue;
         }
-        // Exclude words (such as drop caps) that intrude into an adjacent row
-        // while the line's body sits clear of that row.
-        if check_prev.is_some_and(|edge| word.bbox[1] < edge.y_at(mid_x))
-            || check_next.is_some_and(|edge| word.bbox[3] > edge.y_at(mid_x))
+        // Exclude outlier words (such as multi-line drop caps and floating
+        // marks) that intrude into an adjacent row while the line's body sits
+        // clear of that row. Normal-height body words whose ascenders or
+        // descenders graze a tight-leading neighbor row stay in the shared
+        // band instead of falling back to mismatched per-word baselines.
+        let word_height = word.bbox[3] - word.bbox[1];
+        let is_row_intrusion_outlier = word_height
+            > ref_height * ROW_INTRUSION_OUTLIER_HEIGHT_RATIO
+            || (rel_center - med_center).abs() > ref_height * ROW_INTRUSION_OUTLIER_CENTER_RATIO;
+        if is_row_intrusion_outlier
+            && (check_prev.is_some_and(|edge| word.bbox[1] < edge.y_at(mid_x))
+                || check_next.is_some_and(|edge| word.bbox[3] > edge.y_at(mid_x)))
         {
             continue;
         }
@@ -433,11 +455,13 @@ fn evaluate_upright_band(
     Some(UprightBandCandidate {
         slope,
         core,
+        core_count,
         min_rel_top,
         band_rel_bottom,
         max_rel_bottom,
         band_height,
         min_mid_x,
+        max_mid_x,
         drift: slope.abs() * (max_mid_x - min_mid_x),
     })
 }
@@ -486,8 +510,9 @@ fn select_upright_band_candidate(
 
     match (flat, sloped) {
         (Some(flat), Some(sloped)) => {
-            if sloped.drift <= FLAT_BASELINE_DRIFT_RATIO * sloped.band_height
-                || flat.band_height <= sloped.band_height
+            if flat.core_count >= sloped.core_count
+                && (sloped.drift <= FLAT_BASELINE_DRIFT_RATIO * sloped.band_height
+                    || flat.band_height <= sloped.band_height)
             {
                 Some(flat)
             } else {
@@ -530,6 +555,20 @@ fn upright_line_word_vertical_bands(
     let line_left = line.bbox[0];
     let step = chosen.band_height * SLOPED_VERTICAL_STEP_RATIO;
     let base_offset = chosen.slope * (chosen.min_mid_x - line_left);
+    let mid_x = (chosen.min_mid_x + chosen.max_mid_x) * 0.5;
+    let centered_offset = chosen.slope * (mid_x - line_left);
+    // Closely set rows can interleave during geometric text extraction.
+    // Only those rows need a single baseline for up to one band of drift.
+    // Where the gap itself fits a whole row, follow the ink at both ends.
+    let tight_leading = prev_bottom_edge.is_some_and(|edge| {
+        edge.overlaps_horizontally(line.bbox)
+            && chosen.min_rel_top + centered_offset - edge.y_at(mid_x) < chosen.band_height
+    }) || next_top_edge.is_some_and(|edge| {
+        edge.overlaps_horizontally(line.bbox)
+            && edge.y_at(mid_x) - (chosen.band_rel_bottom + centered_offset) < chosen.band_height
+    });
+    let flatten_sloped = chosen.slope.abs() <= MAX_FLAT_BASELINE_SLOPE
+        && chosen.drift <= chosen.band_height * if tight_leading { 1.0 } else { 0.5 };
     let placements = line
         .words
         .iter()
@@ -541,6 +580,8 @@ fn upright_line_word_vertical_bands(
             let mid_x = (word.bbox[0] + word.bbox[2]) * 0.5;
             let offset = if chosen.slope == 0.0 {
                 0.0
+            } else if flatten_sloped {
+                centered_offset
             } else {
                 let raw_offset = chosen.slope * (mid_x - line_left);
                 ((raw_offset - base_offset) / step).round() * step + base_offset
@@ -1103,6 +1144,125 @@ mod tests {
             400.0,
             "Low",
         );
+    }
+
+    #[test]
+    fn flattens_mild_scan_skew_onto_centered_band_and_keeps_tight_leading_body_words() {
+        // 1. Mildly skewed (~1.8 deg, slope -0.032) multi-line block with tight
+        //    leading where a normal body word's descender grazes the next row's
+        //    ascender envelope by 2 px: all body words keep one centered flat
+        //    horizontal baseline and true un-inflated band height so Poppler
+        //    and viewer readers never split or reverse the line.
+        let slope = -0.032;
+        let line1_words = vec![
+            word("Alpha", [150.0, 100.0, 230.0, 127.0], true),
+            word("Beta", [244.0, 96.0, 340.0, 123.0], true),
+            word("Gamma", [355.0, 91.0, 460.0, 125.0], true), // descender grazes row 2
+            word("Delta", [475.0, 88.0, 580.0, 115.0], true),
+            word("Epsilon", [595.0, 84.0, 720.0, 111.0], true),
+            word("Zeta", [735.0, 80.0, 830.0, 107.0], false),
+        ];
+        let mut row1 = line_from_words(line1_words, None);
+        row1.baseline = Some(OcrLineBaseline {
+            slope,
+            intercept: 127.0 - row1.bbox[3],
+        });
+        let line2_words = vec![
+            word("Second", [150.0, 134.0, 240.0, 161.0], true),
+            word("row", [254.0, 130.0, 330.0, 157.0], true),
+            word("ascender", [345.0, 123.0, 465.0, 153.0], true),
+            word("words", [480.0, 122.0, 580.0, 149.0], true),
+            word("continue", [595.0, 118.0, 720.0, 145.0], true),
+            word("here", [735.0, 114.0, 830.0, 141.0], false),
+        ];
+        let mut row2 = line_from_words(line2_words, None);
+        row2.baseline = Some(OcrLineBaseline {
+            slope,
+            intercept: 161.0 - row2.bbox[3],
+        });
+
+        let (row1_frames, row1_edge) =
+            layout_line_word_frames(&row1, 400.0, (1.0, 1.0), None, Some(&row2));
+        let (row2_frames, _) = layout_line_word_frames(&row2, 400.0, (1.0, 1.0), row1_edge, None);
+
+        for frames in [&row1_frames, &row2_frames] {
+            for frame in frames {
+                assert!(
+                    (frame.start.1 - frames[0].start.1).abs() < 1e-6,
+                    "expected uniform centered baseline across mildly skewed line"
+                );
+                assert!(
+                    (frame.height - frames[0].height).abs() < 1e-6,
+                    "expected uniform un-inflated band height across mildly skewed line"
+                );
+                assert!(
+                    frame.height < 32.0,
+                    "band height should remain un-inflated by skew drift, got {}",
+                    frame.height
+                );
+            }
+        }
+        // Adjacent centered rows stay strictly ordered top-to-bottom.
+        assert!(row1_frames[0].start.1 > row2_frames[0].start.1 + 25.0);
+
+        // The same skew with an empty line between rows must follow the ink.
+        let mut distant_row = row2;
+        for word in &mut distant_row.words {
+            word.bbox[1] += 90.0;
+            word.bbox[3] += 90.0;
+        }
+        distant_row.bbox[1] += 90.0;
+        distant_row.bbox[3] += 90.0;
+        let (spaced, _) =
+            layout_line_word_frames(&row1, 400.0, (1.0, 1.0), None, Some(&distant_row));
+        assert!(spaced.last().unwrap().start.1 - spaced[0].start.1 > 12.0);
+
+        // 2. Mildly skewed RTL line (-1.5 deg, slope -0.026) also flattens to
+        //    one centered horizontal band.
+        let rtl_slope = -0.026;
+        let mut rtl_words = vec![
+            word("שלום", [600.0, 100.0, 700.0, 130.0], true),
+            word("עולם", [460.0, 104.0, 580.0, 134.0], true),
+            word("בדיקה", [300.0, 108.0, 440.0, 138.0], false),
+        ];
+        for entry in &mut rtl_words {
+            entry.direction = OcrTextDirection::Rtl;
+        }
+        let mut rtl_line = line_from_words(rtl_words, None);
+        rtl_line.direction = OcrTextDirection::Rtl;
+        rtl_line.baseline = Some(OcrLineBaseline {
+            slope: rtl_slope,
+            intercept: 138.0 - rtl_line.bbox[3],
+        });
+        let (rtl_frames, _) = layout_line_word_frames(&rtl_line, 400.0, (1.0, 1.0), None, None);
+        for frame in &rtl_frames {
+            assert!((frame.start.1 - rtl_frames[0].start.1).abs() < 1e-6);
+            assert!((frame.height - rtl_frames[0].height).abs() < 1e-6);
+        }
+
+        // 3. Drift exceeding one band height still steps along the
+        //    sloped baseline so wide 2-degree lines do not drift off their ink.
+        let wide_slope = 0.035;
+        let wide_words: Vec<_> = (0..10)
+            .map(|i| {
+                let left = 100.0 + i as f64 * 160.0;
+                let right = left + 140.0;
+                let mid_x = (left + right) * 0.5;
+                let y_base = 120.0 + wide_slope * (mid_x - 100.0);
+                word(
+                    &format!("word{i}"),
+                    [left, y_base - 32.0, right, y_base + 8.0],
+                    i < 9,
+                )
+            })
+            .collect();
+        let mut wide_line = line_from_words(wide_words, None);
+        wide_line.baseline = Some(OcrLineBaseline {
+            slope: wide_slope,
+            intercept: -8.0,
+        });
+        let (wide_frames, _) = layout_line_word_frames(&wide_line, 400.0, (1.0, 1.0), None, None);
+        assert!(wide_frames[0].start.1 - wide_frames[9].start.1 > 35.0);
     }
 
     #[test]

@@ -2,8 +2,7 @@ import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import { requireJobId } from '@contracts/shared';
 import type * as TViMockOriginalModule from '@app/modules/document-viewer/public/projection';
-import type * as TDjvuConversionPipelineModule from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import type * as TPageOpsWorkerClientModule from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import type * as TDjvuConversionModule from '@app/platform/browser-api/browserDjvuConversion';
 
 import { computed, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,17 +21,7 @@ import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdf
 
 const driverMocks = vi.hoisted(() => ({
     runBrowserDjvuConversion: vi.fn(async (_source: TDocumentRef, _output: TDocumentRef) => ({ success: true })),
-    // The page-ops worker's composed print layout (operation 40) in bounded memory, as a store without files takes it.
-    layoutPrintFile: vi.fn(async () => ({
-        status: 'written' as const,
-        data: new Uint8Array(),
-        length: 0,
-        pageCount: 1,
-        report: {
-            omittedAnnotationCount: 0,
-            warnings: [],
-        },
-    })),
+    layoutPrintFile: vi.fn(),
     cancel: vi.fn(async (_jobId: TJobId) => true),
     cleanupTemp: vi.fn(async (_path: TDocumentRef) => undefined),
     createDocumentProjectionSession: vi.fn((options: unknown) => options),
@@ -68,20 +57,13 @@ const platformApi = createElectronPlatformApiFixture({
         }) as never,
     },
 });
-vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', async (importOriginal) => ({
-    ...(await importOriginal<typeof TDjvuConversionPipelineModule>()),
+vi.mock('@app/platform/browser-api/browserDjvuConversion', async (importOriginal) => ({
+    ...(await importOriginal<typeof TDjvuConversionModule>()),
     runBrowserDjvuConversion: driverMocks.runBrowserDjvuConversion,
 }));
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOriginal) => {
-    const original = await importOriginal<typeof TPageOpsWorkerClientModule>();
-    return {
-        ...original,
-        runBrowserPageOpsWorkerRequest: ((type, payload, options) =>
-            type === 'printLayoutFile'
-                ? driverMocks.layoutPrintFile()
-                : original.runBrowserPageOpsWorkerRequest(type, payload, options)) as typeof original.runBrowserPageOpsWorkerRequest,
-    };
-});
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
+    runBrowserEngine: driverMocks.layoutPrintFile,
+}));
 vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/modules/document-viewer/public/projection', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -407,14 +389,8 @@ describe('DjVu print layout cancellation storage', () => {
         const { browserDjvuCapability } = await import('@app/platform/browser-api/browserDjvuCapability');
         const layoutStarted = Promise.withResolvers<undefined>();
         const layout = Promise.withResolvers<{
-            status: 'written';
-            data: Uint8Array<ArrayBuffer>;
-            length: number;
-            pageCount: number;
-            report: {
-                omittedAnnotationCount: number;
-                warnings: never[];
-            };
+            output: Blob;
+            report: { pageCount: number; data: { omittedAnnotationCount: number; warnings: never[] } };
         }>();
         let convertedPath: TDocumentRef | null = null;
         let printResult: Awaited<ReturnType<typeof prepareBrowserDjvuPrint>> | null = null;
@@ -462,14 +438,8 @@ describe('DjVu print layout cancellation storage', () => {
         ]);
         controller.abort();
         layout.resolve({
-            status: 'written',
-            data: new TextEncoder().encode('%PDF-laid-out'),
-            length: 13,
-            pageCount: 1,
-            report: {
-                omittedAnnotationCount: 0,
-                warnings: [],
-            },
+            output: new Blob(['%PDF-laid-out']),
+            report: { pageCount: 1, data: { omittedAnnotationCount: 0, warnings: [] } },
         });
         expect(await outcome).toMatchObject({ name: 'AbortError' });
         expect(convertedPath).not.toBeNull();

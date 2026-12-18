@@ -241,10 +241,11 @@ export function parseOcrQualityCorpusArgs(argv) {
  *   legacyCases: readonly {id: string, language: string}[],
  *   languageCodes: readonly string[],
  *   mixedDocuments: readonly {id: string, selectedLanguages: readonly string[], control?: string}[],
+ *   specialCases?: readonly {id: string, kind: 'early-print' | 'syriac-fixture', languages: readonly string[], requiredModels?: readonly string[]}[],
  * }} sources
  */
-export function buildOcrQualityCaseCatalog({ legacyCases, languageCodes, mixedDocuments }) {
-    /** @type {Map<string, {id: string, kind: 'legacy' | 'language' | 'mixed' | 'control', languages: string[], languageParam: string}>} */
+export function buildOcrQualityCaseCatalog({ legacyCases, languageCodes, mixedDocuments, specialCases = [] }) {
+    /** @type {Map<string, {id: string, kind: 'legacy' | 'language' | 'mixed' | 'control' | 'early-print' | 'syriac-fixture', languages: string[], languageParam: string, requiredModels?: string[]}>} */
     const byId = new Map();
 
     for (const testCase of legacyCases) {
@@ -284,8 +285,23 @@ export function buildOcrQualityCaseCatalog({ legacyCases, languageCodes, mixedDo
         });
     }
 
+    for (const special of specialCases) {
+        const languages = [...special.languages];
+        byId.set(special.id, {
+            id: special.id,
+            kind: special.kind,
+            languages,
+            languageParam: languages.join('+'),
+            ...(special.requiredModels ? { requiredModels: [...special.requiredModels] } : {}),
+        });
+    }
+
     return byId;
 }
+
+const MODEL_SUBLANGUAGES = Object.freeze({
+    ell: Object.freeze(['grc']),
+});
 
 /**
  * Resolve requested case IDs against the catalog and compute the minimal
@@ -293,7 +309,7 @@ export function buildOcrQualityCaseCatalog({ legacyCases, languageCodes, mixedDo
  * case ID fail-closed.
  *
  * @param {readonly string[]} requestedCaseIds
- * @param {ReadonlyMap<string, {id: string, kind: 'legacy' | 'language' | 'mixed' | 'control', languages: string[], languageParam: string}>} catalog
+ * @param {ReadonlyMap<string, {id: string, kind: 'legacy' | 'language' | 'mixed' | 'control' | 'early-print' | 'syriac-fixture', languages: string[], languageParam: string, requiredModels?: string[]}>} catalog
  */
 export function resolveOcrQualitySelection(requestedCaseIds, catalog) {
     if (requestedCaseIds.length === 0) {
@@ -307,6 +323,18 @@ export function resolveOcrQualitySelection(requestedCaseIds, catalog) {
     const seen = new Set();
     const requiredModels = [];
     const seenModels = new Set();
+    const addModel = (code) => {
+        if (!seenModels.has(code)) {
+            seenModels.add(code);
+            requiredModels.push(code);
+            const sublanguages = MODEL_SUBLANGUAGES[code];
+            if (sublanguages) {
+                for (const sub of sublanguages) {
+                    addModel(sub);
+                }
+            }
+        }
+    };
     for (const id of requestedCaseIds) {
         if (seen.has(id)) {
             continue;
@@ -317,15 +345,330 @@ export function resolveOcrQualitySelection(requestedCaseIds, catalog) {
             throw new Error(`Unknown OCR quality case ID(s): ${id}`);
         }
         cases.push(entry);
-        for (const model of entry.languages) {
-            if (!seenModels.has(model)) {
-                seenModels.add(model);
-                requiredModels.push(model);
-            }
+        for (const model of entry.requiredModels ?? entry.languages) {
+            addModel(model);
         }
     }
     return {
         cases,
         requiredModels,
+    };
+}
+
+const EARLY_PRINT_REQUIRED_WORDS = Object.freeze([
+    'uſque',
+    'Paſchæ',
+    'Cœna',
+    'Chriſti',
+    'feſto',
+    'Eccleſiæ',
+    'hæc',
+    'Sanctorum',
+    'Defunctorum',
+    'depoſitionis',
+    'prædicta',
+]);
+const EARLY_PRINT_FORBIDDEN_MISREADS = /ufque|Pafchz|Ecclefix|Defun&torum|San&torum/gu;
+const EARLY_PRINT_MIN_WORD_ACCURACY = 0.92;
+
+/**
+ * Share of the ground-truth transcription's words present in `reading`, in order.
+ */
+export function wordsReadRight(transcription, reading) {
+    const tokenize = (text) => text.replace(/-\n/gu, '').match(/[\p{L}&]+/gu) ?? [];
+    const expected = tokenize(transcription);
+    if (expected.length === 0) {
+        return 1;
+    }
+    const read = tokenize(reading);
+    let previous = new Array(read.length + 1).fill(0);
+    for (const word of expected) {
+        const current = [0];
+        read.forEach((candidate, index) => {
+            current.push(candidate === word ? previous[index] + 1 : Math.max(previous[index + 1], current[index]));
+        });
+        previous = current;
+    }
+    return previous[read.length] / expected.length;
+}
+
+/**
+ * Evaluate the 1677 breviary early-print reading against its transcription and
+ * long-s / ligature / real-f invariants.
+ */
+export function evaluateEarlyPrintReading(transcription, actual) {
+    const normalized = actual.normalize('NFC');
+    const wordAccuracy = wordsReadRight(transcription, normalized);
+    const missingWords = EARLY_PRINT_REQUIRED_WORDS.filter((word) => !normalized.includes(word));
+    const forbiddenMisreads = [...new Set(normalized.match(EARLY_PRINT_FORBIDDEN_MISREADS) ?? [])];
+    const officiumFitCount = (normalized.match(/\bOfficium fit\b/gu) ?? []).length;
+    const failures = [];
+    if (!(wordAccuracy > EARLY_PRINT_MIN_WORD_ACCURACY)) {
+        failures.push(`word accuracy ${wordAccuracy.toFixed(4)} is not > ${EARLY_PRINT_MIN_WORD_ACCURACY}`);
+    }
+    if (missingWords.length > 0) {
+        failures.push(`missing early-print words: ${missingWords.join(', ')}`);
+    }
+    if (forbiddenMisreads.length > 0) {
+        failures.push(`contains early-print misreads: ${forbiddenMisreads.join(', ')}`);
+    }
+    if (officiumFitCount !== 2) {
+        failures.push(`expected 2 occurrences of "Officium fit", got ${officiumFitCount}`);
+    }
+    return {
+        wordAccuracy,
+        missingWords,
+        forbiddenMisreads,
+        officiumFitCount,
+        passed: failures.length === 0,
+        failures,
+    };
+}
+
+const SYRIAC_EUSEBIUS_ANCHOR_WORDS = Object.freeze(['ܒܛܝܠܘܬܐ', 'ܡܡܙܓܐܝܬ', 'ܦܘܠܚܢܐ', 'ܒܫܘܠܛܢܐ', 'ܫܘܒܩܢܐ', 'ܐܫܬܚܠܦ', 'ܠܡܥܒܕ']);
+const SYRIAC_EUSEBIUS_MIN_WORDS = 150;
+const SYRIAC_EUSEBIUS_MIN_MEAN_CONFIDENCE = 70;
+
+/**
+ * Count words containing at least one Syriac Unicode letter/mark.
+ */
+export function countSyriacWords(text) {
+    return tokenizeFaithfulOcrWords(text).filter((token) => /\p{Script=Syriac}/u.test(token)).length;
+}
+
+/**
+ * Evaluate the real 1898 Eusebius Syriac page 40 output across raw OCR, viewer text,
+ * Poppler text, and checkpoint mean confidence.
+ */
+export function evaluateSyriacHistoricalReading({ rawText, viewerText, popplerText, meanConfidence }) {
+    const rawSyriacWords = countSyriacWords(rawText);
+    const viewerSyriacWords = countSyriacWords(viewerText);
+    const popplerSyriacWords = countSyriacWords(popplerText);
+    const missingAnchors = SYRIAC_EUSEBIUS_ANCHOR_WORDS.filter(
+        (word) =>
+            !retainsFaithfulCriticalToken(rawText, word) ||
+            !retainsFaithfulCriticalToken(viewerText, word) ||
+            !retainsFaithfulCriticalToken(popplerText, word),
+    );
+    const failures = [];
+    if (rawSyriacWords < SYRIAC_EUSEBIUS_MIN_WORDS) {
+        failures.push(`rawOcr recognized only ${rawSyriacWords} Syriac words (< ${SYRIAC_EUSEBIUS_MIN_WORDS})`);
+    }
+    if (viewerSyriacWords < SYRIAC_EUSEBIUS_MIN_WORDS) {
+        failures.push(`viewerText extracted only ${viewerSyriacWords} Syriac words (< ${SYRIAC_EUSEBIUS_MIN_WORDS})`);
+    }
+    if (popplerSyriacWords < SYRIAC_EUSEBIUS_MIN_WORDS) {
+        failures.push(`popplerText extracted only ${popplerSyriacWords} Syriac words (< ${SYRIAC_EUSEBIUS_MIN_WORDS})`);
+    }
+    if (meanConfidence === null || !Number.isFinite(meanConfidence) || meanConfidence < SYRIAC_EUSEBIUS_MIN_MEAN_CONFIDENCE) {
+        failures.push(`mean confidence ${String(meanConfidence)} is below ${SYRIAC_EUSEBIUS_MIN_MEAN_CONFIDENCE}`);
+    }
+    if (missingAnchors.length > 0) {
+        failures.push(`missing Syriac anchor words: ${missingAnchors.join(', ')}`);
+    }
+    return {
+        rawSyriacWords,
+        viewerSyriacWords,
+        popplerSyriacWords,
+        meanConfidence,
+        expectedAnchors: [...SYRIAC_EUSEBIUS_ANCHOR_WORDS],
+        missingAnchors,
+        passed: failures.length === 0,
+        failures,
+    };
+}
+
+function isValidBox(bbox, maxWidth = null, maxHeight = null) {
+    if (!Array.isArray(bbox) || bbox.length !== 4) {
+        return false;
+    }
+    const [left, top, right, bottom] = bbox;
+    if (!bbox.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+        return false;
+    }
+    if (!(right > left && bottom > top)) {
+        return false;
+    }
+    if (maxWidth !== null && maxHeight !== null) {
+        const eps = 1e-3;
+        if (left < -eps || top < -eps || right > maxWidth + eps || bottom > maxHeight + eps) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function reconstructLayerText(layer) {
+    if (!layer || !Array.isArray(layer.blocks)) {
+        return '';
+    }
+    return layer.blocks
+        .flatMap((block) =>
+            (block.lines ?? []).map((line) =>
+                (line.words ?? [])
+                    .map((word) => (word.spaceAfter ? `${word.text} ` : word.text))
+                    .join('')
+                    .trimEnd(),
+            ),
+        )
+        .join('\n');
+}
+
+/**
+ * Validate text, word boxes, and word confidence invariants on an `evb-engine`
+ * per-page checkpoint (`page-{n}.json`).
+ */
+export function evaluateCheckpointWordQuality({ layer, text, words, meanConfidence, expectNonEmpty = true }) {
+    const checkpointWords = Array.isArray(words) ? words : [];
+    const layerWords =
+        layer && Array.isArray(layer.blocks)
+            ? layer.blocks.flatMap((block) => (block.lines ?? []).flatMap((line) => line.words ?? []))
+            : [];
+    const rasterWidth = typeof layer?.rasterWidthPx === 'number' && layer.rasterWidthPx > 0 ? layer.rasterWidthPx : null;
+    const rasterHeight = typeof layer?.rasterHeightPx === 'number' && layer.rasterHeightPx > 0 ? layer.rasterHeightPx : null;
+
+    let invalidLayerBoxCount = 0;
+    for (const word of layerWords) {
+        if (!isValidBox(word.bbox, rasterWidth, rasterHeight)) {
+            invalidLayerBoxCount += 1;
+        }
+    }
+
+    let invalidWordBoxCount = 0;
+    let invalidConfidenceCount = 0;
+    let confidenceSum = 0;
+    let minConfidence = null;
+    let maxConfidence = null;
+    for (const word of checkpointWords) {
+        if (!isValidBox(word.bbox)) {
+            invalidWordBoxCount += 1;
+        }
+        const conf = word.confidence;
+        if (typeof conf !== 'number' || !Number.isFinite(conf) || conf < 0 || conf > 100) {
+            invalidConfidenceCount += 1;
+        } else {
+            confidenceSum += conf;
+            minConfidence = minConfidence === null ? conf : Math.min(minConfidence, conf);
+            maxConfidence = maxConfidence === null ? conf : Math.max(maxConfidence, conf);
+        }
+    }
+
+    const computedMeanConfidence =
+        checkpointWords.length > 0 && invalidConfidenceCount === 0 ? confidenceSum / checkpointWords.length : null;
+    const reportedMeanConfidence = typeof meanConfidence === 'number' && Number.isFinite(meanConfidence) ? meanConfidence : null;
+    const meanConfidenceMismatch =
+        computedMeanConfidence !== null &&
+        reportedMeanConfidence !== null &&
+        Math.abs(computedMeanConfidence - reportedMeanConfidence) > 1e-2;
+    const layerTextMatches = layer === null || layer === undefined ? text === '' : reconstructLayerText(layer) === text;
+
+    const failures = [];
+    if (invalidLayerBoxCount > 0) {
+        failures.push(`${invalidLayerBoxCount} layer word(s) have invalid or out-of-raster bounding boxes`);
+    }
+    if (invalidWordBoxCount > 0) {
+        failures.push(`${invalidWordBoxCount} checkpoint word(s) have invalid bounding boxes`);
+    }
+    if (invalidConfidenceCount > 0) {
+        failures.push(`${invalidConfidenceCount} checkpoint word(s) have invalid confidence values`);
+    }
+    if (meanConfidenceMismatch) {
+        failures.push(
+            `checkpoint meanConfidence ${reportedMeanConfidence.toFixed(3)} differs from word mean ${computedMeanConfidence.toFixed(3)}`,
+        );
+    }
+    if (!layerTextMatches) {
+        failures.push('checkpoint text does not match serialized layer text');
+    }
+    if (expectNonEmpty) {
+        if (checkpointWords.length === 0) {
+            failures.push('checkpoint recorded 0 words with confidences');
+        }
+        if (layer !== null && layerWords.length === 0) {
+            failures.push('checkpoint layer recorded 0 words');
+        }
+        if (reportedMeanConfidence === null || !(reportedMeanConfidence > 0)) {
+            failures.push(`checkpoint meanConfidence must be positive, got ${String(meanConfidence)}`);
+        }
+    } else if (checkpointWords.length > 0 || layerWords.length > 0) {
+        failures.push(`control page checkpoint expected 0 words, got ${Math.max(checkpointWords.length, layerWords.length)}`);
+    }
+
+    return {
+        wordCount: checkpointWords.length,
+        layerWordCount: layerWords.length,
+        meanConfidence: reportedMeanConfidence ?? computedMeanConfidence,
+        minConfidence,
+        maxConfidence,
+        invalidBoxCount: invalidLayerBoxCount + invalidWordBoxCount,
+        invalidLayerBoxCount,
+        invalidWordBoxCount,
+        invalidConfidenceCount,
+        layerTextMatches,
+        passed: failures.length === 0,
+        failures,
+    };
+}
+
+/**
+ * Compare reference and actual recognized word boxes and confidences using the S8
+ * IoU matching rule (IoU > 0.25, unmatched penalty 100 confidence points).
+ *
+ * @param {readonly { text: string, bbox: readonly [number, number, number, number], confidence: number }[]} referenceWords
+ * @param {readonly { text: string, bbox: readonly [number, number, number, number], confidence: number }[]} actualWords
+ */
+export function compareWordBoxesAndConfidence(referenceWords, actualWords) {
+    const unused = new Set(actualWords.map((_, index) => index));
+    let totalConfidenceDiff = 0;
+    let exactBoxCount = 0;
+    let matchedCount = 0;
+    let matchedIouSum = 0;
+
+    for (const reference of referenceWords) {
+        const [rl, rt, rr, rb] = reference.bbox;
+        const refArea = Math.max(0, rr - rl) * Math.max(0, rb - rt);
+        let bestIou = 0.25;
+        let bestIndex = -1;
+        for (const index of unused) {
+            const [al, at, ar, ab] = actualWords[index].bbox;
+            const interW = Math.max(0, Math.min(rr, ar) - Math.max(rl, al));
+            const interH = Math.max(0, Math.min(rb, ab) - Math.max(rt, at));
+            const interArea = interW * interH;
+            const actArea = Math.max(0, ar - al) * Math.max(0, ab - at);
+            const unionArea = refArea + actArea - interArea;
+            const iou = unionArea > 0 ? interArea / unionArea : 0;
+            if (iou > bestIou) {
+                bestIou = iou;
+                bestIndex = index;
+            }
+        }
+        if (bestIndex >= 0) {
+            totalConfidenceDiff += Math.abs(reference.confidence - actualWords[bestIndex].confidence);
+            unused.delete(bestIndex);
+            matchedCount += 1;
+            matchedIouSum += bestIou;
+            if (bestIou === 1) {
+                exactBoxCount += 1;
+            }
+        } else {
+            totalConfidenceDiff += 100;
+        }
+    }
+
+    const unmatchedActualCount = unused.size;
+    totalConfidenceDiff += 100 * unmatchedActualCount;
+    const totalCount = referenceWords.length + unmatchedActualCount;
+    const refText = normalizeFaithfulOcrText(referenceWords.map((w) => w.text).join(' '));
+    const actText = normalizeFaithfulOcrText(actualWords.map((w) => w.text).join(' '));
+
+    return {
+        exactBoxCount,
+        matchedCount,
+        unmatchedReferenceCount: referenceWords.length - matchedCount,
+        unmatchedActualCount,
+        totalCount,
+        confidenceMae: totalConfidenceDiff / Math.max(1, totalCount),
+        meanMatchedIou: matchedCount === 0 ? (referenceWords.length === 0 ? 1 : 0) : matchedIouSum / matchedCount,
+        textMatches: refText === actText,
     };
 }

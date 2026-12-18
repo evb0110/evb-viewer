@@ -1100,6 +1100,184 @@ fn validate_native_mutation_text_budget(mutations: &NativeMutationsFile) -> Resu
     Ok(())
 }
 
+pub(crate) const MAX_PASSWORD_BYTES: usize = 4 * 1024;
+const DEFAULT_MUTATION_MODIFIED_AT: &str = "D:19700101000000Z";
+
+// Stream flat and enveloped requests into the same typed mutation decoder.
+// In particular, never buffer recursive bookmarks in serde Value/Content.
+struct MutationPayload(NativeMutationsFile, Option<String>);
+
+impl<'de> serde::Deserialize<'de> for MutationPayload {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        use serde::{
+            de::{Error, MapAccess, Visitor},
+            Deserialize,
+        };
+        struct PayloadVisitor;
+        impl<'de> Visitor<'de> for PayloadVisitor {
+            type Value = MutationPayload;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a native mutation object or typed envelope")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut fields = MutationFields {
+                    map,
+                    pending: None,
+                    date: None,
+                };
+                let first = fields.next_field()?;
+                let mutations = if first.as_deref() == Some("mutations") {
+                    let mutations: NativeMutationsFile = fields.map.next_value()?;
+                    if fields.next_field()?.is_some() {
+                        return Err(A::Error::custom(
+                            "Native mutation envelope contains an unknown field",
+                        ));
+                    }
+                    mutations
+                } else {
+                    fields.pending = first;
+                    NativeMutationsFile::deserialize(serde::de::value::MapAccessDeserializer::new(
+                        &mut fields,
+                    ))?
+                };
+                Ok(MutationPayload(
+                    mutations,
+                    fields.date.map(|(_, value)| value),
+                ))
+            }
+        }
+        deserializer.deserialize_map(PayloadVisitor)
+    }
+}
+
+struct MutationFields<A> {
+    map: A,
+    pending: Option<String>,
+    date: Option<(String, String)>,
+}
+
+impl<'de, A: serde::de::MapAccess<'de>> MutationFields<A> {
+    fn next_field(&mut self) -> std::result::Result<Option<String>, A::Error> {
+        use serde::de::Error;
+        while let Some(key) = self.map.next_key::<String>()? {
+            if key != "modifiedAt" && key != "modified_at" {
+                return Ok(Some(key));
+            }
+            if self
+                .date
+                .as_ref()
+                .is_some_and(|(previous, _)| previous != &key)
+            {
+                return Err(A::Error::custom(
+                    "Native mutation payload contains duplicate modified-at keys",
+                ));
+            }
+            self.date = Some((key, self.map.next_value::<String>()?));
+        }
+        Ok(None)
+    }
+}
+
+impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for &mut MutationFields<A> {
+    type Error = A::Error;
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> std::result::Result<Option<K::Value>, Self::Error> {
+        let key = match self.pending.take() {
+            Some(key) => Some(key),
+            None => self.next_field()?,
+        };
+        key.map(|key| seed.deserialize(serde::de::value::StringDeserializer::<A::Error>::new(key)))
+            .transpose()
+    }
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+pub(crate) fn parse_mutation_payload(payload: &[u8]) -> Result<(NativeMutationsFile, String)> {
+    if payload.len() > MAX_SIDECAR_BYTES {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            "Native mutation payload exceeds the byte admission ceiling",
+        ));
+    }
+    let MutationPayload(mutations, modified_at) =
+        evb_native_support::bounded_io::deserialize_json_slice(payload, "native mutation payload")?;
+    let modified_at = modified_at.unwrap_or_else(|| DEFAULT_MUTATION_MODIFIED_AT.to_string());
+    validate_pdf_date(&modified_at)?;
+    Ok((validate_native_mutations(mutations)?, modified_at))
+}
+
+pub(crate) fn validate_pdf_date(value: &str) -> Result<()> {
+    let bytes = value.as_bytes();
+    let has_valid_prefix =
+        bytes.len() >= 16 && &bytes[..2] == b"D:" && bytes[2..16].iter().all(u8::is_ascii_digit);
+    let calendar_is_valid = if has_valid_prefix {
+        let year = parse_pdf_date_digits(&bytes[2..6]);
+        let month = parse_pdf_date_digits(&bytes[6..8]);
+        let day = parse_pdf_date_digits(&bytes[8..10]);
+        let hour = parse_pdf_date_digits(&bytes[10..12]);
+        let minute = parse_pdf_date_digits(&bytes[12..14]);
+        let second = parse_pdf_date_digits(&bytes[14..16]);
+        match (year, month, day, hour, minute, second) {
+            (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) => {
+                let days_in_month = match month {
+                    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                    4 | 6 | 9 | 11 => 30,
+                    2 if year % 400 == 0 || (year % 4 == 0 && year % 100 != 0) => 29,
+                    2 => 28,
+                    _ => 0,
+                };
+                days_in_month > 0
+                    && day >= 1
+                    && day <= days_in_month
+                    && hour <= 23
+                    && minute <= 59
+                    && second <= 59
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    let suffix_is_valid = match bytes.get(16..) {
+        Some([]) | Some(b"Z") => true,
+        Some([sign, hour_tens, hour_ones, b'\'', minute_tens, minute_ones, b'\''])
+            if (*sign == b'+' || *sign == b'-')
+                && hour_tens.is_ascii_digit()
+                && hour_ones.is_ascii_digit()
+                && minute_tens.is_ascii_digit()
+                && minute_ones.is_ascii_digit() =>
+        {
+            let hour = u32::from(*hour_tens - b'0') * 10 + u32::from(*hour_ones - b'0');
+            let minute = u32::from(*minute_tens - b'0') * 10 + u32::from(*minute_ones - b'0');
+            hour <= 23 && minute <= 59
+        }
+        _ => false,
+    };
+    if !calendar_is_valid || !suffix_is_valid {
+        return Err("Native mutation modifiedAt is not a valid PDF date".into());
+    }
+    Ok(())
+}
+
+fn parse_pdf_date_digits(bytes: &[u8]) -> Option<u32> {
+    bytes.iter().try_fold(0_u32, |value, byte| {
+        byte.is_ascii_digit()
+            .then_some(value * 10 + u32::from(*byte - b'0'))
+    })
+}
+
 #[cfg(test)]
 mod bounded_input_tests {
     use super::*;

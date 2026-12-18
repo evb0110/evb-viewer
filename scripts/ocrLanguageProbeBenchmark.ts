@@ -1,49 +1,19 @@
-import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
-import { BROWSER_OCR_ENGINE_OUTPUT_BASE } from '@contracts/browserOcrEngine';
-import { AVAILABLE_OCR_LANGUAGES, OCR_LANGUAGE_MODEL_SHA256, type TOcrModelCode } from '@contracts/ocrLanguages';
-import { createPpmRaster, writePpmTile } from '@ocr-core/ppmRaster';
-import { createTesseractEngine } from '@ocr-core/tesseractEngine';
-import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
+import { AVAILABLE_OCR_LANGUAGES, type TOcrLanguageCode, type TOcrLanguageScript } from '@contracts/ocrLanguages';
 import { readOcrLanguageCorpus } from '@scripts/build-ocr-language-profiles.mjs';
-import { identifyTextLanguage } from '@ocr-core/identifyTextLanguage';
-import { readHocrPages } from '@ocr-core/hocrReading';
-import { foldOcrLanguageText, ocrLanguageWords } from '@ocr-core/ocrLanguageFeatures';
-import type { TOcrLanguageCode, TOcrLanguageScript } from '@contracts/ocrLanguages';
+import { identifyTextLanguage } from '@scripts/lib/identifyTextLanguage';
+import {
+    createPrivateBenchmarkTempDir,
+    recognizePdfPagesWithEvbEngine,
+    writeLosslessPngPdf,
+    type IOcrRecognizedWord,
+} from '@scripts/lib/ocrLanguageBenchmarkEngine';
+import { foldOcrLanguageText, ocrLanguageWords } from '@scripts/lib/ocrLanguageFeatures';
 
-interface IEngineFile {
-    readonly publicRelativePath: string;
-    readonly sha256: string;
-}
-
-async function readPinned(path: string, sha256: string) {
-    const bytes = await readFile(path);
-    if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
-        throw new Error('Unverified OCR benchmark input: ' + path);
-    }
-    return new Uint8Array(bytes);
-}
-
-export function createProbeBenchmarkEngine(modelDir: string, files: readonly IEngineFile[]) {
-    return createTesseractEngine({
-        loadEngine: async () => {
-            const script = files.find((file) => file.publicRelativePath === 'public/wasm/evb-tesseract.mjs')!;
-            const wasm = files.find((file) => file.publicRelativePath === 'public/wasm/evb-tesseract.wasm')!;
-            await readPinned(script.publicRelativePath, script.sha256);
-            const { module } = await loadVerifiedWasmModule({
-                role: 'ocr',
-                filePath: resolve(wasm.publicRelativePath),
-                expectedSha256: wasm.sha256,
-            });
-            const { default: factory } = await import(pathToFileURL(resolve(script.publicRelativePath)).href);
-            return { factory, module };
-        },
-        loadModel: (code: TOcrModelCode) => readPinned(resolve(modelDir, code + '.traineddata'), OCR_LANGUAGE_MODEL_SHA256[code]),
-    });
+export interface IProbeBenchmarkOptions {
+    readonly binaryPath?: string;
 }
 
 export function renderProbeParagraph(words: readonly string[], dpi: number, face: 'Sans' | 'Serif') {
@@ -83,34 +53,62 @@ export function renderProbeParagraph(words: readonly string[], dpi: number, face
     ctx.fillStyle = '#121212';
     ctx.font = font;
     lines.forEach((text, index) => ctx.fillText(text, left, left + index * lineHeight + px));
-    const raster = createPpmRaster(width, height, 1);
-    writePpmTile(raster, width, ctx.getImageData(0, 0, width, height).data, 0, 0, width, height);
-    return raster.image;
+    return new Uint8Array(canvas.toBuffer('image/png'));
 }
 
-export async function* readLatinProbePages(model: 'fra' | 'eng', dpi: 200 | 300, modelDir: string, files: readonly IEngineFile[]) {
-    const engine = createProbeBenchmarkEngine(modelDir, files);
+export async function* readLatinProbePages(
+    model: 'fra' | 'eng',
+    dpi: 200 | 300,
+    modelDir: string,
+    options: IProbeBenchmarkOptions = {},
+): AsyncGenerator<{
+    readonly code: TOcrLanguageCode;
+    readonly index: number;
+    readonly dpi: 200 | 300;
+    readonly model: 'fra' | 'eng';
+    readonly words: readonly IOcrRecognizedWord[];
+}> {
+    const samples: Array<{ readonly code: TOcrLanguageCode; readonly index: number; readonly png: Uint8Array; readonly dpi: number }> = [];
+    for (const { code, script, heldOut } of await readOcrLanguageCorpus()) {
+        if (script !== 'latin') {
+            continue;
+        }
+        const words = heldOut.split(' ');
+        for (let index = 0; index < 3; index++) {
+            const input = words.slice(index * 150, (index + 1) * 150);
+            samples.push({
+                code,
+                index,
+                png: renderProbeParagraph(input, dpi, index === 1 ? 'Sans' : 'Serif'),
+                dpi,
+            });
+        }
+    }
+
+    const workDir = await createPrivateBenchmarkTempDir('evb-ocr-probe-');
     try {
-        const pass = createTesseractPassPlan({
-            outputBase: BROWSER_OCR_ENGINE_OUTPUT_BASE,
-            languages: [model],
+        const pdfPath = join(workDir, `latin-probe-${model}-${dpi}.pdf`);
+        await writeLosslessPngPdf(samples, pdfPath);
+        const recognized = await recognizePdfPagesWithEvbEngine({
+            pdfPath,
+            model,
+            modelDir,
             dpi,
-            options: { qualityProfile: 'balanced' },
+            ...(options.binaryPath !== undefined ? { binaryPath: options.binaryPath } : {}),
         });
-        for (const { code, script, heldOut } of await readOcrLanguageCorpus()) {
-            if (script !== 'latin') {
-                continue;
-            }
-            const words = heldOut.split(' ');
-            for (let index = 0; index < 3; index++) {
-                const input = words.slice(index * 150, (index + 1) * 150);
-                const image = renderProbeParagraph(input, dpi, index === 1 ? 'Sans' : 'Serif');
-                const result = await engine({ image, passes: [pass] });
-                yield { code, index, dpi, model, hocr: new TextDecoder().decode(result.passes[0]!.outputs[0]!) };
-            }
+        for (let pageIndex = 0; pageIndex < samples.length; pageIndex++) {
+            const sample = samples[pageIndex]!;
+            const page = recognized.get(pageIndex + 1);
+            yield {
+                code: sample.code,
+                index: sample.index,
+                dpi,
+                model,
+                words: page?.words ?? [],
+            };
         }
     } finally {
-        engine.dispose();
+        await rm(workDir, { recursive: true, force: true });
     }
 }
 
@@ -168,7 +166,7 @@ export function scoreLatinProbes(rows: readonly ITrial[]) {
     return scores;
 }
 
-export async function runLanguageBenchmark(files: readonly IEngineFile[], modelDir?: string) {
+export async function runLanguageBenchmark(modelDir?: string, options: IProbeBenchmarkOptions = {}) {
     const corpus = await readOcrLanguageCorpus();
     for (const n of [50, 150]) {
         for (const folded of [false, true]) {
@@ -203,10 +201,7 @@ export async function runLanguageBenchmark(files: readonly IEngineFile[], modelD
     for (const model of ['fra', 'eng'] as const) {
         for (const dpi of [200, 300] as const) {
             const trials: ITrial[] = [];
-            for await (const { code, hocr } of readLatinProbePages(model, dpi, modelDir, files)) {
-                const words = readHocrPages(hocr).flatMap((page) =>
-                    page.blocks.flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines.flatMap((line) => line.words))),
-                );
+            for await (const { code, words } of readLatinProbePages(model, dpi, modelDir, options)) {
                 const text = words
                     .filter((word) => word.confidence >= 30)
                     .map((word) => word.text)

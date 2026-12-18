@@ -180,7 +180,7 @@ pub(super) fn split_tags(
             } else {
                 catalog.remove(b"StructTreeRoot");
                 catalog.remove(b"MarkInfo");
-                println!("{}", serde_json::json!({"accessibilityTagsRemoved": true}));
+                // The caller reports tag removal in the job result.
             }
         }
     } else {
@@ -193,9 +193,6 @@ pub(super) fn split_tags(
             for (_, id) in copies {
                 target.get_dictionary_mut(*id)?.remove(b"StructParent");
             }
-        }
-        if matches!(kind, SplitCatalog::Source) && source_catalog.has(b"StructTreeRoot") {
-            println!("{}", serde_json::json!({"accessibilityTagsRemoved": true}));
         }
     }
     Ok(())

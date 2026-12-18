@@ -5,9 +5,7 @@
   "exports": {
     ".": "./index.ts",
     "./core": "./core/index.ts",
-    "./core/*": "./core/*.ts",
-    "./adapters": "./adapters/index.ts",
-    "./adapters/*": "./adapters/*.ts"
+    "./core/*": "./core/*.ts"
   },
   "dependencies": {
     "@evb/contracts": "workspace:*"

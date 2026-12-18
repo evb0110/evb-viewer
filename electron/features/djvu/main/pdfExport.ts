@@ -1,10 +1,8 @@
-import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import { BrowserWindow, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { uniq } from 'es-toolkit/array';
 import { open, rm, stat, statfs } from 'fs/promises';
 import { basename, dirname, join, parse } from 'path';
-import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { convertDjvuPagesToPdf } from '@electron/features/djvu/main/convertDjvuPagesToPdf';
 import { syncFileHandleForDurability } from '@electron/utils/syncFileHandleForDurability';
 import type {
     IDjvuConvertOptions,
@@ -27,32 +25,13 @@ import {
 import { DJVU_PLATFORM_FEATURE, type IDjvuEventMap } from '@contracts/djvuPlatformFeature';
 import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
 import type { IPlatformMainSenderContext } from '@contracts/platformFeature';
-import { cancelConversion, convertDjvuToPdfFile, withDjvuNativeResourceLease } from '@electron/features/djvu/main/ddjvuConversion';
-import { buildCompactDjvuAwarePdfFromDjvu } from '@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu';
-import { getDjvuOutlineBookmarks, getDjvuPageCount, getDjvuResolution } from '@electron/features/djvu/main/metadata';
-import { shutdownDjvuEnginePool } from '@electron/features/djvu/main/djvuEnginePool';
-import { getCachedDjvuHasText } from '@electron/features/djvu/main/getCachedDjvuHasText';
-import {
-    estimateDjvuPdfConversionSource,
-    evaluateDjvuPdfConversionPolicy,
-    resolveDjvuCompactFidelityPreset,
-    resolveDjvuPdfExportStrategy,
-    type IDjvuConversionPageMetrics,
-    type IDjvuPdfConversionPolicyDecision,
-    type TDjvuPdfExportStrategy,
-    type TDjvuPdfResolvedExportStrategy,
-} from '@contracts/djvuConversionPolicy';
-import { isPdfCombineOutputTooLargeError } from '@contracts/pdfCombineOutputPolicy';
+import { getDjvuPageCount } from '@electron/features/djvu/main/metadata';
 import { createLogger } from '@electron/utils/createLogger';
-import { measureElectronPerfAsync } from '@electron/utils/measureElectronPerfAsync';
 import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
-import { embedBookmarksIntoPdfFile } from '@electron/features/djvu/main/embedBookmarksIntoPdfFile';
 import { consumeAllowedDjvuWritePath } from '@electron/features/djvu/main/exportPaths';
 import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
 import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
 import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
-import { getWorkerTaskFailureReceipt } from '@electron/utils/workerTask';
-import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
 import { getErrorMessage } from '@electron/utils/error';
 import { abortErrorFromSignal, createAbortError } from '@electron/utils/abort';
 import { optimizeGeneratedPdfForInteraction } from '@electron/features/documents/public/pdfSaveAsOptimization';
@@ -64,7 +43,7 @@ import { buildPrintablePdfPath } from '@electron/features/documents/public/build
 import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
 import { createMainJobRegistry, type IMainJobRunContext, type TMainJobSnapshot } from '@electron/operation-lifecycle/createMainJobRegistry';
 import type { ISerializableErrorEnvelope } from '@contracts/serializableError';
-import { mainJobBroker } from '@electron/resources/jobBroker';
+import { readDjvuSourceRevision } from '@electron/features/djvu/main/djvuPageSourceInfoCache';
 import { adoptDjvuViewingPath } from '@electron/features/djvu/main/viewing';
 import { parseRequestId, requireJobId, type TJobId, type TRequestId } from '@contracts/shared';
 import { requireEpochMs } from '@contracts/timestamps';
@@ -82,177 +61,12 @@ const activeDjvuJobSettled = new Map<TJobId, Promise<void>>();
 const DJVU_TERMINAL_RECORD_RETENTION_MS = 60 * 60 * 1_000;
 const DJVU_MAX_TERMINAL_RECORDS = 64;
 const djvuProgressReplay = DJVU_PLATFORM_FEATURE.events.onProgress.subscription.replay;
-const DJVU_SUBSAMPLE_MAX = 16;
-const DJVU_CONVERT_PROGRESS_CAP = 94;
-const DJVU_BOOKMARK_PROGRESS_PERCENT = 95;
 const DJVU_OPTIMIZE_PROGRESS_PERCENT = 98;
-
-function scaleDjvuConversionProgress(percent: number) {
-    if (!Number.isFinite(percent)) {
-        return 0;
-    }
-    return Math.max(0, Math.min(DJVU_CONVERT_PROGRESS_CAP, Math.round((percent / 100) * DJVU_CONVERT_PROGRESS_CAP)));
-}
-
-function resolveSubsample(rawSubsample: number | undefined) {
-    if (rawSubsample === undefined) {
-        return 1;
-    }
-    if (!Number.isFinite(rawSubsample)) {
-        throw new Error('Invalid DjVu subsample value');
-    }
-    const subsample = Math.floor(rawSubsample);
-    if (subsample < 1 || subsample > DJVU_SUBSAMPLE_MAX) {
-        throw new Error(`Invalid DjVu subsample value (expected 1-${DJVU_SUBSAMPLE_MAX})`);
-    }
-    return subsample;
-}
 
 function throwIfCanceled(signal: AbortSignal) {
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
     }
-}
-
-async function runDjvuConversionJobWithSlot<T>(jobId: TJobId, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
-    throwIfCanceled(signal);
-    const lease = await mainJobBroker.acquire({
-        ownerId: jobId,
-        kind: 'djvu-output',
-        priority: 'user',
-        perOwnerLimit: 1,
-        memoryAdmissionTimeoutMs: null,
-        resources: {
-            cpuTokens: 0,
-            estimatedResidentBytes: 0,
-            nativeProcesses: 0,
-            ioWeight: 0,
-        },
-        signal,
-    });
-    try {
-        throwIfCanceled(signal);
-        return await run();
-    } finally {
-        lease.release();
-    }
-}
-
-function runDjvuMetadataWithSlot<T>(
-    jobId: TJobId,
-    signal: AbortSignal,
-    run: (onTerminationProof: (proof: Promise<boolean>) => void) => Promise<T>,
-) {
-    return withDjvuNativeResourceLease({
-        jobId,
-        kind: 'metadata',
-        signal,
-        memoryAdmissionTimeoutMs: null,
-        task: run,
-    });
-}
-
-async function requestDjvuNativeCancel(jobId: TJobId) {
-    // Reject queued stages immediately while keeping active native charges
-    // accounted until the child processes exit or prove termination.
-    mainJobBroker.cancelOwner(jobId, 'DjVu conversion canceled');
-    await cancelConversion(jobId);
-}
-
-function formatEffectivePixels(pixels: number) {
-    if (pixels >= 1_000_000_000) {
-        return `${(pixels / 1_000_000_000).toFixed(1)}B`;
-    }
-    if (pixels >= 1_000_000) {
-        return `${Math.round(pixels / 1_000_000)}M`;
-    }
-    return String(Math.max(0, Math.round(pixels)));
-}
-
-function describeRecommendedSubsample(subsample: number) {
-    if (subsample <= 1) {
-        return 'Full Quality';
-    }
-    if (subsample === 2) {
-        return 'Good Quality';
-    }
-    if (subsample === 4) {
-        return 'Compact';
-    }
-    return `subsample ${subsample}`;
-}
-
-function createDjvuConversionPolicyError(decision: IDjvuPdfConversionPolicyDecision) {
-    return `Selected DjVu PDF quality is blocked because direct conversion would preserve about ${formatEffectivePixels(
-        decision.effectivePixels,
-    )} effective pixels. Choose ${describeRecommendedSubsample(decision.recommendedSubsample)} or higher.`;
-}
-
-interface IDjvuPdfDispatchOptions {
-    jobId: TJobId;
-    djvuPath: TOpenPath;
-    outputPath: string;
-    tempDir: string;
-    strategy: TDjvuPdfResolvedExportStrategy;
-    subsample: number | undefined;
-    pageCount: number;
-    sourceDpi: number;
-    pageSizes: IDjvuConversionPageMetrics[] | null;
-    // Undefined converts every page. Print passes its selected subset.
-    pages?: number[] | undefined;
-    signal: AbortSignal;
-    onProgress: (percent: number) => void;
-}
-
-// Shared by print and file export. The caller resolves the route's strategy
-// default, owns page metadata and maps progress to its phase.
-function convertDjvuPagesToPdf(options: IDjvuPdfDispatchOptions) {
-    if (options.strategy === 'compact-djvu-aware') {
-        return buildCompactDjvuAwarePdfFromDjvu({
-            jobId: options.jobId,
-            djvuPath: options.djvuPath,
-            outputPath: options.outputPath,
-            tempDir: options.tempDir,
-            pageCount: options.pageCount,
-            sourceDpi: options.sourceDpi,
-            pageSizes: options.pageSizes,
-            qualityPreset: resolveDjvuCompactFidelityPreset(options.subsample),
-            signal: options.signal,
-            ...(options.pages ? { pages: options.pages } : {}),
-            onProgress: options.onProgress,
-        });
-    }
-
-    const subsample = resolveSubsample(options.subsample);
-    const policy = evaluateDjvuPdfConversionPolicy(
-        estimateDjvuPdfConversionSource({
-            pageCount: options.pages?.length ?? options.pageCount,
-            sourceDpi: options.sourceDpi,
-            pageSizes: options.pageSizes,
-        }),
-        subsample,
-    );
-    if (!policy.isAllowed) {
-        return {
-            success: false as const,
-            outputPath: options.outputPath,
-            fileSize: 0,
-            error: createDjvuConversionPolicyError(policy),
-            expected: createDjvuExpectedOutcome('validation-rejected'),
-        };
-    }
-
-    return convertDjvuToPdfFile(options.djvuPath, options.outputPath, options.jobId, {
-        ...(subsample > 1 ? { subsample } : {}),
-        ...(options.pages ? { pages: formatDjvuPageSelection(options.pages) } : {}),
-        pageCount: options.pageCount,
-        signal: options.signal,
-        onProgress: (percent: number) => options.onProgress(scaleDjvuConversionProgress(percent)),
-    });
-}
-
-function resolveDjvuPrintPdfExportStrategy(strategy: TDjvuPdfExportStrategy | undefined) {
-    return strategy === 'direct' ? 'direct' : 'compact-djvu-aware';
 }
 
 function resolveDjvuPrintJobId(requestId: unknown): TJobId {
@@ -307,13 +121,7 @@ function resolveDjvuPrintDocumentTitle(djvuPath: string, fileName: string | unde
     return `${title} p${formatDjvuPageSelection(selectedPages)}`;
 }
 
-async function getDjvuConversionPageSizes(
-    jobId: TJobId,
-    djvuPath: string,
-    pageCount: number,
-    signal: AbortSignal,
-    onTerminationProof?: (proof: Promise<boolean>) => void,
-) {
+async function getDjvuConversionPageSizes(jobId: TJobId, djvuPath: string, pageCount: number, signal: AbortSignal) {
     if (pageCount > DJVU_PAGE_SIZE_ARRAY_MAX_PAGES) {
         logger.debug('Skipping dense DjVu page-size metadata and using bounded fallback metrics', { jobId, pageCount });
         return null;
@@ -322,17 +130,12 @@ async function getDjvuConversionPageSizes(
     try {
         return await getDjvuPageSizesForViewing(djvuPath, pageCount, {
             signal,
-            memoryAdmissionTimeoutMs: null,
-            ...(onTerminationProof ? { onTerminationProof } : {}),
         });
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
         if (signal.aborted) {
             throw signal.reason instanceof Error ? signal.reason : createAbortError('DjVu conversion canceled');
         }
-        logger.debug('Failed to read DjVu page sizes before conversion policy check', { jobId, error: getErrorMessage(error) });
+        logger.debug('Failed to read display sizes for converted DjVu pages', { jobId, error: getErrorMessage(error) });
         return null;
     }
 }
@@ -414,12 +217,6 @@ function createDjvuExpectedOutcome(code: TExpectedOutcomeCode): IExpectedOutcome
 }
 
 function getDjvuFailureReceipt(value: unknown) {
-    if (value instanceof Error) {
-        const workerFailure = getWorkerTaskFailureReceipt(value);
-        if (workerFailure !== undefined) {
-            return workerFailure;
-        }
-    }
     return getFailureReceipt(value);
 }
 
@@ -435,11 +232,7 @@ function classifyDjvuConversionExpectedOutcome(error: unknown): IExpectedOutcome
         return createDjvuExpectedOutcome('canceled');
     }
 
-    if (error instanceof PdfCombineCapabilityError && error.code === 'native-unavailable') {
-        return createDjvuExpectedOutcome('temporarily-unavailable');
-    }
-
-    if (isPdfCombineOutputTooLargeError(error)) {
+    if (error instanceof Error && 'code' in error && error.code === 'too-large') {
         return createDjvuExpectedOutcome('validation-rejected');
     }
     return undefined;
@@ -637,7 +430,6 @@ function startDjvuJob(
                   renderProcessGone: 'cancel',
                   mainFrameNavigation: 'cancel',
               },
-        ...(options.nativeCancellation ? { onCancel: () => requestDjvuNativeCancel(options.jobId) } : {}),
         run: (job) =>
             options.run({
                 signal: job.signal,
@@ -698,59 +490,6 @@ export function getDjvuOutputJobState(context: IDjvuOperationContext, jobId: TJo
     return snapshot ? projectDjvuJob(snapshot) : null;
 }
 
-async function embedPdfBookmarks(
-    jobId: TJobId,
-    inputPdfPath: string,
-    outputPdfPath: string,
-    bookmarks: IPdfBookmarkEntry[],
-    signal: AbortSignal,
-) {
-    if (bookmarks.length === 0) {
-        return;
-    }
-
-    return measureElectronPerfAsync(
-        'djvu:embed-bookmarks',
-        async () => {
-            await mainJobBroker.run(
-                {
-                    ownerId: jobId,
-                    kind: 'djvu-bookmarks',
-                    priority: 'user',
-                    memoryAdmissionTimeoutMs: null,
-                    resources: {
-                        cpuTokens: 1,
-                        estimatedResidentBytes: 256 * 1024 * 1024,
-                        nativeProcesses: 1,
-                        ioWeight: 3,
-                    },
-                    signal,
-                },
-                async (brokerRun) => {
-                    try {
-                        await embedBookmarksIntoPdfFile(inputPdfPath, outputPdfPath, bookmarks, signal, brokerRun);
-                    } catch (error) {
-                        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                            throw error;
-                        }
-                        if (signal.aborted) {
-                            throw abortErrorFromSignal(signal);
-                        }
-                        throw error;
-                    }
-                },
-            );
-        },
-        {
-            thresholdMs: 25,
-            details: {
-                jobId,
-                bookmarkCount: bookmarks.length,
-            },
-        },
-    );
-}
-
 async function runDjvuPrintPath(
     context: IDjvuOperationContext,
     djvuPath: TOpenPath,
@@ -780,162 +519,105 @@ async function runDjvuPrintPath(
 
     let result: IDjvuPrintResult;
     try {
-        result = await job.scratch.using('djvu-export-', async (tempDir) => {
-            const preparedResult = await runDjvuConversionJobWithSlot(jobId, job.signal, async () => {
-                const [pageCount, sourceDpi] = await Promise.all([
-                    runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                        getDjvuPageCount(djvuPath, {
-                            signal: job.signal,
-                            onTerminationProof,
-                        }),
-                    ),
-                    runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                        getDjvuResolution(djvuPath, {
-                            signal: job.signal,
-                            onTerminationProof,
-                        }),
-                    ),
-                ]);
-                throwIfCanceled(job.signal);
-
-                const selectedPages = resolveDjvuPrintPages(options.pageNumbers, pageCount);
-                if (selectedPages && selectedPages.length === 0) {
-                    return {
-                        success: false,
-                        jobId,
-                        error: 'No printable DjVu pages selected',
-                    };
-                }
-
-                // A selected print job only needs metadata for the selected output
-                // pages. The compact builder resolves those pages directly, and
-                // the legacy converter falls back to bounded page-count metrics.
-                // Do not scan a full document into a dense page-size array first.
-                const pageSizes = selectedPages
-                    ? null
-                    : await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                          getDjvuConversionPageSizes(jobId, djvuPath, pageCount, job.signal, onTerminationProof),
-                      );
-                throwIfCanceled(job.signal);
-
-                const convertedPdfPath = finalPdfPath;
-                const convertResult = await convertDjvuPagesToPdf({
-                    jobId,
-                    djvuPath,
-                    outputPath: convertedPdfPath,
-                    tempDir,
-                    strategy: resolveDjvuPrintPdfExportStrategy(options.pdfStrategy),
-                    subsample: options.subsample,
-                    pageCount,
-                    sourceDpi,
-                    pageSizes,
-                    pages: selectedPages,
-                    signal: job.signal,
-                    onProgress: (percent) =>
-                        sendProgress({
-                            jobId,
-                            phase: 'converting' as const,
-                            percent,
-                        }),
-                });
-
-                if (!convertResult.success) {
-                    if ('cause' in convertResult && getUnprovenNativeTerminationDetail(convertResult.cause) !== undefined) {
-                        throw convertResult.cause;
-                    }
-                    return {
-                        success: false,
-                        jobId,
-                        error: convertResult.error ?? 'DjVu print preparation failed',
-                    };
-                }
-                throwIfCanceled(job.signal);
-
-                sendProgress({
-                    jobId,
-                    phase: 'optimizing' as const,
-                    percent: DJVU_OPTIMIZE_PROGRESS_PERCENT,
-                });
-                await optimizeGeneratedPdfForInteraction(convertedPdfPath, { signal: job.signal });
-                throwIfCanceled(job.signal);
-                const printablePdfPath = requiresPrintLayout ? composedPdfPath : convertedPdfPath;
-                if (requiresPrintLayout) {
-                    await buildPrintablePdfPath({
-                        inputPath: convertedPdfPath,
-                        outputPath: composedPdfPath,
-                        printOptions: {
-                            viewMode: options.viewMode,
-                            orientation: options.orientation,
-                        },
-                        signal: job.signal,
-                    });
-                    throwIfCanceled(job.signal);
-                }
-                sendProgress({
-                    jobId,
-                    phase: 'printing' as const,
-                    percent: 100,
-                });
-                const printResult = await printManagedTempPdfPath(
-                    { window: BrowserWindow.fromWebContents(context.sender) },
-                    printablePdfPath,
-                    resolveDjvuPrintDocumentTitle(djvuPath, options.fileName, selectedPages),
-                    {
-                        signal: job.signal,
-                        ...(progressScope.requestId === undefined
-                            ? {}
-                            : {
-                                  onNativeDialogOpened: () => {
-                                      if (!context.sender.isDestroyed()) {
-                                          context.sender.send(
-                                              PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onNativePrintDialogOpened.event,
-                                              { requestId: progressScope.requestId },
-                                          );
-                                      }
-                                  },
-                              }),
-                    },
-                );
-                if (job.signal.aborted) {
-                    return {
-                        success: false,
-                        canceled: true,
-                        jobId,
-                        error: 'DjVu print preparation canceled',
-                    };
-                }
-                finalPdfHandedToPrint = printResult.success;
-                logger.info('DjVu print handoff complete', {
-                    jobId,
-                    success: printResult.success,
-                    canceled: printResult.canceled === true,
-                });
-                if (printResult.success) {
-                    job.handoff(requireDocumentRef(printablePdfPath), {
-                        jobId,
-                        ...progressScope,
-                        phase: 'printing',
-                        percent: 100,
-                        status: 'running',
-                    });
-                }
+        result = await job.scratch.using('djvu-export-', async () => {
+            const pageCount = await getDjvuPageCount(djvuPath, { signal: job.signal });
+            const selectedPages = resolveDjvuPrintPages(options.pageNumbers, pageCount);
+            if (selectedPages && selectedPages.length === 0) {
                 return {
-                    ...printResult,
+                    success: false,
                     jobId,
+                    error: 'No printable DjVu pages selected',
                 };
-            });
-            if (!preparedResult.success) {
-                const canceled = preparedResult.canceled === true || job.signal.aborted || isDjvuCancellationError(preparedResult.error);
-                if (canceled) {
-                    throw job.signal.reason ?? createAbortError('DjVu print preparation canceled');
-                }
             }
-            return preparedResult;
+
+            const convertedPdfPath = finalPdfPath;
+            await convertDjvuPagesToPdf(
+                djvuPath,
+                convertedPdfPath,
+                {
+                    pdfStrategy: options.pdfStrategy === 'direct' ? 'direct' : 'compact-djvu-aware',
+                    subsample: options.subsample ?? 1,
+                    ...(selectedPages ? { pageNumbers: selectedPages } : {}),
+                    preserveBookmarks: false,
+                    reportSourceText: false,
+                },
+                job.signal,
+                (percent) => sendProgress({ jobId, phase: 'converting', percent }),
+            );
+            throwIfCanceled(job.signal);
+            sendProgress({
+                jobId,
+                phase: 'optimizing' as const,
+                percent: DJVU_OPTIMIZE_PROGRESS_PERCENT,
+            });
+            await optimizeGeneratedPdfForInteraction(convertedPdfPath, { signal: job.signal });
+            throwIfCanceled(job.signal);
+            const printablePdfPath = requiresPrintLayout ? composedPdfPath : convertedPdfPath;
+            if (requiresPrintLayout) {
+                await buildPrintablePdfPath({
+                    inputPath: convertedPdfPath,
+                    outputPath: composedPdfPath,
+                    printOptions: {
+                        viewMode: options.viewMode,
+                        orientation: options.orientation,
+                    },
+                    signal: job.signal,
+                });
+                throwIfCanceled(job.signal);
+            }
+            sendProgress({
+                jobId,
+                phase: 'printing' as const,
+                percent: 100,
+            });
+            const printResult = await printManagedTempPdfPath(
+                { window: BrowserWindow.fromWebContents(context.sender) },
+                printablePdfPath,
+                resolveDjvuPrintDocumentTitle(djvuPath, options.fileName, selectedPages),
+                {
+                    signal: job.signal,
+                    ...(progressScope.requestId === undefined
+                        ? {}
+                        : {
+                              onNativeDialogOpened: () => {
+                                  if (!context.sender.isDestroyed()) {
+                                      context.sender.send(PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onNativePrintDialogOpened.event, {
+                                          requestId: progressScope.requestId,
+                                      });
+                                  }
+                              },
+                          }),
+                },
+            );
+            if (job.signal.aborted) {
+                return {
+                    success: false,
+                    canceled: true,
+                    jobId,
+                    error: 'DjVu print preparation canceled',
+                };
+            }
+            finalPdfHandedToPrint = printResult.success;
+            logger.info('DjVu print handoff complete', {
+                jobId,
+                success: printResult.success,
+                canceled: printResult.canceled === true,
+            });
+            if (printResult.success) {
+                job.handoff(requireDocumentRef(printablePdfPath), {
+                    jobId,
+                    ...progressScope,
+                    phase: 'printing',
+                    percent: 100,
+                    status: 'running',
+                });
+            }
+            return {
+                ...printResult,
+                jobId,
+            };
         });
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
         const errorMessage = getErrorMessage(error);
         const canceled =
             job.signal.aborted ||
@@ -1021,129 +703,52 @@ async function runDjvuConvertToPdf(
     try {
         return await job.scratch.using('djvu-export-', async (exportTempDir) => {
             const tempPdfPath = join(exportTempDir, `${conversionId}.convert.pdf`);
-            const tempBookmarkedPdfPath = join(exportTempDir, `${conversionId}.bookmarks.pdf`);
             await assertDjvuExportDiskSpace(djvuPath, normalizedOutputPath);
-            return runDjvuConversionJobWithSlot(jobId, job.signal, async () => {
-                const strategy = resolveDjvuPdfExportStrategy(options.pdfStrategy);
-                const [pageCount, sourceDpi] = await Promise.all([
-                    runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                        getDjvuPageCount(djvuPath, {
-                            signal: job.signal,
-                            onTerminationProof,
-                        }),
-                    ),
-                    runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                        getDjvuResolution(djvuPath, {
-                            signal: job.signal,
-                            onTerminationProof,
-                        }),
-                    ),
-                ]);
-
-                throwIfCanceled(job.signal);
-                const pageSizes = await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                    getDjvuConversionPageSizes(jobId, djvuPath, pageCount, job.signal, onTerminationProof),
-                );
-                throwIfCanceled(job.signal);
-
-                const convertResult = await convertDjvuPagesToPdf({
-                    jobId,
-                    djvuPath,
-                    outputPath: tempPdfPath,
-                    tempDir: exportTempDir,
-                    strategy,
-                    subsample: options.subsample,
-                    pageCount,
-                    sourceDpi,
-                    pageSizes,
-                    signal: job.signal,
-                    onProgress: (percent) =>
-                        sendProgress({
-                            jobId,
-                            phase: 'converting' as const,
-                            percent,
-                        }),
-                });
-
-                if (!convertResult.success) {
-                    if ('cause' in convertResult && getUnprovenNativeTerminationDetail(convertResult.cause) !== undefined) {
-                        throw convertResult.cause;
-                    }
-                    const conversionFailure = getDjvuFailureReceipt(convertResult);
-                    const conversionExpected = getDjvuExpectedOutcome(convertResult);
-                    throw Object.assign(new Error(convertResult.error ?? 'DjVu conversion failed'), {
-                        ...(conversionFailure !== undefined && conversionExpected === undefined ? { failure: conversionFailure } : {}),
-                        ...(conversionExpected === undefined ? {} : { expected: conversionExpected }),
-                    });
-                }
-                throwIfCanceled(job.signal);
-
-                // Neither strategy writes the source text layer, so any export
-                // of a DjVu that carries text tells the user it was left out.
-                // The versioned cache answers again for an unchanged file. The
-                // output holds only page images either way, so a probe that
-                // cannot rule text out keeps the notice rather than dropping it.
-                const hasSourceText = await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                    getCachedDjvuHasText(djvuPath, job.signal, onTerminationProof, { memoryAdmissionTimeoutMs: null }),
-                ).catch((error: unknown) => {
-                    if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                        throw error;
-                    }
-                    throwIfCanceled(job.signal);
-                    logger.warn('Source text notice probe failed', { jobId, error: getErrorMessage(error) });
-                    return true;
-                });
-                throwIfCanceled(job.signal);
-
-                const bookmarks =
-                    options.preserveBookmarks !== false
-                        ? await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                              getDjvuOutlineBookmarks(djvuPath, {
-                                  signal: job.signal,
-                                  onTerminationProof,
-                              }),
-                          )
-                        : [];
-                if (bookmarks.length > 0) {
-                    throwIfCanceled(job.signal);
-                    sendProgress({
-                        jobId,
-                        phase: 'bookmarks' as const,
-                        percent: DJVU_BOOKMARK_PROGRESS_PERCENT,
-                    });
-                    await embedPdfBookmarks(jobId, tempPdfPath, tempBookmarkedPdfPath, bookmarks, job.signal);
-                }
-
-                throwIfCanceled(job.signal);
-                const finalTempPdfPath = bookmarks.length > 0 ? tempBookmarkedPdfPath : tempPdfPath;
-                sendProgress({
-                    jobId,
-                    phase: 'optimizing' as const,
-                    percent: DJVU_OPTIMIZE_PROGRESS_PERCENT,
-                });
-                await optimizeGeneratedPdfForInteraction(finalTempPdfPath, { signal: job.signal });
-                throwIfCanceled(job.signal);
-                await replaceFileAtomically(finalTempPdfPath, normalizedOutputPath, job.signal);
-
-                job.handoff(requireDocumentRef(normalizedOutputPath), {
-                    jobId,
-                    ...progressScope,
-                    phase: 'optimizing',
-                    percent: 100,
-                    status: 'running',
-                });
-
-                logger.info('Conversion to PDF complete', { jobId, outputPath: normalizedOutputPath });
-                allowOpenPath(normalizedOutputPath, context.sender);
-                return {
-                    success: true,
-                    pdfPath: requireDocumentRef(normalizedOutputPath),
-                    jobId,
-                    ...progressScope,
-                    ...(pageSizes ? { pageSizes } : {}),
-                    ...(hasSourceText ? { notice: 'source-text-not-preserved' as const } : {}),
-                };
+            const source = await readDjvuSourceRevision(djvuPath);
+            const report = await convertDjvuPagesToPdf(
+                djvuPath,
+                tempPdfPath,
+                {
+                    pdfStrategy: options.pdfStrategy ?? 'direct',
+                    subsample: options.subsample ?? 1,
+                    preserveBookmarks: options.preserveBookmarks !== false,
+                    reportSourceText: true,
+                },
+                job.signal,
+                (percent) => sendProgress({ jobId, phase: 'converting', percent }),
+            );
+            throwIfCanceled(job.signal);
+            const pageSizes = await getDjvuConversionPageSizes(jobId, djvuPath, report.pageCount, job.signal);
+            sendProgress({
+                jobId,
+                phase: 'optimizing' as const,
+                percent: DJVU_OPTIMIZE_PROGRESS_PERCENT,
             });
+            await optimizeGeneratedPdfForInteraction(tempPdfPath, { signal: job.signal });
+            throwIfCanceled(job.signal);
+            if ((await readDjvuSourceRevision(djvuPath)).revision !== source.revision) {
+                throw new Error('DjVu source changed during conversion');
+            }
+            await replaceFileAtomically(tempPdfPath, normalizedOutputPath, job.signal);
+
+            job.handoff(requireDocumentRef(normalizedOutputPath), {
+                jobId,
+                ...progressScope,
+                phase: 'optimizing',
+                percent: 100,
+                status: 'running',
+            });
+
+            logger.info('Conversion to PDF complete', { jobId, outputPath: normalizedOutputPath });
+            allowOpenPath(normalizedOutputPath, context.sender);
+            return {
+                success: true,
+                pdfPath: requireDocumentRef(normalizedOutputPath),
+                jobId,
+                ...progressScope,
+                ...(pageSizes ? { pageSizes } : {}),
+                ...(report.sourceTextNotPreserved ? { notice: 'source-text-not-preserved' as const } : {}),
+            };
         });
     } catch (error) {
         const canceled = job.signal.aborted || isDjvuCancellationError(error);
@@ -1358,13 +963,12 @@ export async function handleDjvuCancel(context: IDjvuOperationContext, jobId: TJ
 }
 
 export async function shutdownDjvuConversions() {
-    const jobIds = uniq([...activeNativeJobCancels.keys()]);
+    const jobIds = [...activeNativeJobCancels.keys()];
 
     if (jobIds.length > 0) {
         logger.info('Canceling active and queued DjVu conversion jobs during shutdown', { jobCount: jobIds.length });
         for (const jobId of jobIds) {
             activeNativeJobCancels.get(jobId)?.('DjVu conversion canceled during shutdown');
-            await requestDjvuNativeCancel(jobId);
         }
     }
 
@@ -1374,5 +978,4 @@ export async function shutdownDjvuConversions() {
     activeNativeJobCancels.clear();
 
     await Promise.allSettled(jobSettlements);
-    shutdownDjvuEnginePool();
 }

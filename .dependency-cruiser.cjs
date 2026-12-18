@@ -71,38 +71,25 @@ for (const [source, target] of [
     if (source === 'scripts' && target === 'electron') {
         // Erased type imports carry no runtime coupling (including menu automation).
         boundaryRules.at(-1).to.dependencyTypesNot = ['type-only'];
-        // These CLI scripts reuse the app's desktop Wasm engine runners and fsync helper.
-        boundaryRules.at(-1).from.pathNot = '^(?:scripts/ci/stageExactPdfFixture|scripts/scanCleanupCliAdapters)\\.ts$';
+        // The scan CLI and Electron share the desktop engine process binding.
+        boundaryRules.at(-1).from.pathNot = '^(?:scripts/ci/stageExactPdfFixture|scripts/scan)\\.ts$';
     }
 }
 
 for (const [source, allowed] of [
     ['packages/contracts', ['contracts', 'i18n-core']],
     ['packages/pdf-core', ['pdf-core', 'contracts']],
-    ['packages/djvu-core', ['djvu-core', 'contracts']],
+    ['packages/djvu-core', ['djvu-core', 'contracts', 'wasm-runtime/nativeWasmTool.ts']],
     ['packages/ocr-core', ['ocr-core', 'contracts']],
     ['packages/wasm-runtime', ['wasm-runtime', 'contracts']],
     ['packages/i18n-core', ['i18n-core']],
     ['packages/i18n-app', ['i18n-app', 'i18n-core']],
     ['packages/release-selection', ['release-selection', 'contracts', 'node-runtime/waitForBoundedOperation.ts']],
     ['packages/usage-analytics', ['usage-analytics']],
-    ['packages/electron-worker-bundles', ['electron-worker-bundles']],
     ['packages/scan-cleanup', ['scan-cleanup', 'contracts']],
     ['packages/chrome-extension', ['chrome-extension', 'contracts']],
-    ['packages/document-store', ['document-store']],
-    [
-        'packages/node-runtime',
-        [
-            'node-runtime',
-            'contracts',
-            'pdf-core/iterateDecodedTiffFrames.ts',
-            'pdf-core/qpdfCommands.ts',
-            'pdf-core/qpdfPositionalFileSystem.ts',
-            'pdf-core/rasterImageMetadata.ts',
-            'wasm-runtime/pdfPageTile.ts',
-            'wasm-runtime/wasmJobTelemetry.ts',
-        ],
-    ],
+    ['packages/document-store', ['document-store', 'contracts']],
+    ['packages/node-runtime', ['node-runtime']],
 ]) {
     addZone(
         source,
@@ -113,6 +100,7 @@ for (const [source, allowed] of [
 addZone(
     belowExcept('packages', [
         'contracts',
+        'document-store',
         'pdf-core',
         'djvu-core',
         'ocr-core',
@@ -120,7 +108,6 @@ addZone(
         'release-selection',
         'scan-cleanup',
         'chrome-extension',
-        'node-runtime',
     ]),
     'packages/contracts',
 );
@@ -252,10 +239,9 @@ boundaryRules.push(
             // App-to-electron is already covered by the global app boundary.
             path: pathsPattern([
                 'native',
-                'packages/electron-worker-bundles',
                 'packages/node-runtime',
                 /^packages\/document-store\/nodeStorePort\.ts$/u,
-                /(?:^|\/)node_modules\/(?:electron|@evb\/electron-worker-bundles)(?:\/|$)/u,
+                /(?:^|\/)node_modules\/electron(?:\/|$)/u,
             ]),
         },
     },
@@ -275,7 +261,8 @@ boundaryRules.push(
         name: 'android-overlay-private',
         severity: 'error',
         from: { path: '^(app|packages|landing|server)/', pathNot: '^app/platform/(?:android/|androidPlatformApi\\.ts$)' },
-        to: { path: '^app/platform/android/' },
+        // The engine binding is the public entry to Android jobs and model installation.
+        to: { path: '^app/platform/android/', pathNot: '^app/platform/android/androidEngine\\.ts$' },
     },
     {
         name: 'android-no-ui-fork',
@@ -340,7 +327,7 @@ boundaryRules.push(
         from: {
             path: '^(app|electron|landing|packages|scripts|server)/',
             pathNot:
-                '^(?:packages/wasm-runtime/|app/platform/browser/nativeWasmTool\\.ts$|packages/node-runtime/pdfPageOpsWasmRunner\\.ts$|app/platform/browser-api/(?:tryRunBrowserPageOpsWithWasm|rangePdf\\.worker)\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
+                '^(?:packages/wasm-runtime/|packages/djvu-core/djvuEngine\\.ts$|app/platform/browser/nativeWasmTool\\.ts$|app/platform/browser-api/tryRunBrowserPageOpsWithWasm\\.ts$)',
         },
         // Every WASM host owner keeps its own local job telemetry.
         to: { path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$' },

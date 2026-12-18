@@ -8,95 +8,46 @@ import { requireEpochMs } from '@contracts/timestamps';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { createBrowserStoreStagedArtifact, sha256Hex } from '@app/platform/browser/browserStagedArtifact';
 import { BrowserFileWriteOutcomeError } from '@app/platform/browser-api/browserFilePickerAdapter';
-import type * as BrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
 import { cast } from '@tests/helpers/cast';
 
-const qpdfMock = vi.hoisted(() => ({ runBrowserQpdfCommand: vi.fn() }));
-const pageOpsWorkerMock = vi.hoisted(() => ({ runBrowserPageOpsWorkerRequest: vi.fn() }));
+const engineRun = vi.hoisted(() => vi.fn());
 
-vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => ({
-    ...(await importOriginal<typeof BrowserQpdfEngineClient>()),
-    runBrowserQpdfCommand: (...args: unknown[]) => qpdfMock.runBrowserQpdfCommand(...args),
-}));
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    runBrowserPageOpsWorkerRequest: (...args: unknown[]) => pageOpsWorkerMock.runBrowserPageOpsWorkerRequest(...args),
-}));
-
-// The engine's range SHA-256 runs in a worker; here it is the same digest over the Blob's bytes.
-vi.mock('@app/platform/browser-api/browserPageOpsCore', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@app/platform/browser-api/browserPageOpsCore')>()),
-    sha256PdfSourceFile: async (source: Blob) => ({
-        sha256: createHash('sha256')
-            .update(new Uint8Array(await source.arrayBuffer()))
-            .digest('hex'),
-        byteLength: source.size,
-    }),
-}));
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine: engineRun }));
 
 describe('finishBrowserPdfCandidate', () => {
-    const source = Uint8Array.from({ length: 10 }, (_, index) => index + 1);
-    const rewriteResult = (output: Uint8Array | null, exitCode = 0) => ({
-        exitCode,
-        stdout: '',
-        stderr: '',
-        output,
-    });
-    const checkResult = (exitCode: number) => ({
-        exitCode,
-        stdout: exitCode === 2 ? '' : 'checking document.pdf\nNo syntax or stream encoding errors found',
-        stderr: exitCode === 2 ? 'damaged' : '',
-        output: null,
-    });
-
-    function answerQpdf(rewrite: unknown, checkExitCode = 0) {
-        qpdfMock.runBrowserQpdfCommand.mockImplementation(async (command: string) => {
-            if (command === 'lossless-rewrite') {
-                if (rewrite instanceof Error) {
-                    throw rewrite;
-                }
-                return rewrite;
-            }
-            return checkResult(checkExitCode);
-        });
-    }
-
+    const source = new Blob(['1234567890']);
     beforeEach(() => {
-        qpdfMock.runBrowserQpdfCommand.mockReset();
+        engineRun.mockReset();
     });
-
-    it('keeps a smaller rewrite that passes its own full check and leaves the input intact', async () => {
-        const candidate = Uint8Array.of(9, 9, 9);
-        answerQpdf(rewriteResult(candidate, 3));
+    it('keeps a smaller rewrite only after checking it and leaves the input intact', async () => {
+        const candidate = new Blob(['123']);
+        engineRun.mockResolvedValueOnce({ output: candidate }).mockResolvedValueOnce({ report: { pageCount: 1, warnings: [] } });
         const { finishBrowserPdfCandidate } = await import('@app/platform/browser-api/browserSaveTargets');
-
         await expect(finishBrowserPdfCandidate(source, { fileName: 'kept.pdf' })).resolves.toBe(candidate);
-
-        expect(qpdfMock.runBrowserQpdfCommand.mock.calls[0]?.[2]).toMatchObject({ priority: 'batch' });
-        const rewriteInput = qpdfMock.runBrowserQpdfCommand.mock.calls[0]?.[1] as Uint8Array;
-        expect(rewriteInput).not.toBe(source);
-        expect(rewriteInput.buffer).not.toBe(source.buffer);
-        expect([...source]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-        expect(qpdfMock.runBrowserQpdfCommand.mock.calls.map(([command]) => command)).toEqual(['lossless-rewrite', 'check']);
+        expect(await source.text()).toBe('1234567890');
+        expect(engineRun).toHaveBeenLastCalledWith({ kind: 'pdf-structure', options: { kind: 'check' } }, [candidate], expect.any(Object));
     });
 
     it.each([
-        ['an equal-size rewrite', rewriteResult(new Uint8Array(10)), 0],
-        ['a larger rewrite', rewriteResult(new Uint8Array(11)), 0],
-        ['an empty rewrite', rewriteResult(new Uint8Array()), 0],
-        ['no rewrite output', rewriteResult(null), 0],
-        ['a failed rewrite exit', rewriteResult(Uint8Array.of(1), 2), 0],
-        ['a rewrite that throws', new Error('engine ran out of memory'), 0],
-        ['a candidate that fails its full check', rewriteResult(Uint8Array.of(1)), 2],
-    ])('retains the input after %s', async (_label, rewrite, checkExitCode) => {
-        answerQpdf(rewrite, checkExitCode);
+        ['an equal-size rewrite', source],
+        ['a larger rewrite', new Blob(['12345678901'])],
+        ['an empty rewrite', new Blob()],
+        ['no rewrite output', null],
+        ['a rewrite that throws', new Error('engine ran out of memory')],
+        ['a candidate that fails its full check', new Blob(['1'])],
+    ] as const)('retains the input after %s', async (_label, output) => {
+        if (output instanceof Error) {
+            engineRun.mockRejectedValueOnce(output);
+        } else {
+            engineRun.mockResolvedValueOnce({ output }).mockRejectedValueOnce(new Error('damaged'));
+        }
         const { finishBrowserPdfCandidate } = await import('@app/platform/browser-api/browserSaveTargets');
-
         await expect(finishBrowserPdfCandidate(source, { fileName: 'kept.pdf' })).resolves.toBeNull();
     });
 
     it('throws an abort instead of retaining the input', async () => {
         const controller = new AbortController();
-        qpdfMock.runBrowserQpdfCommand.mockImplementation(async () => {
+        engineRun.mockImplementation(async () => {
             controller.abort(new DOMException('Optimize was canceled', 'AbortError'));
             throw new Error('engine stopped');
         });
@@ -159,14 +110,31 @@ describe('browser save target publication facts', () => {
             leaseId: 'lease-1',
             sha256: await sha256Hex(bytes),
             validations: {
-                qpdfCheck: true,
-                qpdfResult: { isValid: true, tool: 'qpdf', errors: [], warnings: [] },
+                structureCheck: true,
+                structureResult: { isValid: true, tool: 'native', errors: [], warnings: [] },
                 tailCheck: false,
                 semanticCheck: false,
                 fsynced: false,
             },
         });
     }
+
+    beforeEach(() => {
+        engineRun.mockReset();
+        engineRun.mockImplementation(async (job: { kind: string }, inputs: readonly Blob[]) => {
+            if (job.kind === 'fingerprint') {
+                const bytes = new Uint8Array(await inputs[0]!.arrayBuffer());
+                return {
+                    output: null,
+                    report: {
+                        bytes: bytes.byteLength,
+                        sha256: createHash('sha256').update(bytes).digest('hex'),
+                    },
+                };
+            }
+            return { output: null, report: { pageCount: 1, warnings: [] } };
+        });
+    });
 
     afterEach(() => {
         vi.restoreAllMocks();
@@ -340,7 +308,7 @@ describe('browser save target publication facts', () => {
         expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(bytes);
     });
 
-    it('validates Save As below the qpdf cutoff with the captured Blob without calling input.arrayBuffer()', async () => {
+    it('validates Save As below the engine cutoff with the captured Blob without calling input.arrayBuffer()', async () => {
         const bytes = new TextEncoder().encode('%PDF-1.7\n% blob-backed save as\n%%EOF\n');
         const inputBlob = new Blob([bytes], { type: 'application/pdf' });
         const arrayBufferSpy = vi.spyOn(inputBlob, 'arrayBuffer').mockImplementation(() => {
@@ -382,22 +350,33 @@ describe('browser save target publication facts', () => {
         );
         vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
         vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
-        qpdfMock.runBrowserQpdfCommand.mockReset();
-        qpdfMock.runBrowserQpdfCommand.mockResolvedValue({
-            exitCode: 0,
-            stdout: 'checking document.pdf\nNo syntax or stream encoding errors found',
-            stderr: '',
-            output: null,
-        });
-        pageOpsWorkerMock.runBrowserPageOpsWorkerRequest.mockReset();
-        pageOpsWorkerMock.runBrowserPageOpsWorkerRequest.mockResolvedValue({
-            isSigned: true,
-            isEncrypted: false,
-            isTagged: false,
-            pdfaLevel: null,
-            hasAcroForm: true,
-            hasXfa: false,
-            canIncrementalSave: true,
+        engineRun.mockReset();
+        engineRun.mockImplementation(async (job: { kind: string; options?: { operation?: string } }) => {
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'conformance') {
+                return {
+                    output: null,
+                    report: {
+                        pageCount: 1,
+                        bytes: 0,
+                        appended: false,
+                        data: {
+                            isSigned: true,
+                            isEncrypted: false,
+                            isTagged: false,
+                            hasAcroForm: true,
+                            hasXfa: false,
+                            hasAcroFormFields: null,
+                            needsRendering: null,
+                            pdfaLevel: null,
+                            pdfaMetadataReason: 'absent',
+                        },
+                    },
+                };
+            }
+            return {
+                report: { pageCount: 1, warnings: [] },
+                output: null,
+            };
         });
 
         const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
@@ -406,12 +385,10 @@ describe('browser save target publication facts', () => {
         ).resolves.toBe(adoptedRef);
 
         expect(arrayBufferSpy).not.toHaveBeenCalled();
-        expect(qpdfMock.runBrowserQpdfCommand).toHaveBeenCalledWith('check', inputBlob, expect.any(Object));
-        expect(pageOpsWorkerMock.runBrowserPageOpsWorkerRequest).toHaveBeenCalledWith(
-            'conformance',
-            { source: inputBlob },
-            expect.any(Object),
-        );
+        expect(engineRun.mock.calls.map(([job, inputs]) => [job, inputs])).toEqual([
+            [{ kind: 'pdf-structure', options: { kind: 'check' } }, [inputBlob]],
+            [{ kind: 'pdf-operation', options: { operation: 'conformance', afterPage: 0 } }, [inputBlob]],
+        ]);
         expect(writtenChunks).toEqual([inputBlob]);
     });
 
@@ -458,15 +435,13 @@ describe('browser save target publication facts', () => {
         );
         vi.spyOn(browserDocumentStore, 'createStoredDocument').mockResolvedValue(adoptedRef);
         vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
-        qpdfMock.runBrowserQpdfCommand.mockReset();
-        qpdfMock.runBrowserQpdfCommand.mockImplementation(async (_command: string, blob: Blob) => {
+        engineRun.mockReset();
+        engineRun.mockImplementation(async (_job, [blob]: Blob[]) => {
             if (blob === staleBlob) {
                 throw new DOMException('OPFS file handle expired', 'NotReadableError');
             }
             return {
-                exitCode: 0,
-                stdout: 'checking scan_cleaned.pdf\nNo syntax or stream encoding errors found',
-                stderr: '',
+                report: { pageCount: 1, warnings: [] },
                 output: null,
             };
         });
@@ -477,7 +452,7 @@ describe('browser save target publication facts', () => {
         );
 
         expect(readableRevisionSpy).toHaveBeenCalledTimes(2);
-        expect(qpdfMock.runBrowserQpdfCommand).toHaveBeenCalledTimes(2);
+        expect(engineRun).toHaveBeenCalledTimes(2);
         expect(writtenChunks).toEqual([freshBlob]);
     });
 
@@ -553,11 +528,9 @@ describe('browser save target publication facts', () => {
         vi.spyOn(browserDocumentStore, 'readableBlob').mockResolvedValue(stagedSelfBlob);
         const removeSpy = vi.spyOn(browserDocumentStore, 'remove').mockResolvedValue(undefined);
         vi.spyOn(browserDocumentStore, 'touchRecentFile').mockResolvedValue(undefined);
-        qpdfMock.runBrowserQpdfCommand.mockReset();
-        qpdfMock.runBrowserQpdfCommand.mockResolvedValue({
-            exitCode: 0,
-            stdout: '',
-            stderr: '',
+        engineRun.mockReset();
+        engineRun.mockResolvedValue({
+            report: { pageCount: 1, warnings: [] },
             output: null,
         });
 

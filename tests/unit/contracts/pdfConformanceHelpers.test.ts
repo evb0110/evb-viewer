@@ -1,4 +1,3 @@
-import { parseQpdfPageCount, shouldKeepPdfOptimizationCandidate } from '@pdf-core/qpdfCommands';
 import {
     getPdfLosslessOptimizationSkipReason,
     getPdfOptimizeRefusalReason,
@@ -10,27 +9,6 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultPdfConformanceProfile } from '@pdf-core';
 
 describe('PDF conformance contract helpers', () => {
-    it('keeps only a nonempty, valid and strictly smaller optimization candidate', () => {
-        const valid = {
-            isValid: true,
-            tool: 'qpdf' as const,
-            errors: [],
-            warnings: [],
-        };
-        const invalid = {
-            ...valid,
-            isValid: false,
-            errors: ['damaged'],
-        };
-        expect([
-            shouldKeepPdfOptimizationCandidate(100, 99, valid),
-            shouldKeepPdfOptimizationCandidate(100, 100, valid),
-            shouldKeepPdfOptimizationCandidate(100, 101, valid),
-            shouldKeepPdfOptimizationCandidate(100, 0, valid),
-            shouldKeepPdfOptimizationCandidate(100, 99, invalid),
-        ]).toEqual([true, false, false, false, false]);
-    });
-
     it('keeps ordered exclusions and permits tagged PDFs and ordinary forms', () => {
         const profile = {
             ...createDefaultPdfConformanceProfile(),
@@ -166,17 +144,5 @@ describe('PDF conformance contract helpers', () => {
         expect(profile.isSigned).toBe(false);
         expect(profile.saveRestrictions).toEqual([]);
         expect(getPdfLosslessOptimizationSkipReason(profile)).toBeNull();
-    });
-
-    it('distinguishes true 0 page count from positive counts and malformed qpdf output', () => {
-        expect(parseQpdfPageCount('0\n')).toBe(0);
-        expect(parseQpdfPageCount('1')).toBe(1);
-        expect(parseQpdfPageCount('42\r\n')).toBe(42);
-        expect(parseQpdfPageCount('00')).toBeNull();
-        expect(parseQpdfPageCount('01')).toBeNull();
-        expect(parseQpdfPageCount('-1')).toBeNull();
-        expect(parseQpdfPageCount('1.5')).toBeNull();
-        expect(parseQpdfPageCount('not-a-number')).toBeNull();
-        expect(parseQpdfPageCount('')).toBeNull();
     });
 });

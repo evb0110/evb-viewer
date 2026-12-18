@@ -170,13 +170,17 @@ describe('scan cleanup required page ops', () => {
                         (typeof active?.originalPath === 'string' &&
                             active.originalPath !== source &&
                             active.originalPath.endsWith('— cleaned.pdf')) ||
-                        document.body.innerText.includes('evb-pdf-page-ops')
+                        /evb-pdf-page-ops|evb-engine|The document engine is missing|Scan cleanup could not be completed/iu.test(
+                            document.body.innerText,
+                        )
                     );
                 },
                 { timeout: 180_000 },
                 sourcePath,
             );
-            expect(await session.page.evaluate(() => document.body.innerText)).not.toContain('evb-pdf-page-ops');
+            expect(await session.page.evaluate(() => document.body.innerText)).not.toMatch(
+                /evb-pdf-page-ops|evb-engine|The document engine is missing|Scan cleanup could not be completed/iu,
+            );
             const outputState = await readWorkspaceStateValues(session.page, ['originalPath']);
             const outputPath = typeof outputState.originalPath === 'string' ? outputState.originalPath : null;
             expect(outputPath).toBeTruthy();

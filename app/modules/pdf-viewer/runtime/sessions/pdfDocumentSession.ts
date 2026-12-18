@@ -14,6 +14,8 @@ import {
 import {
     recordPdfDocumentLoadedRevision,
     releasePdfDocumentOriginalAnnotations,
+    releasePdfTextBoxHistory,
+    takePdfTextBoxHistory,
 } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
@@ -1247,6 +1249,9 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
 
             let loaded: Awaited<ReturnType<typeof loadPdf>> = null;
             let thrownLoadError: unknown = null;
+            // A same-path Save replaces the reader, but its commands can still
+            // undo an edit to an appearance imported from the original PDF.
+            const history = presenting.preserveSavedSurface && pdfDocument.value ? takePdfTextBoxHistory(pdfDocument.value) : undefined;
             try {
                 loaded = await loadPdf((isReload ? job.reloadSource : null) ?? (job.source as TPdfSource), {
                     lifecycleKey: options.documentLifecycleKey?.value,
@@ -1256,6 +1261,17 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 });
             } catch (error) {
                 thrownLoadError = error;
+            }
+            if (history) {
+                if (loaded && isPathPdfSource(job.source)) {
+                    recordPdfDocumentLoadedRevision(
+                        loaded.document,
+                        job.source.revision ?? options.documentRevisionToken?.value ?? null,
+                        history,
+                    );
+                } else {
+                    await releasePdfTextBoxHistory(history);
+                }
             }
 
             if (presenting.token !== documentLoadToken) {

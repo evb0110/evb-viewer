@@ -5,8 +5,6 @@ import type { IOcrCompleteResult, TOcrSearchablePdfPages } from '@contracts/elec
 import { EARLY_PRINT_MODEL_CODES, getOcrModelDownloadUrl, type TOcrModelCode } from '@contracts/ocrLanguages';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireRequestId } from '@contracts/shared';
-import type { IStorePort } from '@document-store/storePort';
-import { tesseractHocr } from '@tests/helpers/tesseractHocr';
 
 // Stand-ins for the models a job reads, so a test download is a few bytes.
 const TEST_MODEL_CODES = ['eng', 'rus', 'ell', 'grc', 'heb', ...EARLY_PRINT_MODEL_CODES] as const satisfies readonly TOcrModelCode[];
@@ -19,14 +17,6 @@ const STORAGE_FULL_ERRORS = [
         () => Object.assign(new Error('Persistent storage maximum size reached'), { name: 'NS_ERROR_DOM_QUOTA_REACHED' }),
     ],
 ] as const;
-
-/** One page as Tesseract reads it: the hOCR of `words` on one line of its 100 x 100 raster. */
-function tesseractPage(words: readonly string[]) {
-    const hocr = tesseractHocr(100, 100, [
-        { lines: [{ box: [10, 10, 90, 30], words: words.map((text) => ({ text, box: [10, 10, 90, 30] as const })) }] },
-    ]);
-    return { passes: [{ stderr: '', outputs: [new TextEncoder().encode(hocr)] }] };
-}
 
 function pinModelsToTestBytes() {
     vi.doMock('@contracts/ocrLanguages', async (importOriginal) => {
@@ -44,10 +34,6 @@ function pinModelsToTestBytes() {
     });
 }
 
-/**
- * A browser's Cache Storage for models: `cached` models are present, the
- * network serves every model's pinned bytes, and `put` fails as given.
- */
 function stubModelCache(
     options: {
         cached?: readonly TOcrModelCode[];
@@ -78,68 +64,73 @@ function stubModelCache(
     return { fetchModel, put };
 }
 
-/**
- * Mocks a browser OCR job's document, page and engine ports: one page with
- * no text, the engine's reply from `runEngine`, and a durable store `port`
- * whose checkpoint memory fallback holds `maxMemoryFallbackBytes`.
- */
-function mockOcrJobPorts(options: {
-    runEngine?: () => Promise<unknown>;
-    port?: Pick<IStorePort, 'list' | 'read' | 'writeAtomic' | 'remove'>;
-    maxMemoryFallbackBytes?: number;
-}) {
-    vi.doMock('@app/platform/browserDocumentStore', () => ({
-        browserDocumentStore: {
-            stores: async () => ({ durable: options.port ? { port: options.port } : null, memory: null }),
-            readableRevision: async () => ({ token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)]) }),
-            stageAppend: vi.fn(async () => null),
-            discardAppend: vi.fn(async () => undefined),
-        },
-    }));
-    if (options.maxMemoryFallbackBytes !== undefined) {
-        const maxMemoryFallbackBytes = options.maxMemoryFallbackBytes;
-        vi.doMock('@app/platform/browser-api/browserOcrCheckpoints', async (importOriginal) => {
-            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrCheckpoints')>();
+function mockOcrEngineAndStore(
+    options: {
+        pageCount?: number;
+        neededModels?: string[];
+        optionalModels?: string[];
+        runEngineError?: () => unknown;
+    } = {},
+) {
+    const runBrowserEngine = vi.fn(async (job: { kind: string; options: { selectOnly?: boolean } }) => {
+        if (job.options.selectOnly) {
             return {
-                ...actual,
-                createBrowserOcrCheckpointStore: (port: Parameters<typeof actual.createBrowserOcrCheckpointStore>[0], jobId?: string) =>
-                    actual.createBrowserOcrCheckpointStore(port, jobId, { maxMemoryFallbackBytes }),
+                output: null,
+                report: {
+                    outcome: 'selected',
+                    pageCount: options.pageCount ?? 1,
+                    requestedPages: 1,
+                    recognizedPages: 0,
+                    neededModels: options.neededModels ?? ['eng'],
+                    optionalModels: options.optionalModels ?? [],
+                    errors: [],
+                    diagnostics: [],
+                    omittedCount: 0,
+                },
             };
-        });
-    }
-    vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-        resolveBrowserOcrLanes: () => ({ lanes: 1, preprocessLanes: 0 }),
-        getBrowserOcrRecognizeLaneCount: () => 2,
-        preprocessBrowserOcrRaster: vi.fn(),
-        runBrowserOcrEngine: vi.fn(options.runEngine ?? (async () => tesseractPage(['ok']))),
-    }));
-    vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
-        const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
+        }
+        if (options.runEngineError) {
+            throw options.runEngineError();
+        }
         return {
-            ...actual,
-            getBrowserOcrRasterSize: () => ({ width: 100, height: 100 }),
-            renderBrowserOcrRaster: vi.fn(async () => ({ image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]) })),
+            output: new Blob([new Uint8Array(120)]),
+            report: {
+                outcome: 'written',
+                pageCount: options.pageCount ?? 1,
+                requestedPages: 1,
+                recognizedPages: 1,
+                neededModels: options.neededModels ?? ['eng'],
+                optionalModels: options.optionalModels ?? [],
+                errors: [],
+                diagnostics: [],
+                omittedCount: 0,
+                resultSha256: 'a'.repeat(64),
+            },
         };
     });
-    vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({ format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: [] })),
+    vi.doMock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine }));
+    vi.doMock('@app/platform/browserDocumentStore', () => ({
+        BROWSER_DOCUMENT_CHUNK_SIZE: 64 * 1024,
+        getBrowserDocumentFileName: () => 'in.pdf',
+        browserDocumentStore: {
+            keepsFiles: async () => true,
+            assertDocumentRevisionCurrent: async () => undefined,
+            readableRevision: async () => ({
+                token: 'drt1:browser:doc:1',
+                blob: new Blob([new Uint8Array(100)]),
+                instance: 1,
+                byteRevision: 1,
+            }),
+            stageAppend: vi.fn(async () => null),
+            discardAppend: vi.fn(async () => undefined),
+            createStoredDocument: vi.fn(async () => requireDocumentRef('browser://documents/staged/out.pdf')),
+            remove: vi.fn(async () => undefined),
+        },
     }));
-    vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
-        loadBrowserPdfDocument: vi.fn(async () => ({
-            numPages: 1,
-            getPage: vi.fn(async () => ({
-                getTextContent: async () => ({ items: [] }),
-                getViewport: () => ({ width: 612, height: 792, userUnit: 1 }),
-                getSourceDpi: vi.fn(async () => 150),
-                cleanup: () => undefined,
-            })),
-            loadingTask: { destroy: vi.fn(async () => undefined) },
-        })),
-    }));
+    return { runBrowserEngine };
 }
 
-/** Runs English OCR over `pageNumber` (page 1 by default) through the browser capability and returns how the job ended. */
-async function runEnglishOcrJob(
+async function runOcrRequest(
     requestId: string,
     selection: TOcrSearchablePdfPages = [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
 ) {
@@ -173,13 +164,8 @@ afterEach(() => {
     vi.unstubAllGlobals();
     for (const path of [
         '@contracts/ocrLanguages',
-        '@ocr-core/tesseractEngine',
         '@app/platform/browserDocumentStore',
-        '@app/platform/browser-api/browserOcrCheckpoints',
-        '@app/platform/browser-api/browserOcrEngineClient',
-        '@app/platform/browser-api/browserOcrRaster',
-        '@app/platform/browser-api/browserPageOpsWorkerClient',
-        '@app/platform/browser-api/loadBrowserPdfDocument',
+        '@app/platform/browser-api/runBrowserEngine',
         '@app/composables/useTypedI18n',
     ]) {
         vi.doUnmock(path);
@@ -191,9 +177,9 @@ describe('browser OCR admission against the document', () => {
     it('refuses a page past the end of a one-page document before preparing any model', async () => {
         pinModelsToTestBytes();
         const { fetchModel } = stubModelCache();
-        mockOcrJobPorts({});
+        mockOcrEngineAndStore({ pageCount: 1 });
 
-        const terminal = await runEnglishOcrJob('ocr-page-past-end', [{ pageNumber: requirePageNumber(2), languages: ['eng'] }]);
+        const terminal = await runOcrRequest('ocr-page-past-end', [{ pageNumber: requirePageNumber(2), languages: ['eng'] }]);
 
         expect(terminal).toMatchObject({
             success: false,
@@ -208,9 +194,9 @@ describe('browser OCR with full site storage', () => {
     it('ends the job with a non-retryable OCR_STORAGE_QUOTA_EXCEEDED envelope the workspace localizes', async () => {
         pinModelsToTestBytes();
         const { fetchModel } = stubModelCache({ putError: () => new DOMException('The quota has been exceeded.', 'QuotaExceededError') });
-        mockOcrJobPorts({});
+        mockOcrEngineAndStore();
 
-        const terminal = await runEnglishOcrJob('ocr-full-storage');
+        const terminal = await runOcrRequest('ocr-full-storage');
 
         expectStorageFullEnd(terminal);
         expect(fetchModel).toHaveBeenCalledOnce();
@@ -227,53 +213,12 @@ describe('browser OCR with full site storage', () => {
         );
     });
 
-    it.each(STORAGE_FULL_ERRORS)(
-        'ends the job as storage full when checkpoints get %s and the memory fallback is spent',
-        async (_name, storeError) => {
-            pinModelsToTestBytes();
-            stubModelCache({ cached: ['eng'] });
-            const files = new Map<string, Uint8Array>();
-            // The job's directory is created; every page checkpoint after it finds the store full.
-            const port = {
-                list: async () => [],
-                read: async (path: string) => files.get(path)!,
-                writeAtomic: async (path: string, bytes: Uint8Array) => {
-                    if (!path.endsWith('/meta.json')) {
-                        throw storeError();
-                    }
-                    files.set(path, bytes);
-                },
-                remove: async (path: string) => {
-                    files.delete(path);
-                },
-            };
-            mockOcrJobPorts({ port, maxMemoryFallbackBytes: 400, runEngine: async () => tesseractPage(['x'.repeat(500)]) });
+    it.each(STORAGE_FULL_ERRORS)('ends the job as storage full when the engine reports %s', async (_name, storeError) => {
+        pinModelsToTestBytes();
+        stubModelCache({ cached: ['eng'] });
+        mockOcrEngineAndStore({ runEngineError: storeError });
 
-            expectStorageFullEnd(await runEnglishOcrJob('ocr-checkpoint-full'));
-        },
-    );
-
-    it.each(STORAGE_FULL_ERRORS)('keeps checkpoints in memory once the store reports %s', async (_name, storeError) => {
-        const { createBrowserOcrCheckpointStore } = await import('@app/platform/browser-api/browserOcrCheckpoints');
-        const store = await createBrowserOcrCheckpointStore(
-            {
-                list: async () => [],
-                read: async () => new Uint8Array(),
-                writeAtomic: async (path) => {
-                    if (!path.endsWith('/meta.json')) {
-                        throw storeError();
-                    }
-                },
-                remove: async () => undefined,
-            },
-            'quota-to-memory',
-        );
-        try {
-            await store.stagePage({ pageNumber: 1, layer: { rasterWidthPx: 10, rasterHeightPx: 10, blocks: [] }, diagnostics: [] });
-            expect(store.getPageCount()).toBe(1);
-        } finally {
-            await store.cleanup();
-        }
+        expectStorageFullEnd(await runOcrRequest('ocr-engine-quota'));
     });
 
     it('prepares the full 4-language closure (including ell -> grc) and maps Safari/Cache Storage QuotaExceededError to non-retryable OCR_STORAGE_QUOTA_EXCEEDED', async () => {
@@ -307,16 +252,17 @@ describe('browser OCR with full site storage', () => {
                 delete: async (url: string) => cached.delete(url),
             }),
         });
-        const runEngine = vi.fn(async () => tesseractPage(['ok']));
-        mockOcrJobPorts({ runEngine });
+        const { runBrowserEngine } = mockOcrEngineAndStore({ neededModels: ['eng', 'rus', 'ell', 'heb'] });
 
-        const terminal = await runEnglishOcrJob('ocr-4lang-quota', [
+        const terminal = await runOcrRequest('ocr-4lang-quota', [
             { pageNumber: requirePageNumber(1), languages: ['eng', 'rus', 'ell', 'heb'] },
         ]);
 
         expectStorageFullEnd(terminal);
         // The sub-language `grc` (from `ell`) was attempted as part of the 4-language closure and never retried on QuotaExceededError.
         expect(requestedUrls.filter((url) => url === quotaUrl)).toHaveLength(1);
-        expect(runEngine).not.toHaveBeenCalled();
+        // Only the preflight call ran; the real OCR call never started.
+        expect(runBrowserEngine).toHaveBeenCalledTimes(1);
+        expect(runBrowserEngine.mock.calls[0]?.[0]).toMatchObject({ kind: 'ocr', options: { selectOnly: true } });
     });
 });

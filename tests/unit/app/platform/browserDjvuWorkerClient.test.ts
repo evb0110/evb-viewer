@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 class RecordingWorker {
@@ -39,10 +38,43 @@ describe('DjVu compiled module handoff', () => {
         RecordingWorker.rejectPreload = false;
     });
 
+    it('releases a parked browser decoder under pressure and resumes from its original snapshot', async () => {
+        vi.resetModules();
+        vi.stubGlobal('Worker', RecordingWorker);
+        const { BrowserHeavyWorkerAdmission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { createBrowserDjvuWorker } = await import('@app/platform/browser-api/browserDjvuWorkerClient');
+        const admission = new BrowserHeavyWorkerAdmission(() => 2);
+        const source = Uint8Array.of(11, 23, 42);
+        const reopen = () => ({ initBytes: source.slice().buffer, hasComponents: false });
+        const client = createBrowserDjvuWorker(undefined, { admission, reopen });
+        try {
+            await client.open(reopen().initBytes, false);
+            const first = RecordingWorker.instances[0]!;
+            const terminate = vi.spyOn(first, 'terminate');
+            const combine = await admission.acquireLane({
+                category: 'pdf-image-combine',
+                estimateBytes: 480 * 1024 ** 2,
+                priority: 'interactive',
+            });
+            expect(terminate).toHaveBeenCalledOnce();
+            expect(admission.snapshot().parkedResidentBytes).toBe(0);
+            combine.release();
+            await expect(client.getOutline()).resolves.toEqual([]);
+            const second = RecordingWorker.instances[1]!;
+            expect(second.messages.filter((message) => typeof message.id === 'number')).toMatchObject([
+                { type: 'open', initBytes: source.buffer, hasComponents: false },
+                { type: 'getOutline' },
+            ]);
+        } finally {
+            client.terminate();
+        }
+        expect(admission.snapshot().parkedResidentBytes).toBe(0);
+    });
+
     it('opens a real DjVu through the browser worker with its preloaded module and no engine fetch', async () => {
         vi.resetModules();
         const [wasm, document, hugeDocument] = await Promise.all([
-            readFile(resolve('public/wasm/evb-djvulibre.wasm')),
+            readFile(resolve('public/wasm/evb-djvu.wasm')),
             readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu')),
             readFile(resolve('tests/fixtures/djvu/sources/huge-page.djvu')),
         ]);
@@ -54,18 +86,6 @@ describe('DjVu compiled module handoff', () => {
             location: workerLocation,
             postMessage: (message: unknown) => reply.resolve(message),
         });
-        // The browser normally serves this ES module at the worker origin.
-        // Resolve just that import to the staged glue for this Node harness.
-        const glueUrl = pathToFileURL(resolve('public/wasm/evb-djvulibre.mjs'));
-        const NativeURL = URL;
-        vi.stubGlobal(
-            'URL',
-            class extends NativeURL {
-                constructor(input: string | URL, base?: string | URL) {
-                    super(input === browserWasmPath('evb-djvulibre.mjs') && base === workerLocation.href ? glueUrl.href : input, base);
-                }
-            },
-        );
         const fetch = vi.fn().mockRejectedValue(new Error('The preloaded DjVu worker must not download WASM'));
         vi.stubGlobal('fetch', fetch);
         vi.stubGlobal('self', worker);
@@ -75,7 +95,7 @@ describe('DjVu compiled module handoff', () => {
             new MessageEvent('message', {
                 data: {
                     type: 'evb:precompiled-wasm-module',
-                    path: new URL(browserWasmPath('evb-djvulibre.wasm'), workerLocation.href).href,
+                    path: new URL(browserWasmPath('evb-djvu.wasm'), workerLocation.href).href,
                     module,
                     digest: createHash('sha256').update(wasm).digest('hex'),
                 },

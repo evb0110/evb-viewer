@@ -1,0 +1,109 @@
+{
+  "settings": {
+    "preserveOriginalQuality": false,
+    "binarization": "auto",
+    "normalizeIllumination": true,
+    "readingOrder": "ltr",
+    "thickness": 0,
+    "crop": true,
+    "matchPageSize": true,
+    "pageAlignment": "ink",
+    "marginsMm": {
+      "leftMm": 5,
+      "topMm": 5,
+      "rightMm": 5,
+      "bottomMm": 5
+    },
+    "despeckleLevel": "normal",
+    "autoDewarp": false,
+    "skipBlankPages": false,
+    "layoutMode": "auto",
+    "outputMode": "auto",
+    "pageOverrides": {}
+  },
+  "cases": [
+    {
+      "fixture": "electron/test-scanned.pdf",
+      "summary": {
+        "inputPages": 1,
+        "outputPages": 1,
+        "spreadsSplit": 0,
+        "offcutsDiscarded": 0,
+        "deskewSkipped": 0,
+        "cropSkipped": 0,
+        "excludedPages": 0,
+        "blankPagesSkipped": 0,
+        "warnings": [],
+        "warningEvents": []
+      },
+      "mappings": [
+        {
+          "sourcePage": 1,
+          "half": "full",
+          "outputOrdinal": 1,
+          "rotationDegrees": 0,
+          "excluded": false,
+          "blank": false
+        }
+      ],
+      "modes": [
+        "bw"
+      ]
+    },
+    {
+      "fixture": "release/scan-cleanup-four-page-grayscale.pdf",
+      "summary": {
+        "inputPages": 4,
+        "outputPages": 4,
+        "spreadsSplit": 0,
+        "offcutsDiscarded": 0,
+        "deskewSkipped": 0,
+        "cropSkipped": 0,
+        "excludedPages": 0,
+        "blankPagesSkipped": 0,
+        "warnings": [],
+        "warningEvents": []
+      },
+      "mappings": [
+        {
+          "sourcePage": 1,
+          "half": "full",
+          "outputOrdinal": 1,
+          "rotationDegrees": 0,
+          "excluded": false,
+          "blank": false
+        },
+        {
+          "sourcePage": 2,
+          "half": "full",
+          "outputOrdinal": 2,
+          "rotationDegrees": 0,
+          "excluded": false,
+          "blank": false
+        },
+        {
+          "sourcePage": 3,
+          "half": "full",
+          "outputOrdinal": 3,
+          "rotationDegrees": 0,
+          "excluded": false,
+          "blank": false
+        },
+        {
+          "sourcePage": 4,
+          "half": "full",
+          "outputOrdinal": 4,
+          "rotationDegrees": 0,
+          "excluded": false,
+          "blank": false
+        }
+      ],
+      "modes": [
+        "grayscale",
+        "bw",
+        "grayscale",
+        "grayscale"
+      ]
+    }
+  ]
+}

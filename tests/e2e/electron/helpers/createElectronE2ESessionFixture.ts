@@ -7,7 +7,19 @@ import { startElectronE2ESession, startHostVisibleElectronE2ESession } from '@te
 import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import { formatElectronE2ESessionFailure, runElectronE2EInfrastructureStage } from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
+
+async function waitWithTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        timer.unref();
+    });
+    try {
+        return await Promise.race([operation, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 const TEARDOWN_INVARIANT_AUDIT_TIMEOUT_MS = 2_000;
 
@@ -241,7 +253,7 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
             return;
         }
         try {
-            const audit = await waitForBoundedOperation(
+            const audit = await waitWithTimeout(
                 session.page.evaluate(
                     (input: { captureAudit: boolean; resetMemoryAfterRead: boolean }) => {
                         interface ITeardownInvariantHandle {
@@ -283,11 +295,7 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
                         resetMemoryAfterRead: resetSharedPageMemory,
                     },
                 ),
-                {
-                    timeoutMs: TEARDOWN_INVARIANT_AUDIT_TIMEOUT_MS,
-                    timeoutResult: null,
-                    unref: true,
-                },
+                TEARDOWN_INVARIANT_AUDIT_TIMEOUT_MS,
             );
             if (!audit) {
                 return;

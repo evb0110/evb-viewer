@@ -3,15 +3,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import esbuild from 'esbuild';
-import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
-import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
-
 import { PDFDocument, rgb } from 'pdf-lib';
 import { decodeTiff } from '@scripts/lib/raster-io-codec.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { tryResolvePdfImageCombineHostWasmPath } from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 import {
     buildElectronExecutablePath,
@@ -40,7 +34,7 @@ interface IHarnessOutput {
     nativeToolCommands: string[];
     finalBrokerActive: number;
     finalBrokerQueued: number;
-    allRasterRenderersExited: boolean;
+    allEngineChildrenExited: boolean;
     secondWindowFailure?: {
         rejected: boolean;
         publishedFilesCount: number;
@@ -78,8 +72,8 @@ import {app, BrowserWindow} from 'electron';
 import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
 import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
 import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
-import {isRecordedProcessRunning, OWN_PROFILE} from '@electron/utils/processIdentity';
 import {openDocumentFromFile, cleanupWorkingCopy} from '@electron/file-access/documentStore';
+import {shutdownDesktopEngine} from '@electron/engine';
 import {exportPdfAsMultiPageTiff} from '@electron/features/image-export/main/export';
 import {handlePdfExportImages, handlePdfExportMultiPageTiff} from '@electron/features/image-export/main/ipc';
 
@@ -88,90 +82,15 @@ const outputPath = process.env.EVB_P209_HARNESS_OUTPUT!;
 
 let pdftoppmInvocations = 0;
 const nativeToolCommands: string[] = [];
-const observedRasterRenderers: Array<{pid: number; startTime: string}> = [];
-
-function recordNativeCommand(command: string) {
+const engineChildren = new Set<number>();
+(globalThis as Record<string, unknown>).__evbObserveChild = (command: string, child: import('node:child_process').ChildProcess) => {
     const base = basename(command).replace(/\\.exe$/iu, '').toLowerCase();
     nativeToolCommands.push(base);
-    if (base === 'pdftoppm') {
-        pdftoppmInvocations += 1;
+    if (base === 'pdftoppm') pdftoppmInvocations += 1;
+    if (child.pid) {
+        engineChildren.add(child.pid);
+        child.once('close', () => engineChildren.delete(child.pid!));
     }
-}
-
-let onNextOpenRendererReady: ((info: {rendererPid: number; rendererStartTime: string; webContents: Electron.WebContents}) => void) | null =
-    null;
-let onNextRenderDispatched: (() => void) | null = null;
-let onNextRenderPageStart: (() => void) | null = null;
-let onNextDownloadStarted: (() => void) | null = null;
-let onNextHostConvertWorkerLive: ((options: Record<string, unknown>) => void) | null = null;
-let onNextHostConvertAfter: ((options: Record<string, unknown>) => Promise<void>) | null = null;
-let onNextAtomicReplaceAfter: ((source: string, target: string) => void) | null = null;
-let onMoveFileToMissingPathAfter: ((source: string, target: string) => void) | null = null;
-let awaitingRenderDispatch = false;
-
-const originalGetAppMetrics = app.getAppMetrics.bind(app);
-app.getAppMetrics = () => {
-    if (awaitingRenderDispatch && onNextRenderDispatched) {
-        awaitingRenderDispatch = false;
-        const cb = onNextRenderDispatched;
-        onNextRenderDispatched = null;
-        cb();
-    }
-    return originalGetAppMetrics();
-};
-
-(globalThis as Record<string, unknown>).__evbP209OnNativeCommand = (command: string) => {
-    recordNativeCommand(command);
-};
-(globalThis as Record<string, unknown>).__evbP209OnRasterRenderer = (pid: number, startTime: string) => {
-    if (pid > 0 && startTime.length > 0) {
-        observedRasterRenderers.push({pid, startTime});
-    }
-};
-(globalThis as Record<string, unknown>).__evbP209OnOpenRendererReady = (info: {
-    rendererPid: number;
-    rendererStartTime: string;
-    webContents: Electron.WebContents;
-}) => {
-    const origDownloadURL = info.webContents.downloadURL.bind(info.webContents);
-    info.webContents.downloadURL = (url: string, options?: Electron.DownloadURLOptions) => {
-        origDownloadURL(url, options);
-        const downloadCb = onNextDownloadStarted;
-        if (downloadCb) {
-            onNextDownloadStarted = null;
-            downloadCb();
-        }
-    };
-    const cb = onNextOpenRendererReady;
-    onNextOpenRendererReady = null;
-    cb?.(info);
-};
-(globalThis as Record<string, unknown>).__evbP209OnRenderPageEnter = () => {
-    if (onNextRenderDispatched) {
-        awaitingRenderDispatch = true;
-    }
-    const startCb = onNextRenderPageStart;
-    if (startCb) {
-        onNextRenderPageStart = null;
-        startCb();
-    }
-};
-(globalThis as Record<string, unknown>).__evbP209OnHostConvertWorkerLive = (options: Record<string, unknown>) => {
-    const cb = onNextHostConvertWorkerLive;
-    onNextHostConvertWorkerLive = null;
-    cb?.(options);
-};
-(globalThis as Record<string, unknown>).__evbP209OnHostConvertAfter = async (options: Record<string, unknown>) => {
-    const cb = onNextHostConvertAfter;
-    if (cb) {
-        await cb(options);
-    }
-};
-(globalThis as Record<string, unknown>).__evbP209OnAtomicReplaceAfter = (source: string, target: string) => {
-    onNextAtomicReplaceAfter?.(source, target);
-};
-(globalThis as Record<string, unknown>).__evbP209OnMoveFileToMissingPathAfter = (source: string, target: string) => {
-    onMoveFileToMissingPathAfter?.(source, target);
 };
 
 async function run() {
@@ -191,7 +110,7 @@ async function run() {
     const outDir = input.outputDir as string;
     await mkdir(outDir, {recursive: true});
 
-    // Keep one hidden sibling BrowserWindow alive to verify exclusive raster renderer PIDs and drive IPC dialog flow.
+    // Keep one hidden sibling BrowserWindow alive to drive IPC dialog flow.
     const siblingWin = new BrowserWindow({
         show: false,
         focusable: false,
@@ -257,23 +176,14 @@ async function run() {
                 multiPageTiff: multiTiffDialog,
             };
         } else if (mode === 'resilience-tiff-split') {
-            // 10b. True second-window failure (26-page multi-page TIFF = 25 + 1 windows; window 2 page 26 encode fails -> window 1 rolled back, zero published files)
+            // Force failure while installing the second range, after the first part was published.
             const secondWindowDir = join(outDir, 'second-window-fail');
             await mkdir(secondWindowDir, {recursive: true});
             let secondWindowRejected = false;
-            let convertCount = 0;
-            onNextHostConvertAfter = async () => {
-                convertCount += 1;
-                if (convertCount === 26) {
-                    throw new Error('Injected second-window TIFF encode failure');
-                }
-            };
             try {
                 await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(secondWindowDir, 'book.tiff'));
             } catch {
                 secondWindowRejected = true;
-            } finally {
-                onNextHostConvertAfter = null;
             }
             const secondWindowPublished = (await readdir(secondWindowDir)).length;
             const secondWindowBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
@@ -289,20 +199,13 @@ async function run() {
             payload.splitTiffOutputs = splitTiffOutputs;
         }
 
-        // Verify all observed raster renderer PIDs exited cleanly (K1)
-        let allExited = true;
-        for (const r of observedRasterRenderers) {
-            if (await isRecordedProcessRunning(r.pid, r.startTime, OWN_PROFILE)) {
-                allExited = false;
-            }
-        }
-
+        await shutdownDesktopEngine();
         const snapshot = mainJobBroker.getSnapshot();
         payload.pdftoppmInvocations = pdftoppmInvocations;
         payload.nativeToolCommands = nativeToolCommands;
         payload.finalBrokerActive = countWorkingJobLeases(snapshot);
         payload.finalBrokerQueued = snapshot.queued;
-        payload.allRasterRenderersExited = allExited;
+        payload.allEngineChildrenExited = engineChildren.size === 0;
         await writeFile(outputPath, JSON.stringify(payload, null, 2), 'utf8');
     } finally {
         if (!siblingWin.isDestroyed()) {
@@ -324,7 +227,6 @@ run()
 
 interface IPreparedHarness {
     workRoot: string;
-    oracleDir: string;
     outputsDir: string;
     appPath: string;
     command: string;
@@ -343,8 +245,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
     const workRootDir = await mkdtemp(join(devkitTmp, 'p209-image-export-'));
     const fixturesDir = join(workRootDir, 'fixtures');
     const outputsDir = join(workRootDir, 'outputs');
-    const oracleDir = join(workRootDir, 'oracle');
-    await Promise.all([mkdir(fixturesDir, { recursive: true }), mkdir(outputsDir, { recursive: true }), mkdir(oracleDir, { recursive: true })]);
+    await Promise.all([mkdir(fixturesDir, { recursive: true }), mkdir(outputsDir, { recursive: true })]);
 
     const multiPageFixturePath = join(fixturesDir, 'multi-page.pdf');
     const splitTiffFixturePath = join(fixturesDir, 'split-26-pages.pdf');
@@ -358,13 +259,9 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
     const bundledHarnessPath = join(workRootDir, 'image-export-harness.mjs');
     await writeFile(harnessSourcePath, buildElectronHarnessSource(), 'utf8');
 
-    const runNativeToolCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeToolCommand.ts');
-    const runNativeCommandPath = join(REPO_ROOT, 'electron', 'native-tools', 'runNativeCommand.ts');
-    const pdfRasterHostPath = join(REPO_ROOT, 'electron', 'pdf', 'pdfRasterHost.ts');
-    const hostWasmClientPath = join(REPO_ROOT, 'electron', 'native-tools', 'pdfImageCombineHostClient.ts');
+    const childPath = join(REPO_ROOT, 'electron', 'utils', 'nativeChildProcess.ts');
     const atomicReplacePath = join(REPO_ROOT, 'electron', 'utils', 'atomicReplace.ts');
 
-    await copyBuiltImageCombineWorkers(REPO_ROOT, workRootDir);
     await esbuild.build({
         entryPoints: [harnessSourcePath],
         bundle: true,
@@ -372,112 +269,27 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
         format: 'esm',
         outfile: bundledHarnessPath,
         tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-        define: desktopWasmDefines(REPO_ROOT),
         external: ['electron'],
         plugins: [
             {
                 name: 'observe-native-commands',
                 setup(build) {
-                    build.onResolve({ filter: /runNativeToolCommand(\.ts)?$/ }, (resolveArgs) => {
-                        if (resolveArgs.namespace === 'observe-native-tool') {
-                            return { path: runNativeToolCommandPath };
-                        }
-                        return { path: runNativeToolCommandPath, namespace: 'observe-native-tool' };
-                    });
-                    build.onLoad({ filter: /.*/, namespace: 'observe-native-tool' }, () => ({
+                    build.onResolve({ filter: /nativeChildProcess(\.ts)?$/ }, (args) =>
+                        args.namespace === 'observe-child' ? { path: childPath } : { path: childPath, namespace: 'observe-child' },
+                    );
+                    build.onLoad({ filter: /.*/, namespace: 'observe-child' }, () => ({
                         contents: `
-                            import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
-                            export * from ${JSON.stringify(runNativeToolCommandPath)};
-                            export async function runNativeToolCommand(command, args, options) {
-                                globalThis.__evbP209OnNativeCommand?.(command);
-                                return actual.runNativeToolCommand(command, args, options);
+                            import * as actual from ${JSON.stringify(childPath)};
+                            export * from ${JSON.stringify(childPath)};
+                            export function spawnNativeChildProcess(...args) {
+                                const child = actual.spawnNativeChildProcess(...args);
+                                globalThis.__evbObserveChild(args[0], child);
+                                return child;
                             }
                         `,
                         resolveDir: REPO_ROOT,
                         loader: 'js',
                     }));
-
-                    build.onResolve({ filter: /runNativeCommand(\.ts)?$/ }, (resolveArgs) => {
-                        if (resolveArgs.namespace === 'observe-native-cmd') {
-                            return { path: runNativeCommandPath };
-                        }
-                        return { path: runNativeCommandPath, namespace: 'observe-native-cmd' };
-                    });
-                    build.onLoad({ filter: /.*/, namespace: 'observe-native-cmd' }, () => ({
-                        contents: `
-                            import * as actual from ${JSON.stringify(runNativeCommandPath)};
-                            export * from ${JSON.stringify(runNativeCommandPath)};
-                            export async function runNativeCommand(command, args, options) {
-                                globalThis.__evbP209OnNativeCommand?.(command);
-                                return actual.runNativeCommand(command, args, options);
-                            }
-                        `,
-                        resolveDir: REPO_ROOT,
-                        loader: 'js',
-                    }));
-
-                    build.onResolve({ filter: /pdfRasterHost(\.ts)?$/ }, (resolveArgs) => {
-                        if (resolveArgs.namespace === 'observe-raster-host') {
-                            return { path: pdfRasterHostPath };
-                        }
-                        return { path: pdfRasterHostPath, namespace: 'observe-raster-host' };
-                    });
-                    build.onLoad({ filter: /.*/, namespace: 'observe-raster-host' }, () => ({
-                        contents: `
-                            import * as actual from ${JSON.stringify(pdfRasterHostPath)};
-                            export * from ${JSON.stringify(pdfRasterHostPath)};
-                            export async function openPdfRasterJob(options) {
-                                const wrappedOptions = {
-                                    ...options,
-                                    onRendererReady: (info) => {
-                                        options?.onRendererReady?.(info);
-                                        globalThis.__evbP209OnRasterRenderer?.(info.rendererPid, info.rendererStartTime);
-                                        globalThis.__evbP209OnOpenRendererReady?.(info);
-                                    },
-                                };
-                                const job = await actual.openPdfRasterJob(wrappedOptions);
-                                globalThis.__evbP209OnRasterRenderer?.(job.rendererPid, job.rendererStartTime);
-                                const origRenderPage = job.renderPage.bind(job);
-                                return {
-                                    ...job,
-                                    renderPage: async (request) => {
-                                        globalThis.__evbP209OnRenderPageEnter?.(request);
-                                        return origRenderPage(request);
-                                    },
-                                };
-                            }
-                        `,
-                        resolveDir: REPO_ROOT,
-                        loader: 'js',
-                    }));
-
-                    build.onResolve({ filter: /pdfImageCombineHostClient(\.ts)?$/ }, (resolveArgs) => {
-                        if (resolveArgs.namespace === 'observe-host-wasm') {
-                            return { path: hostWasmClientPath };
-                        }
-                        return { path: hostWasmClientPath, namespace: 'observe-host-wasm' };
-                    });
-                    build.onLoad({ filter: /.*/, namespace: 'observe-host-wasm' }, () => ({
-                        contents: `
-                            import * as actual from ${JSON.stringify(hostWasmClientPath)};
-                            export * from ${JSON.stringify(hostWasmClientPath)};
-                            export async function runPdfImageCombineHostConvertImageInWorker(options) {
-                                const wrappedOptions = {
-                                    ...options,
-                                    onTerminationProof: (proof) => {
-                                        options?.onTerminationProof?.(proof);
-                                        globalThis.__evbP209OnHostConvertWorkerLive?.(options);
-                                    },
-                                };
-                                const result = await actual.runPdfImageCombineHostConvertImageInWorker(wrappedOptions);
-                                await globalThis.__evbP209OnHostConvertAfter?.(options);
-                                return result;
-                            }
-                        `,
-                        resolveDir: REPO_ROOT,
-                        loader: 'js',
-                    }));
-
                     build.onResolve({ filter: /atomicReplace(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-atomic-replace') {
                             return { path: atomicReplacePath };
@@ -488,13 +300,11 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                         contents: `
                             import * as actual from ${JSON.stringify(atomicReplacePath)};
                             export * from ${JSON.stringify(atomicReplacePath)};
-                            export async function atomicReplace(source, target) {
-                                await actual.atomicReplace(source, target);
-                                globalThis.__evbP209OnAtomicReplaceAfter?.(source, target);
-                            }
                             export async function moveFileToMissingPath(source, target) {
+                                if (target.includes('second-window-fail') && target.endsWith('-part-002.tiff')) {
+                                    throw new Error('Injected second part publication failure');
+                                }
                                 await actual.moveFileToMissingPath(source, target);
-                                globalThis.__evbP209OnMoveFileToMissingPathAfter?.(source, target);
                             }
                         `,
                         resolveDir: REPO_ROOT,
@@ -536,7 +346,6 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
 
     preparedHarness = {
         workRoot: workRootDir,
-        oracleDir,
         outputsDir,
         appPath: appEntry.appPath,
         command,
@@ -566,8 +375,6 @@ async function runHarnessSlice(mode: THarnessMode): Promise<IHarnessOutput> {
     };
     await writeFile(inputJsonPath, JSON.stringify(input, null, 2), 'utf8');
 
-    const pageOpsPath = resolveNativePageOpsPath();
-    const hostCombineWasmPath = tryResolvePdfImageCombineHostWasmPath({ projectRoot: REPO_ROOT });
     const run = spawnSync(prep.command, [...prep.baseArgs, `--user-data-dir=${userDataDir}`, prep.appPath], {
         cwd: REPO_ROOT,
         env: {
@@ -576,8 +383,6 @@ async function runHarnessSlice(mode: THarnessMode): Promise<IHarnessOutput> {
             EVB_AUTOMATION_HIDE_WINDOW: '1',
             EVB_AUTOMATION_USER_DATA_DIR: userDataDir,
             EVB_APP_STATE_DIR: appStateDir,
-            ...(pageOpsPath ? { EVB_PDF_PAGE_OPS_PATH: pageOpsPath } : {}),
-            ...(hostCombineWasmPath ? { EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH: hostCombineWasmPath } : {}),
             EVB_P209_HARNESS_INPUT: inputJsonPath,
             EVB_P209_HARNESS_OUTPUT: outputJsonPath,
         },
@@ -606,9 +411,10 @@ function expectSliceClean(result: IHarnessOutput) {
     expect(result.ok).toBe(true);
     expect(result.pdftoppmInvocations).toBe(0);
     expect(result.nativeToolCommands).not.toContain('pdftoppm');
+    expect(result.nativeToolCommands).toContain('evb-engine');
     expect(result.finalBrokerActive).toBe(0);
     expect(result.finalBrokerQueued).toBe(0);
-    expect(result.allRasterRenderersExited).toBe(true);
+    expect(result.allEngineChildrenExited).toBe(true);
 }
 
 describe('P2-09 hidden-Electron IPC export dialog', () => {
@@ -636,6 +442,11 @@ describe('P2-09 hidden-Electron IPC export dialog', () => {
         }
         const multiTiffIfds = decodeTiff(new Uint8Array(await readFile(dialogExports.multiPageTiff[0]!)));
         expect(multiTiffIfds).toHaveLength(3);
+        for (const [index, frame] of multiTiffIfds.entries()) {
+            expect(frame).toMatchObject({ width: 300, height: 300, xResolution: 300, yResolution: 300, resolutionUnit: 2 });
+            expect(frame.rgba[index]).toBeGreaterThan(190);
+            expect(frame.rgba[(index + 1) % 3]).toBeLessThan(50);
+        }
         expect(sliceResult.pdftoppmInvocations).toBe(0);
     });
 });

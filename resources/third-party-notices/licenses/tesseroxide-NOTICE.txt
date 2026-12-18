@@ -1,0 +1,108 @@
+tesseroxide 0.1.0 — Retained Upstream Attribution Notices for native/evb-ocr-inference
+======================================================================================
+
+tesseroxide
+Copyright 2026 The tesseroxide Authors
+Upstream: https://github.com/cafercangundogdu/tesseroxide/tree/73fcacee1ab95792df9aa6c8bf56deaa6177908f
+(crates.io archive SHA-256: 293c925d4c49f485b8457e3440c280a1e192fecdc155cc5fb8c38392a2e446e3)
+
+This product is licensed under the Apache License, Version 2.0 (see Apache-2.0.txt).
+
+EVB Viewer includes a reduced fork of tesseroxide 0.1.0 at native/evb-ocr-inference
+(compiled into evb-engine), keeping the model reader, page layout analysis, LSTM
+inference, and result modules, and adding float32 weight reading, configurable
+word-spacing thresholds, consistent libc++ layout ordering, and WASM SIMD128 kernels.
+Upstream CLI, image file codecs (libjpeg-turbo, libtiff, zlib, OpenJPEG ports),
+output renderers (including pagexml), Python bindings (pytesseract), fixtures, and
+thread pool modules are omitted. The full verbatim upstream archive notices remain
+in native/evb-ocr-inference/LICENSE, native/evb-ocr-inference/NOTICE, and
+native/evb-ocr-inference/licenses/README.ijg in the source repository.
+
+The upstream attribution and license notices from native/evb-ocr-inference/NOTICE
+pertaining to the kept modules follow:
+
+===============================================================================
+1. Tesseract OCR
+https://github.com/tesseract-ocr/tesseract
+Licensed under the Apache License, Version 2.0 (see Apache-2.0.txt).
+
+Upstream version translated: Tesseract 5.5.3 (db0ec62f81b0737fbbe184d8fea40af5738f8eef),
+with the 5.5.3 -> 5.5.4 changes to the ported code applied.
+
+  (c) Copyright 1987, Hewlett-Packard Company.
+  (c) Copyright Hewlett-Packard Company, 1988.
+  (c) Copyright Hewlett-Packard Company, 1988-1996.
+  (c) Copyright 1989, Hewlett-Packard Company.
+  (c) Copyright 1990, Hewlett-Packard Company.
+  (c) Copyright 1991, Hewlett-Packard Company.
+  (C) Copyright 1991, Hewlett-Packard Ltd.
+  (C) Copyright 1992, Hewlett-Packard Ltd.
+  (C) Copyright 1993, Hewlett-Packard Ltd.
+  (C) Copyright 1994, Hewlett-Packard Ltd.
+  (C) Copyright 1995, Hewlett-Packard Ltd.
+  (C) Copyright 2006-2020, Google Inc.
+  (C) Copyright 2020, Artifex Software Inc. (src/arch/intsimdmatrixneon.cpp)
+  and the Tesseract contributors.
+
+===============================================================================
+2. Leptonica 1.87.0
+http://www.leptonica.org/  https://github.com/DanBloomberg/leptonica
+Upstream version translated: Leptonica 1.87.0 (13275a278eb55b5746e33f95fbf5a2c8f604b3ab).
+Licensed under BSD-2-Clause; see Leptonica.txt for the full copyright and
+license notice (Copyright (C) 2001-2020 Leptonica; Copyright (C) 2017 Milner
+Technologies, Inc.).
+
+===============================================================================
+3. C++ standard library sorting algorithms (src/cxxsort.rs, src/page/sort.rs)
+
+3a. LLVM libc++ (https://libcxx.llvm.org/) and Microsoft STL (https://github.com/microsoft/STL)
+    Both are licensed under the Apache License v2.0 with LLVM Exceptions
+    (SPDX: Apache-2.0 WITH LLVM-exception; llvm-project LICENSE.TXT, microsoft/STL
+    LICENSE.txt). libc++ is part of the LLVM Project; its contributors are listed in
+    libcxx/CREDITS.TXT. Microsoft STL (microsoft/STL NOTICE.txt):
+
+      Microsoft C++ Standard Library
+      Copyright (c) Microsoft Corporation
+
+    The Apache License 2.0 text is in Apache-2.0.txt; the LLVM exceptions read:
+
+    ---- LLVM Exceptions to the Apache 2.0 License ----
+
+    As an exception, if, as a result of your compiling your source code, portions
+    of this Software are embedded into an Object form of such source code, you
+    may redistribute such embedded portions in such Object form without complying
+    with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+    In addition, if you combine or link compiled forms of this Software with
+    software that is licensed under the GPLv2 ("Combined Software") and if a
+    court of competent jurisdiction determines that the patent provision (Section
+    3), the indemnity provision (Section 9) or other Section of the License
+    conflicts with the conditions of the GPLv2, you may retroactively and
+    prospectively choose to deem waived or otherwise exclude such Section(s) of
+    the License, but only in their entirety and only with respect to the Combined
+    Software.
+
+3b. HP/SGI Standard Template Library 3.x (stl_algo.h, stl_heap.h)
+    src/cxxsort.rs (module libstdcxx) is derived from these algorithms.
+
+      Copyright (c) 1994
+      Hewlett-Packard Company
+
+      Permission to use, copy, modify, distribute and sell this software
+      and its documentation for any purpose is hereby granted without fee,
+      provided that the above copyright notice appear in all copies and
+      that both that copyright notice and this permission notice appear
+      in supporting documentation.  Hewlett-Packard Company makes no
+      representations about the suitability of this software for any
+      purpose.  It is provided "as is" without express or implied warranty.
+
+      Copyright (c) 1996, 1997
+      Silicon Graphics Computer Systems, Inc.
+
+      Permission to use, copy, modify, distribute and sell this software
+      and its documentation for any purpose is hereby granted without fee,
+      provided that the above copyright notice appear in all copies and
+      that both that copyright notice and this permission notice appear
+      in supporting documentation.  Silicon Graphics makes no
+      representations about the suitability of this software for any
+      purpose.  It is provided "as is" without express or implied warranty.

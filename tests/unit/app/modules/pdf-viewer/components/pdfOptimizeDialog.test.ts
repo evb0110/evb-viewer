@@ -176,6 +176,7 @@ const CheckboxStub = defineComponent({
 });
 
 const INSPECTION: IPdfOptimizeInspection = {
+    recommendedPreset: 'balancedScanned',
     pageCount: 24,
     fileBytes: 20 * 1024 * 1024,
     isPartial: false,
@@ -211,7 +212,7 @@ const READY_CANDIDATE: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }
     candidateId: 'candidate-1',
     validation: {
         isValid: true,
-        tool: 'qpdf',
+        tool: 'native',
         errors: [],
         warnings: [],
     },
@@ -227,7 +228,6 @@ const READY_CANDIDATE: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }
         losslessJpegStripped: 1,
         losslessBilevelReencoded: 0,
         thumbnailsStripped: 0,
-        linearizeRequested: false,
         changedPageNumbers: [1, 2, 3],
     },
 };
@@ -250,7 +250,7 @@ type TDialogProps = Partial<{
         kind: 'notSmaller' | 'invalid' | 'documentChanged' | 'failed';
         title: string;
         message: string;
-        suggestion: 'switchToHighQuality' | 'disableLinearize' | 'openCustom' | null;
+        suggestion: 'switchToHighQuality' | 'openCustom' | null;
         options: IPdfOptimizeOptions | null;
     } | null;
     candidate: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> | null;
@@ -533,7 +533,6 @@ describe('PdfOptimizeDialog', () => {
                 recompressFlateImages: true,
                 losslessImageOptimization: true,
                 stripThumbnails: false,
-                linearize: false,
             },
         });
 

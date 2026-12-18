@@ -1,5 +1,5 @@
+import { spawnSync } from 'node:child_process';
 import {
-    access,
     copyFile,
     mkdtemp,
     readFile,
@@ -19,29 +19,13 @@ import {
 import {
     afterAll,
     afterEach,
-    beforeAll,
     describe,
     expect,
     it,
 } from 'vitest';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 import { normalizePdfNativeMutationSet } from '@contracts/nativePdfMutations';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { splitPdfNativeMutationSetIntoBoundedChunks } from '@pdf-core/nativePdfMutationPolicy';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
-import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
-
-afterAll(async () => {
-    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
-});
 
 const NATIVE_BOOKMARK_TIMEOUT_MS = 180_000;
 
@@ -49,6 +33,15 @@ function decodePdfText(value: unknown) {
     return value instanceof PDFString || value instanceof PDFHexString
         ? value.decodeText()
         : null;
+}
+
+function checkWithExternalQpdf(filePath: string) {
+    const probe = spawnSync('qpdf', ['--version'], { stdio: 'ignore' });
+    if (probe.error !== undefined || probe.status !== 0) {
+        return;
+    }
+    const check = spawnSync('qpdf', ['--check', filePath], { encoding: 'utf8' });
+    expect(check.status, check.stderr + check.stdout).toBe(0);
 }
 
 describe('native bookmark continuation integration', () => {
@@ -64,11 +57,12 @@ describe('native bookmark continuation integration', () => {
         }
     });
 
+    afterAll(async () => {
+        await shutdownDesktopEngine();
+    });
+
     it('saves and reopens 10,001 flat bookmarks through bounded native appends', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-native-bookmarks-'));
-        const binaryPath = resolveNativePageOpsPath();
-        expect(binaryPath).not.toBeNull();
-        await access(binaryPath!);
         const inputPath = join(tempRoot, 'input.pdf');
         const workingPath = join(tempRoot, 'working.pdf');
         const source = await PDFDocument.create();
@@ -97,21 +91,27 @@ describe('native bookmark continuation integration', () => {
         expect(chunks).toHaveLength(3);
 
         for (const chunk of chunks) {
-            await runDesktopPageOpsWasm(binaryPath!, {
-                kind: 'saveMutations',
-                inputPath: workingPath,
-                outputPath: workingPath,
-                mutations: chunk,
-                modifiedAt: 'D:20260829120500+04\'00\'',
-                mode: 'staged',
-            }, {
-                timeoutMs: NATIVE_BOOKMARK_TIMEOUT_MS,
-            });
+            const { output, report } = await runDesktopEngine(
+                {
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'saveMutations',
+                        payload: {
+                            modifiedAt: "D:20260829120500+04'00'",
+                            mutations: chunk,
+                        },
+                    },
+                },
+                [workingPath],
+                { outputPath: workingPath },
+            );
+            expect(output).toBe(workingPath);
+            expect(report.appended).toBe(true);
         }
 
-        await expect(runDesktopQpdfWasm({ command: 'check', inputPath: workingPath }, {
-            timeoutMs: NATIVE_BOOKMARK_TIMEOUT_MS,
-        })).resolves.toBeTruthy();
+        const structure = await runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [workingPath]);
+        expect(structure.report).toEqual({ pageCount: 1, warnings: [] });
+        checkWithExternalQpdf(workingPath);
 
         const reopened = await PDFDocument.load(await readFile(workingPath), { updateMetadata: false });
         const outlines = reopened.catalog.lookup(PDFName.of('Outlines'), PDFDict);
@@ -137,5 +137,5 @@ describe('native bookmark continuation integration', () => {
             firstTitle: 'Bookmark 0',
             lastTitle: 'Bookmark 10000',
         });
-    });
+    }, NATIVE_BOOKMARK_TIMEOUT_MS);
 });

@@ -1,20 +1,7 @@
 import { contentWitness } from '@document-store/contentWitness';
 import type { IStoreFile, IStorePort } from '@document-store/storePort';
-import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
-import {
-    appendPdfMutations,
-    PDF_PAGE_OPS_WASM_PATH,
-    readBytesAt,
-    type IOcrTextLayerAppendRequest,
-    type IPdfAppendRequest,
-    type IPdfAppendResult,
-} from '@app/platform/browser/pdfPageEngine';
 import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
-import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import type { IOpfsResponse, TOpfsOperations, TOpfsRequest, IOpfsSerializedError } from '@app/platform/browser/opfsStore.worker';
-import type { IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
-
-type TPdfAppendRequest = IPdfAppendRequest | IOcrTextLayerAppendRequest;
 type TWorkerStorePort = IStorePort & Pick<TOpfsOperations, 'probe' | 'witnessBlob' | 'finishCombineScratch'>;
 interface IMemoryFile {
     buffer: Uint8Array;
@@ -27,10 +14,6 @@ const transportError = (message: string) => storeError({ name: 'StoreTransportEr
 const opfsPorts = new WeakSet<IStorePort>();
 const fileBlobs = new WeakMap<IStorePort, (path: string) => Promise<Blob>>();
 const openFileBlobs = new WeakMap<IStoreFile, () => Promise<Blob>>();
-const pdfAppenders = new WeakMap<
-    IStoreFile,
-    (base: number, request: TPdfAppendRequest, signal?: AbortSignal) => Promise<IPdfAppendResult | IBrowserPageOpsWasmFailure>
->();
 let storeWorkerPort: TWorkerStorePort | null = null;
 
 export const isOpfsStorePort = (port: IStorePort): port is TWorkerStorePort => opfsPorts.has(port);
@@ -84,15 +67,6 @@ export async function openStoreFileBlob(file: IStoreFile): Promise<Blob | null> 
     return read ? read().catch(() => null) : null;
 }
 
-/** A canceled caller stops waiting; a memory file then takes no more writes. */
-export function appendPdfMutationsToStoreFile(file: IStoreFile, base: number, request: TPdfAppendRequest, signal?: AbortSignal) {
-    const append = pdfAppenders.get(file);
-    if (!append) {
-        throw new Error('This store file cannot take a PDF edit');
-    }
-    return awaitWithAbort(append(base, request, signal), signal);
-}
-
 export function blobContentWitness(blob: Blob) {
     return (
         storeWorkerPort?.witnessBlob(blob) ??
@@ -105,7 +79,6 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
     const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
     let nextId = 1;
     let broken: Error | null = null;
-    postPrecompiledWasmModules(worker, [PDF_PAGE_OPS_WASM_PATH]);
     const fail = (error: Error) => {
         if (broken) {
             return;
@@ -119,9 +92,6 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
         onFault?.(error);
     };
     worker.addEventListener('message', (event: MessageEvent<IOpfsResponse>) => {
-        if (handlePrecompiledWasmModuleMessage(event.data)) {
-            return;
-        }
         if (event.data.transportError) {
             fail(storeError(event.data.transportError));
             return;
@@ -169,7 +139,6 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
                 flush: () => call('flush', id),
                 close: () => call('close', id),
             };
-            pdfAppenders.set(file, (base, request) => call('appendPdfMutations', id, base, request));
             openFileBlobs.set(file, async () => (await opfsFileHandle(path)).getFile());
             return file;
         },
@@ -212,8 +181,7 @@ export function createMemoryStorePort(): IStorePort {
     };
     const open = async (path: string) => {
         const file = files.get(path) ?? (put(path, new Uint8Array()), files.get(path)!);
-        const write = (offset: number, chunk: Uint8Array, signal?: AbortSignal) => {
-            signal?.throwIfAborted();
+        const write = (offset: number, chunk: Uint8Array) => {
             const end = offset + chunk.byteLength;
             delete file.blob;
             if (end > file.buffer.byteLength) {
@@ -240,16 +208,6 @@ export function createMemoryStorePort(): IStorePort {
             flush: async () => undefined,
             close: async () => void delete file.blob,
         };
-        pdfAppenders.set(storeFile, (base, request, signal) =>
-            appendPdfMutations(
-                {
-                    read: (into, at) => readBytesAt(contents(file), into, at),
-                    write: (bytes, at) => write(at, bytes, signal),
-                },
-                base,
-                request,
-            ),
-        );
         openFileBlobs.set(storeFile, () => blobFor(file));
         return storeFile;
     };

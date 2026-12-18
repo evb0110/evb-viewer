@@ -1,26 +1,73 @@
 #!/usr/bin/env node
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 import { createHash } from 'node:crypto';
-import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { constants as fsConstants, createReadStream } from 'node:fs';
-import { readDesktopWasmManifest } from '../desktopWasmManifest.mjs';
+import { access, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, createReadStream, existsSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tsImport } from 'tsx/esm/api';
-import { isExternalPdfOracleTool, resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
-import { crossResolutionModeEvidence, pagePlanParityFailures, resolveFixturePages, reusablePagePlan } from './scan-cleanup-corpus-plan.mjs';
+import {
+    findExternalExecutableOnPath,
+    isBundledPopplerResourcePath,
+    isExternalPdfOracleTool,
+    resolveExternalPdfOracle,
+} from '../externalPdfOracle.mjs';
+import { crossResolutionModeEvidence, resolveFixturePages } from './scan-cleanup-corpus-plan.mjs';
 import { runDiagnosticCommand } from './scan-cleanup-command.mjs';
-import { createScanCleanupDiagnosticsManifestScope } from './scan-cleanup-diagnostics-manifest.mjs';
 export { resolveFixturePages } from './scan-cleanup-corpus-plan.mjs';
 
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const tsconfig = process.env.TSX_TSCONFIG_PATH ?? join(projectRoot, 'tsconfig.scripts.json');
+const { detectFile, readVerdict, runDesktopEngine } = await tsImport('../scan.ts', {
+    parentURL: import.meta.url,
+    tsconfig,
+});
+
 const CORPUS_BINARIZATION_METHODS = new Set(['auto', 'otsu', 'sauvola', 'wolf']);
+const DETECTION_DPI = 150;
+const defaultConfigPath = join(projectRoot, '.devkit/scan-cleanup-corpus.json');
+// Expected results describe private corpus documents, so they stay machine-local
+// next to the private fixture config instead of in the repository.
+const defaultExpectedPath = join(homedir(), '.config', 'evb-viewer', 'scan-cleanup-corpus-expected-results.json');
+const corpusOptions = {
+    preserveOriginalQuality: false,
+    layoutMode: 'auto',
+    outputMode: 'auto',
+    binarization: 'auto',
+    normalizeIllumination: true,
+    thickness: 0,
+    crop: true,
+    matchPageSize: true,
+    pageAlignment: 'top-center',
+    marginsMm: {
+        leftMm: 5,
+        topMm: 5,
+        rightMm: 5,
+        bottomMm: 5,
+    },
+    despeckleLevel: 'normal',
+    autoDewarp: false,
+    readingOrder: 'ltr',
+    skipBlankPages: false,
+    pageOverrides: {},
+};
+// A physical 0.05 mm tolerance is about 0.7 pixels on the current 360-DPI
+// dominant-bilevel grid. It covers coordinate rounding without coupling this
+// exact source-component ledger to whichever render grid policy is active.
+const SCANNER_BOUNDARY_BBOX_TOLERANCE_MM = 0.05;
+const OUTPUT_MODES = ['bw', 'grayscale', 'color', 'mixed'];
+const corpusPageConcurrency = Math.max(
+    1,
+    Math.min(4, Math.floor(availableParallelism() / 2), Number.parseInt(process.env.EVB_SCAN_CLEANUP_CORPUS_CONCURRENCY ?? '4', 10) || 4),
+);
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/iu;
+const PALE_COLLAPSE_WARNING_PATTERN =
+    /^Black-and-white rendering left source page \d+ \((?:full page|left half|right half)\) empty although the leaf carries structure; the grayscale rendition was emitted instead$/u;
 
 /**
  * Resolve the deliberately small set of corpus-level policy overrides. The
- * rest of the corpus policy remains the standing matrix below; keeping this
- * translation here means every manifest still passes through the core
- * effective-options resolver.
+ * rest of the corpus policy remains the standing matrix below.
  */
 export function resolveFixtureOptions(fixture) {
     const optionSources = [fixture.options, fixture.overrides].filter((value) => value !== undefined);
@@ -134,83 +181,6 @@ function materializeFixtureConfig(fixture) {
     };
 }
 
-const {
-    buildRunnableNativeScanCleanupManifest,
-    buildScanCleanupCompactManifest,
-    buildScanCleanupPageOpsInstructions,
-    DETECTION_DPI,
-    resolveScanCleanupRequestedRenderDpi,
-    serializeLegacyScanCleanupCompactManifest,
-} = await tsImport('../../packages/scan-cleanup/core/index.ts', import.meta.url);
-const { buildScanCleanupSourceMrcForegroundPdfMatrix } = await tsImport(
-    '../../packages/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix.ts',
-    import.meta.url,
-);
-const { runCliPageOps, runScanCleanupEngineManifest } = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
-const { runPdfImageCombineHostInWorker } = await tsImport('../../packages/node-runtime/pdfImageCombineHostWasmRunner.ts', import.meta.url);
-const { readPngHeader } = await tsImport('../../packages/scan-cleanup/core/rasterLayerDimensions.ts', import.meta.url);
-
-function corpusPagePlan(analysis, previewOutputs, analysisDimensions) {
-    const plan = reusablePagePlan(analysis, previewOutputs, analysisDimensions);
-    // The native classifier can conservatively label an offcut when it has no
-    // cutter coordinate. There is then no reproducible split geometry for the
-    // preview to hand to final rendering; replay the page as one canonical
-    // sheet so both resolutions exercise identical page-frame semantics.
-    if (analysis.layoutClassification === 'page-with-offcut' && plan.automaticSplit === undefined) {
-        return {
-            ...plan,
-            layout: 'force-single',
-        };
-    }
-    return plan;
-}
-
-const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const defaultConfigPath = join(projectRoot, '.devkit/scan-cleanup-corpus.json');
-// Expected results describe private corpus documents, so they stay machine-local
-// next to the private fixture config instead of in the repository.
-const defaultExpectedPath = join(homedir(), '.config', 'evb-viewer', 'scan-cleanup-corpus-expected-results.json');
-const defaultScanCleanupBinary = join(projectRoot, 'public', 'wasm', 'evb-scan-cleanup.wasm');
-const defaultCombineBinary = join(projectRoot, 'public', 'wasm', 'evb-pdf-image-combine-host.wasm');
-const defaultPageOpsBinary = join(projectRoot, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
-const MAX_DIMENSION_PX = 40_000;
-const MAX_BILEVEL_PIXELS = 160_000_000;
-const MAX_CONTINUOUS_TONE_PIXELS = 80_000_000;
-const corpusOptions = {
-    preserveOriginalQuality: false,
-    layoutMode: 'auto',
-    outputMode: 'auto',
-    binarization: 'auto',
-    normalizeIllumination: true,
-    thickness: 0,
-    crop: true,
-    matchPageSize: true,
-    pageAlignment: 'top-center',
-    marginsMm: {
-        leftMm: 5,
-        topMm: 5,
-        rightMm: 5,
-        bottomMm: 5,
-    },
-    despeckleLevel: 'normal',
-    autoDewarp: false,
-    readingOrder: 'ltr',
-    skipBlankPages: false,
-    pageOverrides: {},
-};
-// The production preview service makes the durable Auto decision on the
-// canonical detection grid. Verify that decision on the same grid, then replay
-// it on final-quality input.
-// A physical 0.05 mm tolerance is about 0.7 pixels on the current 360-DPI
-// dominant-bilevel grid. It covers coordinate rounding without coupling this
-// exact source-component ledger to whichever render grid policy is active.
-const SCANNER_BOUNDARY_BBOX_TOLERANCE_MM = 0.05;
-const OUTPUT_MODES = ['bw', 'grayscale', 'color', 'mixed'];
-const corpusPageConcurrency = Math.max(
-    1,
-    Math.min(4, Math.floor(availableParallelism() / 2), Number.parseInt(process.env.EVB_SCAN_CLEANUP_CORPUS_CONCURRENCY ?? '4', 10) || 4),
-);
-
 async function mapWithConcurrency(items, concurrency, task) {
     const results = new Array(items.length);
     let cursor = 0;
@@ -224,6 +194,7 @@ async function mapWithConcurrency(items, concurrency, task) {
     await Promise.all(workers);
     return results;
 }
+
 export function resolveFixtureExpectations(fixture, canonicalExpected) {
     const resolved = canonicalExpected ? { ...canonicalExpected } : {};
     if (fixture.expectedOutputBytes !== undefined) {
@@ -353,12 +324,43 @@ Options:
     return parsed;
 }
 
+function resolveExternalQpdf(env) {
+    const rawOverride = env.EVB_QPDF_PATH?.trim();
+    if (rawOverride) {
+        if (isBundledPopplerResourcePath(rawOverride)) {
+            throw new Error(`External PDF oracle 'qpdf' must not point into app-bundled resources: ${rawOverride}`);
+        }
+        if (existsSync(rawOverride)) {
+            return rawOverride;
+        }
+    }
+    return findExternalExecutableOnPath('qpdf', { env }) ?? 'qpdf';
+}
+
+function resolveOraclePython(env) {
+    const override = env.EVB_PYTHON?.trim();
+    if (override && existsSync(override)) {
+        return override;
+    }
+    const venvPython = join(homedir(), '.cache', 'evb-viewer', 'venv', 'bin', 'python3');
+    if (existsSync(venvPython)) {
+        return venvPython;
+    }
+    return 'python3';
+}
+
 async function run(command, args, options = {}) {
     const env = {
         ...process.env,
         ...options.env,
     };
-    const resolvedCommand = isExternalPdfOracleTool(command) ? resolveExternalPdfOracle(command, { env }) : command;
+    const resolvedCommand = isExternalPdfOracleTool(command)
+        ? resolveExternalPdfOracle(command, { env })
+        : command === 'qpdf'
+          ? resolveExternalQpdf(env)
+          : command === 'python3'
+            ? resolveOraclePython(env)
+            : command;
     return runDiagnosticCommand(resolvedCommand, args, {
         allowFailure: options.allowFailure,
         cwd: projectRoot,
@@ -382,193 +384,6 @@ function assertionReporter(fixtureId) {
     };
 }
 
-function parseDominantSourceDpi(output, pageNumber) {
-    const rows = output.split(/\r?\n/u).map((line) => line.trim().split(/\s+/u));
-    const maskedObjectIds = new Set(
-        rows
-            .filter((parts) => Number(parts[0]) === pageNumber && Number(parts[7]) === 1 && ['image', 'mask', 'smask'].includes(parts[2]))
-            .map((parts) => Number(parts[10]))
-            .filter((objectId) => Number.isSafeInteger(objectId) && objectId > 0),
-    );
-    const candidates = rows
-        .filter((parts) => Number(parts[0]) === pageNumber && parts[2] === 'image')
-        .map((parts) => ({
-            area: Number(parts[3]) * Number(parts[4]),
-            bitsPerComponent: Number(parts[7]),
-            objectId: Number(parts[10]),
-            xPpi: Number(parts[12]),
-            yPpi: Number(parts[13]),
-        }))
-        .filter(
-            (candidate) =>
-                Number.isFinite(candidate.area) &&
-                Number.isFinite(candidate.xPpi) &&
-                candidate.xPpi > 0 &&
-                Number.isFinite(candidate.yPpi) &&
-                candidate.yPpi > 0,
-        );
-    candidates.sort((left, right) => right.area - left.area);
-    const dominant = candidates[0];
-    const largestBilevelArea = candidates
-        .filter((candidate) => candidate.bitsPerComponent === 1)
-        .reduce((largest, candidate) => Math.max(largest, candidate.area), 0);
-    const background = candidates
-        .filter((candidate) => candidate.bitsPerComponent > 1 && !maskedObjectIds.has(candidate.objectId))
-        .sort((left, right) => right.area - left.area)[0];
-    return {
-        detected: dominant !== undefined,
-        dpi: dominant ? Math.max(1, Math.round(Math.max(dominant.xPpi, dominant.yPpi))) : 300,
-        backgroundDpi: background ? Math.max(1, Math.round(Math.max(background.xPpi, background.yPpi))) : undefined,
-        hasBilevelLayer: rows.some(
-            (parts) => Number(parts[0]) === pageNumber && Number(parts[7]) === 1 && ['image', 'mask', 'smask'].includes(parts[2]),
-        ),
-        hasDominantBilevelLayer: dominant !== undefined && largestBilevelArea >= dominant.area * 0.95,
-    };
-}
-
-const qpdfObjectTableByPath = new Map();
-
-async function readQpdfObjectTable(pdfPath) {
-    let pending = qpdfObjectTableByPath.get(pdfPath);
-    if (pending === undefined) {
-        pending = run('qpdf', ['--json', '--json-stream-data=none', '--json-key=qpdf', pdfPath]).then((result) => {
-            const parsed = JSON.parse(result.stdout);
-            const objects = [...parsed.qpdf]
-                .reverse()
-                .find((entry) => entry !== null && typeof entry === 'object' && Object.keys(entry).some((key) => key.startsWith('obj:')));
-            if (objects === undefined) {
-                throw new Error('qpdf JSON contains no object table');
-            }
-            return objects;
-        });
-        qpdfObjectTableByPath.set(pdfPath, pending);
-    }
-    return pending;
-}
-
-function sourceMrcMaskDecode(objects, foreground) {
-    const foregroundReference = `${foreground[10]} ${foreground[11]} R`;
-    const foregroundDictionary = objects[`obj:${foregroundReference}`]?.stream?.dict;
-    const maskReference = foregroundDictionary?.['/SMask'];
-    const maskDictionary = typeof maskReference === 'string' ? objects[`obj:${maskReference}`]?.stream?.dict : undefined;
-    if (maskDictionary?.['/Filter'] !== '/JBIG2Decode' || maskDictionary?.['/BitsPerComponent'] !== 1) {
-        throw new Error('MRC foreground does not reference a one-bit JBIG2 soft mask');
-    }
-    const decode = maskDictionary['/Decode'];
-    if (decode === undefined || (Array.isArray(decode) && decode.length === 2 && decode[0] === 0 && decode[1] === 1)) {
-        return 'default';
-    }
-    if (Array.isArray(decode) && decode.length === 2 && decode[0] === 1 && decode[1] === 0) {
-        return 'inverted';
-    }
-    throw new Error(`Unsupported MRC soft-mask Decode array: ${JSON.stringify(decode)}`);
-}
-
-async function extractMrcLayers(pdfPath, pageNumber, selectionOutputPath, backgroundOutputPath, foregroundOutputPath) {
-    const listing = await run('pdfimages', ['-f', String(pageNumber), '-l', String(pageNumber), '-list', pdfPath]);
-    const rows = listing.stdout
-        .split(/\r?\n/u)
-        .map((line) => line.trim().split(/\s+/u))
-        .filter(
-            (parts) =>
-                parts.length >= 14 &&
-                Number.isSafeInteger(Number(parts[3])) &&
-                Number(parts[3]) > 0 &&
-                Number.isSafeInteger(Number(parts[4])) &&
-                Number(parts[4]) > 0,
-        );
-    const candidateIndex = rows.reduce((best, parts, index) => {
-        if (parts[2] !== 'smask' || Number(parts[7]) !== 1) {
-            return best;
-        }
-        if (best < 0) {
-            return index;
-        }
-        const area = Number(parts[3]) * Number(parts[4]);
-        const bestArea = Number(rows[best][3]) * Number(rows[best][4]);
-        return area > bestArea ? index : best;
-    }, -1);
-    if (candidateIndex < 0) {
-        return null;
-    }
-    const selection = rows[candidateIndex];
-    const foregroundIndex = candidateIndex - 1;
-    const foreground = rows[foregroundIndex];
-    if (
-        foreground === undefined ||
-        foreground[2] !== 'image' ||
-        Number(foreground[3]) !== Number(selection[3]) ||
-        Number(foreground[4]) !== Number(selection[4])
-    ) {
-        return null;
-    }
-    const selectionAspect = Number(selection[3]) / Number(selection[4]);
-    const selectionDpi = Math.min(Number(selection[12]), Number(selection[13]));
-    const backgroundIndex =
-        rows
-            .map((parts, index) => ({
-                area: Number(parts[3]) * Number(parts[4]),
-                index,
-                parts,
-            }))
-            .filter(
-                (candidate) =>
-                    candidate.index !== foregroundIndex &&
-                    candidate.parts[2] === 'image' &&
-                    Number(candidate.parts[7]) > 1 &&
-                    Math.min(Number(candidate.parts[12]), Number(candidate.parts[13])) <= selectionDpi &&
-                    Math.abs(Number(candidate.parts[3]) / Number(candidate.parts[4]) / selectionAspect - 1) <= 0.02,
-            )
-            .sort((left, right) => right.area - left.area)[0]?.index ?? -1;
-    if (backgroundIndex < 0) {
-        return null;
-    }
-    const selectionMaskDecode = sourceMrcMaskDecode(await readQpdfObjectTable(pdfPath), foreground);
-    const prefixName = `.${selectionOutputPath.split('/').at(-1)}-extract`;
-    const prefix = join(dirname(selectionOutputPath), prefixName);
-    const rawPrefixName = `.${foregroundOutputPath.split('/').at(-1)}-raw`;
-    const rawPrefix = join(dirname(selectionOutputPath), rawPrefixName);
-    try {
-        await run('pdfimages', ['-f', String(pageNumber), '-l', String(pageNumber), '-png', pdfPath, prefix]);
-        const extractedSelectionPath = `${prefix}-${String(candidateIndex).padStart(3, '0')}.png`;
-        const extractedBackgroundPath = `${prefix}-${String(backgroundIndex).padStart(3, '0')}.png`;
-        if (!(await readableFile(extractedSelectionPath))) {
-            throw new Error(`MRC selection mask extraction failed for page ${pageNumber}`);
-        }
-        if (!(await readableFile(extractedBackgroundPath))) {
-            throw new Error(`MRC background extraction failed for page ${pageNumber}`);
-        }
-        await rename(extractedBackgroundPath, backgroundOutputPath);
-        await rm(extractedSelectionPath, { force: true });
-        await run('pdfimages', ['-f', String(pageNumber), '-l', String(pageNumber), '-all', pdfPath, rawPrefix]);
-        const extractedForegroundPath = `${rawPrefix}-${String(foregroundIndex).padStart(3, '0')}.jp2`;
-        const extractedSelectionRawPath = `${rawPrefix}-${String(candidateIndex).padStart(3, '0')}.jb2e`;
-        if (!(await readableFile(extractedForegroundPath)) || !(await readableFile(extractedSelectionRawPath))) {
-            throw new Error(`MRC compact layer extraction failed for page ${pageNumber}`);
-        }
-        await Promise.all([
-            rename(extractedForegroundPath, foregroundOutputPath),
-            rename(extractedSelectionRawPath, selectionOutputPath),
-            writeFile(`${selectionOutputPath}.decode`, `${selectionMaskDecode}\n`),
-        ]);
-        return {
-            backgroundPath: backgroundOutputPath,
-            foregroundHeight: Number(foreground[4]),
-            foregroundPath: foregroundOutputPath,
-            foregroundWidth: Number(foreground[3]),
-            selectionMaskDecode,
-            selectionMaskPath: selectionOutputPath,
-        };
-    } finally {
-        const siblings = await readdir(dirname(selectionOutputPath)).catch(() => []);
-        await Promise.all(
-            siblings
-                .filter((name) => name.startsWith(`${prefixName}-`) || name.startsWith(`${rawPrefixName}-`))
-                .map((name) => rm(join(dirname(selectionOutputPath), name), { force: true })),
-        );
-    }
-}
-
 async function sha256File(path) {
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(path)) {
@@ -576,8 +391,6 @@ async function sha256File(path) {
     }
     return hash.digest('hex');
 }
-
-const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/iu;
 
 function resolveFixtureExpectedSha256(fixture) {
     const configured = [fixture.sha256, fixture.expectedSha256].filter((value) => value !== undefined);
@@ -693,168 +506,6 @@ async function extractedImageBytes(prefix, images) {
     return sizes.reduce((sum, size) => sum + size, 0);
 }
 
-function parsePdfPageBoxes(output) {
-    const pages = new Map();
-    for (const line of output.split(/\r?\n/u)) {
-        const match = /^Page\s+(\d+)\s+CropBox:\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/u.exec(line);
-        if (!match) {
-            continue;
-        }
-        const [pageNumber, x1, y1, x2, y2] = match.slice(1).map(Number);
-        pages.set(pageNumber, {
-            height: y2 - y1,
-            width: x2 - x1,
-            x: x1,
-            y: y1,
-        });
-    }
-    return pages;
-}
-
-function sourceMrcForegroundPdfMatrix(page, pageWidthPoints, pageHeightPoints) {
-    const { metadata, trustedMrcLayers } = page;
-    const positiveFinite = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0;
-    const matrix = metadata.forwardTransform?.matrix;
-    if (
-        trustedMrcLayers === null ||
-        trustedMrcLayers === undefined ||
-        matrix === undefined ||
-        !positiveFinite(metadata.inputWidthPx) ||
-        !positiveFinite(metadata.inputHeightPx) ||
-        !positiveFinite(metadata.outputWidthPx) ||
-        !positiveFinite(metadata.outputHeightPx) ||
-        (metadata.intrinsicRasterWidthPx !== undefined &&
-            metadata.intrinsicRasterWidthPx !== null &&
-            !positiveFinite(metadata.intrinsicRasterWidthPx)) ||
-        (metadata.intrinsicRasterHeightPx !== undefined &&
-            metadata.intrinsicRasterHeightPx !== null &&
-            !positiveFinite(metadata.intrinsicRasterHeightPx)) ||
-        metadata.rotationDegrees !== 0 ||
-        metadata.dewarpMapping != null
-    ) {
-        throw new Error(`Page ${page.sourcePageNumber} cannot preserve source MRC foreground geometry`);
-    }
-    return buildScanCleanupSourceMrcForegroundPdfMatrix(metadata, trustedMrcLayers, pageWidthPoints, pageHeightPoints);
-}
-
-function compactSourceInstruction(page, pageBox) {
-    const metadata = page.metadata;
-    if (
-        page.preserveOriginalQuality !== true ||
-        !page.sourceHasBilevelLayer ||
-        metadata.half !== 'full' ||
-        metadata.skewApplied ||
-        metadata.dewarpModel != null ||
-        metadata.cropRect === undefined ||
-        metadata.inputWidthPx === undefined ||
-        metadata.inputHeightPx === undefined ||
-        pageBox === undefined
-    ) {
-        return null;
-    }
-    const sourceCrop = {
-        x: pageBox.x + (metadata.cropRect.xPx / metadata.inputWidthPx) * pageBox.width,
-        y: pageBox.y + pageBox.height - ((metadata.cropRect.yPx + metadata.cropRect.heightPx) / metadata.inputHeightPx) * pageBox.height,
-        width: (metadata.cropRect.widthPx / metadata.inputWidthPx) * pageBox.width,
-        height: (metadata.cropRect.heightPx / metadata.inputHeightPx) * pageBox.height,
-    };
-    const targetWidth = metadata.matchedCanvasTargetWidthPoints ?? (metadata.canvasWidthPx / page.renderDpi) * 72;
-    const targetHeight = metadata.matchedCanvasTargetHeightPoints ?? (metadata.canvasHeightPx / page.renderDpi) * 72;
-    const scale = Math.min(targetWidth / sourceCrop.width, targetHeight / sourceCrop.height);
-    if (!Number.isFinite(scale) || scale <= 0) {
-        return null;
-    }
-    // The corpus uses the production default top-center placement.
-    const placedX = sourceCrop.x * scale + (sourceCrop.width * scale - targetWidth) / 2;
-    const placedY = sourceCrop.y * scale + sourceCrop.height * scale - targetHeight;
-    return {
-        sourcePageIndex: page.sourcePageNumber - 1,
-        rotationQuarterTurns: 0,
-        outputs: [
-            {
-                cropRect: {
-                    x: 0,
-                    y: 0,
-                    width: targetWidth,
-                    height: targetHeight,
-                },
-                contentTransform: {
-                    scale,
-                    translateX: -placedX,
-                    translateY: -placedY,
-                },
-            },
-        ],
-    };
-}
-
-function tonalJpegQuality(mode) {
-    if (mode === 'color') {
-        return 87;
-    }
-    if (mode === 'grayscale' || mode === 'mixed') {
-        return 85;
-    }
-    return null;
-}
-
-async function rasterize(pdfPath, pageNumber, dpi, outputPrefix) {
-    const outputPath = `${outputPrefix}.png`;
-    if (await readableFile(outputPath)) {
-        try {
-            const header = await readPngHeader(outputPath);
-            if (header.width > 0 && header.height > 0) {
-                return outputPath;
-            }
-        } catch {
-            // A prior interrupted raster is not reusable; Poppler will replace it.
-        }
-    }
-    await run('pdftoppm', [
-        '-f',
-        String(pageNumber),
-        '-l',
-        String(pageNumber),
-        '-r',
-        String(dpi),
-        '-png',
-        '-singlefile',
-        pdfPath,
-        outputPrefix,
-    ]);
-    return outputPath;
-}
-
-function resolveSafeRenderDpi(requestedRenderDpi, maxPixels, sourceDpi, dimensions) {
-    const maxDimensionDpi = sourceDpi * Math.min(MAX_DIMENSION_PX / dimensions.width, MAX_DIMENSION_PX / dimensions.height);
-    const maxPixelDpi = sourceDpi * Math.sqrt(maxPixels / (dimensions.width * dimensions.height));
-    return Math.max(1, Math.floor(Math.min(requestedRenderDpi, maxDimensionDpi, maxPixelDpi)));
-}
-
-async function runSidecar(manifestPath, manifestScope) {
-    const progress = [];
-    const logs = [];
-    await runScanCleanupEngineManifest(
-        defaultScanCleanupBinary,
-        manifestPath,
-        new AbortController().signal,
-        (level, message) => logs.push(JSON.stringify({ level, message })),
-        (event) => {
-            progress.push(JSON.stringify(event));
-        },
-        { allowedPathRoot: manifestScope.allowedPathRoot },
-    );
-    return {
-        stdout: progress.map((line) => line + '\n').join(''),
-        stderr: logs.map((line) => line + '\n').join(''),
-    };
-}
-
-async function clearRenderTargets(pages) {
-    const paths = pages.flatMap((page) => [page.pageMetadataPath, ...page.outputs.flatMap((output) => Object.values(output))]);
-    await Promise.all(paths.map((path) => rm(path, { force: true })));
-}
-
 async function readableFile(path) {
     try {
         await access(path, fsConstants.R_OK);
@@ -862,59 +513,6 @@ async function readableFile(path) {
     } catch {
         return false;
     }
-}
-
-function buildRenderManifestPage(page, fixtureDir, renderMode) {
-    const isPreview = renderMode === 'preview';
-    const pagePrefix = isPreview ? 'preview' : 'clean';
-    const pageNumber = page.pageNumber;
-    const pageDpi = isPreview ? page.detectionDpi : page.renderDpi;
-    const renderPlan = isPreview
-        ? {
-              // The UI preview is rendered in intrinsic output space. Matched
-              // document canvases are a final-PDF assembly concern and require a
-              // documentCanvas plan that is not available until all sheets exist.
-              matchPageSize: false,
-              ...corpusPagePlan(page.analysis, [], page.detectionDimensions),
-          }
-        : { ...corpusPagePlan(page.analysis, page.previewOutputs, page.detectionDimensions) };
-    return {
-        inputPath: isPreview ? page.detectionRaster : page.renderRaster,
-        ...(page.trustedMrcLayers === null
-            ? {}
-            : {
-                  trustedForegroundMaskPath: page.trustedMrcLayers.selectionMaskPath,
-                  trustedMrcBackgroundPath: page.trustedMrcLayers.backgroundPath,
-              }),
-        pageNumber,
-        dpi: pageDpi,
-        sourceDpi: page.sourceDpi,
-        ...(page.sourceHasBilevelLayer ? { sourceHasBilevelLayer: true } : {}),
-        ...(page.sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi: page.sourceBackgroundDpi }),
-        requestedRenderDpi: isPreview ? page.detectionDpi : page.requestedRenderDpi,
-        pageMetadataPath: join(fixtureDir, `${pagePrefix}-${pageNumber}-page.json`),
-        resolvedOutputMode: page.analysis.recommendedOutputMode,
-        ...(page.analysis.softAlphaForegroundRecommendation === undefined
-            ? {}
-            : { preferSoftAlphaForeground: page.analysis.softAlphaForegroundRecommendation }),
-        resolvedOptions: renderPlan,
-        outputs: [0, 1].map((index) => {
-            const outputPrefix = `${pagePrefix}-${pageNumber}-${index}`;
-            const tonePreservationOutput = isPreview
-                ? {}
-                : { tonePreservationAlphaOutputPath: join(fixtureDir, `${outputPrefix}-tone-preservation-alpha.png`) };
-            return {
-                outputPath: join(fixtureDir, `${outputPrefix}.png`),
-                metadataPath: join(fixtureDir, `${outputPrefix}.json`),
-                bilevelOutputPath: join(fixtureDir, `${outputPrefix}.pbm`),
-                backgroundOutputPath: join(fixtureDir, `${outputPrefix}-background.png`),
-                foregroundMaskOutputPath: join(fixtureDir, `${outputPrefix}-mask.pbm`),
-                foregroundAlphaOutputPath: join(fixtureDir, `${outputPrefix}-alpha.pgm`),
-                pictureMaskOutputPath: join(fixtureDir, `${outputPrefix}-picture-mask.pbm`),
-                ...tonePreservationOutput,
-            };
-        }),
-    };
 }
 
 export function parsePdfImages(output) {
@@ -1079,334 +677,501 @@ export function reconcileScannerBoundaryExceptions(artifacts, exceptions) {
     };
 }
 
+function scaledContentBox(previewOutput, finalGeometry) {
+    const box = previewOutput?.contentBox;
+    const previewRegion = previewOutput?.sourceRegion;
+    const finalRegion = finalGeometry?.sourceRegion;
+    if (
+        !box ||
+        !previewRegion ||
+        !finalRegion ||
+        previewRegion.widthPx <= 0 ||
+        previewRegion.heightPx <= 0 ||
+        finalRegion.widthPx <= 0 ||
+        finalRegion.heightPx <= 0
+    ) {
+        return null;
+    }
+    const scaleX = finalRegion.widthPx / previewRegion.widthPx;
+    const scaleY = finalRegion.heightPx / previewRegion.heightPx;
+    return {
+        xPx: box.xPx * scaleX,
+        yPx: box.yPx * scaleY,
+        widthPx: box.widthPx * scaleX,
+        heightPx: box.heightPx * scaleY,
+    };
+}
+
+function normalizedRectInSheet(rect, width, height, rotationDegrees = 0) {
+    const fullWidth = rotationDegrees === 90 || rotationDegrees === 270 ? height : width;
+    const fullHeight = rotationDegrees === 90 || rotationDegrees === 270 ? width : height;
+    if (!rect || fullWidth <= 0 || fullHeight <= 0 || rect.widthPx <= 0 || rect.heightPx <= 0) {
+        return null;
+    }
+    return {
+        x: rect.xPx / fullWidth,
+        y: rect.yPx / fullHeight,
+        width: rect.widthPx / fullWidth,
+        height: rect.heightPx / fullHeight,
+        fullWidth,
+        fullHeight,
+    };
+}
+
+function forwardTransformAngleDegrees(transform) {
+    const matrix = transform?.matrix;
+    if (!Array.isArray(matrix) || matrix.length < 2 || !Array.isArray(matrix[0]) || !Array.isArray(matrix[1])) {
+        return null;
+    }
+    const a = Number(matrix[0][0]);
+    const c = Number(matrix[1][0]);
+    if (!Number.isFinite(a) || !Number.isFinite(c)) {
+        return null;
+    }
+    return (Math.atan2(c, a) * 180) / Math.PI;
+}
+
+function enginePlanParityFailures(analysis, previewOutputs, finalRow, summaryWarnings) {
+    const failures = [];
+    const previewOutput = previewOutputs.find((output) => output.half === finalRow.half);
+    if (previewOutput === undefined) {
+        return [`missing preview output for ${String(finalRow.half)}`];
+    }
+    const paleCollapseGrayscaleFallback =
+        analysis.recommendedOutputMode === 'bw' &&
+        finalRow.semanticMode === 'grayscale' &&
+        Array.isArray(summaryWarnings) &&
+        summaryWarnings.some((warning) => typeof warning === 'string' && PALE_COLLAPSE_WARNING_PATTERN.test(warning));
+    if (finalRow.semanticMode !== analysis.recommendedOutputMode && !paleCollapseGrayscaleFallback) {
+        failures.push(`mode ${String(finalRow.semanticMode)} != ${String(analysis.recommendedOutputMode)}`);
+    }
+    const expectedTone = previewOutput.textToneDiagnostics;
+    if (expectedTone !== undefined && finalRow.textToneApplied !== (expectedTone.applied === true)) {
+        failures.push(`text tone applied=${String(finalRow.textToneApplied)} != canonical ${String(expectedTone.applied === true)}`);
+    }
+    const previewCrop = normalizedRectInSheet(
+        previewOutput.cropRect,
+        previewOutput.inputWidthPx,
+        previewOutput.inputHeightPx,
+        previewOutput.rotationDegrees ?? 0,
+    );
+    const finalGeometry = finalRow.renderGeometry;
+    const finalCrop = normalizedRectInSheet(
+        finalGeometry?.cropRect,
+        finalGeometry?.inputWidthPx,
+        finalGeometry?.inputHeightPx,
+        finalRow.rotationDegrees ?? 0,
+    );
+    if (previewCrop !== null && finalCrop !== null) {
+        const tolX = 1.0 / Math.max(1, Math.min(previewCrop.fullWidth, finalCrop.fullWidth)) + Number.EPSILON * 16;
+        const tolY = 1.0 / Math.max(1, Math.min(previewCrop.fullHeight, finalCrop.fullHeight)) + Number.EPSILON * 16;
+        if (
+            Math.abs(previewCrop.x - finalCrop.x) > tolX ||
+            Math.abs(previewCrop.width - finalCrop.width) > tolX * 2 ||
+            Math.abs(previewCrop.y - finalCrop.y) > tolY ||
+            Math.abs(previewCrop.height - finalCrop.height) > tolY * 2
+        ) {
+            failures.push(
+                `crop rect ${JSON.stringify({ x: finalCrop.x, y: finalCrop.y, width: finalCrop.width, height: finalCrop.height })} != canonical ${JSON.stringify({ x: previewCrop.x, y: previewCrop.y, width: previewCrop.width, height: previewCrop.height })}`,
+            );
+        }
+    }
+    if (previewOutput.skewApplied === true) {
+        const previewAngle = forwardTransformAngleDegrees(previewOutput.forwardTransform);
+        const finalAngle = forwardTransformAngleDegrees(finalGeometry?.forwardTransform);
+        if (previewAngle !== null && finalAngle !== null && Math.abs(previewAngle - finalAngle) > 0.05) {
+            failures.push(`skew ${finalAngle.toFixed(4)} != canonical ${previewAngle.toFixed(4)}`);
+        }
+    }
+    return failures;
+}
+
+async function runEnginePreview(sourcePdfPath, detectionPath, settings, pageNumber, fixtureDir, options = {}) {
+    const { detection = true, previewDpi, tag = detection ? 'preview' : 'final-input-analysis' } = options;
+    const previewBinPath = join(fixtureDir, `.${tag}-${String(pageNumber)}.bin`);
+    try {
+        const { report } = await runDesktopEngine(
+            {
+                kind: 'scan-convert',
+                options: {
+                    settings,
+                    preview: pageNumber,
+                    detection,
+                    ...(previewDpi === undefined ? {} : { previewDpi }),
+                },
+            },
+            detection ? [sourcePdfPath, detectionPath] : [sourcePdfPath],
+            { outputPath: previewBinPath },
+        );
+        if (!report.preview) {
+            throw new Error(`Engine preview for page ${String(pageNumber)} returned no preview payload`);
+        }
+        return report.preview;
+    } finally {
+        await rm(previewBinPath, { force: true });
+    }
+}
+
+function parsePbmP4(bytes) {
+    let index = 0;
+    const readToken = () => {
+        while (index < bytes.length) {
+            const byte = bytes[index];
+            if (byte === 0x23) {
+                while (index < bytes.length && bytes[index] !== 0x0a) {
+                    index += 1;
+                }
+            } else if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        const start = index;
+        while (index < bytes.length) {
+            const byte = bytes[index];
+            if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d || byte === 0x23) {
+                break;
+            }
+            index += 1;
+        }
+        return Buffer.from(bytes.subarray(start, index)).toString('ascii');
+    };
+    const magic = readToken();
+    if (magic !== 'P4') {
+        throw new Error(`Expected P4 PBM header, got "${magic}"`);
+    }
+    const width = Number.parseInt(readToken(), 10);
+    const height = Number.parseInt(readToken(), 10);
+    if (!Number.isSafeInteger(width) || width < 1 || !Number.isSafeInteger(height) || height < 1) {
+        throw new Error(`Invalid P4 PBM dimensions: ${String(width)}x${String(height)}`);
+    }
+    // Exactly one whitespace byte separates the height token from the raster data.
+    if (index >= bytes.length) {
+        throw new Error('Truncated P4 PBM header');
+    }
+    index += 1;
+    const rowBytes = Math.ceil(width / 8);
+    if (bytes.length - index < rowBytes * height) {
+        throw new Error(`Truncated P4 PBM data for ${String(width)}x${String(height)}`);
+    }
+    return {
+        data: bytes.subarray(index, index + rowBytes * height),
+        height,
+        rowBytes,
+        width,
+    };
+}
+
+/**
+ * Materialize a tight content PBM onto the full matched canvas when
+ * `pdfImagePlacement` placed the embedded stream inside margins. Both
+ * `scan-cleanup-artifact-audit.py` and `scannerBoundaryComponents` inspect
+ * canvas-space coordinates, while `compare -metric AE` compares the raw
+ * embedded stream directly.
+ */
+async function writeCanvasAlignedPbm(sourceMaskPath, targetCanvasPath, cleanMetadata) {
+    const raw = await readFile(sourceMaskPath);
+    const parsed = parsePbmP4(raw);
+    const canvasWidth = Math.round(Number(cleanMetadata.canvasWidthPx) || parsed.width);
+    const canvasHeight = Math.round(Number(cleanMetadata.canvasHeightPx) || parsed.height);
+    const offsetX = Math.round(Number(cleanMetadata.placementOffsetXPx) || 0);
+    const offsetY = Math.round(Number(cleanMetadata.placementOffsetYPx) || 0);
+    const contentWidth = Math.round(Number(cleanMetadata.matchedCanvasContentWidthPx) || parsed.width);
+    const contentHeight = Math.round(Number(cleanMetadata.matchedCanvasContentHeightPx) || parsed.height);
+    const overflowLeft = Math.round(Number(cleanMetadata.matchedCanvasIntrinsicOverflowLeftPx) || 0);
+    const overflowTop = Math.round(Number(cleanMetadata.matchedCanvasIntrinsicOverflowTopPx) || 0);
+    if (
+        !cleanMetadata.pdfImagePlacement ||
+        (canvasWidth === parsed.width &&
+            canvasHeight === parsed.height &&
+            offsetX === 0 &&
+            offsetY === 0 &&
+            contentWidth === parsed.width &&
+            contentHeight === parsed.height)
+    ) {
+        await writeFile(targetCanvasPath, raw);
+        return;
+    }
+    const dstRowBytes = Math.ceil(canvasWidth / 8);
+    const dstData = new Uint8Array(canvasHeight * dstRowBytes);
+    const drawWidth = Math.max(1, contentWidth);
+    const drawHeight = Math.max(1, contentHeight);
+    for (let dy = 0; dy < drawHeight; dy += 1) {
+        const canvasY = offsetY - overflowTop + dy;
+        if (canvasY < 0 || canvasY >= canvasHeight) {
+            continue;
+        }
+        const srcY = Math.min(parsed.height - 1, Math.floor((dy * parsed.height) / drawHeight));
+        const srcRowOffset = srcY * parsed.rowBytes;
+        const dstRowOffset = canvasY * dstRowBytes;
+        for (let dx = 0; dx < drawWidth; dx += 1) {
+            const canvasX = offsetX - overflowLeft + dx;
+            if (canvasX < 0 || canvasX >= canvasWidth) {
+                continue;
+            }
+            const srcX = Math.min(parsed.width - 1, Math.floor((dx * parsed.width) / drawWidth));
+            if ((parsed.data[srcRowOffset + (srcX >> 3)] >> (7 - (srcX & 7))) & 1) {
+                dstData[dstRowOffset + (canvasX >> 3)] |= 1 << (7 - (canvasX & 7));
+            }
+        }
+    }
+    const header = Buffer.from(`P4\n${String(canvasWidth)} ${String(canvasHeight)}\n`, 'ascii');
+    await writeFile(targetCanvasPath, Buffer.concat([header, dstData]));
+}
+
+async function locateConversionJobScratchDir(conversionScratch) {
+    const entries = (await readdir(conversionScratch, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory());
+    return entries.length === 1 ? join(conversionScratch, entries[0].name) : null;
+}
+
 async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission) {
     const fixtureOptions = resolveFixtureOptions(fixture);
+    const engineSettings = {
+        ...fixtureOptions,
+        ...(fixture.preserveOriginalQuality === true ? { preserveOriginalQuality: true } : {}),
+    };
     const report = assertionReporter(fixture.id);
     const fixtureDir = join(workRoot, fixture.id);
-    const manifestScope = createScanCleanupDiagnosticsManifestScope(fixtureDir, buildRunnableNativeScanCleanupManifest);
     await mkdir(fixtureDir, { recursive: true });
     console.log(`\n${fixture.id}`);
-    const sourcePageBoxes = parsePdfPageBoxes(
-        (
-            await run('pdfinfo', [
-                '-f',
-                String(Math.min(...fixture.pages)),
-                '-l',
-                String(Math.max(...fixture.pages)),
-                '-box',
-                fixture.pdfPath,
-            ])
-        ).stdout,
-    );
 
-    const rasterRuns = await mapWithConcurrency(fixture.pages, corpusPageConcurrency, async (pageNumber) => {
-        const dpiListing = await run('pdfimages', ['-f', String(pageNumber), '-l', String(pageNumber), '-list', fixture.pdfPath]);
-        const {
-            detected: sourceRasterDetected,
-            dpi: sourceDpi,
-            hasBilevelLayer: sourceHasBilevelLayer,
-            hasDominantBilevelLayer: sourceHasDominantBilevelLayer,
-            backgroundDpi: sourceBackgroundDpi,
-        } = parseDominantSourceDpi(dpiListing.stdout, pageNumber);
-        const sourceRaster = await rasterize(
-            fixture.pdfPath,
-            pageNumber,
-            sourceDpi,
-            join(fixtureDir, `source-${pageNumber}-${sourceDpi}dpi`),
-        );
-        const detectionDpi = Math.min(DETECTION_DPI, sourceDpi);
-        const detectionRaster =
-            detectionDpi === sourceDpi
-                ? sourceRaster
-                : await rasterize(
-                      fixture.pdfPath,
-                      pageNumber,
-                      detectionDpi,
-                      join(fixtureDir, `detection-${pageNumber}-${detectionDpi}dpi`),
-                  );
-        const detectionDimensions = await readPngHeader(detectionRaster);
-        return {
-            detectionDpi,
-            detectionDimensions,
-            detectionRaster,
-            pageNumber,
-            sourceDpi,
-            sourceRasterDetected,
-            sourceHasBilevelLayer,
-            sourceHasDominantBilevelLayer,
-            sourceBackgroundDpi,
-            sourceRaster,
-        };
-    });
-    const detectionAnalysisManifestPath = join(fixtureDir, 'detection-analysis-manifest.json');
-    const detectionAnalysisManifest = manifestScope.buildManifest({
-        operation: 'analyze',
-        renderMode: 'final',
-        canvasScope: 'page',
-        qualityPath: 'raster',
-        options: fixtureOptions,
-        pages: rasterRuns.map((page) => ({
-            inputPath: page.detectionRaster,
-            pageNumber: page.pageNumber,
-            dpi: page.detectionDpi,
-            sourceDpi: page.sourceDpi,
-            ...(page.sourceHasBilevelLayer ? { sourceHasBilevelLayer: true } : {}),
-            ...(page.sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi: page.sourceBackgroundDpi }),
-            pageMetadataPath: join(fixtureDir, `analysis-${page.pageNumber}.json`),
-            outputs: [],
-        })),
-    });
-    await writeFile(detectionAnalysisManifestPath, JSON.stringify(detectionAnalysisManifest, null, 2));
-    const detectionAnalysisRun = await runSidecar(detectionAnalysisManifestPath, manifestScope);
-    await Promise.all([
-        writeFile(join(fixtureDir, 'detection-analysis-stdout.jsonl'), detectionAnalysisRun.stdout),
-        writeFile(join(fixtureDir, 'detection-analysis-stderr.jsonl'), detectionAnalysisRun.stderr),
-    ]);
+    const detection = await detectFile(fixture.pdfPath, engineSettings, fixtureDir, true);
     const analyzedRuns = await Promise.all(
-        rasterRuns.map(async (page) => ({
-            ...page,
-            analysis: JSON.parse(await readFile(join(fixtureDir, `analysis-${page.pageNumber}.json`), 'utf8')),
-        })),
-    );
-    const renderedRuns = await mapWithConcurrency(analyzedRuns, corpusPageConcurrency, async (page) => {
-        const { analysis, pageNumber, sourceDpi, sourceHasBilevelLayer, sourceRasterDetected, sourceRaster } = page;
-        const outputCarriesBinaryLayer = analysis.recommendedOutputMode === 'bw' || analysis.recommendedOutputMode === 'mixed';
-        const requestedRenderDpi = resolveScanCleanupRequestedRenderDpi({
-            sourceDpi,
-            outputCarriesBinaryLayer,
-            sourceRasterDetected,
-        });
-        const renderDpi = outputCarriesBinaryLayer
-            ? resolveSafeRenderDpi(
-                  requestedRenderDpi,
-                  analysis.recommendedOutputMode === 'bw' ? MAX_BILEVEL_PIXELS : MAX_CONTINUOUS_TONE_PIXELS,
-                  sourceDpi,
-                  await readPngHeader(sourceRaster),
-              )
-            : sourceDpi;
-        const renderRaster =
-            renderDpi === sourceDpi
-                ? sourceRaster
-                : await rasterize(fixture.pdfPath, pageNumber, renderDpi, join(fixtureDir, `render-${pageNumber}-${renderDpi}dpi`));
-        const trustedMrcLayers =
-            sourceHasBilevelLayer && (analysis.recommendedOutputMode === 'bw' || analysis.recommendedOutputMode === 'mixed')
-                ? await extractMrcLayers(
-                      fixture.pdfPath,
-                      pageNumber,
-                      join(fixtureDir, `source-${pageNumber}-mrc-selection.jb2e`),
-                      join(fixtureDir, `source-${pageNumber}-mrc-background.png`),
-                      join(fixtureDir, `source-${pageNumber}-mrc-foreground.jp2`),
-                  )
-                : null;
-        const finalAnalysisMetadataPath = join(fixtureDir, `final-input-analysis-${pageNumber}.json`);
-        return {
-            ...page,
-            finalAnalysisMetadataPath,
-            renderDpi,
-            renderRaster,
-            requestedRenderDpi,
-            trustedMrcLayers,
-        };
-    });
-    const finalAnalysisManifestPath = join(fixtureDir, 'final-input-analysis-manifest.json');
-    const finalAnalysisManifest = manifestScope.buildManifest({
-        operation: 'analyze',
-        renderMode: 'final',
-        canvasScope: 'page',
-        qualityPath: 'raster',
-        options: fixtureOptions,
-        pages: renderedRuns.map((page) => ({
-            inputPath: page.renderRaster,
-            pageNumber: page.pageNumber,
-            dpi: page.renderDpi,
-            sourceDpi: page.sourceDpi,
-            ...(page.sourceHasBilevelLayer ? { sourceHasBilevelLayer: true } : {}),
-            ...(page.sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi: page.sourceBackgroundDpi }),
-            requestedRenderDpi: page.requestedRenderDpi,
-            pageMetadataPath: page.finalAnalysisMetadataPath,
-            outputs: [],
-        })),
-    });
-    await writeFile(finalAnalysisManifestPath, JSON.stringify(finalAnalysisManifest, null, 2));
-    const finalAnalysisRun = await runSidecar(finalAnalysisManifestPath, manifestScope);
-    await Promise.all([
-        writeFile(join(fixtureDir, 'final-input-analysis-stdout.jsonl'), finalAnalysisRun.stdout),
-        writeFile(join(fixtureDir, 'final-input-analysis-stderr.jsonl'), finalAnalysisRun.stderr),
-    ]);
-    const pageRuns = await Promise.all(
-        renderedRuns.map(async (page) => ({
-            ...page,
-            finalInputAnalysis: JSON.parse(await readFile(page.finalAnalysisMetadataPath, 'utf8')),
-        })),
-    );
-
-    const previewPages = pageRuns.map((page) => buildRenderManifestPage(page, fixtureDir, 'preview'));
-    const previewManifestPath = join(fixtureDir, 'preview-render-manifest.json');
-    const previewManifest = manifestScope.buildManifest({
-        operation: 'render',
-        renderMode: 'preview',
-        canvasScope: 'page',
-        qualityPath: 'raster',
-        options: fixtureOptions,
-        pages: previewPages,
-    });
-    await writeFile(previewManifestPath, JSON.stringify(previewManifest, null, 2));
-    await clearRenderTargets(previewPages);
-    await runSidecar(previewManifestPath, manifestScope);
-    const previewRuns = await Promise.all(
-        pageRuns.map(async (page, pageIndex) => {
-            const previewOutputs = [];
-            for (const output of previewPages[pageIndex].outputs) {
-                if (!(await readableFile(output.metadataPath))) {
-                    continue;
-                }
-                previewOutputs.push(JSON.parse(await readFile(output.metadataPath, 'utf8')));
-            }
-            if (previewOutputs.length === 0) {
-                throw new Error(`Preview plan for page ${page.pageNumber} produced no output metadata`);
-            }
+        fixture.pages.map(async (pageNumber) => {
+            const analysis = await readVerdict(detection.path, pageNumber);
+            const analysisMetadataPath = join(fixtureDir, `analysis-${String(pageNumber)}.json`);
+            await writeFile(analysisMetadataPath, `${JSON.stringify(analysis, null, 2)}\n`);
+            const sourceDpi = Number(analysis.sourcePageMetadata?.sourceDpi) || 300;
+            const detectionDpi = Number(analysis.outputModeDiagnostics?.analysisDpi) || Math.min(DETECTION_DPI, sourceDpi);
             return {
-                ...page,
-                previewOutputs,
+                analysis,
+                analysisMetadataPath,
+                detectionDpi,
+                pageNumber,
+                sourceDpi,
             };
         }),
     );
 
-    const renderPages = previewRuns.map((page) => buildRenderManifestPage(page, fixtureDir, 'final'));
-    const sourceSheets = previewRuns.flatMap((page) =>
-        page.previewOutputs.map((output) => ({
-            heightPoints: (output.sourceRegion.heightPx / page.detectionDpi) * 72,
-            widthPoints: (output.sourceRegion.widthPx / page.detectionDpi) * 72,
-        })),
-    );
-    if (sourceSheets.length === 0) {
-        throw new Error(`Fixture "${fixture.id}" produced no source sheets to match`);
+    const conversionScratch = join(fixtureDir, '.engine-conversion-scratch');
+    await mkdir(conversionScratch, { recursive: true });
+    const outputPdfPath = join(fixtureDir, `${fixture.id}.pdf`);
+    const diagnosticMaskPages = Array.from({ length: fixture.pages.length * 2 }, (_, index) => index + 1);
+    let convertReport;
+    let combineWallMs;
+    const maskCopies = new Map();
+    try {
+        const combineStartedAt = performance.now();
+        const result = await runDesktopEngine(
+            {
+                kind: 'scan-convert',
+                options: {
+                    settings: engineSettings,
+                    pages: fixture.pages,
+                    detection: true,
+                    diagnostics: true,
+                    diagnosticMaskPages,
+                },
+            },
+            [fixture.pdfPath, detection.path],
+            { outputPath: outputPdfPath, scratch: conversionScratch },
+        );
+        combineWallMs = performance.now() - combineStartedAt;
+        if (!result.output || !result.report.summary) {
+            throw new Error(`Scan conversion for fixture "${fixture.id}" did not produce a PDF`);
+        }
+        convertReport = result.report;
+        const jobScratchDir = await locateConversionJobScratchDir(conversionScratch);
+        if (jobScratchDir !== null) {
+            for (const row of convertReport.perPageStreamSizes) {
+                const outputPageNumber = row.outputPageNumber;
+                const maskSource = join(jobScratchDir, `mask-${String(outputPageNumber)}.pbm`);
+                if (await readableFile(maskSource)) {
+                    const stagedMask = join(fixtureDir, `output-mask-${String(outputPageNumber)}.pbm`);
+                    await copyFile(maskSource, stagedMask);
+                    maskCopies.set(outputPageNumber, stagedMask);
+                }
+            }
+        }
+    } finally {
+        await rm(conversionScratch, { force: true, recursive: true });
     }
-    const canvasDpi = Math.max(...previewRuns.map((page) => page.renderDpi));
-    const documentCanvas = {
-        heightPoints: Math.max(...sourceSheets.map((sheet) => sheet.heightPoints)),
-        widthPoints: Math.max(...sourceSheets.map((sheet) => sheet.widthPoints)),
-    };
-    const renderManifestPath = join(fixtureDir, 'render-manifest.json');
-    const renderManifest = manifestScope.buildManifest({
-        operation: 'render',
-        renderMode: 'final',
-        canvasScope: 'document',
-        qualityPath: 'raster',
-        options: fixtureOptions,
-        documentCanvas: {
-            ...documentCanvas,
-            heightPx: Math.max(1, Math.round((documentCanvas.heightPoints / 72) * canvasDpi)),
-            widthPx: Math.max(1, Math.round((documentCanvas.widthPoints / 72) * canvasDpi)),
-        },
-        pages: renderPages,
+
+    const finalRowsBySourcePage = new Map();
+    const rawRows =
+        convertReport.perPageStreamSizes.length > 0
+            ? convertReport.perPageStreamSizes
+            : convertReport.outputMappings
+                  .filter((mapping) => mapping.outputOrdinal !== null)
+                  .map((mapping) => ({
+                      sourcePageNumber: mapping.sourcePage,
+                      outputPageNumber: mapping.outputOrdinal,
+                      outputOrdinal: mapping.outputOrdinal,
+                      semanticMode: analyzedRuns.find((entry) => entry.pageNumber === mapping.sourcePage)?.analysis.recommendedOutputMode,
+                      representation: 'preserved-compact-source',
+                      preservationReason: 'lossless-preserve-original-quality',
+                      sourceDpi: analyzedRuns.find((entry) => entry.pageNumber === mapping.sourcePage)?.sourceDpi ?? 300,
+                      renderDpi: analyzedRuns.find((entry) => entry.pageNumber === mapping.sourcePage)?.sourceDpi ?? 300,
+                      half: mapping.half,
+                      rotationDegrees: mapping.rotationDegrees,
+                      textToneApplied: false,
+                      renderGeometry: {},
+                      streamBytes: {},
+                  }));
+    for (const row of rawRows) {
+        const list = finalRowsBySourcePage.get(row.sourcePageNumber) ?? [];
+        list.push(row);
+        finalRowsBySourcePage.set(row.sourcePageNumber, list);
+    }
+
+    const previewRuns = await mapWithConcurrency(analyzedRuns, corpusPageConcurrency, async (page) => {
+        const finalRows = finalRowsBySourcePage.get(page.pageNumber) ?? [];
+        const renderDpi = Number(finalRows[0]?.renderDpi) || page.sourceDpi;
+        const settledPreview = await runEnginePreview(fixture.pdfPath, detection.path, engineSettings, page.pageNumber, fixtureDir, {
+            detection: true,
+            tag: 'preview',
+        });
+        const previewOutputs = [];
+        const previewMetadataPaths = [];
+        for (const [outputIndex, output] of (settledPreview.outputs ?? []).entries()) {
+            const metadataPath = join(fixtureDir, `preview-${String(page.pageNumber)}-${String(outputIndex)}.json`);
+            await writeFile(metadataPath, `${JSON.stringify(output.metadata, null, 2)}\n`);
+            previewOutputs.push(output.metadata);
+            previewMetadataPaths.push(metadataPath);
+        }
+        if (previewOutputs.length === 0) {
+            throw new Error(`Preview plan for page ${String(page.pageNumber)} produced no output metadata`);
+        }
+
+        const finalAnalysisMetadataPath = join(fixtureDir, `final-input-analysis-${String(page.pageNumber)}.json`);
+        const finalInputAnalysis =
+            settledPreview.pageMetadata?.recommendedOutputMode !== undefined ? settledPreview.pageMetadata : page.analysis;
+        await writeFile(finalAnalysisMetadataPath, `${JSON.stringify(finalInputAnalysis, null, 2)}\n`);
+        return {
+            ...page,
+            finalAnalysisMetadataPath,
+            finalInputAnalysis,
+            previewMetadataPaths,
+            previewOutputs,
+            renderDpi,
+            requestedRenderDpi: renderDpi,
+        };
     });
-    await writeFile(renderManifestPath, JSON.stringify(renderManifest, null, 2));
-    await clearRenderTargets(renderPages);
-    await runSidecar(renderManifestPath, manifestScope);
 
     const combinedPages = [];
     const planParityFailures = [];
-    for (const [pageIndex, page] of previewRuns.entries()) {
-        const renderPage = renderPages[pageIndex];
+    const outputMetadataPathsBySourcePage = new Map();
+    const summaryWarnings = convertReport.summary.warnings ?? [];
+    for (const page of previewRuns) {
         const expectedPage = expectedFixture?.pages?.[String(page.pageNumber)];
-        const outputFiles = [];
-        for (const output of renderPage.outputs) {
-            // The sidecar publishes one raster per output and writes this
-            // metadata beside it, so its absence means the half was skipped.
-            if (!(await readableFile(output.metadataPath))) {
-                continue;
+        const pageFinalRows = (finalRowsBySourcePage.get(page.pageNumber) ?? []).sort(
+            (left, right) => left.outputPageNumber - right.outputPageNumber,
+        );
+        const pageMetadataPaths = [];
+        for (const [outputIndex, finalRow] of pageFinalRows.entries()) {
+            const parityFailures = enginePlanParityFailures(page.analysis, page.previewOutputs, finalRow, summaryWarnings);
+            planParityFailures.push(
+                ...parityFailures.map((failure) => `page ${String(page.pageNumber)} ${String(finalRow.half)}: ${failure}`),
+            );
+            const previewOutput = page.previewOutputs.find((output) => output.half === finalRow.half) ?? page.previewOutputs[outputIndex];
+            const geometry = finalRow.renderGeometry ?? {};
+            const contentBox = scaledContentBox(previewOutput, geometry);
+            const cleanMetadata = {
+                ...geometry,
+                half: finalRow.half,
+                outputMode: finalRow.semanticMode,
+                renderDpi: finalRow.renderDpi,
+                rotationDegrees: finalRow.rotationDegrees,
+                sourcePageIndex: finalRow.sourcePageNumber - 1,
+                illuminationNormalized: finalRow.illuminationNormalized,
+                binarizationMode: finalRow.binarizationMode,
+                ...(finalRow.preservationReason === 'auto-mixed-trusted-mrc-tone-preserved' ? { trustedMrcBackgroundPreserved: true } : {}),
+                ...(contentBox ? { contentBox } : {}),
+                ...(previewOutput?.contentDiagnostics ? { contentDiagnostics: previewOutput.contentDiagnostics } : {}),
+            };
+            const cleanMetadataPath = join(fixtureDir, `clean-${String(page.pageNumber)}-${String(outputIndex)}.json`);
+            await writeFile(cleanMetadataPath, `${JSON.stringify(cleanMetadata, null, 2)}\n`);
+            pageMetadataPaths.push(cleanMetadataPath);
+
+            const stagedMaskPath = maskCopies.get(finalRow.outputPageNumber) ?? null;
+            let bilevelPath = null;
+            let rawBilevelPath = null;
+            let foregroundMaskPath = null;
+            if (stagedMaskPath !== null) {
+                if (finalRow.representation === 'bilevel') {
+                    bilevelPath = join(fixtureDir, `clean-${String(page.pageNumber)}-${String(outputIndex)}.pbm`);
+                    rawBilevelPath = stagedMaskPath;
+                    await writeCanvasAlignedPbm(stagedMaskPath, bilevelPath, cleanMetadata);
+                } else if (finalRow.representation === 'mixed' && (finalRow.streamBytes?.foregroundMask ?? 0) > 0) {
+                    foregroundMaskPath = join(fixtureDir, `clean-${String(page.pageNumber)}-${String(outputIndex)}-mask.pbm`);
+                    await writeCanvasAlignedPbm(stagedMaskPath, foregroundMaskPath, cleanMetadata);
+                }
             }
-            const metadata = JSON.parse(await readFile(output.metadataPath, 'utf8'));
-            const parityFailures = pagePlanParityFailures(page.analysis, page.previewOutputs, metadata);
-            planParityFailures.push(...parityFailures.map((failure) => `page ${page.pageNumber} ${metadata.half}: ${failure}`));
-            const bilevelPath = metadata.bilevelWritten && (await readableFile(output.bilevelOutputPath)) ? output.bilevelOutputPath : null;
-            const layered =
-                metadata.layeredWritten &&
-                (await readableFile(output.backgroundOutputPath)) &&
-                (metadata.layeredForegroundKind === 'soft-alpha'
-                    ? await readableFile(output.foregroundAlphaOutputPath)
-                    : await readableFile(output.foregroundMaskOutputPath));
-            const backgroundPath = layered ? output.backgroundOutputPath : null;
-            const foregroundMaskPath = layered && metadata.layeredForegroundKind !== 'soft-alpha' ? output.foregroundMaskOutputPath : null;
-            const foregroundAlphaPath =
-                layered && metadata.layeredForegroundKind === 'soft-alpha' ? output.foregroundAlphaOutputPath : null;
-            const pictureMaskPath = (await readableFile(output.pictureMaskOutputPath)) ? output.pictureMaskOutputPath : null;
-            const backgroundIsColor = backgroundPath ? (await readPngHeader(backgroundPath)).isColor : false;
-            outputFiles.push({
-                backgroundIsColor,
-                backgroundPath,
-                bilevelPath,
-                foregroundMaskPath,
-                foregroundAlphaPath,
-                pictureMaskPath,
-                metadata,
-                outputPath: output.outputPath,
-            });
             combinedPages.push({
-                backgroundIsColor,
-                backgroundPath,
                 bilevelPath,
                 foregroundMaskPath,
-                foregroundAlphaPath,
-                pictureMaskPath,
-                metadata,
-                mode: page.analysis.recommendedOutputMode,
-                outputPath: output.outputPath,
-                renderDpi: metadata.renderDpi ?? page.renderDpi,
+                metadata: cleanMetadata,
+                mode: finalRow.semanticMode ?? page.analysis.recommendedOutputMode,
+                pdfPage: finalRow.outputPageNumber,
+                preservationReason: finalRow.preservationReason ?? null,
                 preserveOriginalQuality: fixture.preserveOriginalQuality === true,
-                sourceHasBilevelLayer: page.sourceHasBilevelLayer,
+                rawBilevelPath,
+                renderDpi: finalRow.renderDpi ?? page.renderDpi,
+                representation: finalRow.representation,
                 sourcePageNumber: page.pageNumber,
-                trustedMrcLayers: page.trustedMrcLayers,
             });
         }
+        outputMetadataPathsBySourcePage.set(page.pageNumber, pageMetadataPaths);
         if (expectedPage) {
             report.add(
-                `page ${page.pageNumber} resolved mode`,
+                `page ${String(page.pageNumber)} resolved mode`,
                 page.analysis.recommendedOutputMode === expectedPage.mode,
                 `${String(page.analysis.recommendedOutputMode)} (expected ${expectedPage.mode})`,
             );
             report.add(
-                `page ${page.pageNumber} recommendation reason`,
+                `page ${String(page.pageNumber)} recommendation reason`,
                 page.analysis.recommendedOutputModeReason === expectedPage.reason,
                 `${String(page.analysis.recommendedOutputModeReason)} (expected ${expectedPage.reason})`,
             );
             const confidence = Number(page.analysis.recommendedOutputModeConfidence);
             report.add(
-                `page ${page.pageNumber} confidence`,
+                `page ${String(page.pageNumber)} confidence`,
                 confidence >= expectedPage.minConfidence,
                 `${confidence.toFixed(4)} (minimum ${expectedPage.minConfidence.toFixed(2)})`,
             );
             report.add(
-                `page ${page.pageNumber} output count`,
-                outputFiles.length === expectedPage.outputCount,
-                `${outputFiles.length} (expected ${expectedPage.outputCount})`,
+                `page ${String(page.pageNumber)} output count`,
+                pageFinalRows.length === expectedPage.outputCount,
+                `${String(pageFinalRows.length)} (expected ${String(expectedPage.outputCount)})`,
             );
         }
     }
+    combinedPages.sort((left, right) => left.pdfPage - right.pdfPage);
+
     report.add(
         '150-DPI preview plan matches final render',
         planParityFailures.length === 0,
         planParityFailures.length === 0
-            ? `${combinedPages.length} output(s) preserve mode, crop, skew, and text-tone identity`
+            ? `${String(combinedPages.length)} output(s) preserve mode, crop, skew, and text-tone identity`
             : planParityFailures.slice(0, 8).join('; '),
     );
-    const missingDiagnosticsPages = pageRuns
+    const missingDiagnosticsPages = previewRuns
         .filter((page) => page.analysis.outputModeDiagnostics === undefined)
         .map((page) => page.pageNumber);
     report.add(
         'automatic decision evidence coverage',
         missingDiagnosticsPages.length === 0,
         missingDiagnosticsPages.length === 0
-            ? `${pageRuns.length}/${pageRuns.length} page(s)`
+            ? `${String(previewRuns.length)}/${String(previewRuns.length)} page(s)`
             : `missing pages ${missingDiagnosticsPages.slice(0, 20).join(', ')}`,
     );
-    const modeEvidence = crossResolutionModeEvidence(pageRuns);
+    const modeEvidence = crossResolutionModeEvidence(previewRuns);
     report.add(
         '150-DPI Auto mode preserves material final-input evidence',
         modeEvidence.destructivePages.length === 0,
         modeEvidence.destructivePages.length === 0
-            ? `${pageRuns.length}/${pageRuns.length} page(s)`
+            ? `${String(previewRuns.length)}/${String(previewRuns.length)} page(s)`
             : modeEvidence.destructivePages.slice(0, 20).join(', '),
     );
     report.add(
@@ -1425,89 +1190,15 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             : unauthorizedSourceMrcPages.map((page) => String(page.sourcePageNumber)).join(', '),
     );
 
-    const compactManifestPath = join(fixtureDir, 'combine-manifest.tsv');
-    const compactManifestPages = combinedPages.map((page) => {
-        const pageWidthPoints = page.metadata.matchedCanvasTargetWidthPoints ?? (page.metadata.canvasWidthPx / page.renderDpi) * 72;
-        const pageHeightPoints = page.metadata.matchedCanvasTargetHeightPoints ?? (page.metadata.canvasHeightPx / page.renderDpi) * 72;
-        const pageSize = [pageWidthPoints.toFixed(6), pageHeightPoints.toFixed(6)];
-        if (page.bilevelPath) {
-            return ['image-bilevel', ...pageSize, page.bilevelPath].join('\t');
-        }
-        if (page.backgroundPath && page.foregroundMaskPath) {
-            if (page.metadata.layeredForegroundKind === 'source-mrc' && page.preserveOriginalQuality === true) {
-                const matrix = sourceMrcForegroundPdfMatrix(page, pageWidthPoints, pageHeightPoints);
-                return [
-                    'affine-masked-layered-jpeg',
-                    ...pageSize,
-                    page.backgroundIsColor ? 87 : 85,
-                    page.backgroundPath,
-                    page.trustedMrcLayers.foregroundPath,
-                    page.trustedMrcLayers.selectionMaskPath,
-                    ...matrix.map((value) => value.toFixed(10)),
-                    page.trustedMrcLayers.selectionMaskDecode,
-                ].join('\t');
-            }
-            return ['layered-jpeg', ...pageSize, page.backgroundIsColor ? 87 : 85, page.backgroundPath, page.foregroundMaskPath].join('\t');
-        }
-        if (page.backgroundPath && page.foregroundAlphaPath) {
-            return ['soft-layered-jpeg', ...pageSize, page.backgroundIsColor ? 87 : 85, page.backgroundPath, page.foregroundAlphaPath].join(
-                '\t',
-            );
-        }
-        const jpegQuality = page.metadata.bilevelWritten ? null : tonalJpegQuality(page.mode);
-        return jpegQuality === null
-            ? ['image', ...pageSize, page.outputPath].join('\t')
-            : ['image-jpeg', ...pageSize, jpegQuality, page.outputPath].join('\t');
-    });
-    const compactManifest = buildScanCleanupCompactManifest(compactManifestPages);
-    await writeFile(compactManifestPath, serializeLegacyScanCleanupCompactManifest(compactManifest));
-    // Only the explicit lossless path keeps compact source pages. Raster
-    // cleanup, including Auto pages with producer MRC hints, always assembles
-    // the fresh render artifacts above.
-    const compactSourceInstructions = combinedPages.map((page) =>
-        compactSourceInstruction(page, sourcePageBoxes.get(page.sourcePageNumber)),
-    );
-    const preservedInstructions = compactSourceInstructions.filter(Boolean);
-    const outputPdfPath = join(fixtureDir, `${fixture.id}.pdf`);
-    const rasterizedPdfPath = preservedInstructions.length > 0 ? join(fixtureDir, `${fixture.id}-rasterized.pdf`) : outputPdfPath;
-    const combineStartedAt = performance.now();
-    const combineProgress = [];
-    await runPdfImageCombineHostInWorker({
-        wasmPath: defaultCombineBinary,
-        compactManifestPath,
-        outputPath: rasterizedPdfPath,
-        maxPages: combinedPages.length,
-        onProgress: (event) => combineProgress.push(JSON.stringify(event)),
-    });
-    const combineWallMs = performance.now() - combineStartedAt;
-    await writeFile(join(fixtureDir, 'combine-stdout.jsonl'), combineProgress.map((line) => line + '\n').join(''));
-    if (preservedInstructions.length > 0) {
-        const preservedPdfPath = join(fixtureDir, 'preserved-source-pages.pdf');
-        const instructions = buildScanCleanupPageOpsInstructions(preservedInstructions);
-        await runCliPageOps(defaultPageOpsBinary, {
-            kind: 'splitPages',
-            inputPath: fixture.pdfPath,
-            outputPath: preservedPdfPath,
-            instructions,
-        });
-        const qpdfArgs = ['--empty', '--coalesce-contents', '--pages'];
-        let preservedPageNumber = 0;
-        for (const [index, instruction] of compactSourceInstructions.entries()) {
-            if (instruction) {
-                preservedPageNumber += 1;
-                qpdfArgs.push(preservedPdfPath, String(preservedPageNumber));
-            } else {
-                qpdfArgs.push(rasterizedPdfPath, String(index + 1));
-            }
-        }
-        qpdfArgs.push('--', outputPdfPath);
-        await run('qpdf', qpdfArgs);
+    const preservedPages = combinedPages.filter((page) => page.representation === 'preserved-compact-source');
+    if (preservedPages.length > 0) {
         report.add(
             'compact source-layer retention',
             true,
-            `${preservedInstructions.length} automatic page(s) kept their original image objects`,
+            `${String(preservedPages.length)} automatic page(s) kept their original image objects`,
         );
     }
+
     const pageStructure = await run('qpdf', ['--show-pages', outputPdfPath]);
     await writeFile(join(fixtureDir, 'qpdf-show-pages.txt'), pageStructure.stdout);
     const pageContentCounts = parseQpdfPageContentCounts(pageStructure.stdout);
@@ -1516,21 +1207,13 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         'output pages expose at least one content stream each',
         pageContentCounts.length === combinedPages.length && missingContentPages.length === 0,
         missingContentPages.length === 0
-            ? `${pageContentCounts.length} page(s), all non-empty`
-            : `missing content streams: ${missingContentPages.map((page) => `${page.pageNumber}:${page.contentStreamCount}`).join(', ')}`,
+            ? `${String(pageContentCounts.length)} page(s), all non-empty`
+            : `missing content streams: ${missingContentPages.map((page) => `${String(page.pageNumber)}:${String(page.contentStreamCount)}`).join(', ')}`,
     );
-    const bilevelPages = combinedPages
-        .map((page, index) => ({
-            ...page,
-            pdfPage: index + 1,
-        }))
-        .filter((page) => page.bilevelPath);
-    const layeredPages = combinedPages
-        .map((page, index) => ({
-            ...page,
-            pdfPage: index + 1,
-        }))
-        .filter((page) => page.foregroundMaskPath);
+
+    const bilevelPages = combinedPages.filter((page) => page.bilevelPath !== null);
+    const layeredPages = combinedPages.filter((page) => page.foregroundMaskPath !== null);
+
     const imageListingResult = await run('pdfimages', ['-list', outputPdfPath]);
     await writeFile(join(fixtureDir, 'pdfimages-list.txt'), imageListingResult.stdout);
     const imageListing = parsePdfImages(imageListingResult.stdout);
@@ -1543,12 +1226,12 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         run('pdfimages', ['-all', fixture.pdfPath, sourceRawPrefix]),
         run('pdfimages', ['-all', outputPdfPath, outputRawPrefix]),
     ]);
+
     const compactStreamHashes = [];
     const pageClassSizeBudgets = [];
     for (const [outputPageIndex, page] of combinedPages.entries()) {
         const expectsPreservedMrc =
-            page.preserveOriginalQuality === true &&
-            (page.metadata.layeredForegroundKind === 'source-mrc' || compactSourceInstructions[outputPageIndex] !== null);
+            page.representation === 'preserved-compact-source' && selectMrcStreamPair(sourceImageListing, page.sourcePageNumber) !== null;
         if (!expectsPreservedMrc) {
             continue;
         }
@@ -1604,15 +1287,10 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             extractedImageBytes(sourceRawPrefix, sourceBackgroundImages),
             extractedImageBytes(outputRawPrefix, outputBackgroundImages),
         ]);
-        // Cleaned mixed pages re-encode the background at selection dpi with
-        // shoulder-normalized picture zones, so a photo page legitimately
-        // outgrows a thumbnail-grade source MRC background by an order of
-        // magnitude. The floor only has to catch runaway full-res re-encodes
-        // (hundreds of KB), not intended photo fidelity.
         const maximumBackgroundBytes = Math.ceil(Math.max(sourceBackgroundBytes * 1.5, 96 * 1024));
         const backgroundBudgetPassed = outputBackgroundBytes <= maximumBackgroundBytes;
         pageClassSizeBudgets.push({
-            class: compactSourceInstructions[outputPageIndex] === null ? 'cleaned-mrc' : 'preserved-compact-source',
+            class: 'preserved-compact-source',
             maximumBytes: maximumBackgroundBytes,
             outputBytes: outputBackgroundBytes,
             outputPageNumber: outputPageIndex + 1,
@@ -1632,6 +1310,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         );
     }
     await writeFile(join(fixtureDir, 'compact-stream-hash-audit.json'), `${JSON.stringify(compactStreamHashes, null, 2)}\n`);
+
     for (const [outputPageIndex, page] of combinedPages.entries()) {
         if (page.mode === 'bw') {
             continue;
@@ -1649,10 +1328,11 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             `output page ${String(outputPageIndex + 1)} continuous-tone dimensions`,
             sourceContinuousImages.length > 0 && outputContinuousImages.length > 0 && oversized.length === 0,
             oversized.length === 0
-                ? `${outputContinuousImages.length} image(s) within source ${String(maximumSourceWidth)}x${String(maximumSourceHeight)}`
-                : `upscaled ${oversized.map((image) => `${image.width}x${image.height}`).join(', ')}`,
+                ? `${String(outputContinuousImages.length)} image(s) within source ${String(maximumSourceWidth)}x${String(maximumSourceHeight)}`
+                : `upscaled ${oversized.map((image) => `${String(image.width)}x${String(image.height)}`).join(', ')}`,
         );
     }
+
     for (const page of bilevelPages) {
         const sourceImages = sourceImageListing.filter((image) => image.page === page.sourcePageNumber);
         const outputImages = imageListing.filter((image) => image.page === page.pdfPage);
@@ -1680,75 +1360,25 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         );
     }
     await writeFile(join(fixtureDir, 'page-class-size-budget.json'), `${JSON.stringify(pageClassSizeBudgets, null, 2)}\n`);
+
     for (const page of bilevelPages) {
         const image = imageListing.find((candidate) => candidate.page === page.pdfPage && candidate.type === 'image');
         report.add(
-            `output page ${page.pdfPage} is 1-bit JBIG2`,
+            `output page ${String(page.pdfPage)} is 1-bit JBIG2`,
             image?.bitsPerComponent === 1 && image.encoding === 'jbig2',
-            image ? `${image.bitsPerComponent}-bit ${image.encoding}` : 'no image found',
+            image ? `${String(image.bitsPerComponent)}-bit ${image.encoding}` : 'no image found',
         );
     }
     for (const page of layeredPages) {
-        if (page.metadata.layeredForegroundKind === 'source-mrc' && page.preserveOriginalQuality === true) {
-            if (compactSourceInstructions[page.pdfPage - 1] !== null) {
-                report.add(
-                    `output page ${page.pdfPage} bypasses source-MRC reconstruction`,
-                    true,
-                    'whole source page selected; rendered source-fidelity audit remains authoritative',
-                );
-                continue;
-            }
-            const mask = imageListing.find((candidate) => candidate.page === page.pdfPage && candidate.type === 'smask');
-            const expectedWidth = page.trustedMrcLayers?.foregroundWidth;
-            const expectedHeight = page.trustedMrcLayers?.foregroundHeight;
-            const foreground = imageListing.find(
-                (candidate) =>
-                    candidate.page === page.pdfPage &&
-                    candidate.type === 'image' &&
-                    candidate.encoding === 'jpx' &&
-                    candidate.objectId === mask?.objectId &&
-                    candidate.width === expectedWidth &&
-                    candidate.height === expectedHeight,
-            );
-            const dimensionsMatch =
-                foreground?.width === expectedWidth &&
-                foreground?.height === expectedHeight &&
-                mask?.width === expectedWidth &&
-                mask?.height === expectedHeight;
-            const maskSharesForegroundObject = foreground !== undefined && mask !== undefined && foreground.objectId === mask.objectId;
-            report.add(
-                `output page ${page.pdfPage} preserves compact JPX foreground and 1-bit JBIG2 soft mask`,
-                foreground !== undefined &&
-                    mask?.bitsPerComponent === 1 &&
-                    mask.encoding === 'jbig2' &&
-                    dimensionsMatch &&
-                    maskSharesForegroundObject,
-                foreground === undefined || mask === undefined
-                    ? 'foreground or soft mask missing'
-                    : `${foreground.width}x${foreground.height} ${foreground.encoding} + ` +
-                          `${mask.bitsPerComponent}-bit ${mask.encoding} smask`,
-            );
-        } else {
-            const mask = imageListing.find((candidate) => candidate.page === page.pdfPage && candidate.type === 'stencil');
-            report.add(
-                `output page ${page.pdfPage} foreground mask is 1-bit JBIG2`,
-                mask?.bitsPerComponent === 1 && mask.encoding === 'jbig2',
-                mask ? `${mask.bitsPerComponent}-bit ${mask.encoding}` : 'no mask found',
-            );
-        }
+        const mask = imageListing.find((candidate) => candidate.page === page.pdfPage && candidate.type === 'stencil');
+        report.add(
+            `output page ${String(page.pdfPage)} foreground mask is 1-bit JBIG2`,
+            mask?.bitsPerComponent === 1 && mask.encoding === 'jbig2',
+            mask ? `${String(mask.bitsPerComponent)}-bit ${mask.encoding}` : 'no mask found',
+        );
     }
-    // Reconstructed stencils can accidentally absorb a scanner boundary, so
-    // keep the geometric component heuristic for those pages. Source-MRC
-    // output does not publish this transformed intermediary: the final PDF
-    // uses the original source selection as an SMask under an affine matrix.
-    // Its authoritative gates are the JPX/SMask structure above and the
-    // rendered artifact audit below; applying the old heuristic to the unused
-    // intermediary falsely rejects legitimate map and photograph edges.
-    const reconstructedLayeredPages = layeredPages.filter(
-        (page) => page.metadata.layeredForegroundKind !== 'source-mrc' || page.preserveOriginalQuality !== true,
-    );
-    const sourceMrcLayeredCount = layeredPages.length - reconstructedLayeredPages.length;
-    const boundaryComponentAudits = await mapWithConcurrency(reconstructedLayeredPages, corpusPageConcurrency, async (page) => {
+
+    const boundaryComponentAudits = await mapWithConcurrency(layeredPages, corpusPageConcurrency, async (page) => {
         const result = await run('magick', [
             page.foregroundMaskPath,
             '-define',
@@ -1775,7 +1405,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         'configured scanner-boundary exceptions match one-to-one',
         boundaryReconciliation.stale.length === 0,
         boundaryReconciliation.stale.length === 0
-            ? `${boundaryReconciliation.matched.length} physical bbox exception(s) matched exactly once`
+            ? `${String(boundaryReconciliation.matched.length)} physical bbox exception(s) matched exactly once`
             : boundaryReconciliation.stale
                   .map((exception) => `page ${String(exception.page)} ${exception.reason}: ${String(exception.matchCount)} match(es)`)
                   .join('; '),
@@ -1785,9 +1415,8 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         'layered foregrounds contain no unexpected vertical scanner-boundary components',
         unexpectedBoundaryArtifacts.length === 0,
         unexpectedBoundaryArtifacts.length === 0
-            ? `${reconstructedLayeredPages.length} reconstructed layer(s) inspected; ` +
-                  `${sourceMrcLayeredCount} source-MRC layer(s) covered by exact-mask structure; ` +
-                  `${boundaryReconciliation.matched.length} ledger exception(s) consumed`
+            ? `${String(layeredPages.length)} reconstructed layer(s) inspected; ` +
+                  `${String(boundaryReconciliation.matched.length)} ledger exception(s) consumed`
             : unexpectedBoundaryArtifacts
                   .slice(0, 8)
                   .map(
@@ -1811,31 +1440,26 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             outputPdfPath,
             extractedPrefix,
         ]);
-        // `pdfimages -f/-l` restarts the extracted filename sequence at zero,
-        // even though `pdfimages -list` keeps the document-global `num`
-        // column. Map through the selected listing instead of confusing a
-        // later page's global image number with the local extraction index.
         const extractedImages = imageListing.filter(
             (candidate) => candidate.page >= firstBilevelPdfPage && candidate.page <= lastBilevelPdfPage,
         );
         for (const page of bilevelPages) {
-            // pdfimages numbers every embedded image, not every PDF page.
-            // Layered pages add a background and stencil, so pageNumber - 1
-            // points at the wrong file as soon as one precedes a bilevel page.
             const embeddedImage = imageListing.find((candidate) => candidate.page === page.pdfPage && candidate.type === 'image');
             const extractedIndex = embeddedImage === undefined ? -1 : extractedImages.indexOf(embeddedImage);
             const extractedPath = extractedIndex < 0 ? '' : `${extractedPrefix}-${String(extractedIndex).padStart(3, '0')}.png`;
             if (!extractedPath || !(await readableFile(extractedPath))) {
-                report.add(`output page ${page.pdfPage} PBM roundtrip`, false, 'embedded image extraction was not found');
+                report.add(`output page ${String(page.pdfPage)} PBM roundtrip`, false, 'embedded image extraction was not found');
                 continue;
             }
-            const comparison = await run('compare', ['-metric', 'AE', page.bilevelPath, extractedPath, 'null:'], { allowFailure: true });
+            const comparison = await run('compare', ['-metric', 'AE', page.rawBilevelPath ?? page.bilevelPath, extractedPath, 'null:'], {
+                allowFailure: true,
+            });
             const metricMatch = /^\s*([0-9.e+-]+)/iu.exec(comparison.stderr);
             const absoluteError = metricMatch ? Number(metricMatch[1]) : Number.NaN;
             report.add(
-                `output page ${page.pdfPage} PBM roundtrip`,
+                `output page ${String(page.pdfPage)} PBM roundtrip`,
                 absoluteError === 0,
-                `absolute error ${Number.isFinite(absoluteError) ? absoluteError : comparison.stderr.trim()} (exit ${String(comparison.code)})`,
+                `absolute error ${Number.isFinite(absoluteError) ? String(absoluteError) : comparison.stderr.trim()} (exit ${String(comparison.code)})`,
             );
         }
     }
@@ -1937,8 +1561,9 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     if (expectedFixture?.requireOutputSmallerThanSource === true) {
         report.add('output is smaller than source', outputToSourceRatio < 1, `${outputToSourceRatio.toFixed(3)}x (required <1.000x)`);
     }
-    const pageEvidence = previewRuns.map((page, pageIndex) => ({
-        analysisMetadataPath: join(fixtureDir, `analysis-${page.pageNumber}.json`),
+
+    const pageEvidence = previewRuns.map((page) => ({
+        analysisMetadataPath: page.analysisMetadataPath,
         confidence: page.analysis.recommendedOutputModeConfidence,
         detectionDpi: page.detectionDpi,
         diagnostics: page.analysis.outputModeDiagnostics ?? null,
@@ -1948,9 +1573,9 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         finalInputMode: page.finalInputAnalysis.recommendedOutputMode,
         finalInputReason: page.finalInputAnalysis.recommendedOutputModeReason,
         mode: page.analysis.recommendedOutputMode,
-        outputMetadataPaths: renderPages[pageIndex].outputs.map((output) => output.metadataPath),
+        outputMetadataPaths: outputMetadataPathsBySourcePage.get(page.pageNumber) ?? [],
         pageNumber: page.pageNumber,
-        previewMetadataPaths: previewPages[pageIndex].outputs.map((output) => output.metadataPath),
+        previewMetadataPaths: page.previewMetadataPaths,
         reason: page.analysis.recommendedOutputModeReason,
         renderDpi: page.renderDpi,
         requestedRenderDpi: page.requestedRenderDpi,
@@ -1967,7 +1592,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         outputBytes,
         outputToSourceRatio,
         outputPdfPath,
-        pageCount: pageRuns.length,
+        pageCount: previewRuns.length,
         pageEvidencePath: join(fixtureDir, 'page-evidence.json'),
         artifactAuditSummaryPath,
         sourceAdmission: {
@@ -2057,7 +1682,6 @@ async function main() {
             admission,
         });
     }
-    readDesktopWasmManifest(projectRoot);
     const reports = [];
     const skipped = [];
     for (const { admission, expectations, fixture } of admittedRuns) {
@@ -2125,7 +1749,10 @@ async function main() {
         workRoot,
     };
     await writeFile(join(workRoot, 'corpus-summary.json'), `${JSON.stringify(corpusSummary, null, 2)}\n`);
-    console.log(`\nCorpus summary: ${reports.length} fixture(s),` + ` ${assertionCount} assertions, ${failed.length} failure(s)`);
+    console.log(
+        `\nCorpus summary: ${String(reports.length)} fixture(s),` +
+            ` ${String(assertionCount)} assertions, ${String(failed.length)} failure(s)`,
+    );
     console.log(`Artifacts: ${workRoot}`);
     if (failed.length > 0) {
         process.exitCode = 1;

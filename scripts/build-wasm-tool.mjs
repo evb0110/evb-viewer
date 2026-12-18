@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countWasmBulkMemory, lowerWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
-import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
+import { assertWasmBinaryAbi, removeLinkedLibraryExports } from './lib/wasm-binary-abi.mjs';
 import {
     discardCargoBuildFromOtherWrapperFlags,
     getCargoArtifactPath,
@@ -81,7 +81,8 @@ async function writeWasmArtifact(destinationPath, bytes, artifact) {
  * @param {string} [destinationPath]
  */
 export async function stageWasmArtifact(sourcePath, artifact, destinationPath = path.join(projectRoot, artifact.publicRelativePath)) {
-    const original = await readFile(sourcePath);
+    const input = await readFile(sourcePath);
+    const original = ['evb-djvu', 'evb-engine'].includes(artifact.crateName) ? removeLinkedLibraryExports(input) : input;
     const { bytes, lowered } = artifact.lowerBulkMemory ? lowerWasmBulkMemory(original) : { bytes: original, lowered: null };
     if (lowered) {
         const left = countWasmBulkMemory(bytes);
@@ -165,13 +166,7 @@ export async function buildWasmArtifact(artifact, { outputDir } = {}) {
         env,
     });
 
-    const wasmBytes = await stageWasmArtifact(sourcePath, artifact, plan.destinationPath);
-    // Electron packages the same build from its own path.
-    if (!outputDir && artifact.desktopRelativePath) {
-        const desktopPath = path.join(projectRoot, artifact.desktopRelativePath);
-        await writeWasmArtifact(desktopPath, wasmBytes, artifact);
-        console.log(`Staged ${plan.label} for desktop: ${artifact.desktopRelativePath}`);
-    }
+    await stageWasmArtifact(sourcePath, artifact, plan.destinationPath);
 }
 
 export async function runWasmToolBuilder(argv = process.argv.slice(2)) {

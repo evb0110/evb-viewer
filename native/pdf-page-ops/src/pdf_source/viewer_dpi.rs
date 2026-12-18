@@ -128,6 +128,27 @@ pub(super) fn source_dpi<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
 ) -> Result<Value> {
+    let Some(dpi) = inspect_dpi(session, page_number)? else {
+        return Ok(unsupported());
+    };
+    Ok(json!({
+        "kind": "sourceDpi",
+        "dpi": dpi,
+    }))
+}
+
+/// Physical DPI of the dominant scan, when measurable.
+pub fn page_source_dpi<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+) -> Result<Option<u64>> {
+    Ok(inspect_dpi(session, page_number)?.flatten())
+}
+
+fn inspect_dpi<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+) -> Result<Option<Option<u64>>> {
     let inspected = session
         .page(page_number, PageRead::SourceDpi)
         .and_then(|(pdf, page_id)| inspect_page_for_source_dpi(&pdf, page_id));
@@ -138,18 +159,15 @@ pub(super) fn source_dpi<S: ByteSource>(
                 .downcast_ref::<NativeError>()
                 .is_some_and(|native| native.code == NativeErrorCode::TooLarge) =>
         {
-            return Ok(unsupported());
+            return Ok(None);
         }
         Err(error) => return Err(error),
     };
     if !inspected.raster_inventory_complete {
-        return Ok(unsupported());
+        return Ok(None);
     }
     let dpi = resolve_page_source_dpi(&inspected.raster_uses, inspected.user_unit);
-    Ok(json!({
-        "kind": "sourceDpi",
-        "dpi": dpi,
-    }))
+    Ok(Some(dpi))
 }
 
 #[cfg(test)]

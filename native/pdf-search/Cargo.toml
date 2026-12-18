@@ -17,3 +17,17 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 regex = "1"
 unicode-normalization = "0.1"
+
+[features]
+job = ["dep:evb-pdf-reader"]
+bindings = ["job", "dep:ts-rs"]
+
+[dependencies.ts-rs]
+version = "12.0.1"
+optional = true
+
+[dependencies.evb-pdf-reader]
+version = "0.1.4"
+git = "https://github.com/evb0110/evb-pdf-rs"
+rev = "6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f"
+optional = true

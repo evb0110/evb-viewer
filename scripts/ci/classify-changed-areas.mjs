@@ -137,6 +137,7 @@ const ANDROID_PATTERNS = Object.freeze([
 ]);
 
 const ANDROID_SHARED_RUNTIME_PATTERNS = Object.freeze([
+    'native/evb-engine/**',
     'app/platform/browser*/**',
     'app/utils/platform.ts',
     'packages/document-store/**',
@@ -166,13 +167,7 @@ const PRODUCT_PATTERNS = Object.freeze([
 
 // Browser integration specs that directly or transitively import `@electron/*`.
 // Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
-export const ELECTRON_IMPORTING_BROWSER_SPECS = Object.freeze([
-    'tests/integration/browser/browserAnnotationSaveAcceptance.test.ts',
-    'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
-    'tests/integration/browser/browserScanCleanupUi.test.ts',
-    'tests/integration/browser/browserSearchCanonicalParityUi.test.ts',
-    'tests/integration/browser/documentOptimizeSaveUi.test.ts',
-]);
+export const ELECTRON_IMPORTING_BROWSER_SPECS = Object.freeze(['tests/integration/browser/browserAnnotationSaveAcceptance.test.ts']);
 
 export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
     'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
@@ -184,67 +179,39 @@ export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
 // (by DjVu, OCR, electron/pdf, or printHandoff). All other files under
 // packages/scan-cleanup/** are scan-cleanup-only. Verified by import-graph test.
 export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
-    'packages/scan-cleanup/core/createArrayBackedPdfPageSizeStore.ts',
-    'packages/scan-cleanup/core/errors.ts',
-    'packages/scan-cleanup/core/pageBatches.ts',
-    'packages/scan-cleanup/core/pageScope.ts',
-    'packages/scan-cleanup/core/pdfMrcLayerSelection.ts',
     'packages/scan-cleanup/core/pdfPageSizes.ts',
-    'packages/scan-cleanup/core/policy/assembleNativeScanCleanupManifest.ts',
-    'packages/scan-cleanup/core/policy/effectiveOptions.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupManifestPagePolicy.ts',
     'packages/scan-cleanup/core/policy/scanCleanupPagePolicy.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupPaperCohort.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupRasterPolicy.ts',
-    'packages/scan-cleanup/core/rasterLayerDimensions.ts',
-    'packages/scan-cleanup/core/resolveRasterHandoff.ts',
-    'packages/scan-cleanup/core/sourceDpiDetection.ts',
-    'packages/scan-cleanup/core/sourceRasterFacts.ts',
-    'packages/scan-cleanup/core/streamingRasterHandoff.ts',
     'packages/scan-cleanup/core/types.ts',
 ]);
 
 // Electron modules transitively imported by app/, landing/, or tests/integration/browser/.
 // Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
 const BROWSER_IMPORTED_ELECTRON_FILES = new Set([
-    'electron/features/page-ops/main/readNativePdfCatalog.ts',
-    'electron/features/page-ops/main/resolveNativePageOpsPath.ts',
-    'electron/features/page-ops/public/nativePageOpsPath.ts',
-    'electron/features/search/pageText.ts',
+    'electron/engine.ts',
     'electron/file-access/assertNoSymlinkPathSegments.ts',
     'electron/file-access/originalPathSaveWitness.ts',
     'electron/file-access/originalPathSnapshot.ts',
     'electron/file-access/readFileChunk.ts',
     'electron/file-access/workingCopyMutationCommitSignal.ts',
-    'electron/native-tools/commandCancellationScope.ts',
-    'electron/native-tools/desktopWasmWorkerPool.ts',
-    'electron/native-tools/pdfPageOpsWorkerClient.ts',
-    'electron/native-tools/qpdfWasmWorkerClient.ts',
     'electron/native-tools/resolveNativeResourcesBase.ts',
     'electron/native-tools/resolveNativeToolsBase.ts',
-    'electron/pdf/pdfPageCount.ts',
     'electron/platform-ipc/coreContract.ts',
-    'electron/resources/hostMemoryPressureMonitor.ts',
-    'electron/resources/jobBroker.ts',
-    'electron/resources/systemMemoryInfo.ts',
     'electron/runtimeConfig.ts',
-    'electron/utils/abort.ts',
     'electron/utils/appTempDir.ts',
     'electron/utils/atomicReplace.ts',
     'electron/utils/boundedPathComponent.ts',
     'electron/utils/captureMainFailure.ts',
     'electron/utils/createLogger.ts',
-    'electron/utils/desktopEngineHostClient.ts',
-    'electron/utils/desktopEngineHostProtocol.ts',
     'electron/utils/error.ts',
     'electron/utils/fileIdentity.ts',
     'electron/utils/fsyncPath.ts',
     'electron/utils/isNoHardLinkError.ts',
     'electron/utils/managedScratchTemp.ts',
+    'electron/utils/nativeChildProcess.ts',
     'electron/utils/nativeTerminationProof.ts',
     'electron/utils/platformArch.ts',
     'electron/utils/processIdentity.ts',
-    'electron/utils/workerTask.ts',
+    'electron/utils/processTree.ts',
 ]);
 
 // Fuzz crates declare their own [workspace] outside native/Cargo.toml and run only in nightly.
@@ -271,7 +238,6 @@ const RUST_EXTERNAL_INPUT_PATTERNS = Object.freeze([
     'scripts/fixtures/**',
     'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
     'scripts/lib/cli-error.mjs',
-    'resources/qpdf/**',
 ]);
 
 const SCAN_CLEANUP_PATTERNS = Object.freeze([
@@ -279,6 +245,10 @@ const SCAN_CLEANUP_PATTERNS = Object.freeze([
     'packages/scan-cleanup/**',
     'electron/features/scan-cleanup/**',
     'scripts/scan-cleanup-*',
+    'scripts/scan.ts',
+    'scripts/pdfOracleTools.ts',
+    'packages/document-store/scanSession.ts',
+    'native/scan-job/**',
     'scripts/scanCleanup*.ts',
     'scripts/diagnostics/**',
     'tests/unit/scripts/scanCleanup*.test.ts',
@@ -340,7 +310,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/usageReport.ts',
     'scripts/runDevWithOutputTee.ts',
     'scripts/setup-linux-dev-host.sh',
-    'scripts/createCliRetention.ts',
     'scripts/printOcrLanguageCodes.ts',
     'scripts/externalPdfOracle.*',
     'scripts/verify-interop-*.mjs',
@@ -352,7 +321,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/lib/local-artifact-policy.mjs',
     'scripts/lib/python.mjs',
     'scripts/lib/release-version.*',
-    'scripts/lib/sha256-file.mjs',
 ]);
 
 const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
@@ -381,10 +349,8 @@ const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron-builder.yml',
     'electron/pdf/**',
     'electron/features/search/pdfTextExtraction.ts',
-    'electron/features/search/rustPdfViewerSource.ts',
-    'app/platform/pdf-raster/**',
+    'app/platform/browser-api/engine.worker.ts',
     'app/platform/browser-api/rangePdf.worker.ts',
-    'packages/electron-worker-bundles/**',
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',
@@ -429,7 +395,7 @@ const ELECTRON_E2E_GLOBAL_SETUP = 'tests/e2e/electron/globalSetup.ts';
 
 const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/**']);
 
-const SHARED_WASM_TEST_FIXTURES = Object.freeze(['tests/integration/stagedWasmFixture.ts', 'tests/integration/pdfPageOpsWasmFixture.ts']);
+const SHARED_WASM_TEST_FIXTURES = Object.freeze(['tests/integration/stagedWasmFixture.ts']);
 
 const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'tests/integration/wasm/**',
@@ -446,8 +412,6 @@ const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'packages/wasm-runtime/**',
     'packages/djvu-core/**',
     'packages/contracts/**',
-    'packages/pdf-core/qpdfCommands.ts',
-    'packages/pdf-core/qpdfPositionalFileSystem.ts',
     'electron/native-tools/**',
     'electron/image/**',
     'electron/pdf/**',
@@ -1669,7 +1633,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         }
         if (unitProjects.has('unit-electron')) {
             // Process-identity tests query the native supervisor, as CI's unit jobs do.
-            preparation.push('node scripts/build-native-tool.mjs windows-job-launcher');
+            preparation.push('node scripts/build-native-tool.mjs --all');
             preparation.push('pnpm run build:electron');
         }
         commands.push([...preparation, `pnpm exec vitest run ${projectFlags}`].join(' && '));

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OPEN_BATCH_PROGRESS_SCHEMA, PDF_OPTIMIZE_PROGRESS_SCHEMA } from '@contracts/electronApiDocuments';
-import { PDF_IMAGE_COMBINE_PROGRESS_SCHEMA } from '@contracts/pdfImageCombineProgress';
 import { DOCUMENT_FILES_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
 import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -53,34 +52,6 @@ describe('progress event payload schemas', () => {
         },
     ])('rejects malformed open-batch progress %#', (payload) => {
         expect(v.safeParse(OPEN_BATCH_PROGRESS_SCHEMA, payload, { abortEarly: true }).success).toBe(false);
-    });
-
-    // One `evb-pdf-image-combine --json-progress` line.
-    const combineLine = {
-        type: 'progress',
-        processed: 1,
-        total: 4,
-        percent: 25,
-        elapsedMs: 30,
-    };
-
-    it('reads the image combiner estimate, and a missing one as unknown', () => {
-        expect(
-            v.parse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, {
-                ...combineLine,
-                estimatedRemainingMs: 90,
-            }),
-        ).toMatchObject({ estimatedRemainingMs: 90 });
-        expect(v.parse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, combineLine)).toMatchObject({ estimatedRemainingMs: null });
-    });
-
-    it.each([[{ processed: Infinity }], [{ percent: 101 }]])('rejects an image combiner progress line with %j', (bad) => {
-        expect(
-            v.safeParse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, {
-                ...combineLine,
-                ...bad,
-            }).success,
-        ).toBe(false);
     });
 });
 
@@ -141,7 +112,7 @@ describe('document save revision through preload', () => {
                               inode: '2',
                           },
                           validations: {
-                              qpdfCheck: false,
+                              structureCheck: false,
                               tailCheck: true,
                               semanticCheck: false,
                               fsynced: true,

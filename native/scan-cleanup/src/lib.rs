@@ -17,16 +17,15 @@ pub mod ink_consistency;
 pub mod io;
 pub mod mode_select;
 mod mrc;
+pub mod ocr;
 pub(crate) mod perception;
 pub mod picture;
 pub mod print_landmarks;
 pub mod protocol;
 pub mod split;
-pub mod sub_page_progress;
 pub mod text_tone;
 mod thin_strokes;
 pub mod tonal_evidence;
-mod wasm;
-pub use wasm::{execute_request, Attachment, PlaneEncoding, Request, RequestOperation};
 
 pub use domain::options::*;
+pub mod job;

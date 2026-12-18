@@ -1,7 +1,7 @@
 import { appUpdateStatusSchema, updateChannelSchema, updateChannelStateSchema } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
-export const ANDROID_BRIDGE_ABI_VERSION = 7;
+export const ANDROID_BRIDGE_ABI_VERSION = 8;
 export const ANDROID_MIN_WEBVIEW_MAJOR = 124;
 
 const empty = v.strictObject({});
@@ -30,6 +30,28 @@ const savedFile = v.strictObject({
     size,
     persisted: v.literal(false),
     modified: size,
+});
+
+const jobId = v.pipe(v.string(), v.uuid());
+const jobKey = v.strictObject({ id: jobId });
+const pauseReasons = ['interrupted', 'thermal', 'saver', 'battery', 'visibility', 'timeout'] as const;
+export const engineJobEvent = v.strictObject({ route: v.picklist(['job', 'document', 'updates']) });
+const engineStatus = v.strictObject({
+    visible: v.boolean(),
+    job: v.optional(
+        v.strictObject({
+            id: jobId,
+            kind: v.string(),
+            phase: v.picklist(['queued', 'running', 'paused', 'complete', 'failed']),
+            completed: v.optional(size),
+            total: v.optional(size),
+            size: v.optional(size),
+            reason: v.optional(v.picklist(pauseReasons)),
+            code: v.optional(v.string()),
+            message: v.optional(v.string()),
+        }),
+    ),
+    report: v.optional(v.unknown()),
 });
 
 // The native plugin resolves all successful methods with JSON objects, even
@@ -63,7 +85,7 @@ export const ANDROID_BRIDGE_METHODS = {
         input: v.strictObject({
             name,
             mime,
-            purpose: v.picklist(['save', 'save-downloads', 'print', 'share']),
+            purpose: v.picklist(['save', 'save-downloads', 'print', 'share', 'engine', 'ocr-model']),
             size,
             targetUri: v.optional(mediaStoreUri),
             expectedWitness: v.optional(contentWitnessV2),
@@ -90,6 +112,18 @@ export const ANDROID_BRIDGE_METHODS = {
             witness: v.optional(contentWitnessV2),
             name: v.optional(safeFileName),
         }),
+    },
+    submitEngine: {
+        input: v.strictObject({ kind: v.string(), options: v.unknown(), inputs: v.array(jobId) }),
+        output: jobKey,
+    },
+    engineStatus: { input: empty, output: engineStatus },
+    resumeEngine: { input: jobKey, output: jobKey },
+    cancelEngine: { input: jobKey, output: empty },
+    acknowledgeEngine: { input: jobKey, output: empty },
+    promptEngine: {
+        input: v.strictObject({ reason: v.picklist([...pauseReasons, 'complete', 'failed', 'review']) }),
+        output: v.strictObject({ action: v.picklist(['resume', 'discard', 'ok', 'later']) }),
     },
     getUpdateChannel: { input: empty, output: v.strictObject(updateChannelStateSchema.entries) },
     setUpdateChannel: {

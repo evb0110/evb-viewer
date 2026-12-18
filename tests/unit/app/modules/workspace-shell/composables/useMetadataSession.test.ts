@@ -20,9 +20,10 @@ function createBookmark(title: string): IPdfBookmarkEntry {
     };
 }
 
-function createSession(pdfDocument = shallowRef<IPdfDocument | null>(null)) {
+function createSession(pdfDocument = shallowRef<IPdfDocument | null>(null), preservesSavedSource = () => false) {
     return useMetadataSession({
         pdfDocument,
+        preservesSavedSource,
         totalPages: ref(1),
         workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
         markDirty: vi.fn(),
@@ -43,6 +44,40 @@ describe('useMetadataSession', () => {
             await session.pageLabelState.syncPageLabelsFromDocument(null);
             expect(session.bookmarkState.bookmarksDirty.value).toBe(false);
         });
+    });
+
+    it('keeps authored bookmarks across a saved path revision and preserves later edits', async () => {
+        let adopting = false;
+        const session = createSession(undefined, () => adopting);
+        const bookmark = { ...createBookmark('Accepted'), pageYRatio: 0 };
+        const state = session.bookmarkState;
+        state.handleBookmarksChange({ bookmarks: [bookmark], dirty: true });
+        const written = state.bookmarkItems.value;
+        adopting = true;
+        const reread = () =>
+            state.handleBookmarksChange({
+                bookmarks: [
+                    {
+                        ...bookmark,
+                        originalDestination: { kind: 'XYZ', sourceTarget: 0, coordinates: [null, 792, null] },
+                    },
+                ],
+                dirty: false,
+            });
+        reread();
+        state.markBookmarksSaved(written);
+        expect(state.bookmarksDirty.value).toBe(false);
+        expect(session.captureRecovery().bookmarks).toBeUndefined();
+        const later = createBookmark('Added during save');
+        state.handleBookmarksChange({ bookmarks: [bookmark, later], dirty: true });
+        reread();
+        state.markBookmarksSaved(written);
+        expect(state.bookmarkItems.value).toEqual([bookmark, later]);
+        expect(state.bookmarksDirty.value).toBe(true);
+        adopting = false;
+        expect(await session.workspaceUndoTimeline.undoTimeline()).toBe(true);
+        expect(state.bookmarksDirty.value).toBe(false);
+        expect(state.bookmarkItems.value).toEqual(written);
     });
 
     it('keeps accepted metadata and its inverse commands across an OCR revision and its file history', async () => {

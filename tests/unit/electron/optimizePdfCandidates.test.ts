@@ -3,24 +3,80 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { crc32, inflateSync } from 'node:zlib';
+import { createPdfPageViewport } from 'evb-pdf-rs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decodePng } from '@scripts/lib/raster-io-codec.mjs';
+import type { IPageGeometry } from '@contracts/decodePageGeometry';
 import type { IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
 import { createRequestId } from '@contracts/shared';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
-import { encodePnm } from '@ocr-core/ppmRaster';
-import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
-import type { IOpenPdfRasterJobOptions, IPdfRasterJob, IPdfRasterPageRequest } from '@electron/pdf/pdfRasterHost';
 import type { IPdfOptimizeCandidateFile } from '@electron/features/documents/main/pdfOptimization';
 import type { IDocumentsDialogContext } from '@electron/features/documents/documentsContexts';
+
+function decodeRgbPng(bytes: Uint8Array) {
+    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(buf.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    let offset = 8;
+    let width = 0;
+    let height = 0;
+    let depth = 0;
+    let colorType = 0;
+    const idatParts: Buffer[] = [];
+    while (offset < buf.byteLength) {
+        const length = buf.readUInt32BE(offset);
+        const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+        const payload = buf.subarray(offset + 8, offset + 8 + length);
+        const expectedCrc = buf.readUInt32BE(offset + 8 + length);
+        expect(crc32(buf.subarray(offset + 4, offset + 8 + length))).toBe(expectedCrc);
+        if (type === 'IHDR') {
+            width = payload.readUInt32BE(0);
+            height = payload.readUInt32BE(4);
+            depth = payload[8]!;
+            colorType = payload[9]!;
+        } else if (type === 'IDAT') {
+            idatParts.push(payload);
+        } else if (type === 'IEND') {
+            break;
+        }
+        offset += 12 + length;
+    }
+    const channels = colorType === 2 ? 3 : colorType === 6 ? 4 : colorType === 0 ? 1 : 0;
+    const inflated = inflateSync(Buffer.concat(idatParts));
+    const rowBytes = width * channels;
+    const data = new Uint8Array(rowBytes * height);
+    for (let row = 0; row < height; row += 1) {
+        const start = row * (rowBytes + 1);
+        expect(inflated[start]).toBe(0);
+        data.set(inflated.subarray(start + 1, start + 1 + rowBytes), row * rowBytes);
+    }
+    return { width, height, channels, depth, data };
+}
 
 interface IOptimizeCall {
     sourcePath: string;
     candidatePath: string;
     options: IPdfOptimizeOptions;
     signal: AbortSignal | undefined;
-    cancelGroup: string | undefined;
 }
+
+interface IRenderTileCall {
+    inputPath: string;
+    page: number;
+    width: number;
+    height: number;
+    matrix: [number, number, number, number, number, number];
+    opaque: boolean;
+    slice: { intent: string; box?: string };
+    outputPath: string;
+    signal: AbortSignal | undefined;
+}
+
+const DEFAULT_PAGE_GEOMETRY: IPageGeometry = {
+    mediaBox: { x: 0, y: 0, width: 612, height: 792 },
+    cropBox: null,
+    rotation: 0,
+    userUnit: 1,
+};
 
 const state = vi.hoisted(() => ({
     tempRoot: '',
@@ -34,11 +90,17 @@ const state = vi.hoisted(() => ({
     dialogImpl: (async () => null) as () => Promise<string | null>,
     dialogCalls: 0,
     atomicReplaceSources: [] as string[],
-    rasterOpens: [] as IOpenPdfRasterJobOptions[],
-    renderRequests: [] as IPdfRasterPageRequest[],
+    pageCount: 2,
+    pageGeometry: {
+        mediaBox: { x: 0, y: 0, width: 612, height: 792 },
+        cropBox: null,
+        rotation: 0,
+        userUnit: 1,
+    } as IPageGeometry,
+    geometryCalls: [] as Array<{ inputPath: string; page: number }>,
+    renderRequests: [] as IRenderTileCall[],
     noisyRender: false,
-    holdRender: null as null | ((request: IPdfRasterPageRequest) => Promise<void>),
-    holdClose: null as null | ((scratch: string) => Promise<void>),
+    holdRender: null as null | ((request: IRenderTileCall) => Promise<void>),
 }));
 
 const mocks = vi.hoisted(() => ({
@@ -93,7 +155,6 @@ vi.mock('@electron/features/documents/main/pdfOptimizationPasses', () => ({
     }),
 }));
 vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
-    normalizePdfOptimizeOptions: (value: IPdfOptimizeOptions) => value,
     assertPdfOptimizationEligible: async () => ({
         isSigned: false,
         isEncrypted: false,
@@ -108,9 +169,9 @@ vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
         sourcePath: string,
         candidatePath: string,
         options: IPdfOptimizeOptions,
-        optimizeOptions: { signal?: AbortSignal; cancelGroup?: string },
+        optimizeOptions: { signal?: AbortSignal },
     ) => {
-        const call = { sourcePath, candidatePath, options, signal: optimizeOptions.signal, cancelGroup: optimizeOptions.cancelGroup };
+        const call = { sourcePath, candidatePath, options, signal: optimizeOptions.signal };
         state.optimizeCalls.push(call);
         if (state.optimizeImpl) {
             return state.optimizeImpl(call);
@@ -175,58 +236,81 @@ vi.mock('@electron/file-access/documentStore', async () => {
         },
     };
 });
-vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/pdf/pdfRasterHost')>();
-    return {
-        ...actual,
-        openPdfRasterJob: async (options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
-            state.rasterOpens.push(options);
-            const stagedDir = join(options.scratchRoot ?? state.tempRoot, `preview-${state.rasterOpens.length}`);
-            await mkdir(stagedDir, { recursive: true });
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: async (
+        job: { kind: string; options?: { operation?: string; pages?: number[]; payload?: unknown } },
+        inputs: readonly string[],
+        options: { outputPath?: string; signal?: AbortSignal } = {},
+    ) => {
+        if (job.kind !== 'pdf-operation') {
+            throw new Error(`Unexpected desktop engine job kind: ${job.kind}`);
+        }
+        const operation = job.options?.operation;
+        const page = job.options?.pages?.[0] ?? 0;
+        const inputPath = inputs[0] ?? '';
+        options.signal?.throwIfAborted();
+        if (operation === 'getPageGeometry') {
+            state.geometryCalls.push({ inputPath, page });
+            if (page < 1 || page > state.pageCount) {
+                throw Object.assign(new Error(`Page ${String(page)} is out of range`), { code: 'invalid-request' });
+            }
             return {
-                stagedDir,
-                probePage: async (request: { page: number }) => {
-                    if (request.page > 2) {
-                        throw new actual.PdfRasterHostError('probe', 'PAGE_OUT_OF_RANGE', 'no such page');
-                    }
-                    return { seq: 1, page: request.page, view: [0, 0, 612, 792], userUnit: 1, rotate: 0 };
-                },
-                renderPage: async (request: IPdfRasterPageRequest) => {
-                    state.renderRequests.push(request);
-                    await state.holdRender?.(request);
-                    request.signal?.throwIfAborted();
-                    const { widthPx, heightPx } = resolvePdfRasterDimensions(
-                        {
-                            widthPoints: request.box.widthPoints,
-                            heightPoints: request.box.heightPoints,
-                            rotation: request.rotation,
-                            userUnit: request.userUnit,
-                        },
-                        request.dpi,
-                    );
-                    const pixels = new Uint8Array(widthPx * heightPx * 3);
-                    if (state.noisyRender) {
-                        // Noise does not compress, so the PNG pair outgrows the cap at full size.
-                        randomFillSync(pixels);
-                    } else {
-                        pixels.fill(230);
-                    }
-                    const outputPath = join(stagedDir, `page-${request.page}.ppm`);
-                    await writeFile(outputPath, encodePnm(widthPx, heightPx, 3, pixels));
-                    return { seq: 1, page: request.page, outputPath, width: widthPx, height: heightPx, channels: 3 };
-                },
-                close: async () => {
-                    await state.holdClose?.(stagedDir);
-                    await rm(stagedDir, { recursive: true, force: true });
-                    return { terminationProven: true, closeDurationMs: 0, scratchRemoved: true, stagedDir };
-                },
-                cleanupStagedOutputs: async () => undefined,
-            } as unknown as IPdfRasterJob;
-        },
-    };
-});
+                output: null,
+                report: { pageCount: state.pageCount, bytes: 0, appended: false, data: state.pageGeometry },
+            };
+        }
+        if (operation === 'renderPageTile') {
+            const payload = job.options?.payload as {
+                width: number;
+                height: number;
+                matrix: [number, number, number, number, number, number];
+                opaque: boolean;
+                slice: { intent: string; box?: string };
+            };
+            const outputPath = options.outputPath ?? join(state.tempRoot, `tile-${randomUUID()}.rgba`);
+            const request: IRenderTileCall = {
+                inputPath,
+                page,
+                width: payload.width,
+                height: payload.height,
+                matrix: payload.matrix,
+                opaque: payload.opaque,
+                slice: payload.slice,
+                outputPath,
+                signal: options.signal,
+            };
+            state.renderRequests.push(request);
+            await state.holdRender?.(request);
+            options.signal?.throwIfAborted();
+            if (page < 1 || page > state.pageCount) {
+                throw Object.assign(new Error(`Page ${String(page)} is out of range`), { code: 'invalid-request' });
+            }
+            const pixels = new Uint8Array(payload.width * payload.height * 4);
+            if (state.noisyRender) {
+                // Noise does not compress, so the PNG pair outgrows the cap at full size.
+                randomFillSync(pixels);
+                for (let index = 3; index < pixels.byteLength; index += 4) {
+                    pixels[index] = 255;
+                }
+            } else {
+                for (let index = 0; index < pixels.byteLength; index += 4) {
+                    pixels[index] = 230;
+                    pixels[index + 1] = 230;
+                    pixels[index + 2] = 230;
+                    pixels[index + 3] = 255;
+                }
+            }
+            await writeFile(outputPath, pixels);
+            return {
+                output: outputPath,
+                report: { pageCount: 1, bytes: pixels.byteLength, appended: false, data: null },
+            };
+        }
+        throw new Error(`Unexpected desktop pdf-operation: ${String(operation)}`);
+    },
+}));
 
-const VALID = { isValid: true, tool: 'qpdf', errors: [], warnings: [] } as const;
+const VALID = { isValid: true, tool: 'native', errors: [], warnings: [] } as const;
 const DIAGNOSTICS = {
     replacedPages: 1,
     recompressedImages: 1,
@@ -234,7 +318,6 @@ const DIAGNOSTICS = {
     losslessJpegStripped: 0,
     losslessBilevelReencoded: 0,
     thumbnailsStripped: 0,
-    linearizeRequested: false,
     changedPageNumbers: [1],
 };
 
@@ -310,11 +393,12 @@ beforeEach(async () => {
     state.dialogImpl = async () => null;
     state.dialogCalls = 0;
     state.atomicReplaceSources = [];
-    state.rasterOpens = [];
+    state.pageCount = 2;
+    state.pageGeometry = { ...DEFAULT_PAGE_GEOMETRY };
+    state.geometryCalls = [];
     state.renderRequests = [];
     state.noisyRender = false;
     state.holdRender = null;
-    state.holdClose = null;
     vi.clearAllMocks();
 });
 
@@ -332,7 +416,8 @@ describe('desktop Optimize candidates', () => {
         await expect(capturePdfOptimizeDraftSample(context(), DOC, 2, request, requireDocumentRevisionToken('old'))).rejects.toThrow(
             'stale revision',
         );
-        expect(state.rasterOpens).toHaveLength(0);
+        expect(state.geometryCalls).toHaveLength(0);
+        expect(state.renderRequests).toHaveLength(0);
 
         const draft = await capturePdfOptimizeDraftSample(context(), DOC, 2, request, revision);
         expect(draft).toMatchObject({
@@ -340,16 +425,47 @@ describe('desktop Optimize candidates', () => {
             width: 594,
             height: 768,
         });
-        const decodedDraft = decodePng(draft!.png);
+        const decodedDraft = decodeRgbPng(draft!.png);
         expect([decodedDraft.width, decodedDraft.height, decodedDraft.channels, decodedDraft.depth]).toEqual([594, 768, 3, 8]);
         expect(decodedDraft.data[0]).toBe(230);
         expect(decodedDraft.data.at(-1)).toBe(230);
-        expect(state.rasterOpens).toHaveLength(1);
-        expect(state.renderRequests).toMatchObject([{ page: 2, annotations: 'disable' }]);
+        expect(state.geometryCalls).toHaveLength(1);
+        expect(state.renderRequests).toMatchObject([{ page: 2, width: 594, height: 768, opaque: true, slice: { intent: 'none' } }]);
         expect(state.pins.size).toBe(0);
         expect(await readdir(state.tempRoot)).toEqual(['source.pdf']);
         expect(state.optimizeCalls).toHaveLength(0);
         expect(state.dialogCalls).toBe(0);
+    });
+
+    it('preserves CropBox, negative origin, rotation, and UserUnit in renderPageTile transforms and skips out-of-range pages', async () => {
+        state.pageGeometry = {
+            mediaBox: { x: -100, y: -50, width: 300, height: 300 },
+            cropBox: { x: -64, y: -14, width: 228, height: 192 },
+            rotation: 90,
+            userUnit: 2,
+        };
+        const revision = requireDocumentRevisionToken(state.revision);
+        const draft = await capturePdfOptimizeDraftSample(context(), DOC, 1, createRequestId('draft-geo'), revision);
+        expect(draft).not.toBeNull();
+        expect(Math.max(draft!.width, draft!.height)).toBeLessThanOrEqual(768);
+        const expectedViewport = createPdfPageViewport({
+            viewBox: [-64, -14, 164, 178],
+            userUnit: 2,
+            scale: draft!.dpi / 72,
+            rotation: 90,
+        });
+        expect(state.renderRequests).toHaveLength(1);
+        expect(state.renderRequests[0]).toMatchObject({
+            page: 1,
+            width: draft!.width,
+            height: draft!.height,
+            matrix: expectedViewport.transform,
+            opaque: true,
+            slice: { intent: 'none' },
+        });
+
+        await expect(capturePdfOptimizeDraftSample(context(), DOC, 5, createRequestId('draft-oob'), revision)).resolves.toBeNull();
+        expect(state.pins.size).toBe(0);
     });
 
     it('encodes preview pairs as lossless RGB PNGs and downscales noisy pairs over the byte cap', async () => {
@@ -357,8 +473,12 @@ describe('desktop Optimize candidates', () => {
         const pair = await renderOptimizedPdfPreviewPair(context(), DOC, ready.candidateId, 1);
         expect(pair).not.toBeNull();
         expect([pair!.width, pair!.height]).toEqual([928, 1200]);
-        const originalDecoded = decodePng(pair!.originalPng);
-        const optimizedDecoded = decodePng(pair!.optimizedPng);
+        expect(state.renderRequests).toMatchObject([
+            { page: 1, width: 928, height: 1200, opaque: true, slice: { intent: 'none' } },
+            { page: 1, width: 928, height: 1200, opaque: true, slice: { intent: 'none' } },
+        ]);
+        const originalDecoded = decodeRgbPng(pair!.originalPng);
+        const optimizedDecoded = decodeRgbPng(pair!.optimizedPng);
         expect([originalDecoded.width, originalDecoded.height, originalDecoded.channels, originalDecoded.depth]).toEqual([928, 1200, 3, 8]);
         expect([optimizedDecoded.width, optimizedDecoded.height, optimizedDecoded.channels, optimizedDecoded.depth]).toEqual([
             928, 1200, 3, 8,
@@ -371,7 +491,7 @@ describe('desktop Optimize candidates', () => {
         expect(noisyPair).not.toBeNull();
         expect(noisyPair!.height).toBeLessThan(1200);
         expect(noisyPair!.originalPng.byteLength + noisyPair!.optimizedPng.byteLength).toBeLessThanOrEqual(4 * 1024 * 1024);
-        const noisyDecoded = decodePng(noisyPair!.originalPng);
+        const noisyDecoded = decodeRgbPng(noisyPair!.originalPng);
         expect([noisyDecoded.width, noisyDecoded.height, noisyDecoded.channels, noisyDecoded.depth]).toEqual([
             noisyPair!.width,
             noisyPair!.height,
@@ -380,46 +500,36 @@ describe('desktop Optimize candidates', () => {
         ]);
     });
 
-    it.each(['request', 'document', 'sender'])(
-        'cancels a draft on %s and retains its pin and scratch until renderer close',
-        async (kind) => {
-            const request = createRequestId('draft');
-            const revision = requireDocumentRevisionToken(state.revision);
-            const rendering = Promise.withResolvers<IPdfRasterPageRequest>();
-            const releaseRender = Promise.withResolvers<void>();
-            const closing = Promise.withResolvers<string>();
-            const releaseClose = Promise.withResolvers<void>();
-            state.holdRender = (render) => {
-                rendering.resolve(render);
-                return releaseRender.promise;
-            };
-            state.holdClose = (scratch) => {
-                closing.resolve(scratch);
-                return releaseClose.promise;
-            };
+    it.each(['request', 'document', 'sender'])('cancels a draft on %s and retains its pin and scratch until engine exit', async (kind) => {
+        const request = createRequestId('draft');
+        const revision = requireDocumentRevisionToken(state.revision);
+        const rendering = Promise.withResolvers<IRenderTileCall>();
+        const releaseRender = Promise.withResolvers<void>();
+        state.holdRender = (render) => {
+            rendering.resolve(render);
+            return releaseRender.promise;
+        };
 
-            const capture = capturePdfOptimizeDraftSample(context(), DOC, 1, request, revision);
-            const { signal } = await rendering.promise;
-            expect(cancelPdfOptimizeDraftSample(context(2), request)).toEqual({ canceled: false });
-            expect(signal?.aborted).toBe(false);
-            if (kind === 'request') {
-                expect(cancelPdfOptimizeDraftSample(context(), request)).toEqual({ canceled: true });
-            } else if (kind === 'document') {
-                await discardOptimizedPdfCandidatesForDocument(1, DOC);
-            } else {
-                await releaseOptimizePdfStateForSender(1);
-            }
-            expect(signal?.aborted).toBe(true);
-            releaseRender.resolve();
-            const scratch = await closing.promise;
-            expect(existsSync(scratch)).toBe(true);
-            expect(state.pins.size).toBe(1);
-            releaseClose.resolve();
-            await expect(capture).resolves.toBeNull();
-            expect(existsSync(scratch)).toBe(false);
-            expect(state.pins.size).toBe(0);
-        },
-    );
+        const capture = capturePdfOptimizeDraftSample(context(), DOC, 1, request, revision);
+        const activeRender = await rendering.promise;
+        const scratch = dirname(activeRender.outputPath);
+        expect(cancelPdfOptimizeDraftSample(context(2), request)).toEqual({ canceled: false });
+        expect(activeRender.signal?.aborted).toBe(false);
+        if (kind === 'request') {
+            expect(cancelPdfOptimizeDraftSample(context(), request)).toEqual({ canceled: true });
+        } else if (kind === 'document') {
+            await discardOptimizedPdfCandidatesForDocument(1, DOC);
+        } else {
+            await releaseOptimizePdfStateForSender(1);
+        }
+        expect(activeRender.signal?.aborted).toBe(true);
+        expect(existsSync(scratch)).toBe(true);
+        expect(state.pins.size).toBe(1);
+        releaseRender.resolve();
+        await expect(capture).resolves.toBeNull();
+        expect(existsSync(scratch)).toBe(false);
+        expect(state.pins.size).toBe(0);
+    });
 
     it('keeps the candidate when the Save dialog is closed, then saves it through a sibling of the target', async () => {
         const ready = await prepareReady();

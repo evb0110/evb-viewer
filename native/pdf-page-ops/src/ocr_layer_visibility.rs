@@ -1519,14 +1519,11 @@ pub(crate) fn evb_ocr_text_only_json_from_source<S: ByteSource>(
     session.inspect_pages_json(&candidate_pages, true)
 }
 
-pub(crate) fn dispatch_ocr_text_visibility_with_cache<S: ByteSource>(
+pub(crate) fn dispatch_ocr_text_visibility<S: ByteSource>(
     source: S,
     len: u64,
-    session_id: u32,
     pages: &[u32],
     tail: &[u8],
-    sessions: &std::cell::RefCell<Vec<(u32, OcrTextVisibilitySession<S>)>>,
-    max_sessions: usize,
 ) -> Result<Vec<u8>> {
     if pages.contains(&0) {
         return Err(domain_error(
@@ -1550,28 +1547,7 @@ pub(crate) fn dispatch_ocr_text_visibility_with_cache<S: ByteSource>(
             );
         }
     };
-    if session_id == 0 {
-        return ocr_text_visibility_from_source(source, len, pages, with_evb_ocr_text);
-    }
-    let cached = {
-        let mut guard = sessions.borrow_mut();
-        guard
-            .iter()
-            .position(|(id, _)| *id == session_id)
-            .map(|index| guard.remove(index).1)
-    };
-    let mut session = match cached {
-        Some(session) if session.source_len() == len => session,
-        _ => OcrTextVisibilitySession::open(source, len)?,
-    };
-    let report = session.inspect_pages_json(pages, with_evb_ocr_text)?;
-    let mut guard = sessions.borrow_mut();
-    guard.retain(|(id, _)| *id != session_id);
-    if guard.len() >= max_sessions {
-        guard.remove(0);
-    }
-    guard.push((session_id, session));
-    Ok(report)
+    ocr_text_visibility_from_source(source, len, pages, with_evb_ocr_text)
 }
 
 /// Reusable single-open index for reading bounded OCR text visibility windows
@@ -1599,6 +1575,7 @@ impl<S: ByteSource> OcrTextVisibilitySession<S> {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn source_len(&self) -> u64 {
         self.source.len()
     }
@@ -2347,97 +2324,58 @@ mod tests {
         assert_eq!(pdf_a.len(), pdf_b.len());
         assert!(pdf_c.len() > pdf_b.len());
 
-        type SessionCache<'a> = std::cell::RefCell<Vec<(u32, OcrTextVisibilitySession<&'a [u8]>)>>;
-        let sessions: SessionCache<'_> = std::cell::RefCell::new(Vec::new());
-
-        fn dispatch<'a>(
-            sessions: &SessionCache<'a>,
-            pdf: &'a [u8],
-            session_id: u32,
-            tail: &[u8],
-        ) -> OcrTextVisibilityReport {
-            let json = dispatch_ocr_text_visibility_with_cache(
-                pdf,
-                pdf.len() as u64,
-                session_id,
-                &[1],
-                tail,
-                sessions,
-                2,
-            )
-            .unwrap();
+        let dispatch = |pdf: &[u8], tail: &[u8]| -> OcrTextVisibilityReport {
+            let json = dispatch_ocr_text_visibility(pdf, pdf.len() as u64, &[1], tail).unwrap();
             serde_json::from_slice(&json).unwrap()
-        }
+        };
 
-        // Two ID-0 calls on equal-length A and B must never cache or alias.
-        let r_a0 = dispatch(&sessions, pdf_a.as_slice(), 0, b"");
+        // Stateless dispatch handles distinct equal-length documents without aliasing.
+        let r_a0 = dispatch(pdf_a.as_slice(), b"");
         assert_eq!(
             (r_a0.pages[0].painted_text, r_a0.pages[0].hidden_text),
             (true, false)
         );
-        let r_b0 = dispatch(&sessions, pdf_b.as_slice(), 0, b"");
+        let r_b0 = dispatch(pdf_b.as_slice(), b"");
         assert_eq!(
             (r_b0.pages[0].painted_text, r_b0.pages[0].hidden_text),
             (false, true)
         );
-        assert!(sessions.borrow().is_empty());
 
-        // Two ID-7 calls on A open the source once; a third ID-7 call with longer C reopens.
+        // One opened OcrTextVisibilitySession reuses its index across calls.
         crate::pdf_source::reset_source_pdf_open_count();
-        let r_a7_1 = dispatch(&sessions, pdf_a.as_slice(), 7, b"");
+        let mut session =
+            OcrTextVisibilitySession::open(pdf_a.as_slice(), pdf_a.len() as u64).unwrap();
+        let r_a1: OcrTextVisibilityReport =
+            serde_json::from_slice(&session.inspect_pages_json(&[1], false).unwrap()).unwrap();
         assert_eq!(
-            (r_a7_1.pages[0].painted_text, r_a7_1.pages[0].hidden_text),
+            (r_a1.pages[0].painted_text, r_a1.pages[0].hidden_text),
+            (true, false)
+        );
+        let r_a2: OcrTextVisibilityReport =
+            serde_json::from_slice(&session.inspect_pages_json(&[1], false).unwrap()).unwrap();
+        assert_eq!(
+            (r_a2.pages[0].painted_text, r_a2.pages[0].hidden_text),
             (true, false)
         );
         assert_eq!(crate::pdf_source::source_pdf_open_count(), 1);
+        assert_eq!(session.source_len(), pdf_a.len() as u64);
 
-        let r_a7_2 = dispatch(&sessions, pdf_a.as_slice(), 7, b"");
+        let r_c = dispatch(pdf_c.as_slice(), b"");
         assert_eq!(
-            (r_a7_2.pages[0].painted_text, r_a7_2.pages[0].hidden_text),
-            (true, false)
-        );
-        assert_eq!(crate::pdf_source::source_pdf_open_count(), 1);
-
-        let r_c7 = dispatch(&sessions, pdf_c.as_slice(), 7, b"");
-        assert_eq!(
-            (r_c7.pages[0].painted_text, r_c7.pages[0].hidden_text),
+            (r_c.pages[0].painted_text, r_c.pages[0].hidden_text),
             (false, true)
         );
-        assert_eq!(crate::pdf_source::source_pdf_open_count(), 2);
-
-        // Second session ID 8 reuses its own entry; third ID 9 evicts oldest (cap == 2).
-        let r_a8 = dispatch(&sessions, pdf_a.as_slice(), 8, b"");
-        assert_eq!(
-            (r_a8.pages[0].painted_text, r_a8.pages[0].hidden_text),
-            (true, false)
-        );
-        assert_eq!(crate::pdf_source::source_pdf_open_count(), 3);
-        assert_eq!(sessions.borrow().len(), 2);
-
-        let _ = dispatch(&sessions, pdf_a.as_slice(), 8, b"");
-        assert_eq!(crate::pdf_source::source_pdf_open_count(), 3);
-
-        let r_b9 = dispatch(&sessions, pdf_b.as_slice(), 9, b"");
-        assert_eq!(
-            (r_b9.pages[0].painted_text, r_b9.pages[0].hidden_text),
-            (false, true)
-        );
-        assert_eq!(crate::pdf_source::source_pdf_open_count(), 4);
-        assert_eq!(sessions.borrow().len(), 2);
 
         // Option tails: with-evb-ocr-text, strip-evb-ocr-increment, and invalid option.
-        let r_lines = dispatch(&sessions, pdf_b.as_slice(), 0, b"with-evb-ocr-text");
+        let r_lines = dispatch(pdf_b.as_slice(), b"with-evb-ocr-text");
         assert!(r_lines.pages[0].hidden_text);
-        let r_strip = dispatch(&sessions, pdf_b.as_slice(), 0, b"strip-evb-ocr-increment");
+        let r_strip = dispatch(pdf_b.as_slice(), b"strip-evb-ocr-increment");
         assert!(r_strip.strip_increment_base64.is_some());
-        assert!(dispatch_ocr_text_visibility_with_cache(
+        assert!(dispatch_ocr_text_visibility(
             pdf_a.as_slice(),
             pdf_a.len() as u64,
-            0,
             &[1],
             b"unknown-option",
-            &sessions,
-            2,
         )
         .is_err());
     }
@@ -2688,15 +2626,11 @@ mod tests {
             bytes: &non_evb_pdf,
             read_bytes: AtomicU64::new(0),
         };
-        let sessions = std::cell::RefCell::new(Vec::new());
-        let fast_json = dispatch_ocr_text_visibility_with_cache(
+        let fast_json = dispatch_ocr_text_visibility(
             &counting,
             non_evb_pdf.len() as u64,
-            0,
             &[1, 2],
             b"evb-ocr-text-only",
-            &sessions,
-            4,
         )
         .unwrap();
         let fast_report: OcrTextVisibilityReport = serde_json::from_slice(&fast_json).unwrap();

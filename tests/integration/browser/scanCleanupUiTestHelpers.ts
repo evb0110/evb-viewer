@@ -57,69 +57,52 @@ export async function installProbe(page: Page) {
             );
         }
         const post = Worker.prototype.postMessage;
-        const add = Worker.prototype.addEventListener;
-        const remove = Worker.prototype.removeEventListener;
-        const basePreviewPages = new WeakMap<Worker, Map<number, number>>();
-        const listeners = new WeakMap<object, EventListenerOrEventListenerObject>();
+        const basePreviewPages = new WeakMap<Worker, number>();
         Worker.prototype.postMessage = function (message, transfer) {
-            if (message?.type === 'render-preview' && message.payload.detail === undefined) {
-                const pages = basePreviewPages.get(this) ?? new Map<number, number>();
-                pages.set(message.id, message.payload.page.sourcePageIndex + 1);
-                basePreviewPages.set(this, pages);
+            const job = (
+                message as {
+                    job?: {
+                        kind?: string;
+                        options?: { preview?: number; review?: { detail?: unknown } };
+                    };
+                } | null
+            )?.job;
+            if (job?.kind === 'scan-convert' && typeof job.options?.preview === 'number' && job.options.review?.detail === undefined) {
+                basePreviewPages.set(this, job.options.preview);
             }
-            return Reflect.apply(post, this, [message, transfer ?? []]);
+            return transfer === undefined ? Reflect.apply(post, this, [message]) : Reflect.apply(post, this, [message, transfer]);
         };
-        Reflect.set(
-            Worker.prototype,
-            'addEventListener',
-            function (
-                this: Worker,
-                type: string,
-                listener: EventListenerOrEventListenerObject | null,
-                options?: boolean | AddEventListenerOptions,
-            ) {
-                if (!listener) {
-                    return;
-                }
-                if (type !== 'message') {
-                    return add.call(this, type, listener, options);
-                }
-                const wrapped: EventListener = (event) => {
-                    const deliver = () => (typeof listener === 'function' ? listener.call(this, event) : listener.handleEvent(event));
-                    const reply = (event as MessageEvent).data;
-                    if (
-                        probe.holdNextBasePreviewPage !== null &&
-                        reply?.type === 'render-preview' &&
-                        reply.ok === true &&
-                        reply.data?.status === 'succeeded' &&
-                        basePreviewPages.get(this)?.get(reply.id) === probe.holdNextBasePreviewPage
-                    ) {
-                        // Hold a real base result, not a progress event or detail tile.
-                        probe.holdNextBasePreviewPage = null;
-                        probe.heldBasePreview = deliver;
-                    } else {
-                        deliver();
+        const onmessageDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
+        if (onmessageDescriptor?.set) {
+            Object.defineProperty(Worker.prototype, 'onmessage', {
+                configurable: true,
+                enumerable: onmessageDescriptor.enumerable ?? true,
+                get() {
+                    return onmessageDescriptor.get?.call(this);
+                },
+                set(listener: ((this: Worker, event: MessageEvent) => unknown) | null) {
+                    if (typeof listener !== 'function') {
+                        onmessageDescriptor.set!.call(this, listener);
+                        return;
                     }
-                };
-                listeners.set(listener, wrapped);
-                return add.call(this, type, wrapped, options);
-            },
-        );
-        Reflect.set(
-            Worker.prototype,
-            'removeEventListener',
-            function (
-                this: Worker,
-                type: string,
-                listener: EventListenerOrEventListenerObject | null,
-                options?: boolean | EventListenerOptions,
-            ) {
-                if (!listener) {
-                    return;
-                }
-                return remove.call(this, type, listeners.get(listener) ?? listener, options);
-            },
-        );
+                    onmessageDescriptor.set!.call(this, function (this: Worker, event: MessageEvent) {
+                        const deliver = () => listener.call(this, event);
+                        const reply = event.data as { type?: string } | null;
+                        if (
+                            probe.holdNextBasePreviewPage !== null &&
+                            reply?.type === 'result' &&
+                            basePreviewPages.get(this) === probe.holdNextBasePreviewPage
+                        ) {
+                            // Hold a real base preview result from the document engine worker.
+                            probe.holdNextBasePreviewPage = null;
+                            probe.heldBasePreview = deliver;
+                        } else {
+                            deliver();
+                        }
+                    });
+                },
+            });
+        }
     });
 }
 

@@ -1,0 +1,298 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { PDFDocument } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_OCR_RECOGNITION_OPTIONS } from '@contracts/electronApiOcr';
+import { buildEngineOcrOptions } from '@contracts/ocrJob';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
+import { assertOcrPdfSemanticOutput } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf } from '@tests/helpers/ocrOutputFixtures';
+import { addUnsupportedText } from '@tests/helpers/pdfWithUnsupportedText';
+
+const SCANNED_TEXT = 'Harbor lantern signal';
+const SCANNED_FONT = '60px EvbOcrJourneySans';
+const TESSDATA_DIR = join('resources', 'tesseract', 'tessdata');
+let root = '';
+let scanPath = '';
+
+function checkWithExternalQpdf(filePath: string) {
+    const probe = spawnSync('qpdf', ['--version'], { stdio: 'ignore' });
+    if (probe.error !== undefined || probe.status !== 0) {
+        return;
+    }
+    const check = spawnSync('qpdf', ['--check', filePath], { encoding: 'utf8' });
+    expect(check.status, check.stderr + check.stdout).toBe(0);
+}
+
+async function sha256File(filePath: string) {
+    return createHash('sha256')
+        .update(await readFile(filePath))
+        .digest('hex');
+}
+
+async function writeScannedTextFixturePdf(filePath: string, text: string, font: string) {
+    const canvas = createCanvas(1200, 500);
+    const context = canvas.getContext('2d');
+    context.font = font;
+    canvas.width = Math.max(canvas.width, Math.ceil(context.measureText(text).width) + 120);
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#111111';
+    context.font = font;
+    context.fillText(text, 60, 270);
+
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([canvas.width / 2, canvas.height / 2]);
+    const image = await doc.embedPng(canvas.toBuffer('image/png'));
+    page.drawImage(image, {
+        x: 0,
+        y: 0,
+        width: canvas.width / 2,
+        height: canvas.height / 2,
+    });
+    await writeFile(filePath, await doc.save());
+    return filePath;
+}
+
+async function runOcrEnginePdf(
+    input: string,
+    pageNumbers: readonly number[],
+    sessionId: string,
+    options: {
+        supersessionPolicy?: 'missing-only' | 'replace-evb' | 'replace-all';
+        replaceAllAcknowledged?: boolean;
+        scratch?: string;
+    } = {},
+) {
+    const supersessionPolicy = options.supersessionPolicy ?? 'replace-all';
+    const replaceAllAcknowledged = options.replaceAllAcknowledged ?? (supersessionPolicy === 'replace-all' ? true : undefined);
+    const pages = pageNumbers.map((pageNumber) => ({
+        pageNumber: requirePageNumber(pageNumber),
+        languages: ['eng'],
+    }));
+    const models = ['eng'] as const;
+    const outputPath = join(root, `${sessionId}.pdf`);
+    const engineOptions = buildEngineOcrOptions(
+        pages,
+        {
+            ...DEFAULT_OCR_RECOGNITION_OPTIONS,
+            supersessionPolicy,
+            ...(replaceAllAcknowledged === undefined ? {} : { replaceAllAcknowledged }),
+        },
+        models,
+    );
+    const result = await runDesktopEngine<'ocr'>(
+        { kind: 'ocr', options: engineOptions },
+        [input, ...models.map((code) => join(TESSDATA_DIR, `${code}.traineddata`))],
+        {
+            outputPath,
+            ...(options.scratch === undefined ? {} : { scratch: options.scratch }),
+        },
+    );
+    if (result.output !== null) {
+        checkWithExternalQpdf(result.output);
+    }
+    return result;
+}
+
+beforeAll(async () => {
+    expect(GlobalFonts.registerFromPath('scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf', 'EvbOcrJourneySans')).toBeTruthy();
+    root = await mkdtemp(join(tmpdir(), 'evb-ocr-output-'));
+});
+
+afterAll(async () => {
+    await shutdownDesktopEngine();
+    if (root) {
+        await rm(root, { recursive: true, force: true });
+        root = '';
+    }
+    scanPath = '';
+});
+
+describe('scanned text OCR assembly', () => {
+    let output = '';
+
+    beforeAll(async () => {
+        scanPath = await writeScannedTextFixturePdf(join(root, `ocr-output-${process.pid}.pdf`), SCANNED_TEXT, SCANNED_FONT);
+        const result = await runOcrEnginePdf(scanPath, [1], 'scan');
+        expect(result.report.outcome).toBe('written');
+        expect(result.report.recognizedPages).toBe(1);
+        expect(result.report.errors).toEqual([]);
+        expect(result.output).not.toBeNull();
+        output = result.output!;
+        if (result.report.resultSha256 !== undefined) {
+            expect(result.report.resultSha256).toBe(await sha256File(output));
+        }
+    });
+
+    it('assembles the full scanned phrase as searchable text', async () => {
+        expect(await assertOcrPdfSemanticOutput(output, SCANNED_TEXT)).toContain('lantern');
+    });
+
+    it('replaces undecodable foreign hidden text under missing-only without changing the scan', async () => {
+        const scan = await PDFDocument.load(await readFile(scanPath));
+        await addUnsupportedText(scan.getPage(0), true);
+        const input = join(root, 'unencoded-hidden-text.pdf');
+        await writeFile(input, await scan.save());
+
+        const result = await runOcrEnginePdf(input, [1], 'hidden', { supersessionPolicy: 'missing-only' });
+        expect(result.report.outcome).toBe('written');
+        expect(result.report.recognizedPages).toBe(1);
+        expect(result.report.errors).toContain('Scheduled page 1: existing-text probe was unavailable under missing-only policy');
+        expect(result.output).not.toBeNull();
+
+        expect(await assertOcrPdfSemanticOutput(result.output!, SCANNED_TEXT)).toBe(SCANNED_TEXT);
+        const render = (path: string) => execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-singlefile', path]);
+        expect(render(result.output!).equals(render(input))).toBe(true);
+    });
+
+    it('writes every scanned word with its horizontal ink box and uniform line vertical band within two points', async () => {
+        const bbox = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-bbox', output, '-'], { encoding: 'utf8' });
+        const boxes = Array.from(bbox.matchAll(/<word ([^>]+)>(.*?)<\/word>/gu));
+        expect(boxes.map((match) => match[2])).toEqual(SCANNED_TEXT.split(' '));
+        const context = createCanvas(1200, 500).getContext('2d');
+        context.font = SCANNED_FONT;
+        const words = SCANNED_TEXT.split(' ');
+        const wordMetrics = words.map((word) => context.measureText(word));
+        const expectedLineYMin = Math.min(...wordMetrics.map((metrics) => (270 - metrics.actualBoundingBoxAscent) / 2));
+        const expectedLineYMax = 270 / 2;
+        let scanX = 60;
+        const actualYBounds: Array<[number, number]> = [];
+        for (const [index, word] of words.entries()) {
+            const metrics = wordMetrics[index]!;
+            const expected = [
+                (scanX - metrics.actualBoundingBoxLeft) / 2,
+                expectedLineYMin,
+                (scanX + metrics.actualBoundingBoxRight) / 2,
+                expectedLineYMax,
+            ];
+            const actualValues: number[] = [];
+            for (const [coordinate, key] of ['xMin', 'yMin', 'xMax', 'yMax'].entries()) {
+                const actual = Number(new RegExp(`${key}="([^"]+)"`, 'u').exec(boxes[index]![1]!)?.[1]);
+                actualValues.push(actual);
+                expect(Math.abs(actual - expected[coordinate]!), `${word} ${key}`).toBeLessThan(2);
+            }
+            actualYBounds.push([actualValues[1]!, actualValues[3]!]);
+            scanX += context.measureText(`${word} `).width;
+        }
+        // All words on the same upright line must share one uniform vertical selection band.
+        for (const [yMin, yMax] of actualYBounds.slice(1)) {
+            expect(Math.abs(yMin - actualYBounds[0]![0]!)).toBeLessThan(0.05);
+            expect(Math.abs(yMax - actualYBounds[0]![1]!)).toBeLessThan(0.05);
+        }
+    });
+
+    it('supports selectOnly preflight, resumes from D7 scratch checkpoints, and refuses unacknowledged replace-all', async () => {
+        const preflight = await runDesktopEngine<'ocr'>(
+            {
+                kind: 'ocr',
+                options: buildEngineOcrOptions(
+                    [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                    { ...DEFAULT_OCR_RECOGNITION_OPTIONS, supersessionPolicy: 'missing-only' },
+                    [],
+                    { selectOnly: true },
+                ),
+            },
+            [scanPath],
+        );
+        expect(preflight.output).toBeNull();
+        expect(preflight.report.outcome).toBe('selected');
+        expect(preflight.report.requestedPages).toBe(1);
+        expect(preflight.report.recognizedPages).toBe(0);
+        expect(preflight.report.neededModels).toEqual(['eng']);
+
+        await expect(
+            runOcrEnginePdf(scanPath, [1], 'unacknowledged-replace-all', {
+                supersessionPolicy: 'replace-all',
+                replaceAllAcknowledged: false,
+            }),
+        ).rejects.toMatchObject({ code: 'invalid-request' });
+
+        const sharedScratch = join(root, 'resume-scratch');
+        await mkdir(sharedScratch, { recursive: true });
+        const first = await runOcrEnginePdf(scanPath, [1], 'resume-first', { scratch: sharedScratch });
+        expect(first.report.outcome).toBe('written');
+        expect(first.output).not.toBeNull();
+
+        const checkpointRelPaths = (await readdir(sharedScratch, { recursive: true })).filter((entry) =>
+            entry.endsWith('page-1.json'),
+        );
+        expect(checkpointRelPaths).toHaveLength(1);
+        const checkpointPath = join(sharedScratch, checkpointRelPaths[0]!);
+        const firstCheckpointMtime = (await stat(checkpointPath)).mtimeMs;
+
+        const resumed = await runOcrEnginePdf(scanPath, [1], 'resume-second', { scratch: sharedScratch });
+        expect(resumed.report.outcome).toBe('written');
+        expect(resumed.report.recognizedPages).toBe(1);
+        expect(resumed.output).not.toBeNull();
+        expect((await stat(checkpointPath)).mtimeMs).toBe(firstCheckpointMtime);
+        // Each new incremental revision mints a fresh trailer ID, including
+        // when the input has no permanent ID. Every other byte must match.
+        const withoutNewId = async (path: string) => {
+            const pdf = await readFile(path, 'latin1');
+            const ids = /\/ID\s*\[\s*<([a-f0-9]{32})>\s*<\1>\s*\]/iu;
+            expect(pdf).toMatch(ids);
+            return pdf.replace(ids, '/ID');
+        };
+        expect(await withoutNewId(resumed.output!)).toBe(await withoutNewId(first.output!));
+        expect(await assertOcrPdfSemanticOutput(resumed.output!, SCANNED_TEXT)).toBe(SCANNED_TEXT);
+    });
+});
+
+describe('hybrid OCR assembly', () => {
+    let initial = '';
+    const pages = [1, 2, 3] as const;
+
+    const assertExpectedCounts = async (pdf: string) => {
+        const { counts, pages: extractedPages } = await readHybridScannedFolioWordCounts(pdf);
+        expect(counts, JSON.stringify(extractedPages)).toEqual({
+            nativePageKeptOnce: 1,
+            folioScanBodyRecognized: 1,
+            folioNumberNotDuplicated: 1,
+            footnoteScanBodyRecognized: 1,
+            footnoteNumberNotDuplicated: 1,
+            footnoteTextNotDuplicated: 1,
+        });
+    };
+
+    beforeAll(async () => {
+        const input = await writeHybridScannedFolioFixturePdf(join(root, 'hybrid.pdf'));
+        const result = await runOcrEnginePdf(input, pages, 'initial');
+        expect(result.report.outcome).toBe('written');
+        expect(result.report.errors).toEqual([]);
+        expect(result.output).not.toBeNull();
+        initial = result.output!;
+    });
+
+    it('preserves painted folios and footnotes once on the first OCR output', async () => {
+        await assertExpectedCounts(initial);
+    });
+
+    it('preserves painted folios and footnotes once on the repeated OCR output', async () => {
+        const repeated = await runOcrEnginePdf(initial, pages, 'repeated');
+        expect(repeated.report.outcome).toBe('written');
+        expect(repeated.report.errors).toEqual([]);
+        expect(repeated.output).not.toBeNull();
+        await assertExpectedCounts(repeated.output!);
+    });
+
+    it('skips already searchable hybrid pages under missing-only without rewriting the PDF', async () => {
+        const skipped = await runOcrEnginePdf(initial, pages, 'missing-only-skip', {
+            supersessionPolicy: 'missing-only',
+        });
+        expect(skipped.output).toBeNull();
+        expect(skipped.report.outcome).toBe('no-pages-to-process');
+        expect(skipped.report.recognizedPages).toBe(0);
+        expect(skipped.report.diagnostics.map((d) => [d.pageNumber, d.code])).toEqual([
+            [1, 'OCR_EXISTING_TEXT_SKIPPED'],
+            [2, 'OCR_EXISTING_TEXT_SKIPPED'],
+            [3, 'OCR_EXISTING_TEXT_SKIPPED'],
+        ]);
+    });
+});

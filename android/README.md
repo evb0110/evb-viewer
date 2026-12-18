@@ -1,6 +1,6 @@
 # EVB Viewer for Android
 
-The Android app packages the same workspace and verified WASM artifacts as the browser app. It loads from `https://localhost` so updates keep the same browser storage. The app supports Android API 29 and later and requires Android System WebView 124 or later. It does not require Google Play Services.
+The Android app packages the same workspace and verified WASM artifacts as the browser app for interactive viewing and edits, together with the native Rust document engine (`libevb_engine.so`) for background processing. It loads from `https://localhost` so updates keep the same browser storage. The app supports Android API 29 and later and requires Android System WebView 124 or later. It does not require Google Play Services.
 
 ## Saving a PDF
 
@@ -15,6 +15,8 @@ The Android app packages the same workspace and verified WASM artifacts as the b
 - **Save As…** opens the system picker (`ACTION_CREATE_DOCUMENT`) with a
   compact filename when you want to export a copy to another folder or cloud
   provider. Cancelling or failing a write never discards the open draft.
+  Save As and Optimize PDF omit linearization. Lossless rewrites use compressed
+  object and cross-reference streams only when the PDF stays valid and shrinks.
 - To keep private revisions inside the app, choose **EVB documents → Import PDF
   into EVB**. **Save in EVB** publishes a new private revision under the same
   library entry. Clearing Recent Files does not delete it. Use the library menu
@@ -25,8 +27,8 @@ The Android app packages the same workspace and verified WASM artifacts as the b
 - Bridge ABI 7 adds direct verified **Downloads/EVB Viewer** writes and
   `statDocument` witness checks for in-place updates and recovery settlement.
   Storage writer 2 reads both schemas and protects managed source IDs
-  independently of Recent Files. A shell older than ABI 7 needs the APK upgrade,
-  not a web-only update. Existing drafts stay readable without bulk migration.
+  independently of Recent Files. Bridge ABI 8 adds engine jobs and verified OCR model
+  transfers. Older shells need a full APK upgrade. Existing drafts stay readable without bulk migration.
   A writer-1 bundle must not be activated after writer 2 has used the library.
 
 ## Sharing a PDF
@@ -47,9 +49,43 @@ Viewer** in that app.
 
 With a document open, tap **More tools** (⋯) and use **Search tools** to
 find actions inside File, Edit, Pages and View. Back returns to the section
-you chose. OCR, Scan cleanup and PDF optimization run in the foreground.
-Keep EVB Viewer open while they run. Hiding a progress window inside EVB
-is different from leaving the app or locking the screen.
+you chose.
+
+## Background document jobs and OCR models
+
+Long document jobs run natively in the private `:engine` foreground service
+(`libevb_engine.so`, using `mediaProcessing` on Android 15+ and `dataSync` on
+Android 10–14): **images to PDF**, **Optimize PDF**, **scan cleanup detection**,
+**scan cleanup conversion**, **DjVu to PDF**, and **OCR** (searchable PDF).
+Interactive viewing, interactive PDF edits and saves, OCR page-selection
+preflight, and scan cleanup previews continue to run in the local WebView
+worker without blocking on a background job. One background document job runs at
+a time.
+
+Allow document processing notifications to keep native jobs running when you
+switch apps or lock the screen (Android 13+ asks once when you start your first
+long job or update download, never at startup). Tap the progress notification
+to return or choose **Cancel**; completion, review, pause, and failure alerts
+use the separate **Document and update alerts** channel. Removing EVB Viewer
+from Recents cancels running or paused document work, deletes job scratch, and
+stops `:engine` (`START_NOT_STICKY`). Update transfers are independent.
+
+Moderate thermal pressure lowers native concurrency to 1. Processing pauses
+when thermal status reaches severe or higher, Battery Saver is on, charge drops
+to 15% or below while unplugged, Android ends the foreground-service time
+allowance, or EVB Viewer leaves the foreground with notifications or the
+processing channel disabled. Paused jobs never resume automatically: return to
+EVB Viewer and choose **Resume** (reusing completed pages from job scratch) or
+**Discard**. After an unexpected interruption or process restart, reopening EVB
+Viewer offers **Resume** or **Discard** (with a battery-restrictions hint when
+interrupted), and a completed PDF recovered after a restart opens separately
+from your original document without overwriting the current working copy.
+
+OCR language models download on demand, are verified against pinned sizes and
+SHA-256 digests (`ocr-models.json`), and are stored natively in app private
+storage (`filesDir/ocr-models`, served to the workspace at
+`/_evb/models/<code>.traineddata` and passed by path to `:engine`). Any legacy
+models from WebView cache migrate automatically on first use.
 
 ## Updating a direct-download installation
 
@@ -67,8 +103,10 @@ After tapping **Download**, you can switch apps or lock your screen. Android
 progress and cancel from the notification, or use **Settings → Updates →
 Cancel** even if notifications are off. Tap **Download** again to retry.
 When possible the app resumes from the verified release’s partial APK or
-reuses completed web assets. Finishing a download never opens the package
-installer. Return to the app to start installation.
+reuses completed web assets. Finishing a download posts an alert notification
+(**Update ready. Tap to install.**, or **Update download failed** on error) on
+the alert channel and never opens the package installer automatically. Tap the
+alert or return to the app to start installation.
 
 Android can delay transfers during connectivity or system interruptions.
 Force-stopping the app or stopping it in Android’s Task Manager is not the
@@ -82,7 +120,9 @@ offering installation again. Android may reclaim cached downloads.
 The automatic check can stage compatible signed web bundles. Settings shows
 the transfer progress and still lets you check for a full package. **Install
 and Restart** applies a web bundle locally. **Install update** uses Android’s
-package installer. Bridge ABI 3 distinguishes these two actions, so earlier
+package installer. Native engine fixes (`libevb_engine.so`, service, and Bridge
+ABI 8 changes) ship in a full APK update rather than a web-only OTA bundle.
+Bridge ABI 3 distinguishes these two actions, so earlier
 shells receive a full APK offer before they can use the new updater. ABI 4
 adds cancellable transfers: a user-initiated data transfer job on Android
 14+ or a data-sync foreground service on Android 10–13. This requires a new
@@ -99,19 +139,20 @@ latest official APK over the existing app; do not uninstall and erase its data.
 
 ## Build and test
 
-Use this repository's pinned Node/pnpm versions, JDK 21, Android SDK 36 and Build Tools 36.0.0. Set `JAVA_HOME` and `ANDROID_HOME`. From the repository root:
+Use this repository's pinned Node/pnpm versions, JDK 21, Android SDK 36, Build Tools 36.0.0, NDK 27.1.12297006 and rustup. Set `JAVA_HOME` and `ANDROID_HOME`. From the repository root:
 
 ```sh
+(cd native && rustup target add aarch64-linux-android x86_64-linux-android && cargo install cargo-ndk --version 4.1.2 --locked)
 pnpm install --frozen-lockfile
 pnpm exec nuxt prepare
 node scripts/build-android-web.mjs
 ./android/gradlew -p android :app:verifyNoPlayServices :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
-node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug/app-debug.apk
+node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug/app-debug.apk --debug
 ```
 
 Don't run workspace Nuxt preparation or typechecking concurrently with the build in the same checkout: they can replace the generated TypeScript config while Vite reads it. Use the generated `android/app/build/outputs/apk/debug/app-debug.apk` to test locally. On Linux with KVM, CI runs `scripts/android/run-emulator-smoke.sh` with that APK and `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` against a dedicated API 35 AOSP emulator. The runner refuses to take over an existing emulator on its test port.
 
-The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The background engine service currently rejects processing until a complete runtime is qualified; the existing workspace engines still run in the foreground.
+The emulator smoke test opens a PDF through Android’s View and Share actions, cancels the share sheet, and then sends the edited PDF to a test-only receiver. It checks the unsaved annotation, read-only grant, and unchanged source bytes. The workspace boot health handshake (`markBundleHealthy`) verifies the Rust document engine WASM (`evb-engine.wasm`) with a `pdf-structure` page-count check before marking an OTA bundle healthy. Check Save a Copy and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The instrumentation suite sends a PNG to the private engine service and compares the PDF digest to the desktop result. Bridge ABI 8 moves immutable document snapshots and verified OCR models into native storage. The APK contains `libevb_engine.so` for `arm64-v8a` and, in debug builds, `x86_64`. The bundle check verifies ELF and APK alignment for 16 KiB pages.
 
 ## Android update channels
 

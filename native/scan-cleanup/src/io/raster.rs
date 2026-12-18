@@ -42,18 +42,6 @@ pub fn read_gray(
     .map_err(map_decoder_error)
 }
 
-#[cfg(test)]
-pub(crate) fn input_may_have_chroma(
-    path: &Path,
-    max_pixels: u64,
-    max_dimension: u32,
-) -> Result<bool, RasterReadError> {
-    let (file, is_ppm) = open_sniffed(path)?;
-    Ok(is_ppm
-        || png_may_have_chroma(file, decode_limits(max_pixels, max_dimension))
-            .map_err(map_decoder_error)?)
-}
-
 pub(crate) fn bytes_may_have_chroma(
     bytes: &[u8],
     max_pixels: u64,
@@ -387,11 +375,6 @@ fn luma_rgb_slice_exact(dst: &mut [u8], rgb: &[u8]) {
 
 pub(crate) fn is_ppm_signature(bytes: &[u8]) -> bool {
     bytes.starts_with(b"P6")
-}
-
-#[cfg(test)]
-pub(crate) fn file_is_ppm(path: &Path) -> Result<bool, RasterReadError> {
-    open_sniffed(path).map(|(_, is_ppm)| is_ppm)
 }
 
 pub fn read_dimensions(

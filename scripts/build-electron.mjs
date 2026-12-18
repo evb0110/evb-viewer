@@ -1,12 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import esbuild from 'esbuild';
 import { fileURLToPath } from 'node:url';
-import { electronNodeBundleOptions, workerBundleBuildOptions } from './lib/electron-worker-build.mjs';
-import { desktopWasmDefines, readDesktopWasmManifest } from './desktopWasmManifest.mjs';
-import { computeNativeBuildIds } from './native-build-id.mjs';
+import { electronNodeBundleOptions } from './lib/electron-worker-build.mjs';
 import { readBuildEnvironment, resolveBuildGitSha } from './lib/build-environment.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -43,8 +41,6 @@ const sharedBuildPlugins = [
     },
 ];
 
-const { WORKER_BUNDLES } = await import(new URL('../packages/electron-worker-bundles/electronWorkerBundles.js', import.meta.url).href);
-
 // Maps are emitted for local debugging or for a release build that uploads
 // them to Sentry (scripts/upload-sentry-sourcemaps.mjs deletes them).
 const buildEnv = readBuildEnvironment(process.env);
@@ -55,43 +51,15 @@ const buildGitShaDefine = {
     __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha),
     'process.env.EVB_BUILD_GIT_SHA': JSON.stringify(buildGitSha ?? ''),
 };
-const desktopWasmManifest = readDesktopWasmManifest(REPO_ROOT, { allowMissing: true });
 const buildMetadataDefine = {
     ...buildGitShaDefine,
     __EVB_APP_VERSION__: JSON.stringify(effectiveAppVersion),
-    ...desktopWasmDefines(REPO_ROOT, desktopWasmManifest),
-    __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
 };
 const mainSentryDefine = {
     ...buildMetadataDefine,
     __EVB_SENTRY_DSN__: JSON.stringify(buildEnv.SENTRY_DESKTOP_DSN?.trim() ?? ''),
-    __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__: JSON.stringify(qualifyStagedPageOpsRaster()),
 };
 
-// Packaged Scan Cleanup trusts the default PageOps artifact only when its exact
-// bytes passed the raster witnesses here. A bundle-only build without a staged
-// artifact ships unqualified and probes the artifact in a worker at runtime.
-function qualifyStagedPageOpsRaster() {
-    const stagedPath = resolve(REPO_ROOT, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
-    const expectedSha256 = desktopWasmManifest['page-ops'];
-    if (expectedSha256 === undefined) {
-        return null;
-    }
-    const output = execFileSync(
-        process.execPath,
-        ['--import', 'tsx', resolve(REPO_ROOT, 'scripts', 'qualifyPdfPageOpsRaster.ts'), stagedPath, expectedSha256],
-        {
-            cwd: REPO_ROOT,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'inherit'],
-        },
-    );
-    const { sha256 } = JSON.parse(output);
-    if (sha256 !== expectedSha256) {
-        throw new Error(`PageOps raster qualification printed an invalid digest: ${output.trim()}`);
-    }
-    return sha256;
-}
 const initialBundleOptions = {
     sourcemap: emitSourceMaps ? 'external' : false,
     sourcesContent: false,
@@ -167,32 +135,6 @@ const require = __evbCreateRequire(import.meta.url);`,
         external: ['electron'],
         ...preloadBundleOptions,
     },
-    ...WORKER_BUNDLES.map((bundle) => ({
-        ...workerBundleBuildOptions(bundle, stagingDir),
-        external: ['electron'],
-        ...initialBundleOptions,
-        ...(bundle.id === 'pdf-search' ? { metafileOutput: `${stagingDir}/pdf-search-worker.meta.json` } : {}),
-    })),
-];
-
-const pdfRasterOutDir = `${stagingDir}/pdf-raster`;
-const pdfRasterBrowserPlugins = [
-    {
-        name: 'pdf-raster-narrow-browser-api-barrel',
-        setup(build) {
-            build.onResolve({ filter: /^@app\/platform\/browser-api\/public$/ }, () => ({
-                path: 'raster-api',
-                namespace: 'raster-api',
-            }));
-            build.onLoad({ filter: /.*/, namespace: 'raster-api' }, () => ({
-                resolveDir: resolve(REPO_ROOT, 'app/platform/browser-api'),
-                contents:
-                    "export {createBrowserPdfBoxRaster, streamBrowserPdfRasterTiles} from './browserPdfRaster';" +
-                    "export {openRangePdfDocument} from './openRangePdfDocument';",
-            }));
-        },
-    },
-    ...sharedBuildPlugins,
 ];
 
 const ephemeralSessionEntryPlugins = [
@@ -218,7 +160,7 @@ const ephemeralSessionEntryPlugins = [
 
 let swappedPrevious = false;
 try {
-    await mkdir(pdfRasterOutDir, { recursive: true });
+    await mkdir(stagingDir, { recursive: true });
 
     await Promise.all([
         ...builds.map(async ({ metafileOutput, ...build }) => {
@@ -231,8 +173,6 @@ try {
             }
         }),
         // Pin dist-electron/*.js to ESM semantics regardless of loader heuristics.
-        // worker_threads resolves module type from the nearest package.json; the
-        // asar-unpacked copy of this directory has no other package.json above it.
         writeFile(`${stagingDir}/package.json`, `${JSON.stringify({ type: 'module' }, null, 4)}\n`),
         esbuild.build({
             entryPoints: ['scripts/electron-run/ephemeralSessionEntry.ts'],
@@ -246,92 +186,6 @@ try {
             legalComments: 'none',
             plugins: ephemeralSessionEntryPlugins,
         }),
-        esbuild.build({
-            entryPoints: {
-                entry: 'app/platform/pdf-raster/entry.ts',
-                'rangePdf.worker': 'app/platform/browser-api/rangePdf.worker.ts',
-            },
-            bundle: true,
-            minify: true,
-            keepNames: true,
-            platform: 'browser',
-            format: 'esm',
-            target: 'es2022',
-            outdir: pdfRasterOutDir,
-            tsconfig: 'tsconfig.base.json',
-            legalComments: 'none',
-            define: {
-                'import.meta.server': 'false',
-                'import.meta.client': 'true',
-            },
-            plugins: pdfRasterBrowserPlugins,
-        }),
-        esbuild.build({
-            entryPoints: ['app/platform/pdf-raster/sink.worker.ts'],
-            bundle: true,
-            minify: true,
-            keepNames: true,
-            platform: 'browser',
-            format: 'esm',
-            target: 'es2022',
-            outfile: `${pdfRasterOutDir}/sink.worker.js`,
-            tsconfig: 'tsconfig.base.json',
-            legalComments: 'none',
-            plugins: sharedBuildPlugins,
-        }),
-        writeFile(
-            `${pdfRasterOutDir}/index.html`,
-            [
-                '<!doctype html>',
-                '<html lang="en">',
-                '<head>',
-                '<meta charset="utf-8">',
-                '<title>EVB PDF Raster Host</title>',
-                '</head>',
-                '<body>',
-                '<script type="module" src="/entry.js"></script>',
-                '</body>',
-                '</html>',
-                '',
-            ].join('\n'),
-        ),
-        writeFile(
-            `${pdfRasterOutDir}/preload.cjs`,
-            [
-                "'use strict';",
-                "const {ipcRenderer} = require('electron');",
-                "const PORT_CHANNEL = 'evb-pdf-raster:port';",
-                "const READY_TYPE = 'evb-pdf-raster:ready';",
-                'let pageReady = false;',
-                'let delivered = false;',
-                'let pending = null;',
-                'function deliver(payload, ports) {',
-                '    if (delivered || !ports || ports.length !== 1) return;',
-                '    delivered = true;',
-                '    window.postMessage(payload, window.location.origin, ports);',
-                '}',
-                "window.addEventListener('message', (event) => {",
-                '    if (event.source !== window || event.origin !== window.location.origin) return;',
-                '    if (event.data && event.data.type === READY_TYPE) {',
-                '        pageReady = true;',
-                '        if (pending) {',
-                '            const next = pending;',
-                '            pending = null;',
-                '            deliver(next.payload, next.ports);',
-                '        }',
-                '    }',
-                '});',
-                'ipcRenderer.on(PORT_CHANNEL, (event, payload) => {',
-                '    if (delivered || !event.ports || event.ports.length !== 1) return;',
-                '    if (pageReady) {',
-                '        deliver(payload, event.ports);',
-                '    } else {',
-                '        pending = {payload, ports: event.ports};',
-                '    }',
-                '});',
-                '',
-            ].join('\n'),
-        ),
     ]);
 
     try {

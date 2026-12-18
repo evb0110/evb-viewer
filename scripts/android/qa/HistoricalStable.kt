@@ -74,9 +74,9 @@ class HistoricalStable {
                 return Ota.verifier.verify(raw, signature)
             }
             override fun blob(asset: Asset, consume: (InputStream) -> Unit) =
-                error("The .605 APK must not stage an ABI 6 web bundle")
+                error("The .605 APK must not stage an ABI 8 web bundle")
             override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) =
-                error("The .605 APK must not request an ABI 6 OTA ZIP")
+                error("The .605 APK must not request an ABI 8 OTA ZIP")
         }
         val offer = UpdateCheck(store, feed, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, Ota.webView,
             canTransfer = { true }).run(automatic = true, skipped = null)
@@ -86,7 +86,7 @@ class HistoricalStable {
         assertArrayEquals(raw, requireNotNull(offer.bundle).raw)
         assertEquals("apk", store.state().active)
         assertNull(store.state().pending)
-        Log.i(LOG, "historical .605 ABI 5 accepted signed .606 ABI 6; automatic check offered APK without staging")
+        Log.i(LOG, "historical .605 ABI 5 accepted signed .606 ABI 8; automatic check offered APK without staging")
 
         // Use the exact cache path consumed and verified by the real APK
         // installer. No download performer, system permission or signature

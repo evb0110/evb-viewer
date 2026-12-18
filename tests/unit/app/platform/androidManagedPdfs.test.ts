@@ -205,7 +205,7 @@ describe('Android managed PDF publication', () => {
         markSearchablePdf(ref, true);
         expect(pdfCopyName('Book – OCR (1).pdf', ref)).toBe('Book – OCR.pdf');
         expect(localPdfSaveKey(null, ref)).toBeUndefined();
-        const longCleaned = pdfCopyName('003319_luther_syr_chronik_josua_styllites-extract — cleaned.pdf', ref);
+        const longCleaned = pdfCopyName('000123_scanned_reference_volume_with_a_very_long_filename-collection — cleaned.pdf', ref);
         expect(longCleaned.endsWith(' – OCR.pdf')).toBe(true);
         expect(longCleaned.replace(/\.pdf$/u, '').length).toBeLessThanOrEqual(48);
         markSearchablePdf(ref, false);

@@ -2006,6 +2006,132 @@ fn ocr_places_each_word_box_where_recognition_found_its_ink() {
     }
 }
 
+#[test]
+fn ocr_mildly_skewed_multiline_layer_preserves_poppler_and_viewer_order() {
+    let source = path("ocr-mild-skew-source", "json");
+    let input = path("ocr-mild-skew-input", "pdf");
+    let output = path("ocr-mild-skew-output", "pdf");
+
+    // Simulate a ~1.8 degree negatively-sloped scanned page (rising left-to-right)
+    // with tight leading and realistic multi-word lines.
+    let slope = -0.032_f64;
+    let rows: &[(&[&str], f64)] = &[
+        (
+            &[
+                "De", "Officio", "fit", "duplex", "in", "diebus", "Feria", "quinta",
+            ],
+            70.0,
+        ),
+        (
+            &[
+                "Secunda",
+                "linea",
+                "Officium",
+                "fit",
+                "semiduplex",
+                "in",
+                "festo",
+                "Sanctorum",
+            ],
+            106.0,
+        ),
+        (
+            &[
+                "Tertia", "linea", "cum", "Officium", "fit", "post", "Paschae", "octavam",
+            ],
+            142.0,
+        ),
+    ];
+
+    let json_lines: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(words, base_left_y)| {
+            let mut cursor_x = 120.0_f64;
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut json_words = Vec::with_capacity(words.len());
+            for (idx, &text) in words.iter().enumerate() {
+                let width = (text.len() as f64 * 11.0).max(22.0);
+                let left = cursor_x;
+                let right = left + width;
+                let mid_x = (left + right) * 0.5;
+                let bottom = base_left_y + slope * (mid_x - 120.0);
+                // Add slight ascender/descender height variation across words.
+                let extra_desc = if idx % 3 == 1 { 4.0 } else { 0.0 };
+                let top = bottom - 26.0;
+                let word_bottom = bottom + extra_desc;
+                min_x = min_x.min(left);
+                min_y = min_y.min(top);
+                max_x = max_x.max(right);
+                max_y = max_y.max(word_bottom);
+                json_words.push(serde_json::json!({
+                    "text": text,
+                    "bbox": [left, top, right, word_bottom],
+                    "direction": "ltr",
+                    "spaceAfter": idx + 1 < words.len(),
+                }));
+                cursor_x = right + 14.0;
+            }
+            serde_json::json!({
+                "bbox": [min_x, min_y, max_x, max_y],
+                "direction": "ltr",
+                "baseline": {"slope": slope, "intercept": base_left_y - max_y},
+                "words": json_words,
+            })
+        })
+        .collect();
+
+    fs::write(
+        &source,
+        serde_json::json!({
+            "rasterWidthPx": 900,
+            "rasterHeightPx": 300,
+            "blocks": [{"role": "body", "lines": json_lines}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    save_ocr_page(&input, [0, 0, 900, 300], None, vec![], dictionary! {});
+
+    let result = run_ocr_text_layer(&input, &output, &source);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+
+    let expected_lines: Vec<String> = rows.iter().map(|(words, _)| words.join(" ")).collect();
+    let expected_joined = expected_lines.join(" ");
+
+    // Poppler pdftotext must preserve exact left-to-right word order and adjacent anchors.
+    let poppler_text = pdftotext_all(&output, &[]);
+    let poppler_normalized = poppler_text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        poppler_normalized, expected_joined,
+        "Poppler fragmented or reordered mildly skewed OCR lines:\n{poppler_text}"
+    );
+    assert_eq!(
+        poppler_normalized.matches("Officium fit").count(),
+        2,
+        "Poppler lost adjacent Officium fit anchors: {poppler_normalized}"
+    );
+
+    // Native EVB OCR layer reader must also recover exact lines.
+    let visibility = run_ocr_text_visibility(&output);
+    let evb_lines: Vec<&str> = visibility["evbOcrLines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(evb_lines, expected_lines);
+
+    for file in [source, input, output] {
+        remove_file(file).unwrap();
+    }
+}
+
 fn page_content(pdf: &Path) -> String {
     let document = Document::load(pdf).unwrap();
     let page_id = *document.get_pages().get(&1).unwrap();

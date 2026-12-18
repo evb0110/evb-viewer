@@ -2,22 +2,16 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 import { readWasmStageRecords } from '../packages/node-runtime/wasmStageRecords.mjs';
-import { PREBUILT_WASM_FILES, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
+import { DESKTOP_VIEWER_WASM, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
 
-/** @type {Record<import('../packages/node-runtime/verifiedWasmLoader.ts').TDesktopWasmRole, [string, string?]>} */
-const ROLES = {
-    'page-ops': ['public/wasm/evb-pdf-page-ops.wasm', 'pdf-page-ops'],
-    'pdf-tile': ['public/wasm/evb-pdf-tile.wasm'],
-    qpdf: ['public/wasm/evb-qpdf.wasm'],
-    search: ['public/wasm/evb-pdf-search.wasm', 'pdf-search'],
-    djvu: ['public/wasm/evb-djvulibre.wasm'],
-    ocr: ['public/wasm/evb-tesseract.wasm'],
-    'ocr-threads': ['public/wasm/evb-tesseract-threads.wasm'],
-    'scan-cleanup': ['public/wasm/evb-scan-cleanup.wasm', 'scan-cleanup'],
-    'scan-cleanup-threads': ['public/wasm/evb-scan-cleanup-threads.wasm', 'scan-cleanup-threads'],
-    'raster-io': ['public/wasm/evb-raster-io.wasm', 'evb-raster-io'],
-    'pdf-image-combine-host': ['resources/wasm/evb-pdf-image-combine-host.wasm', 'pdf-image-combine-host'],
-};
+/** @type {Record<string, [string, string?]>} */
+const ROLES = Object.fromEntries(
+    DESKTOP_VIEWER_WASM.map((name) => {
+        const path = `public/wasm/${name}`;
+        const id = WASM_ARTIFACTS.find((artifact) => artifact.publicRelativePath === path)?.id;
+        return [name.slice(4, -5), id ? [path, id] : [path]];
+    }),
+);
 
 /** @param {Buffer} bytes @param {string} expected @param {string} path */
 function assertDigest(bytes, expected, path) {
@@ -63,9 +57,7 @@ export function readDesktopWasmPins(root) {
         Object.entries(ROLES).map(([role, [path, id]]) => {
             const artifact = WASM_ARTIFACTS.find((row) => row.id === id);
             if (cohort !== undefined) {
-                // The transfer restores the Desktop host Combine stage from its attested public alias.
-                const alias = artifact?.desktopRelativePath === path ? artifact.publicRelativePath : path;
-                return [role, cohort.get(path) ?? cohort.get(alias)];
+                return [role, cohort.get(path)];
             }
             return [
                 role,
@@ -73,23 +65,6 @@ export function readDesktopWasmPins(root) {
             ];
         }),
     );
-}
-
-/**
- * The isolated raster session serves only the two immutable URLs embedded
- * in its worker. Keep Electron and the standalone raster harnesses in sync.
- * @param {string} root
- * @param {Record<string, string | undefined>} [pins]
- */
-export function desktopWasmDefines(root, pins = readDesktopWasmPins(root)) {
-    const assets = JSON.parse(readFileSync(join(root, 'app/platform/browser/browserWasmAssets.generated.json'), 'utf8'));
-    return {
-        __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(pins),
-        __EVB_RASTER_WASM_PATHS__: JSON.stringify({
-            pageOps: assets['evb-pdf-page-ops.wasm'].path,
-            tile: assets['evb-pdf-tile.wasm'].path,
-        }),
-    };
 }
 
 /** @param {string} root @param {{allowMissing?: boolean}} [options] */
@@ -130,8 +105,6 @@ export function assertPackagedDesktopWasm(asarPath, manifest, { extractFile, sta
     }
 }
 
-const DESKTOP_EXCLUDED_PUBLIC_WASM_NAMES = new Set(['evb-pdf-image-combine-host.wasm']);
-
 /**
  * Verifies every desktop-served entry in app/platform/browser/browserWasmAssets.generated.json
  * resolves to a packaged canonical file under nuxt-output/public/wasm/ with matching SHA-256,
@@ -144,7 +117,7 @@ export function assertPackagedBrowserWasmAliases(asarPath, projectRoot, { extrac
     /** @type {Record<string, {path: string, sha256: string}>} */
     const map = JSON.parse(readFileSync(join(projectRoot, 'app/platform/browser/browserWasmAssets.generated.json'), 'utf8'));
     for (const [name, meta] of Object.entries(map)) {
-        if (DESKTOP_EXCLUDED_PUBLIC_WASM_NAMES.has(name)) {
+        if (!DESKTOP_VIEWER_WASM.includes(name)) {
             continue;
         }
         const entry = normalize(`nuxt-output/public/wasm/${name}`);

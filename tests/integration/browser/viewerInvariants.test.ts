@@ -4,8 +4,11 @@ import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { IEngineWorkerRequest, TEngineWorkerReply } from '@app/platform/browser-api/engine.worker';
 import { renderPdfPageTile } from '@wasm-runtime/pdfPageTile';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
+
+let dispatchEngineWorker: ((event: { data: IEngineWorkerRequest }) => void) | undefined;
 
 const BROWSER_TEST_TIMEOUT_MS = 120_000;
 
@@ -458,31 +461,101 @@ describe('stencil mask painting in Chromium', () => {
             );
             const pdfBytes = await doc.save();
 
-            const pageOpsWasm = readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
+            const engineWasm = readFileSync(resolve(process.cwd(), 'public/wasm/evb-engine.wasm'));
             const tileWasm = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')));
+            class SyncEngineBlob extends Blob {
+                public readonly dataBytes: Uint8Array<ArrayBuffer>;
+
+                public constructor(
+                    parts: ReadonlyArray<BlobPart | Uint8Array | SyncEngineBlob> = [],
+                    options?: BlobPropertyBag | undefined,
+                ) {
+                    const chunks = parts.map((part) => {
+                        if (part instanceof SyncEngineBlob) {
+                            return part.dataBytes;
+                        }
+                        if (part instanceof Uint8Array) {
+                            return part;
+                        }
+                        if (ArrayBuffer.isView(part)) {
+                            return new Uint8Array(part.buffer, part.byteOffset, part.byteLength);
+                        }
+                        if (part instanceof ArrayBuffer) {
+                            return new Uint8Array(part);
+                        }
+                        return new TextEncoder().encode(String(part));
+                    });
+                    const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+                    const combined = new Uint8Array(total);
+                    let offset = 0;
+                    for (const chunk of chunks) {
+                        combined.set(chunk, offset);
+                        offset += chunk.byteLength;
+                    }
+                    super([combined], options);
+                    this.dataBytes = combined;
+                }
+
+                public override slice(start?: number, end?: number, contentType?: string) {
+                    return new SyncEngineBlob([this.dataBytes.subarray(start, end)], contentType ? { type: contentType } : undefined);
+                }
+            }
+            const workerSelf: {
+                location: { href: string };
+                crossOriginIsolated: boolean;
+                addEventListener: (_name: string, listener: (event: { data: IEngineWorkerRequest }) => void) => void;
+                postMessage: (reply: TEngineWorkerReply) => void;
+            } = {
+                location: { href: 'https://viewer.test/workspace' },
+                crossOriginIsolated: false,
+                addEventListener: (_name, listener) => {
+                    dispatchEngineWorker = listener;
+                },
+                postMessage: () => undefined,
+            };
+            vi.stubGlobal('self', workerSelf);
             vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
             vi.stubGlobal(
                 'fetch',
-                vi.fn(async (url: string) => new Response(url.endsWith('/evb-pdf-tile.wasm') ? tileWasm : pageOpsWasm)),
+                vi.fn(
+                    async (url: string) =>
+                        new Response(url.endsWith('/evb-pdf-tile.wasm') ? tileWasm : engineWasm, {
+                            headers: { 'content-type': 'application/wasm' },
+                        }),
+                ),
             );
+            vi.stubGlobal('Blob', SyncEngineBlob);
             vi.stubGlobal(
                 'FileReaderSync',
                 class {
-                    readAsArrayBuffer(blob: { _bytes?: Uint8Array }) {
-                        return (blob._bytes ?? new Uint8Array(0)).slice().buffer;
+                    readAsArrayBuffer(blob: SyncEngineBlob) {
+                        return blob.dataBytes.slice().buffer;
                     }
+                },
+            );
+            if (!dispatchEngineWorker) {
+                await import('@app/platform/browser-api/engine.worker');
+            }
+            vi.stubGlobal(
+                'Worker',
+                class {
+                    public onmessage: ((event: { data: TEngineWorkerReply }) => void) | null = null;
+
+                    public postMessage(data: IEngineWorkerRequest) {
+                        workerSelf.postMessage = (reply: TEngineWorkerReply) => this.onmessage?.({ data: reply });
+                        dispatchEngineWorker?.({ data });
+                    }
+
+                    public terminate() {}
                 },
             );
             let commands: Array<Record<string, unknown>>;
             const decodedImages: Record<string, number[]> = {};
             try {
                 const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-                const rangeBlob = {
-                    size: pdfBytes.byteLength,
-                    slice: (start = 0, end = pdfBytes.byteLength) => ({ _bytes: pdfBytes.subarray(start, end) }),
-                };
+                const rangeBlob = new SyncEngineBlob([pdfBytes]);
                 const displayListResult = await tryRunBrowserPageOpsWithWasm('readPageDisplayList', {
-                    source: rangeBlob as never,
+                    source: rangeBlob,
                     pageNumber: 1,
                 });
                 if (!displayListResult || !('commands' in displayListResult) || !Array.isArray(displayListResult.commands)) {
@@ -493,7 +566,7 @@ describe('stencil mask painting in Chromium', () => {
                 expect(maskDraws).toHaveLength(6);
                 for (const resource of ['ImShared', 'ImBlack']) {
                     const decoded = (await tryRunBrowserPageOpsWithWasm('decodePageImage', {
-                        source: rangeBlob as never,
+                        source: rangeBlob,
                         request: { pageNumber: 1, resource, width: 16, height: 16 },
                     })) as { pixels: Uint8Array | null };
                     expect(decoded.pixels).not.toBeNull();

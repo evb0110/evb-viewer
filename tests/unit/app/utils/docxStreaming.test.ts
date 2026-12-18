@@ -90,7 +90,6 @@ vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
         close: async () => undefined,
     }),
 }));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: () => null }));
 vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     getAppTempDir: () => tmpdir(),

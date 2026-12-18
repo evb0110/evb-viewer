@@ -6,7 +6,6 @@ import type {
     IScanCleanupSourcePageMetadata,
     IScanCleanupOptions,
     IScanCleanupPageOverride,
-    IScanCleanupPlacementAnchorCalibration,
     IScanCleanupPlacementAnchorSummary,
     IScanCleanupPreviewResult,
     TScanCleanupErrorCode,
@@ -26,7 +25,6 @@ import {
     shouldShowScanCleanupOutputEstimate,
     toScanCleanupLayoutByPage,
     usesScanCleanupInkAlignment,
-    type IScanCleanupInkSheet,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import { createScanCleanupPlacementAnchorCalibrationSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import { isScanCleanupSourceSha256, toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
@@ -474,19 +472,6 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             }
         }
         return layouts;
-    });
-    // Every retained sheet as `ink` calibration reads it, the population the
-    // core summary and the CLI read from their results: a measured sheet votes
-    // for the reference height whether or not it carries page-plan evidence.
-    const inkSheets = computed<IScanCleanupInkSheet[]>(() => {
-        const sheets = [...records.value].map(([pageNumber, record]) => ({
-            pageNumber,
-            layoutClassification:
-                record.result?.pagePlanEvidence?.layoutClassification ?? record.result?.classification ?? record.keptLayout,
-            evidence: record.result?.pagePlanEvidence,
-            metadata: record.sourcePageMetadata,
-        }));
-        return [...sheets.filter((sheet) => sheet.evidence), ...sheets.filter((sheet) => !sheet.evidence && sheet.metadata)];
     });
     const authoritativeLayoutByPage = computed<ReadonlyMap<number, TScanCleanupLayoutClassification>>(() => {
         const layouts = new Map(detectedLayoutByPage.value);
@@ -1224,42 +1209,6 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         }
     }
 
-    async function resolvePlacementAnchorsForPage(pageNumber: number): Promise<IScanCleanupPlacementAnchorCalibration | undefined> {
-        const capability = getScanCleanupCapability();
-        const storeId = detectionResultStoreId.value;
-        const sourcePdfPath = options.sourcePath.value;
-        const signature = currentPlacementAnchorCalibrationSignature();
-        if (
-            !capability?.resolvePlacementAnchorCalibration ||
-            storeId === null ||
-            sourcePdfPath === null ||
-            placementAnchorSummary.value === null ||
-            placementAnchorSummary.value.identity.calibrationSignature !== signature ||
-            !usesScanCleanupInkAlignment(options.settings)
-        ) {
-            return undefined;
-        }
-        const calibration = await capability.resolvePlacementAnchorCalibration(
-            toBridgeSafeScanCleanupPayload({
-                sourcePdfPath,
-                ownerId: options.ownerId,
-                documentRevision: options.documentRevision.value,
-                detectionResultStoreId: storeId,
-                options: toPlainScanCleanupOptions(options.settings),
-                pageNumber: requirePageNumber(pageNumber),
-            }),
-        );
-        if (
-            lifecycle.isDisposed() ||
-            storeId !== detectionResultStoreId.value ||
-            signature !== currentPlacementAnchorCalibrationSignature() ||
-            calibration.summary.identity.calibrationSignature !== signature
-        ) {
-            return undefined;
-        }
-        return calibration;
-    }
-
     async function cancel() {
         const jobId = currentJobId();
         if (!jobId || cancelRequested.value) {
@@ -1843,13 +1792,11 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         detectionEvidenceComplete,
         detectionResultStoreId: computed(() => detectionResultStoreId.value),
         getPreviewPageEvidence,
-        inkSheets,
         pagePlanEvidenceByPage,
         placementAnchorSummary: computed(() => placementAnchorSummary.value),
         placementAnchorCalibrationError,
         placementAnchorCalibrationPending,
         resolveConversionEvidence,
-        resolvePlacementAnchorsForPage,
         error,
         errorCode,
         layoutDetectionComplete,

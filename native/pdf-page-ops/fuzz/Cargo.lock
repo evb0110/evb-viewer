@@ -309,12 +309,10 @@ dependencies = [
  "evb-native-support",
  "fax",
  "gif",
- "hayro-jpeg2000 0.3.5",
+ "hayro-jpeg2000",
  "image-webp",
  "jbig2-codec",
  "jpeg-encoder",
- "serde_json",
- "sha2",
  "zune-jpeg 0.5.15+evb",
 ]
 
@@ -322,10 +320,10 @@ dependencies = [
 name = "evb-native-support"
 version = "0.1.0"
 dependencies = [
+ "evb-pdf-wasm-support",
  "libc",
  "serde",
  "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -335,9 +333,10 @@ dependencies = [
  "base64",
  "evb-image-codecs",
  "evb-native-support",
+ "evb-pdf-reader",
+ "flate2",
  "getrandom",
  "harfrust",
- "hayro-cmap",
  "hayro-font",
  "libc",
  "lopdf",
@@ -361,6 +360,36 @@ version = "0.0.0"
 dependencies = [
  "evb-pdf-page-ops",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "evb-pdf-reader"
+version = "0.1.4"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f#6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f"
+dependencies = [
+ "evb-pdf-wasm-support",
+ "hayro-ccitt",
+ "hayro-cmap",
+ "hayro-font",
+ "hayro-jbig2",
+ "lopdf",
+ "serde",
+ "serde_json",
+ "sha2",
+ "skrifa",
+ "unicode-bidi",
+ "unicode-normalization",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "evb-pdf-wasm-support"
+version = "0.1.4"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f#6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -499,15 +528,7 @@ dependencies = [
 
 [[package]]
 name = "hayro-jpeg2000"
-version = "0.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c75ab947623ef4ccaa7acf0579edf7cbb5a73838e3839a7be73335e522f433a1"
-
-[[package]]
-name = "hayro-jpeg2000"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a290bb5f51468fc428edf8099674e85ce10fdf5257d9b3cc144a3b7eb94f1776"
 
 [[package]]
 name = "hayro-postscript"
@@ -523,7 +544,7 @@ checksum = "c55fe29b7de834c2dd0f248c06ac6f2d67e6943ddfecfc409bdba7d58fdc4f9e"
 dependencies = [
  "hayro-ccitt",
  "hayro-jbig2",
- "hayro-jpeg2000 0.6.0",
+ "hayro-jpeg2000",
  "miniz_oxide 0.8.9",
  "rustc-hash",
  "smallvec",

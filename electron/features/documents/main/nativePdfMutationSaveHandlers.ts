@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import { rm, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import {
     parseNativePdfSaveReport,
     mergeNativeAnnotationDeleteEffects,
     type TNativeAnnotationDeleteEffects,
 } from '@contracts/nativePdfSaveReport';
+import { copyNewWorkingFile } from '@document-store/nodeStorePort';
 import { withContentReadLease } from '@electron/features/documents/main/documentFileReadHandlers';
-import { stat } from 'fs/promises';
-import { performance } from 'perf_hooks';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfNativeMutationSet,
@@ -18,14 +21,10 @@ import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
 import { normalizePdfNativeModifiedAt, normalizePdfNativeAnnotationIdentityBindings } from '@pdf-core';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import { SavePublicationError } from '@document-store/documentDirectory';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type { TDesktopPageOpsMutations } from '@contracts/desktopPdfPageOps';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { runDesktopEngine } from '@electron/engine';
 import { enqueueWorkingCopyMutation, type IWorkingCopyMutationOperation } from '@electron/file-access/workingCopyMutationQueue';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
-    discardDocumentAppend,
-    endDocumentAppend,
     normalizeExpectedDocumentRevisionToken,
     prepareDocumentAppend,
     requireOpenDocument,
@@ -37,7 +36,7 @@ import { explainWriteRefusal } from '@electron/file-access/explainWriteRefusal';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 import { toDocumentSaveResult } from '@electron/features/documents/main/workingCopySave';
-import { createNativeIncrementalMutationSemanticScopeSha256 } from '@electron/features/documents/main/documentSaveUtilityProtocol';
+import { nativePdfSemanticScope } from '@contracts/nativePdfSemanticScope';
 import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 import {
     createOpaqueNativePdfStagedArtifact,
@@ -47,7 +46,6 @@ import {
 } from '@electron/features/documents/main/managedTempFileHandles';
 import { withLargePdfMutationAdmission } from '@electron/features/documents/main/withLargePdfMutationAdmission';
 
-const PDF_NATIVE_MUTATION_TIMEOUT_MS = 2 * 60 * 1000;
 const log = createLogger('native-note-text-save');
 
 interface INativeNotePhaseTiming {
@@ -67,16 +65,11 @@ function resolveNativeNoteCommandExecution(
     const normalizedWorkingPath = normalizeWorkingPath(workingPath);
     const modifiedAt = normalizeModifiedAt(rawModifiedAt);
     const expectedDocumentRevisionToken = normalizeExpectedDocumentRevisionToken(revisionOptions);
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        return null;
-    }
     return {
         senderId,
         normalizedWorkingPath,
         modifiedAt,
         expectedDocumentRevisionToken,
-        binaryPath,
     };
 }
 
@@ -96,33 +89,53 @@ async function enterQueuedNativeNoteCommand(
     };
 }
 
-async function materializeNativeBinarySidecars(
+async function buildNativeMutationPayloadAndInputs(
     context: IDocumentsSenderIdContext,
     { originalAppearanceSource: _originalSource, placedImages, ...mutations }: IPdfNativeMutationSet,
+    modifiedAt: string,
+    firstImageSourceIndex: number,
 ) {
     if (placedImages === undefined) {
-        return mutations;
+        return {
+            payload: { ...mutations, modifiedAt },
+            placedImageSources: [] as string[],
+        };
     }
+    const placedImageSources: string[] = [];
+    const resolvedImages = await Promise.all(
+        placedImages.map(async (image) => {
+            if (image.bytesBase64 !== undefined) {
+                return image;
+            }
+            if (!image.source) {
+                throw new Error('Placed image source is missing');
+            }
+            const source = await resolveManagedTempFileHandle(context, image.source);
+            const { source: _source, ...metadata } = image;
+            return {
+                ...metadata,
+                resolvedPath: source.path,
+                byteLength: source.size,
+                sha256: source.sha256,
+            };
+        }),
+    );
+    const projectedImages = resolvedImages.map((image) => {
+        if ('resolvedPath' in image) {
+            const { resolvedPath, ...rest } = image;
+            const bytesSourceIndex = firstImageSourceIndex + placedImageSources.length;
+            placedImageSources.push(resolvedPath);
+            return { ...rest, bytesSourceIndex };
+        }
+        return image;
+    });
     return {
-        ...mutations,
-        placedImages: await Promise.all(
-            placedImages.map(async (image) => {
-                if (image.bytesBase64 !== undefined) {
-                    return image;
-                }
-                if (!image.source) {
-                    throw new Error('Placed image source is missing');
-                }
-                const source = await resolveManagedTempFileHandle(context, image.source);
-                const { source: _source, ...metadata } = image;
-                return {
-                    ...metadata,
-                    bytesPath: source.path,
-                    byteLength: source.size,
-                    sha256: source.sha256,
-                };
-            }),
-        ),
+        payload: {
+            ...mutations,
+            placedImages: projectedImages,
+            modifiedAt,
+        },
+        placedImageSources,
     };
 }
 
@@ -208,57 +221,56 @@ async function measureNativeNotePhase<T>(phaseTimings: INativeNotePhaseTiming[],
 }
 
 async function prepareNativeNoteMutation(options: {
-    binaryPath: string;
     mutations: IPdfNativeMutationSet;
     context: IDocumentsSenderIdContext;
     modifiedAt: ReturnType<typeof normalizePdfNativeModifiedAt>;
     mutationOperation: IWorkingCopyMutationOperation;
     phaseTimings: INativeNotePhaseTiming[];
-    targetPath: string;
+    sourcePath: string;
+    stagedPath: string;
 }) {
     const mutationChunks = splitPdfNativeMutationSetIntoBoundedChunks(options.mutations);
     const needsBindings = needsNativeSaveReport(options.mutations);
-    const sourceBytes = (await stat(options.targetPath)).size;
+    const sourceBytes = (await stat(options.sourcePath)).size;
     const deleteEffects: TNativeAnnotationDeleteEffects[] = [];
     let completeDeleteEffects = true;
     const identityBindings: Array<NonNullable<IPdfNativeNoteTextSaveResult['identityBindings']>[number]> = [];
+    let currentInputPath = options.sourcePath;
+    let wroteAny = false;
     await measureNativeNotePhase(options.phaseTimings, 'native-command', () =>
         withLargePdfMutationAdmission(sourceBytes, options.mutationOperation.signal, async (signal) => {
-            // Chunks append in order onto the document's own file; each reports its bindings in memory.
             for (const chunk of mutationChunks) {
-                const nativePayload: TDesktopPageOpsMutations = await measureNativeNotePhase(options.phaseTimings, 'prepare-payload', () =>
-                    materializeNativeBinarySidecars(options.context, chunk),
+                const sourceRef = chunk.originalAppearanceSource;
+                const hasAppearanceSource = sourceRef !== undefined;
+                const { payload, placedImageSources } = await measureNativeNotePhase(options.phaseTimings, 'prepare-payload', () =>
+                    buildNativeMutationPayloadAndInputs(options.context, chunk, options.modifiedAt, hasAppearanceSource ? 2 : 1),
                 );
                 const run = (appearanceSourcePath?: string) =>
-                    runDesktopPageOpsWasm(
-                        options.binaryPath,
+                    runDesktopEngine(
                         {
-                            kind: 'saveMutations',
-                            inputPath: options.targetPath,
-                            outputPath: options.targetPath,
-                            mutations: nativePayload,
-                            modifiedAt: options.modifiedAt,
-                            ...(appearanceSourcePath === undefined ? {} : { appearanceSourcePath }),
-                            mode: 'in-place',
+                            kind: 'pdf-operation',
+                            options: {
+                                operation: 'saveMutationsReported',
+                                afterPage: appearanceSourcePath === undefined ? 0 : 1,
+                                payload,
+                            },
                         },
-                        {
-                            timeoutMs: PDF_NATIVE_MUTATION_TIMEOUT_MS,
-                            commandLabel: 'evb-pdf-page-ops(save-mutations-working-copy)',
-                            signal,
-                            cancelGroup: options.mutationOperation.cancelGroup,
-                        },
+                        [currentInputPath, ...(appearanceSourcePath === undefined ? [] : [appearanceSourcePath]), ...placedImageSources],
+                        { outputPath: options.stagedPath, signal },
                     );
-                const sourceRef = chunk.originalAppearanceSource;
-                const { report: rawReport } = await (sourceRef === undefined
+                const { output, report: engineReport } = await (sourceRef === undefined
                     ? run()
                     : withContentReadLease(sourceRef, () =>
                           runWithWorkingCopyReadBacking(sourceRef, (physicalPath) => run(physicalPath), {
                               ownerWebContentsId: requireSenderId(options.context),
                           }),
                       ));
-                await measureNativeNotePhase(options.phaseTimings, 'assert-output', () => assertNativeOutputReady(options.targetPath));
+                if (output !== null) {
+                    currentInputPath = options.stagedPath;
+                    wroteAny = true;
+                }
                 if (needsBindings) {
-                    const report = parseNativePdfSaveReport(rawReport);
+                    const report = parseNativePdfSaveReport(engineReport.data);
                     identityBindings.push(...report.identityBindings);
                     if (report.annotationDeleteEffects) {
                         deleteEffects.push(report.annotationDeleteEffects);
@@ -267,6 +279,10 @@ async function prepareNativeNoteMutation(options: {
                     }
                 }
             }
+            if (!wroteAny) {
+                await copyNewWorkingFile(options.sourcePath, options.stagedPath);
+            }
+            await measureNativeNotePhase(options.phaseTimings, 'assert-output', () => assertNativeOutputReady(options.stagedPath));
         }),
     );
     const normalizedIdentityBindings = needsBindings
@@ -286,11 +302,12 @@ async function runNativeWorkingCopyCommand(
     revisionOptions: IDocumentMutationRevisionOptions,
     mutations: IPdfNativeMutationSet,
 ): Promise<IPdfNativeNoteTextSaveResult> {
-    const execution = resolveNativeNoteCommandExecution(context, workingPath, rawModifiedAt, revisionOptions);
-    if (!execution) {
-        return createNotAppliedResult();
-    }
-    const { senderId, normalizedWorkingPath, modifiedAt, expectedDocumentRevisionToken, binaryPath } = execution;
+    const { senderId, normalizedWorkingPath, modifiedAt, expectedDocumentRevisionToken } = resolveNativeNoteCommandExecution(
+        context,
+        workingPath,
+        rawModifiedAt,
+        revisionOptions,
+    );
 
     return enqueueWorkingCopyMutation(
         normalizedWorkingPath,
@@ -301,59 +318,52 @@ async function runNativeWorkingCopyCommand(
                 expectedDocumentRevisionToken,
             );
             const operationStartedAtEpochMs: number = Date.now();
-            let targetPath: string | undefined;
+            const stagedPath = join(dirname(entry.ref), `.native-mutation-${randomUUID()}.pdf`);
             try {
                 // Edits a Save carries build on the PDF as it is now: a changed one makes Save refuse and Save As rescue them.
-                const appendTargetPath = (targetPath = await prepareDocumentAppend(entry, true));
-                {
-                    const prepared = await prepareNativeNoteMutation({
-                        binaryPath,
-                        mutations,
-                        context,
-                        modifiedAt,
-                        mutationOperation,
-                        phaseTimings,
-                        targetPath: appendTargetPath,
-                    });
-                    const { validation, identityBindings, annotationDeleteEffects } = prepared;
+                const sourcePath = await prepareDocumentAppend(entry, true);
+                const prepared = await prepareNativeNoteMutation({
+                    mutations,
+                    context,
+                    modifiedAt,
+                    mutationOperation,
+                    phaseTimings,
+                    sourcePath,
+                    stagedPath,
+                });
+                const { validation, identityBindings, annotationDeleteEffects } = prepared;
 
-                    // The receipt names the document's own file, extended past its committed bytes: a commit
-                    // `extend`s the document, and the receipt's end cuts what no commit claimed.
-                    const staged = await stat(appendTargetPath, { bigint: true });
-                    const stagedOutput = await createOpaqueNativePdfStagedArtifact(
-                        context,
-                        appendTargetPath,
-                        {
-                            qpdfCheck: false,
-                            tailCheck: true,
-                            semanticCheck: true,
-                            semanticScopeSha256: createNativeIncrementalMutationSemanticScopeSha256(),
-                            fsynced: true,
-                        },
-                        { release: () => endDocumentAppend(entry, appendTargetPath, staged) },
-                    );
-                    const totalMs = Math.round((performance.now() - operationStart) * 10) / 10;
-                    const logTimings = totalMs >= 1_000 ? log.info.bind(log) : log.debug.bind(log);
-                    logTimings('Native working-copy mutation phase timings', {
-                        command: 'save-mutations',
-                        endedAtEpochMs: Date.now(),
-                        startedAtEpochMs: operationStartedAtEpochMs,
-                        totalMs,
-                        phases: phaseTimings,
-                    });
-                    return {
-                        applied: true,
-                        validation,
-                        nativeMutationPostconditionsVerified: true,
-                        stagedOutput,
-                        ...(identityBindings === undefined ? {} : { identityBindings }),
-                        ...(annotationDeleteEffects === undefined ? {} : { annotationDeleteEffects }),
-                    };
-                }
+                const stagedOutput = await createOpaqueNativePdfStagedArtifact(
+                    context,
+                    stagedPath,
+                    {
+                        structureCheck: false,
+                        tailCheck: true,
+                        semanticCheck: true,
+                        semanticScopeSha256: nativePdfSemanticScope,
+                        fsynced: true,
+                    },
+                    { release: () => rm(stagedPath, { force: true }).catch(() => undefined) },
+                );
+                const totalMs = Math.round((performance.now() - operationStart) * 10) / 10;
+                const logTimings = totalMs >= 1_000 ? log.info.bind(log) : log.debug.bind(log);
+                logTimings('Native working-copy mutation phase timings', {
+                    command: 'save-mutations',
+                    endedAtEpochMs: Date.now(),
+                    startedAtEpochMs: operationStartedAtEpochMs,
+                    totalMs,
+                    phases: phaseTimings,
+                });
+                return {
+                    applied: true,
+                    validation,
+                    nativeMutationPostconditionsVerified: true,
+                    stagedOutput,
+                    ...(identityBindings === undefined ? {} : { identityBindings }),
+                    ...(annotationDeleteEffects === undefined ? {} : { annotationDeleteEffects }),
+                };
             } catch (error) {
-                if (targetPath !== undefined) {
-                    await discardDocumentAppend(entry, error);
-                }
+                await rm(stagedPath, { force: true }).catch(() => undefined);
                 log.warn('Native working-copy mutation failed', {
                     command: 'save-mutations',
                     endedAtEpochMs: Date.now(),
@@ -373,8 +383,9 @@ async function runNativeWorkingCopyCommand(
 }
 
 /**
- * Save with pending annotations: the verified native artifact, the document's own file extended in place, becomes
- * its next revision, then the document is checked against the PDF on disk and published to it.
+ * Save with pending annotations: the verified staged native artifact becomes
+ * the document's next revision, then the document is checked against the PDF
+ * on disk and published to it.
  */
 export async function handleCommitStagedPdfNativeMutations(
     context: IDocumentsSenderIdContext,
@@ -396,7 +407,7 @@ export async function handleCommitStagedPdfNativeMutations(
                 const saved = toDocumentSaveResult(
                     entry,
                     await saveOpenDocument(entry, expectedDocumentRevisionToken, {
-                        commit: { kind: 'extend' },
+                        commit: { kind: 'move', file: stagedOutput.path },
                     }),
                     createNativeValidationResult(),
                 );

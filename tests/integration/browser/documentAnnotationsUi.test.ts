@@ -48,24 +48,41 @@ describe('browser document lifecycle UI', () => {
                 window.Worker = new Proxy(NativeWorker, {
                     construct(Target, args) {
                         const worker: Worker = Reflect.construct(Target, args);
-                        if (!String(args[0]).includes('browserPageOps')) {
+                        const workerUrl = String(args[0]);
+                        const workerName = typeof args[1] === 'object' && args[1] !== null ? Reflect.get(args[1], 'name') : undefined;
+                        if (!workerUrl.includes('engine.worker') && workerName !== 'Document engine') {
                             return worker;
                         }
+                        let appearanceId: number | null = null;
                         worker.addEventListener('message', (event) => {
                             const response: unknown = event.data;
-                            if (typeof response !== 'object' || response === null) {
+                            if (appearanceId === null || typeof response !== 'object' || response === null) {
+                                return;
+                            }
+                            const responseType = Reflect.get(response, 'type');
+                            if (responseType !== 'result' && responseType !== 'error') {
                                 return;
                             }
                             responses.push({
-                                id: Reflect.get(response, 'id'),
-                                type: Reflect.get(response, 'type'),
-                                ok: Reflect.get(response, 'ok'),
+                                id: appearanceId,
+                                type: 'textBoxAppearance',
+                                ok: responseType === 'result',
                             });
                         });
                         const post = worker.postMessage.bind(worker);
                         worker.postMessage = (request: unknown, transfer?: Transferable[] | StructuredSerializeOptions) => {
-                            if (typeof request === 'object' && request !== null && Reflect.get(request, 'type') === 'textBoxAppearance') {
+                            const job = typeof request === 'object' && request !== null ? Reflect.get(request, 'job') : null;
+                            const options = typeof job === 'object' && job !== null ? Reflect.get(job, 'options') : null;
+                            if (
+                                typeof job === 'object' &&
+                                job !== null &&
+                                Reflect.get(job, 'kind') === 'pdf-operation' &&
+                                typeof options === 'object' &&
+                                options !== null &&
+                                Reflect.get(options, 'operation') === 'textBoxAppearance'
+                            ) {
                                 state.appearances += 1;
+                                appearanceId = state.appearances;
                                 if (state.armed) {
                                     state.armed = false;
                                     held.push(() => {
@@ -73,9 +90,9 @@ describe('browser document lifecycle UI', () => {
                                         worker.dispatchEvent(
                                             new MessageEvent('message', {
                                                 data: {
-                                                    id: Reflect.get(request, 'id'),
-                                                    ok: false,
-                                                    error: message,
+                                                    type: 'error',
+                                                    code: 'native-failure',
+                                                    message,
                                                 },
                                             }),
                                         );

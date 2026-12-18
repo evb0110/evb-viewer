@@ -1618,15 +1618,14 @@ fn widget_inheritance_is_local_masked_and_bounded() {
 }
 
 #[test]
-fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_admission() {
-    use crate::wasm_abi::{
-        encode_bytes, finish_framed_bytes, BYTES_HEADER, RESPONSE_VIEWER_SLICE, U32_BYTES,
-    };
+fn viewer_slice_file_request_matches_direct_slice_and_preserves_max_bytes_admission() {
     use crate::{FileOperation, FileRequest, FileRequestIo, FileRequestRunner};
     use std::io::Write as _;
 
+    const PREFIX_BYTES: usize = 8;
+
     #[derive(Clone)]
-    struct MemHost<'a>(&'a [u8]);
+    struct MemHost<'a>(&'a [u8], &'a std::cell::RefCell<Vec<u8>>);
 
     impl FileRequestIo for MemHost<'_> {
         fn source_len(&self, source: u32) -> io::Result<u64> {
@@ -1642,64 +1641,51 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
             }
             self.0.read_at(offset, buffer)
         }
-        fn source_copy(&self, _source: u32, _offset: u64, _len: u64, _at: u64) -> io::Result<bool> {
-            Ok(false)
-        }
-        fn sink_write(&self, _offset: u64, _buffer: &[u8]) -> io::Result<()> {
-            Err(io::Error::other("unexpected sink write"))
+        fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()> {
+            let mut output = self.1.borrow_mut();
+            assert_eq!(offset, output.len() as u64);
+            output.extend_from_slice(buffer);
+            Ok(())
         }
         fn sink_read(&self, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
             Err(io::Error::other("unexpected sink read"))
         }
     }
 
-    // 1. BoundedPdfWriter prefix reservation, in-place framing (no second allocation),
-    //    exact max_bytes payload ceiling, and bounded large-buffer growth.
-    let mut writer = BoundedPdfWriter::with_prefix_and_capacity(16, BYTES_HEADER.bytes, 16);
+    // 1. BoundedPdfWriter prefix reservation, exact max_bytes payload ceiling,
+    //    and bounded large-buffer growth.
+    let mut writer = BoundedPdfWriter::with_prefix_and_capacity(16, PREFIX_BYTES, 16);
     assert!(!writer.limit_exceeded);
-    assert_eq!(writer.bytes.len(), BYTES_HEADER.bytes);
-    assert_eq!(writer.bytes.capacity(), BYTES_HEADER.bytes + 16);
+    assert_eq!(writer.bytes.len(), PREFIX_BYTES);
+    assert_eq!(writer.bytes.capacity(), PREFIX_BYTES + 16);
     let ptr_before = writer.bytes.as_ptr();
     writer.write_all(b"0123456789abcdef").unwrap();
     assert!(writer.write_all(b"!").is_err());
     assert!(writer.limit_exceeded);
-    // Reset a fresh writer that stays within exact max_bytes and frames in place.
-    let mut exact = BoundedPdfWriter::with_prefix_and_capacity(16, BYTES_HEADER.bytes, 16);
+    let mut exact = BoundedPdfWriter::with_prefix_and_capacity(16, PREFIX_BYTES, 16);
     let exact_ptr = exact.bytes.as_ptr();
     exact.write_all(b"0123456789abcdef").unwrap();
-    let framed = finish_framed_bytes(RESPONSE_VIEWER_SLICE, exact.bytes).unwrap();
-    assert_eq!(
-        framed.as_ptr(),
-        exact_ptr,
-        "finish_framed_bytes must frame in place without reallocating"
-    );
-    assert_eq!(
-        framed,
-        encode_bytes(RESPONSE_VIEWER_SLICE, b"0123456789abcdef".to_vec()).unwrap()
-    );
+    assert_eq!(&exact.bytes[PREFIX_BYTES..], b"0123456789abcdef");
     assert_ne!(
         ptr_before, exact_ptr,
         "separate writers own distinct buffers"
     );
 
-    // Undersized buffer passed to finish_framed_bytes fails cleanly.
-    assert!(finish_framed_bytes(RESPONSE_VIEWER_SLICE, vec![0; BYTES_HEADER.bytes - 1]).is_err());
-
     // Large prefixed writer does not double past max_bytes on a small tail overflow.
     let large_max = 2 * 1024 * 1024;
     let mut large_writer =
-        BoundedPdfWriter::with_prefix_and_capacity(large_max, BYTES_HEADER.bytes, 1024 * 1024);
+        BoundedPdfWriter::with_prefix_and_capacity(large_max, PREFIX_BYTES, 1024 * 1024);
     large_writer.write_all(&vec![0xAB; 1024 * 1024]).unwrap();
     large_writer.write_all(b"tail").unwrap();
     assert!(
-        large_writer.bytes.capacity() <= BYTES_HEADER.bytes + 1024 * 1024 + 512 * 1024,
+        large_writer.bytes.capacity() <= PREFIX_BYTES + 1024 * 1024 + 512 * 1024,
         "large prefixed writer must grow in bounded steps instead of doubling, cap={}",
         large_writer.bytes.capacity()
     );
 
     // 2. Ordinary page with a large stream source: exact byte-for-byte parity between
-    //    FileRequestRunner::execute(ReadViewerSlice) and encode_bytes(read_viewer_slice),
-    //    plus exact max_bytes payload boundary with BYTES_HEADER prefix reserved.
+    //    FileRequestRunner::execute(ReadViewerSlice) and read_viewer_slice,
+    //    plus exact max_bytes payload boundary with PREFIX_BYTES reserved.
     let mut doc = Document::with_version("1.7");
     let root_pages = doc.new_object_id();
     let img_data = vec![0x5Au8; 64 * 1024];
@@ -1763,7 +1749,8 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
     doc.trailer.set("Root", catalog_id);
     let pdf_bytes = save_pdf(&mut doc);
 
-    let runner = FileRequestRunner::new(MemHost(&pdf_bytes));
+    let output = std::cell::RefCell::new(Vec::new());
+    let runner = FileRequestRunner::new(MemHost(&pdf_bytes, &output));
     let stamp_tail = format!(
         r#"{{"intent":"none","stamp":{{"num":{},"gen":{}}}}}"#,
         img_id.0, img_id.1
@@ -1774,8 +1761,7 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         stamp_tail.as_bytes(),
     ] {
         let raw = read_viewer_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, tail).unwrap();
-        let expected = encode_bytes(RESPONSE_VIEWER_SLICE, raw.clone()).unwrap();
-        let framed = runner
+        let reply = runner
             .execute(FileRequest {
                 operation: FileOperation::ReadViewerSlice,
                 source_count: 1,
@@ -1784,18 +1770,11 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
                 payload: tail,
             })
             .unwrap();
-        assert_eq!(framed, expected);
-        assert_eq!(
-            u32::from_le_bytes(framed[..U32_BYTES].try_into().unwrap()),
-            RESPONSE_VIEWER_SLICE
-        );
-        assert_eq!(
-            u32::from_le_bytes(framed[U32_BYTES..BYTES_HEADER.bytes].try_into().unwrap()) as usize,
-            raw.len()
-        );
+        assert!(reply.data.is_empty());
+        assert_eq!(output.take(), raw);
     }
 
-    // Exact max_bytes boundary holds identically with BYTES_HEADER prefix reserved.
+    // Exact max_bytes boundary holds identically with PREFIX_BYTES reserved.
     let opts = appearances::SliceOptions::default();
     let exact_raw = read_selected_page_slice(
         pdf_bytes.as_slice(),
@@ -1811,17 +1790,17 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         pdf_bytes.len() as u64,
         1,
         exact_raw.len(),
-        BYTES_HEADER.bytes,
+        PREFIX_BYTES,
         &opts,
     )
     .unwrap();
-    assert_eq!(&exact_prefixed[BYTES_HEADER.bytes..], exact_raw.as_slice());
+    assert_eq!(&exact_prefixed[PREFIX_BYTES..], exact_raw.as_slice());
     let over_prefixed = read_selected_page_slice(
         pdf_bytes.as_slice(),
         pdf_bytes.len() as u64,
         1,
         exact_raw.len() - 1,
-        BYTES_HEADER.bytes,
+        PREFIX_BYTES,
         &opts,
     )
     .unwrap_err();
@@ -1848,11 +1827,11 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         1,
         img_id,
         exact_stamp_raw.len(),
-        BYTES_HEADER.bytes,
+        PREFIX_BYTES,
     )
     .unwrap();
     assert_eq!(
-        &exact_stamp_prefixed[BYTES_HEADER.bytes..],
+        &exact_stamp_prefixed[PREFIX_BYTES..],
         exact_stamp_raw.as_slice()
     );
     let over_stamp_prefixed = read_stamp_slice_with_prefix(
@@ -1861,7 +1840,7 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         1,
         img_id,
         exact_stamp_raw.len() - 1,
-        BYTES_HEADER.bytes,
+        PREFIX_BYTES,
     )
     .unwrap_err();
     assert_eq!(

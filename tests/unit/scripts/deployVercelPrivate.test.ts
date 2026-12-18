@@ -6,7 +6,12 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { getNativeExternalBuildInputs } from '../../../scripts/native-build-id.mjs';
 import { computeWasmBuildIdentity } from '../../../scripts/ensure-wasm-artifacts.mjs';
-import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from '../../../scripts/wasm-artifacts.mjs';
+import {
+    BROWSER_WASM_PUBLIC_PATHS,
+    getPrebuiltWasmPublicPaths,
+    PREBUILT_WASM_FILES,
+    WASM_ARTIFACTS,
+} from '../../../scripts/wasm-artifacts.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 interface IPreparedPrivateDeploySource {
@@ -86,7 +91,7 @@ function writeProjectFixture(projectRoot: string) {
         mkdirSync(path.dirname(path.join(projectRoot, artifact.publicRelativePath)), { recursive: true });
         writeFileSync(path.join(projectRoot, artifact.publicRelativePath), 'wasm\n');
     }
-    // The OCR, qpdf, and DjVuLibre engines are checked by their pinned digests, so the fixture
+    // The pinned D9 PDF readers are checked by their digests, so the fixture
     // carries the fetched files (`pnpm test:unit` runs ensure-wasm-artifacts first).
     for (const publicRelativePath of PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths)) {
         cpSync(resolve(publicRelativePath), path.join(projectRoot, publicRelativePath));
@@ -144,7 +149,10 @@ function writeNativeSources(projectRoot: string) {
         writeFileSync(path.join(nativeRoot, crateName, 'Cargo.toml'), `[package]\nname = "${crateName}"\n`);
         writeFileSync(path.join(nativeRoot, crateName, 'src', 'lib.rs'), 'pub fn version() -> u32 { 1 }\n');
     }
-    for (const input of getNativeExternalBuildInputs('pdf-page-ops')) {
+    const iw44 = path.join(nativeRoot, 'evb-djvu', 'vendor', 'djvu-iw44');
+    mkdirSync(iw44, { recursive: true });
+    writeFileSync(path.join(iw44, 'Cargo.toml'), '[package]\nname = "djvu-iw44"\n');
+    for (const input of new Set(crateNames.flatMap((crateName) => getNativeExternalBuildInputs(crateName)))) {
         mkdirSync(path.dirname(path.join(projectRoot, input)), { recursive: true });
         writeFileSync(path.join(projectRoot, input), 'font\n');
     }
@@ -207,7 +215,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
         const variant = wasmFixture('changed-source');
         cpSync(current, variant, { recursive: true });
         stampWasmFixture(variant);
-        writeFileSync(path.join(variant, 'native', 'pdf-page-ops', 'src', 'lib.rs'), 'pub fn version() -> u32 { 2 }\n');
+        writeFileSync(path.join(variant, 'native', 'evb-engine', 'src', 'lib.rs'), 'pub fn version() -> u32 { 2 }\n');
         commitFixtureChanges(variant);
     });
 
@@ -249,6 +257,10 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
             expect(readFileSync(path.join(prepared.sourceRoot, 'pnpm-workspace.yaml'), 'utf8')).toBe(
                 ['packages:', "  - '.'", "  - 'packages/*'", '', 'ignoredBuiltDependencies:', "  - '@parcel/watcher'", ''].join('\n'),
             );
+            expect(BROWSER_WASM_PUBLIC_PATHS).toHaveLength(6);
+            for (const publicRelativePath of BROWSER_WASM_PUBLIC_PATHS) {
+                expect(existsSync(path.join(prepared.sourceRoot, publicRelativePath))).toBe(true);
+            }
             expect(readFileSync(path.join(prepared.sourceRoot, '.vercel', 'project.json'), 'utf8')).toContain('projectId');
             expect(readFileSync(path.join(prepared.sourceRoot, '.vercelignore'), 'utf8')).toBe('app/keep.txt\n# comment\n');
         } finally {
@@ -307,7 +319,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
 
     it('refuses to upload browser WASM built from older native sources', () => {
         expect(() => preparePrivateDeploySource({ projectRoot: wasmFixture('changed-source') })).toThrow(
-            /evb-pdf-page-ops\.wasm.*ensure-wasm-artifacts\.mjs/su,
+            /evb-engine\.wasm.*evb-engine-threads\.wasm.*ensure-wasm-artifacts\.mjs/su,
         );
     });
 

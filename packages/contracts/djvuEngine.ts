@@ -1,5 +1,5 @@
-/** The pinned DjVuLibre WASM engine build (matches `PREBUILT_WASM_FILES` in `scripts/wasm-artifacts.mjs`). */
-export const DJVU_ENGINE_REVISION = '3.5.30-r2';
+/** The DjVu decoder and resampler revision for cached artifacts. */
+export const DJVU_ENGINE_REVISION = '0.46.0-r1';
 
 const MIB = 1024 * 1024;
 

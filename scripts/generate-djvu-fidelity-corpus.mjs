@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { tsImport } from 'tsx/esm/api';
 
 const root = resolve(import.meta.dirname, '..');
 const corpusDirectory = join(root, 'tests/fixtures/djvu');
@@ -68,8 +69,32 @@ async function encodeBitonal(input, output, dpi) {
     await run('cjb2', ['-dpi', String(dpi), input, output]);
 }
 
+const { createDjvuEngine } = await tsImport('../packages/djvu-core/djvuEngine.ts', {
+    parentURL: import.meta.url,
+    tsconfig: join(root, 'tsconfig.base.json'),
+});
+const { loadStagedWasmFixture } = await tsImport('../tests/integration/stagedWasmFixture.ts', {
+    parentURL: import.meta.url,
+    tsconfig: join(root, 'tsconfig.base.json'),
+});
+const engine = createDjvuEngine({ loadEngine: async () => loadStagedWasmFixture('public/wasm/evb-djvu.wasm').module });
+
 async function renderGolden(input, output, page = 1) {
-    await run('ddjvu', ['-format=ppm', '-scale=72', `-page=${page}`, input, output]);
+    const doc = await engine.openDocument({ initBytes: await readFile(input) });
+    try {
+        const { width, height, dpi } = await doc.getPageInfo(page);
+        const scale = Math.min(Math.floor((width * 72) / dpi) / width, Math.floor((height * 72) / dpi) / height);
+        const result = await doc.renderPagePpm(page, {
+            targetWidth: Math.max(1, Math.floor(width * scale)),
+            targetHeight: Math.max(1, Math.floor(height * scale)),
+        });
+        if (!result) {
+            throw new Error(`Missing page ${page} in ${input}`);
+        }
+        await writeFile(output, result.ppm);
+    } finally {
+        doc.close();
+    }
 }
 
 await mkdir(sourceDirectory, { recursive: true });

@@ -8,7 +8,6 @@ export const vitestResolveAlias = {
     '#build': resolve(projectRoot, '.nuxt'),
     '@app': resolve(projectRoot, 'app'),
     '@electron': resolve(projectRoot, 'electron'),
-    '@electron-worker-bundles': resolve(projectRoot, 'packages/electron-worker-bundles'),
     '@contracts': resolve(projectRoot, 'packages/contracts'),
     '@document-store': resolve(projectRoot, 'packages/document-store'),
     '@node-runtime': resolve(projectRoot, 'packages/node-runtime'),

@@ -78,10 +78,8 @@ grep -Fxq 'Number of signers: 1' <<<"$receipt"
 grep -Fxq "Signer #1 certificate SHA-256 digest: $EVB_ANDROID_SIGNING_CERT_SHA256" <<<"$receipt"
 badging="$(aapt2 dump badging "$apk")"
 grep -Fq "package: name='$package_id' versionCode='$EVB_ANDROID_VERSION_CODE' versionName='$version'" <<<"$badging"
-# A Java/Kotlin + WebAssembly APK has no native-code line. If an AAR
-# brings JNI libraries, the package must contain only the supported ABI.
 native_code="$(grep '^native-code:' <<<"$badging" || true)"
-if [[ -n "$native_code" && "$native_code" != "native-code: 'arm64-v8a'" ]]; then
+if [[ "$native_code" != "native-code: 'arm64-v8a'" ]]; then
   printf 'Unexpected Android native ABIs: %s\n' "$native_code" >&2
   exit 1
 fi

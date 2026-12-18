@@ -474,9 +474,11 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
         return;
     }
 
-    const metadataArgs = ['metadata', '--manifest-path', 'native/Cargo.toml', '--format-version', '1', '--no-deps'];
+    // The engine links local path dependencies outside the workspace, including OCR inference.
+    const metadataArgs = ['metadata', '--manifest-path', 'native/Cargo.toml', '--format-version', '1', '--locked'];
     const metadataResult = spawnSync('cargo', metadataArgs, {
         cwd: projectRoot,
+        maxBuffer: 16 * 1024 * 1024,
         encoding: 'utf8',
         env: cargoEnvironment.env,
     });

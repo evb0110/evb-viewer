@@ -62,7 +62,11 @@ function createHighlightResult(): IHighlightResult {
     };
 }
 
-export const usePdfSearchHighlight = () => {
+interface IUsePdfSearchHighlightOptions {
+    onCurrentMatchPainted?: (textLayerDiv: HTMLElement, currentMatch: IPdfSearchMatch) => void;
+}
+
+export const usePdfSearchHighlight = (options: IUsePdfSearchHighlightOptions = {}) => {
     const cssState = createCssHighlightState();
     const paintedLayers = new WeakMap<HTMLElement, IPaintedLayer>();
 
@@ -192,6 +196,13 @@ export const usePdfSearchHighlight = () => {
     ) {
         painted.visualMatches = visualMatches;
         paintMatches(textLayerDiv, painted, markVisualMatchesWithCurrent(visualMatches, painted.pageMatches, currentMatch));
+        if (
+            currentMatch &&
+            currentMatch.pageIndex === painted.pageMatches.pageIndex &&
+            (painted.result.currentMatchElements.length > 0 || painted.result.currentMatchRanges.length > 0)
+        ) {
+            options.onCurrentMatchPainted?.(textLayerDiv, currentMatch);
+        }
     }
 
     function highlightPage(

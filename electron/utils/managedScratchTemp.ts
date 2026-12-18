@@ -18,6 +18,7 @@ export const MANAGED_SCRATCH_RECORD_FILE = '.evb-scratch-record';
 // The names makeSiblingTempPath gives a temporary file beside a stage or target.
 const MANAGED_SCRATCH_TEMP_NAME_PATTERN = /^\.[0-9a-f]{16}\.tmp$/u;
 const MANAGED_SCRATCH_PREFIXES = [
+    'engine-',
     'pdfExport-',
     'pdfExport-scope-',
     'qpdfArgs-',

@@ -1,8 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
-
 import { detectDjvuHasText } from '@electron/features/djvu/main/textSearch';
-import type { TTerminationProofSink } from '@electron/resources/jobBroker';
 import { abortErrorFromSignal, createAbortError } from '@electron/utils/abort';
 
 interface ITextCapabilityCacheEntry {
@@ -14,8 +12,6 @@ interface ITextCapabilityTask {
     abortController: AbortController;
     consumers: number;
     promise: Promise<boolean>;
-    proofSinks: Set<TTerminationProofSink>;
-    proofs: Promise<boolean>[];
     settled: boolean;
 }
 
@@ -60,57 +56,15 @@ function cacheCapability(normalizedPath: string, fingerprint: string, hasText: b
     }
 }
 
-/**
- * Every consumer of a shared scan holds its own lease, so each one receives
- * every termination proof of the scan's worker, including proofs reported
- * before it joined.
- */
-function addTerminationProofSink(task: ITextCapabilityTask, sink: TTerminationProofSink | undefined) {
-    if (sink === undefined || task.proofSinks.has(sink)) {
-        return;
-    }
-    task.proofSinks.add(sink);
-    for (const proof of task.proofs) {
-        sink(proof);
-    }
-}
-
-function reportTerminationProof(task: ITextCapabilityTask, proof: Promise<boolean>) {
-    task.proofs.push(proof);
-    let failure: { error: unknown } | undefined;
-    for (const sink of task.proofSinks) {
-        try {
-            sink(proof);
-        } catch (error) {
-            failure ??= { error };
-        }
-    }
-    if (failure !== undefined) {
-        throw failure.error;
-    }
-}
-
-function createTextCapabilityTask(
-    normalizedPath: string,
-    fingerprint: string,
-    taskKey: string,
-    options: { memoryAdmissionTimeoutMs: number | null },
-) {
+function createTextCapabilityTask(normalizedPath: string, fingerprint: string, taskKey: string) {
     const abortController = new AbortController();
     const task: ITextCapabilityTask = {
         abortController,
         consumers: 0,
         promise: Promise.resolve(false),
-        proofSinks: new Set(),
-        proofs: [],
         settled: false,
     };
-    const scanPromise = detectDjvuHasText(
-        normalizedPath,
-        abortController.signal,
-        (proof) => reportTerminationProof(task, proof),
-        options,
-    ).then(async (hasText) => {
+    const scanPromise = detectDjvuHasText(normalizedPath, abortController.signal).then(async (hasText) => {
         // Do not publish a result produced while the source was being replaced.
         // The current caller may still use it, but the next request must rescan.
         const finalFingerprint = await getFileFingerprint(normalizedPath).catch(() => null);
@@ -139,12 +93,11 @@ function createTextCapabilityTask(
     return task;
 }
 
-async function consumeTextCapabilityTask(task: ITextCapabilityTask, signal?: AbortSignal, onTerminationProof?: TTerminationProofSink) {
+async function consumeTextCapabilityTask(task: ITextCapabilityTask, signal?: AbortSignal) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
 
-    addTerminationProofSink(task, onTerminationProof);
     task.consumers += 1;
     let handleAbort: (() => void) | undefined;
     const abortPromise = signal
@@ -167,17 +120,9 @@ async function consumeTextCapabilityTask(task: ITextCapabilityTask, signal?: Abo
 }
 
 /**
- * The text capability of a DjVu file version. Every caller of a scan, whether
- * it started the scan or joined it, receives the scan worker's termination
- * proofs, so each caller's lease stays charged until that worker is proven
- * gone.
+ * The text capability of a DjVu file version, deduplicated across concurrent callers.
  */
-export async function getCachedDjvuHasText(
-    filePath: string,
-    signal: AbortSignal | undefined,
-    onTerminationProof: TTerminationProofSink | undefined,
-    options: { memoryAdmissionTimeoutMs: number | null },
-) {
+export async function getCachedDjvuHasText(filePath: string, signal?: AbortSignal) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
@@ -193,14 +138,12 @@ export async function getCachedDjvuHasText(
         return cached;
     }
 
-    const admissionSuffix =
-        options.memoryAdmissionTimeoutMs === null ? '' : `\0admit:${Math.max(1, Math.floor(options.memoryAdmissionTimeoutMs))}`;
-    const taskKey = `${normalizedPath}\0${fingerprint}${admissionSuffix}`;
+    const taskKey = `${normalizedPath}\0${fingerprint}`;
     let task = inFlightTasksByFingerprint.get(taskKey);
     if (task?.abortController.signal.aborted) {
         inFlightTasksByFingerprint.delete(taskKey);
         task = undefined;
     }
-    task ??= createTextCapabilityTask(normalizedPath, fingerprint, taskKey, options);
-    return consumeTextCapabilityTask(task, signal, onTerminationProof);
+    task ??= createTextCapabilityTask(normalizedPath, fingerprint, taskKey);
+    return consumeTextCapabilityTask(task, signal);
 }

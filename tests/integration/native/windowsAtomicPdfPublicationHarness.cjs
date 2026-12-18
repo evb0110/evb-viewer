@@ -15,7 +15,6 @@ async function main() {
     await app.whenReady();
     await writeFile(`${resultPath}.ready`, `${process.pid}\n`);
     const runtimeDirectory = dirname(resultPath);
-    const { readDesktopWasmPins } = await import('../../../scripts/desktopWasmManifest.mjs');
     const bundleOptions = {
         absWorkingDir: process.cwd(),
         alias: Object.fromEntries(
@@ -23,36 +22,21 @@ async function main() {
                 ['@contracts', 'packages/contracts'],
                 ['@document-store', 'packages/document-store'],
                 ['@electron', 'electron'],
-                ['@electron-worker-bundles', 'packages/electron-worker-bundles'],
                 ['@node-runtime', 'packages/node-runtime'],
                 ['@pdf-core', 'packages/pdf-core'],
             ].map(([name, path]) => [name, join(process.cwd(), path)]),
         ),
         bundle: true,
-        define: { __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd())) },
         external: ['electron'],
         platform: 'node',
         format: 'esm',
     };
     const bundlePath = join(runtimeDirectory, 'publication.mjs');
-    const workerBundlePath = join(runtimeDirectory, 'pdf-page-ops-worker.js');
-    const heldWorkerScript = join(runtimeDirectory, 'held-validation-worker.cjs');
     await Promise.all([
         esbuild.build({
             ...bundleOptions,
             entryPoints: [join(process.cwd(), 'tests/integration/native/windowsAtomicPdfPublicationHarnessMain.ts')],
             outfile: bundlePath,
-        }),
-        esbuild.build({
-            ...bundleOptions,
-            entryPoints: [join(process.cwd(), 'electron/native-tools/pdfPageOpsWorker.ts')],
-            outfile: workerBundlePath,
-        }),
-        esbuild.build({
-            ...bundleOptions,
-            entryPoints: [join(process.cwd(), 'tests/integration/native/windowsAtomicPdfHeldValidationWorker.ts')],
-            format: 'cjs',
-            outfile: heldWorkerScript,
         }),
         writeFile(join(runtimeDirectory, 'package.json'), '{"type":"module"}\n'),
     ]);
@@ -65,7 +49,6 @@ async function main() {
         resultPath,
         controlPath,
         runtimeDirectory,
-        heldWorkerScript,
     });
 }
 

@@ -99,7 +99,7 @@ function readySession(candidateId = 'candidate-1'): IOptimizedPdfCandidateSessio
             candidateId,
             validation: {
                 isValid: true,
-                tool: 'qpdf',
+                tool: 'native',
                 errors: [],
                 warnings: [],
             },

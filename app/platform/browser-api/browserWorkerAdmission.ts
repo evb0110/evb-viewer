@@ -17,7 +17,7 @@ import type { TRendererHeavyWorkload } from '@contracts/systemPlatformFeature';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 
 /** Lanes admitted by resident bytes, including parked WebAssembly memory or compiled modules. */
-export type TBrowserWeightedWorkerCategory = 'ocr' | 'qpdf' | 'pdf-image-combine' | 'djvu' | 'panel-prewarm';
+export type TBrowserWeightedWorkerCategory = 'ocr' | 'pdf-image-combine' | 'djvu';
 export type TBrowserHeavyWorkerCategory = 'ocr-preprocess' | 'scan-cleanup' | 'search' | 'page-ops' | TBrowserWeightedWorkerCategory;
 export type TBrowserHeavyWorkerPriority = 'interactive' | 'batch';
 
@@ -208,10 +208,8 @@ export class BrowserHeavyWorkerAdmission {
         'scan-cleanup': 0,
         search: 0,
         'page-ops': 0,
-        qpdf: 0,
         'pdf-image-combine': 0,
         djvu: 0,
-        'panel-prewarm': 0,
     };
     private readonly interactiveQueue: IQueuedWaiter[] = [];
     private readonly batchQueue: IQueuedWaiter[] = [];
@@ -225,7 +223,6 @@ export class BrowserHeavyWorkerAdmission {
     private draining = false;
     private drainRequested = false;
     private readonly weightedLanes = new WeakMap<IBrowserWeightedLaneLease, IWeightedLane>();
-    private panelPrewarm: IWeightedLane | undefined;
     private readonly desktopLease: RendererHeavyWorkClient | null;
     private readonly resolveLimit: () => number;
 
@@ -441,9 +438,6 @@ export class BrowserHeavyWorkerAdmission {
 
     /** Asks the oldest idle, unpinned lane's owner to end it; each parked stay is asked once. */
     private reclaimOldestParkedLane() {
-        if (this.panelPrewarm?.state === 'parked' && this.reclaimPanelPrewarm()) {
-            return true;
-        }
         for (const lane of this.parkedLanes) {
             const reclaim = lane.reclaim;
             if (reclaim === undefined || lane.pinnedBy > 0) {
@@ -520,9 +514,6 @@ export class BrowserHeavyWorkerAdmission {
         }
         this.activeResidentBytes += bytes - lane.bytes;
         lane.bytes = bytes;
-        if (this.panelPrewarm && this.activeResidentBytes + this.parkedResidentBytes > this.residentCeiling('batch', this.currentLimit())) {
-            this.reclaimPanelPrewarm();
-        }
     }
 
     private updateParkedLane(lane: IWeightedLane, bytes: number) {
@@ -538,11 +529,6 @@ export class BrowserHeavyWorkerAdmission {
         lane.bytes = nextBytes;
         if (nextBytes < previousBytes) {
             this.drainQueues();
-        } else if (
-            this.panelPrewarm &&
-            this.activeResidentBytes + this.parkedResidentBytes > this.residentCeiling('batch', this.currentLimit())
-        ) {
-            this.reclaimPanelPrewarm();
         }
     }
 
@@ -577,9 +563,6 @@ export class BrowserHeavyWorkerAdmission {
         lane.state = 'released';
         lane.bytes = 0;
         lane.reclaim = undefined;
-        if (this.panelPrewarm === lane) {
-            this.panelPrewarm = undefined;
-        }
         this.drainQueues();
         if (hold) {
             void hold.release();
@@ -610,42 +593,6 @@ export class BrowserHeavyWorkerAdmission {
         this.drainQueues();
     }
 
-    /** Uses only spare batch capacity, with no waiting or eviction to make room. */
-    public tryAcquirePanelPrewarm(reclaim: () => void): IBrowserWeightedLaneLease | null {
-        const limit = this.currentLimit();
-        const demand: IWeightedDemand = { estimateBytes: BROWSER_PARKED_LANE_FLOOR_BYTES, resume: undefined };
-        if (
-            this.panelPrewarm ||
-            limit <= 1 ||
-            this.interactiveQueue.length > 0 ||
-            this.batchQueue.length > 0 ||
-            !this.canAdmitWaiter({ category: 'panel-prewarm', priority: 'batch', categoryLimit: undefined, weighted: demand }, limit)
-        ) {
-            return null;
-        }
-        const lane = this.grantLane(demand, 'panel-prewarm', 'batch');
-        lane.reclaim = reclaim;
-        this.panelPrewarm = lane;
-        return lane.lease;
-    }
-
-    private yieldActivePanelPrewarm() {
-        if (this.panelPrewarm?.state === 'active') {
-            this.reclaimPanelPrewarm();
-        }
-    }
-
-    private reclaimPanelPrewarm() {
-        const lane = this.panelPrewarm;
-        if (!lane?.reclaim) {
-            return false;
-        }
-        const reclaim = lane.reclaim;
-        lane.reclaim = undefined;
-        reclaim();
-        return true;
-    }
-
     /** Synchronously acquires a slot when immediately available, or returns `null` when queued admission is needed. */
     public tryAcquire(
         category: TBrowserHeavyWorkerCategory,
@@ -657,7 +604,6 @@ export class BrowserHeavyWorkerAdmission {
             if (hold === null) {
                 return null;
             }
-            this.yieldActivePanelPrewarm();
             const limit = this.currentLimit();
             if (!this.canAdmit(category, priority, limit, categoryLimit)) {
                 void hold.release();
@@ -665,7 +611,6 @@ export class BrowserHeavyWorkerAdmission {
             }
             return this.claimSlot(category, hold);
         }
-        this.yieldActivePanelPrewarm();
         const limit = this.currentLimit();
         if (!this.canAdmit(category, priority, limit, categoryLimit)) {
             return null;
@@ -727,7 +672,6 @@ export class BrowserHeavyWorkerAdmission {
                         void desktopHold.release();
                         throw createAbortError ? createAbortError() : defaultAbortError(signal);
                     }
-                    this.yieldActivePanelPrewarm();
                     const limit = this.currentLimit();
                     if (this.canAdmit(category, priority, limit, categoryLimit)) {
                         return this.claimSlot(category, desktopHold);
@@ -811,7 +755,6 @@ export class BrowserHeavyWorkerAdmission {
                 return null;
             }
             const demand: IWeightedDemand = { estimateBytes, resume, desktopHold: hold };
-            this.yieldActivePanelPrewarm();
             if (!this.canAdmitWaiter({ category, priority, categoryLimit, weighted: demand }, this.currentLimit())) {
                 void hold.release();
                 return null;
@@ -819,7 +762,6 @@ export class BrowserHeavyWorkerAdmission {
             return this.grantLane(demand, category, priority).lease;
         }
         const demand: IWeightedDemand = { estimateBytes, resume };
-        this.yieldActivePanelPrewarm();
         if (!this.canAdmitWaiter({ category, priority, categoryLimit, weighted: demand }, this.currentLimit())) {
             return null;
         }
@@ -842,7 +784,6 @@ export class BrowserHeavyWorkerAdmission {
             return Promise.reject(error);
         }
         const demand: IWeightedDemand = { estimateBytes, resume, desktopHold };
-        this.yieldActivePanelPrewarm();
         if (this.canAdmitWaiter({ category, priority, categoryLimit, weighted: demand }, this.currentLimit())) {
             return Promise.resolve(this.grantLane(demand, category, priority).lease);
         }

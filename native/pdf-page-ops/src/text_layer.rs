@@ -1142,10 +1142,16 @@ pub(crate) struct ExtractedTextOperations {
     pub(crate) show_without_font: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TextClip {
+    target: (TextMatrix, PdfRect),
+    source: Option<(TextMatrix, PdfRect)>,
+}
+
 pub(crate) fn text_operations(
     source: &Document,
     page_id: ObjectId,
-    filter: Option<(TextMatrix, PdfRect)>,
+    filter: Option<TextClip>,
 ) -> Result<ExtractedTextOperations> {
     let bytes = crate::page_content_with_limit(source, page_id, MAX_TEXT_CONTENT_BYTES)
         .map_err(|error| match error {
@@ -1182,7 +1188,7 @@ pub(crate) fn text_operations_from_content(
     source: &Document,
     page_id: ObjectId,
     mut content: Content,
-    filter: Option<(TextMatrix, PdfRect)>,
+    filter: Option<TextClip>,
 ) -> Result<ExtractedTextOperations> {
     let strict = filter.is_some();
     let source_fonts = if strict {
@@ -1210,8 +1216,13 @@ pub(crate) fn text_operations_from_content(
         let rise = text.rise;
         let mut visible = |glyph: &TextGlyph| -> Result<bool> {
             let keep = match filter {
-                Some((overlay, view)) => {
-                    target_point_is_visible(glyph.start, rise, graphics, overlay, view)?
+                Some(clip) => {
+                    // Margins on a matched canvas can expose text from the
+                    // adjacent leaf. Each glyph must belong to this half too.
+                    let visible = |(matrix, view)| {
+                        target_point_is_visible(glyph.start, rise, graphics, matrix, view)
+                    };
+                    visible(clip.target)? && clip.source.map(visible).transpose()?.unwrap_or(true)
                 }
                 None => true,
             };
@@ -1678,21 +1689,38 @@ pub(crate) fn unique_font_name(existing: &Dictionary, source_name: &[u8]) -> Vec
     unreachable!("u32 font-name namespace is exhausted")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn append_text_layer(
     target: &mut Document,
     source: &Document,
     target_page_id: ObjectId,
     source_page_id: ObjectId,
-    matrix: [f64; 6],
-    filter_to_output_page: bool,
-    normalize_greek_micro_sign: bool,
+    instruction: &TextLayerInstruction,
     copied: &mut HashMap<ObjectId, ObjectId>,
 ) -> Result<Option<String>> {
-    let filter = filter_to_output_page
-        .then(|| resolve_page_view(target, target_page_id))
-        .transpose()?
-        .map(|target_view| (TextMatrix::from_values(matrix), target_view));
+    let TextLayerInstruction {
+        matrix,
+        filter_to_output_page,
+        normalize_greek_micro_sign,
+        ..
+    } = *instruction;
+    let filter = if filter_to_output_page {
+        let source = match instruction.source_region {
+            Some(region) => Some((
+                TextMatrix::from_values(region.matrix),
+                validate_crop_rect(region.rect)?,
+            )),
+            None => None,
+        };
+        Some(TextClip {
+            target: (
+                TextMatrix::from_values(matrix),
+                resolve_page_view(target, target_page_id)?,
+            ),
+            source,
+        })
+    } else {
+        None
+    };
     let ExtractedTextOperations {
         mut operations,
         fonts: used_fonts,

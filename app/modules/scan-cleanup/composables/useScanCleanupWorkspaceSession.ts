@@ -1,7 +1,5 @@
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TScanCleanupPageOutputMapping } from '@contracts/scan-cleanup/domain';
-import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import { resolveScanCleanupDocumentPlacementAnchors } from '@evb/scan-cleanup/core/placementAnchors';
 import { isScanCleanupSourceSha256, toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
 import { createScanCleanupMatchedSizeSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import type {
@@ -20,7 +18,6 @@ import { useScanCleanupPreviewSession } from '@app/modules/scan-cleanup/composab
 import { useScanCleanupRunSession } from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
 import { useScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import { resolveScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
-import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/public';
 
 interface IUseScanCleanupWorkspaceSessionOptions {
@@ -38,7 +35,6 @@ interface IUseScanCleanupWorkspaceSessionOptions {
     initialPreviewPage?: () => number | undefined;
     initialPreviewViewMode?: () => 'original' | 'cleaned' | undefined;
     pageMapping?: () => TScanCleanupPageOutputMapping | null | undefined;
-    pdfPageBorrow?: () => IScanCleanupPdfPageBorrow | null | undefined;
     /** The tab's view-state command: it owns the preview page and mode across activations. */
     saveViewState?: (state: IScanCleanupTabSessionState) => void;
 }
@@ -137,14 +133,6 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         sourcePath,
         totalPages,
     });
-    // `ink` keeps every output at the height its source ink sat relative to
-    // the rest of the document, and pages whose ink agrees share one position.
-    // That comparison is document-wide, so it is resolved once here rather
-    // than per request: the preview the user judges and the run they start
-    // must place a page identically.
-    const placementAnchorsByPage = computed<TScanCleanupPlacementAnchorsByPage>(() =>
-        resolveScanCleanupDocumentPlacementAnchors(resolvedOptions.value, detection.inkSheets.value),
-    );
     previewResult = useScanCleanupPreviewSession({
         active: options.active,
         holdSameKeyRebuild: options.holdSameKeyRebuild,
@@ -161,9 +149,6 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         pagePlanEvidenceByPage: detection.pagePlanEvidenceByPage,
         placementAnchorSummary: detection.placementAnchorSummary,
         placementAnchorCalibrationPending: detection.placementAnchorCalibrationPending,
-        placementAnchorsByPage,
-        resolvePlacementAnchorsForPage: detection.resolvePlacementAnchorsForPage,
-        pdfPageBorrow: options.pdfPageBorrow,
         previewPage: selection.leader,
         resolvedOptions,
         selectPage: selection.selectPage,
@@ -189,7 +174,6 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         documentSettingsReady,
         documentRevision,
         ownerId,
-        placementAnchorsByPage,
         previewTotalPages: () => previewResult.totalPages.value,
         // Detection only estimates blankness. A current preview with no
         // surviving half is the only page we can rule out before rendering.

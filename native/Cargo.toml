@@ -1,24 +1,33 @@
 [workspace]
 members = [
+    "evb-djvu",
+    "evb-engine",
     "evb-image-codecs",
     "evb-ml",
     "evb-native-support",
+    "evb-ocr",
     "evb-raster-io",
     "jbig2-codec",
+    "ocr-policy",
     "pdf-image-combine",
     "pdf-page-ops",
     "pdf-search",
     "scan-cleanup",
+    "scan-job",
     "scan-primitives",
     "windows-job-launcher",
 ]
-exclude = ["jpeg-decoder-compat"]
+exclude = ["evb-ocr-inference", "jpeg-decoder-compat", "hayro-jpeg2000", "evb-djvu/vendor/djvu-iw44"]
 resolver = "2"
 
 # 0.5.15 loses chroma on valid sequential multi-scan JPEGs in both Hayro
 # and Optimize PDF. Use one decoder throughout until the next stable release.
+# hayro-jpeg2000 0.6.0 is patched locally for Poppler/OpenJPEG 2.5.4 9/7 parity,
+# raw-component Poppler decoding, 64-bit SWAR branchless MQ, and WASM SIMD128.
 [patch.crates-io]
+djvu-iw44 = { path = "evb-djvu/vendor/djvu-iw44" }
 zune-jpeg = { path = "jpeg-decoder-compat" }
+hayro-jpeg2000 = { path = "hayro-jpeg2000" }
 
 [workspace.lints.rust]
 warnings = "deny"

@@ -2,26 +2,12 @@ package com.evbviewer.app.engine
 
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.UUID
-import java.util.concurrent.CancellationException
+import org.json.JSONArray
 import org.json.JSONObject
-
-internal enum class Kind { OCR, SCAN_CLEANUP, PAGE_OPS }
-internal enum class Phase { QUEUED, RUNNING, COMPLETE, ACKNOWLEDGED, CANCELLED, FAILED }
-
-internal data class Job(val id: String, val kind: Kind, val options: JSONObject, val input: File)
-
-// execute owns the entire document operation, including all page scheduling
-// and assembly. It must be safe to replay from its original immutable input.
-internal interface IEngineRuntime {
-    val supported: Set<Kind>
-    fun execute(job: Job, output: OutputStream, progress: (Int) -> Unit)
-    fun cancel(id: String)
-}
 
 internal fun File.publish(write: (OutputStream) -> Unit) {
     val staging = File.createTempFile("staging-", ".part", parentFile)
@@ -36,137 +22,161 @@ internal fun File.publish(write: (OutputStream) -> Unit) {
     }
 }
 
-// Only EngineService mutates the journal. A crash before COMPLETE leaves
-// output inaccessible and the job replayable; acknowledgement precedes GC.
-internal class EngineJobs(private val root: File, private val runtime: IEngineRuntime) {
-    private var active: String? = null
-    private var cancelled = false
+internal fun File.jobDirectory(id: String): File {
+    require(UUID.fromString(id).toString() == id)
+    return File(this, id)
+}
 
-    private fun directory(id: String): File {
-        require(UUID.fromString(id).toString() == id)
-        return File(root, id)
+private fun File.resultFile(relative: String): File {
+    val scratch = resolve("scratch")
+    require(relative.isNotEmpty() && !File(relative).isAbsolute)
+    val file = scratch.resolve(relative).canonicalFile
+    require(file.toPath().startsWith(scratch.canonicalFile.toPath()) && file.isFile && file.length() > 0)
+    return file
+}
+
+// One service owns one unacknowledged job. Binder never transports a document,
+// options or a potentially large page report. Only state.json publishes a result.
+internal class EngineJobs(
+    private val root: File,
+    private val runtime: IEngineRuntime,
+    private val model: (String) -> File,
+) {
+    private var state: JSONObject? = null
+    private val id get() = state?.getString("id")
+    private val phase get() = state?.getString("phase")
+    private fun save(next: JSONObject) {
+        val file = root.jobDirectory(next.getString("id")).resolve("state.json")
+        file.publish { it.write(next.toString().toByteArray()) }
+        state = next
     }
 
-    private fun state(id: String) = File(directory(id), "state.json")
-    private fun read(id: String) = JSONObject(state(id).readText())
-    private fun save(id: String, data: JSONObject, phase: Phase) {
-        data.put("phase", phase.name)
-        state(id).publish { it.write(data.toString().toByteArray()) }
-    }
-
-    private fun ids(vararg phases: Phase) = root.listFiles().orEmpty()
-        .filter { it.isDirectory && File(it, "state.json").isFile }
-        .map { it.name }
-        .filter { id -> runCatching { Phase.valueOf(read(id).getString("phase")) in phases }.getOrDefault(false) }
-        .sorted()
-
-    @Synchronized fun status(id: String): String = read(id).toString()
-    @Synchronized fun pending() = ids(Phase.COMPLETE)
-    @Synchronized fun ready() = ids(Phase.QUEUED, Phase.RUNNING)
-
-    fun submit(id: String, kind: Kind, options: String, source: InputStream, bytes: Long) {
-        require(kind in runtime.supported) { "Engine has not passed the D2 parity gate" }
-        require(bytes > 0 && options.toByteArray().size <= 64 * 1024)
-        val data = JSONObject().put("id", id).put("kind", kind.name).put("options", JSONObject(options)).put("percent", 0)
-        val dir = directory(id)
-        root.mkdirs()
-        val staging = Files.createTempDirectory(root.toPath(), "input-").toFile()
-        try {
-            File(staging, "input").publish { check(source.copyTo(it, 64 * 1024) == bytes) }
-            synchronized(this) {
-                require(!dir.exists()) { "Duplicate job" }
-                check(staging.renameTo(dir))
-                save(id, data, Phase.QUEUED)
-            }
-        } finally {
-            staging.deleteRecursively()
-        }
-    }
-
-    // Invoked once at service creation, before binding clients.
     fun recover() {
         root.listFiles().orEmpty().filter { it.isDirectory }.forEach { dir ->
-            if (dir.name.startsWith("input-") || !File(dir, "state.json").isFile) {
+            val file = dir.resolve("state.json")
+            if (!file.exists()) {
                 dir.deleteRecursively()
-            } else {
-                dir.listFiles().orEmpty().filter { it.extension == "part" }.forEach { it.delete() }
+                return@forEach
             }
+            dir.listFiles().orEmpty().filter { it.extension == "part" }.forEach { it.delete() }
+            state = JSONObject(file.readText())
+            if (phase == "running" || phase == "queued") pause(dir.name, "interrupted")
         }
     }
 
-    fun execute(id: String, notify: (Int) -> Unit) {
-        val data = synchronized(this) {
-            check(active == null)
-            if (!state(id).exists()) return
-            val value = read(id)
-            if (Phase.valueOf(value.getString("phase")) !in setOf(Phase.QUEUED, Phase.RUNNING)) return
-            val kind = Kind.valueOf(value.getString("kind"))
-            if (kind !in runtime.supported) return
-            save(id, value.put("percent", 0), Phase.RUNNING)
-            cancelled = false
-            active = id
-            value
-        }
-        val dir = directory(id)
+    @Synchronized fun status() = state?.toString() ?: "{}"
+
+    @Synchronized fun submit(key: String) {
+        check(state == null) { "Finish the current job first" }
+        val dir = root.jobDirectory(key)
+        val staged = root.parentFile!!.resolve("staging").jobDirectory(key)
+        val job = JSONObject(staged.resolve("job.json").readText())
+        val kind = job.getString("kind")
+        require(kind in setOf("images-to-pdf", "optimize", "scan-detect", "scan-convert", "djvu-to-pdf", "ocr"))
+        val count = job.getInt("count")
+        require(count > 0 && (0 until count).all { staged.resolve("input-$it").length() > 0 })
+        root.mkdirs()
+        check(staged.renameTo(dir))
         try {
-            val job = Job(id, Kind.valueOf(data.getString("kind")), data.getJSONObject("options"), File(dir, "input"))
-            val output = File(dir, "output")
-            output.publish { stream ->
-                runtime.execute(job, stream) { percent ->
-                    synchronized(this) {
-                        if (active != id || cancelled) throw CancellationException()
-                        require(percent in 0..100)
-                        if (percent > data.getInt("percent")) {
-                            save(id, data.put("percent", percent), Phase.RUNNING)
-                            notify(percent)
-                        }
+            save(JSONObject().put("id", key).put("kind", kind).put("phase", "queued"))
+        } catch (error: Exception) {
+            dir.deleteRecursively()
+            throw error
+        }
+    }
+
+    @Synchronized fun resume(key: String) {
+        check(key == id && phase == "paused")
+        save(JSONObject(status()).put("phase", "queued").apply { remove("reason") })
+    }
+
+    @Synchronized fun pause(key: String, reason: String): Boolean {
+        if (key != id || phase !in setOf("running", "queued")) return false
+        val running = phase == "running"
+        save(JSONObject(status()).put("phase", "paused").put("reason", reason))
+        if (running) runtime.cancel()
+        return true
+    }
+
+    @Synchronized fun cancel(key: String): Boolean {
+        if (key != id || phase !in setOf("running", "queued", "paused")) return false
+        if (phase == "running") runtime.cancel()
+        remove(key)
+        return true
+    }
+
+    private fun remove(key: String) {
+        val dir = root.jobDirectory(key)
+        check(dir.resolve("state.json").delete())
+        state = null
+        dir.deleteRecursively()
+    }
+
+    @Synchronized fun acknowledge(key: String) {
+        if (key != id) return
+        check(phase == "complete" || phase == "failed")
+        remove(key)
+    }
+
+    fun execute(key: String, notify: (Int, Int) -> Unit) {
+        val dir = root.jobDirectory(key)
+        val run = synchronized(this) {
+            if (key != id || phase != "queued") return
+            JSONObject(status()).put("phase", "running").also(::save)
+        }
+        try {
+            val job = JSONObject(dir.resolve("job.json").readText())
+            val inputs = JSONArray()
+            val snapshots = job.getInt("count")
+            repeat(snapshots) { inputs.put(dir.resolve("input-$it").absolutePath) }
+            if (run.getString("kind") == "ocr") {
+                require(snapshots == 1)
+                val models = job.getJSONObject("options").getJSONArray("models")
+                repeat(models.length()) { inputs.put(model(models.getString(it)).absolutePath) }
+            }
+            val scratch = dir.resolve("scratch").apply { mkdirs() }
+            val request = JSONObject().put("inputs", inputs).put("scratch", scratch.absolutePath)
+                .put("job", JSONObject().put("kind", run.getString("kind")).put("options", job.get("options")))
+            val response = runtime.execute(request) { completed, total ->
+                synchronized(this) {
+                    if (state === run) {
+                        run.put("completed", completed).put("total", total)
+                        notify(completed, total)
                     }
                 }
             }
             synchronized(this) {
-                if (!cancelled) {
-                    check(output.length() > 0)
-                    save(id, data.put("percent", 100), Phase.COMPLETE)
-                    job.input.delete()
+                if (state !== run) return
+                val next = JSONObject(status())
+                if (response.getString("type") == "error") {
+                    save(next.put("phase", "failed").put("code", response.getString("code"))
+                        .put("message", response.getString("message").take(2048)))
+                } else {
+                    check(response.getString("type") == "result")
+                    val result = response.getJSONObject("result")
+                    val output = result.get("output")
+                    val size = if (output == JSONObject.NULL) 0L else dir.resultFile(result.getString("output")).length()
+                    dir.resolve("result.json").publish { it.write(result.toString().toByteArray()) }
+                    save(next.put("phase", "complete").put("size", size))
                 }
+                repeat(snapshots) { dir.resolve("input-$it").delete() }
             }
-        } catch (error: Exception) {
+        } catch (_: Exception) {
             synchronized(this) {
-                if (!cancelled) save(id, data.put("failure", error.javaClass.simpleName), Phase.FAILED)
+                if (state === run) save(JSONObject(status()).put("phase", "failed"))
             }
         } finally {
-            synchronized(this) { active = null }
+            synchronized(this) { if (id != key) dir.deleteRecursively() }
         }
     }
-
-    fun cancel(id: String): Boolean {
-        val running = synchronized(this) {
-            if (!state(id).exists()) return false
-            val data = read(id)
-            if (Phase.valueOf(data.getString("phase")) !in setOf(Phase.RUNNING, Phase.QUEUED)) return false
-            save(id, data, Phase.CANCELLED)
-            (active == id).also { if (it) cancelled = true }
-        }
-        if (running) runtime.cancel(id)
-        return true
-    }
-
-    @Synchronized fun acknowledge(id: String) {
-        val data = read(id)
-        if (data.getString("phase") == Phase.ACKNOWLEDGED.name) return
-        require(data.getString("phase") == Phase.COMPLETE.name)
-        save(id, data, Phase.ACKNOWLEDGED)
-    }
-
-    @Synchronized fun prune() = ids(Phase.ACKNOWLEDGED, Phase.CANCELLED, Phase.FAILED)
-        .count { it != active && directory(it).deleteRecursively() }
 
     companion object {
-        fun output(root: File, id: String): File {
-            require(UUID.fromString(id).toString() == id)
-            val dir = File(root, id)
-            check(JSONObject(File(dir, "state.json").readText()).getString("phase") == Phase.COMPLETE.name)
-            return File(dir, "output")
+        fun result(root: File, id: String): JSONObject {
+            val dir = root.jobDirectory(id)
+            check(JSONObject(dir.resolve("state.json").readText()).getString("phase") == "complete")
+            return JSONObject(dir.resolve("result.json").readText())
         }
+
+        fun output(root: File, id: String) = root.jobDirectory(id).resultFile(result(root, id).getString("output"))
     }
 }

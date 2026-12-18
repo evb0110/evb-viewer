@@ -15,7 +15,7 @@ import {
 } from '@contracts/stagedArtifacts';
 import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 import { readWorkingCopyRevision } from '@electron/file-access/documentStore';
-import { fingerprintFileWithUtilityProcess } from '@electron/features/documents/main/fingerprintFileWithUtilityProcess';
+import { runDesktopEngine } from '@electron/engine';
 import { resolveDocumentReadTransport } from '@electron/features/documents/main/documentFileReadHandlers';
 import { setManagedTempPathAccessValidator } from '@electron/utils/pathValidator';
 import {
@@ -133,13 +133,13 @@ function cloneTypedStagedArtifact(artifact: ITypedStagedArtifact): ITypedStagedA
         fileIdentity: { ...artifact.fileIdentity },
         validations: {
             ...artifact.validations,
-            ...(artifact.validations.qpdfResult === undefined
+            ...(artifact.validations.structureResult === undefined
                 ? {}
                 : {
-                      qpdfResult: {
-                          ...artifact.validations.qpdfResult,
-                          errors: [...artifact.validations.qpdfResult.errors],
-                          warnings: [...artifact.validations.qpdfResult.warnings],
+                      structureResult: {
+                          ...artifact.validations.structureResult,
+                          errors: [...artifact.validations.structureResult.errors],
+                          warnings: [...artifact.validations.structureResult.warnings],
                       },
                   }),
         },
@@ -182,11 +182,11 @@ function createArtifactStatWitness(fileStat: BigIntStats): IArtifactStatWitness 
 
 /** Keeps the lease authority immutable without another in-process copy. */
 function freezeTypedStagedArtifact(artifact: ITypedStagedArtifact): ITypedStagedArtifact {
-    const qpdfResult = artifact.validations.qpdfResult;
-    if (qpdfResult) {
-        Object.freeze(qpdfResult.errors);
-        Object.freeze(qpdfResult.warnings);
-        Object.freeze(qpdfResult);
+    const structureResult = artifact.validations.structureResult;
+    if (structureResult) {
+        Object.freeze(structureResult.errors);
+        Object.freeze(structureResult.warnings);
+        Object.freeze(structureResult);
     }
     Object.freeze(artifact.validations);
     Object.freeze(artifact.fileIdentity);
@@ -316,7 +316,7 @@ export async function createManagedTempFileHandle(
     // original-backed read checks the original unchanged after this returns, and reports that change itself.
     const inspect = async (physicalPath: string) => ({
         beforeStat: await statManagedBinary(physicalPath, originalBackedRead !== null),
-        inspection: await fingerprintFileWithUtilityProcess(physicalPath),
+        inspection: (await runDesktopEngine({ kind: 'fingerprint' }, [physicalPath])).report,
         fileStat: await statManagedBinary(physicalPath, originalBackedRead !== null),
     });
     const [{ beforeStat, inspection, fileStat }, currentRevision] = await Promise.all([

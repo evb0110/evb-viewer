@@ -38,7 +38,8 @@ import {
     registerNativePdfSenderCleanup,
     startOpeningPageGeometry,
 } from '@electron/features/documents/main/openingPageGeometryOwner';
-import { PAGE_OPS_WASM_RESOURCES } from '@electron/native-tools/pdfPageOpsWorkerClient';
+
+const DEFAULT_PDF_NATIVE_WRITE_RESIDENT_BYTES = 128 * 1024 * 1024;
 
 const PDF_OPEN_ADMISSION_TIMEOUT_MS = 15_000;
 
@@ -95,10 +96,7 @@ function probeInputFileSize(filePath: string) {
 function createPdfNativeWriteResources(inputBytes: number): IJobResourceVector {
     return {
         cpuTokens: 1,
-        estimatedResidentBytes: Math.min(
-            256 * 1024 * 1024,
-            Math.max(PAGE_OPS_WASM_RESOURCES.estimatedResidentBytes, Math.ceil(inputBytes / 2)),
-        ),
+        estimatedResidentBytes: Math.min(256 * 1024 * 1024, Math.max(DEFAULT_PDF_NATIVE_WRITE_RESIDENT_BYTES, Math.ceil(inputBytes / 2))),
         nativeProcesses: 1,
         ioWeight: 4,
     };
@@ -302,40 +300,22 @@ async function openCombinedInputPaths(
         try {
             lifecycle = createOpenInputPathsAbortLifecycle(owner, outputPath, options.signal);
             const { signal } = lifecycle;
-            const combinedInputBytes = (await Promise.all(normalizedPaths.map(probeInputFileSize))).reduce(
-                (total, size) => total + size,
-                0,
-            );
-            return await mainJobBroker.run(
-                {
-                    ownerId: `pdf-combine:${getOwnerWebContentsId(owner) ?? 'main'}`,
-                    kind: 'pdf-combine',
-                    priority: 'user',
-                    perOwnerLimit: 1,
-                    memoryAdmissionTimeoutMs: null,
-                    signal,
-                    resources: createPdfNativeWriteResources(combinedInputBytes),
-                },
-                async (brokerRun) => {
-                    const tempOutputPath = join(tempDir, basename(outputPath));
-                    const imagePageWidthPoints =
-                        options.forceCombine === true && options.matchImagePageWidths === true
-                            ? PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS
-                            : undefined;
-                    throwIfAborted(signal);
-                    await createPdfFileFromInputPaths(normalizedPaths, tempOutputPath, {
-                        ...(options.onCombineProgress ? { onProgress: options.onCombineProgress } : {}),
-                        ...(imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints }),
-                        brokerRun,
-                        signal,
-                    });
-                    throwIfAborted(signal);
-                    logger.info('Created combined PDF for input batch', { outputPath });
-                    allowOpenPaths([tempOutputPath], owner);
-                    const trustedTempOutputPath = requireOpenPath(tempOutputPath, owner);
-                    return (await createDocumentFromFile(trustedTempOutputPath, outputPath, getOwnerWebContentsId(owner))).ref;
-                },
-            );
+            const tempOutputPath = join(tempDir, basename(outputPath));
+            const imagePageWidthPoints =
+                options.forceCombine === true && options.matchImagePageWidths === true
+                    ? PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS
+                    : undefined;
+            throwIfAborted(signal);
+            await createPdfFileFromInputPaths(normalizedPaths, tempOutputPath, {
+                ...(options.onCombineProgress ? { onProgress: options.onCombineProgress } : {}),
+                ...(imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints }),
+                signal,
+            });
+            throwIfAborted(signal);
+            logger.info('Created combined PDF for input batch', { outputPath });
+            allowOpenPaths([tempOutputPath], owner);
+            const trustedTempOutputPath = requireOpenPath(tempOutputPath, owner);
+            return (await createDocumentFromFile(trustedTempOutputPath, outputPath, getOwnerWebContentsId(owner))).ref;
         } finally {
             lifecycle?.cleanup();
         }

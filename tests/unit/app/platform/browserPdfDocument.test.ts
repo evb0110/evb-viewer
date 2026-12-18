@@ -1,109 +1,38 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { createFileSystemFileHandle, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import type { TPdfViewerQuery } from '@contracts/pdfViewerData';
-
-const NativeWebAssembly = WebAssembly;
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
     readableRevision: vi.fn(),
     assertDocumentRevisionCurrent: vi.fn(),
 }));
 
-const pageOpsWorkerMock = vi.hoisted(() => ({
-    run: vi.fn(),
-}));
+const engineRun = vi.hoisted(() => vi.fn());
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
     BROWSER_DOCUMENT_CHUNK_SIZE: 1024 * 1024,
     browserDocumentStore: browserDocumentStoreMock,
 }));
 
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    runBrowserPageOpsWorkerRequest: pageOpsWorkerMock.run,
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
+    runBrowserEngine: engineRun,
 }));
 
-function toArrayBuffer(data: Uint8Array): ArrayBuffer {
-    const copy = new ArrayBuffer(data.byteLength);
-    new Uint8Array(copy).set(data);
-    return copy;
+function viewerResult(data: unknown) {
+    return {
+        output: null,
+        report: { pageCount: 0, bytes: 0, data, appended: false },
+    };
 }
 
-class RangeBlob extends Blob {
-    public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number };
-    private readonly length: number;
-    private readonly readAt: (start: number, end: number) => Uint8Array;
-    private readonly offset: number;
-
-    public constructor(
-        length: number,
-        readAt: (start: number, end: number) => Uint8Array,
-        log: { slices: Array<{ start: number; end: number }>; wholeReads: number } = { slices: [], wholeReads: 0 },
-        offset = 0,
-    ) {
-        super([]);
-        this.length = length;
-        this.readAt = readAt;
-        this.log = log;
-        this.offset = offset;
-    }
-
-    public override get size() {
-        return this.length;
-    }
-
-    public override slice(start = 0, end = this.length) {
-        const from = Math.max(0, Math.min(this.length, start));
-        const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
-        return new RangeBlob(to - from, this.readAt, this.log, this.offset + from);
-    }
-
-    public read(): ArrayBuffer {
-        return toArrayBuffer(this.readAt(this.offset, this.offset + this.length));
-    }
+class NoWholeReadBlob extends Blob {
+    public wholeReads = 0;
 
     public override arrayBuffer(): Promise<ArrayBuffer> {
-        this.log.wholeReads += 1;
+        this.wholeReads += 1;
         return Promise.reject(new Error('An immutable large Blob must never be read whole'));
     }
-}
-
-function createRangeBlob(bytes: Uint8Array) {
-    return new RangeBlob(bytes.byteLength, (start, end) => bytes.slice(start, end));
-}
-
-async function stubRealPageOpsWasmWorker() {
-    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
-    vi.stubGlobal('WebAssembly', NativeWebAssembly);
-    const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-    vi.stubGlobal(
-        'fetch',
-        vi.fn(async () => new Response(toArrayBuffer(wasmBytes))),
-    );
-    vi.stubGlobal(
-        'FileReaderSync',
-        class {
-            public readAsArrayBuffer(blob: Blob) {
-                if (!(blob instanceof RangeBlob)) {
-                    throw new TypeError('Expected a RangeBlob slice');
-                }
-                return blob.read();
-            }
-        },
-    );
-    const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-    pageOpsWorkerMock.run.mockImplementation(
-        async (type: 'readViewerData' | 'decodePageImage', payload: { source: Blob; query?: TPdfViewerQuery; request?: unknown }) => {
-            if (type === 'readViewerData') {
-                return tryRunBrowserPageOpsWithWasm('readViewerData', { source: payload.source, query: payload.query! });
-            }
-            return tryRunBrowserPageOpsWithWasm('decodePageImage', { source: payload.source, request: payload.request as never });
-        },
-    );
 }
 
 describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
@@ -111,7 +40,7 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
         vi.resetModules();
         browserDocumentStoreMock.readableRevision.mockReset();
         browserDocumentStoreMock.assertDocumentRevisionCurrent.mockReset();
-        pageOpsWorkerMock.run.mockReset();
+        engineRun.mockReset();
 
         browserDocumentStoreMock.readableRevision.mockResolvedValue({
             blob: new Blob([new Uint8Array(3 * 1024 * 1024)]),
@@ -120,23 +49,26 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
             instance: Symbol('default-instance'),
         });
         browserDocumentStoreMock.assertDocumentRevisionCurrent.mockResolvedValue(undefined);
-        pageOpsWorkerMock.run.mockImplementation(async (_type: string, payload: { query?: TPdfViewerQuery }) => {
-            if (payload.query?.kind === 'document') {
-                return { kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false };
+        engineRun.mockImplementation(async (job: { kind: string; options?: { operation?: string; payload?: TPdfViewerQuery } }) => {
+            const query = job.options?.payload;
+            if (job.kind === 'pdf-operation' && job.options?.operation === 'readViewerData') {
+                if (query?.kind === 'document') {
+                    return viewerResult({ kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false });
+                }
+                if (query?.kind === 'page') {
+                    return viewerResult({
+                        kind: 'page',
+                        pageNumber: query.pageNumber,
+                        ref: { num: query.pageNumber, gen: 0 },
+                        view: [0, 0, 612, 792],
+                        rotation: 0,
+                        userUnit: 1,
+                        hasAnnotations: false,
+                        hasStructure: false,
+                    });
+                }
             }
-            if (payload.query?.kind === 'page') {
-                return {
-                    kind: 'page',
-                    pageNumber: payload.query.pageNumber,
-                    ref: { num: payload.query.pageNumber, gen: 0 },
-                    view: [0, 0, 612, 792],
-                    rotation: 0,
-                    userUnit: 1,
-                    hasAnnotations: false,
-                    hasStructure: false,
-                };
-            }
-            throw new Error(`Unexpected worker query: ${JSON.stringify(payload)}`);
+            throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
         });
     });
 
@@ -150,7 +82,7 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
         const document = await loadBrowserPdfDocument('browser://documents/test.pdf', { onRangeReadFailure });
 
         expect(document.numPages).toBe(2);
-        expect(pageOpsWorkerMock.run).toHaveBeenCalledTimes(1);
+        expect(engineRun).toHaveBeenCalledTimes(1);
 
         const staleError = Object.assign(new Error('Document revision changed'), { code: 'stale-revision' });
         browserDocumentStoreMock.assertDocumentRevisionCurrent.mockRejectedValueOnce(staleError);
@@ -159,7 +91,7 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
         expect(onRangeReadFailure).toHaveBeenCalledTimes(1);
         expect(onRangeReadFailure).toHaveBeenCalledWith(staleError);
         expect(document.destroyed).toBe(true);
-        expect(pageOpsWorkerMock.run).toHaveBeenCalledTimes(1);
+        expect(engineRun).toHaveBeenCalledTimes(1);
     });
 
     // A working copy reads the file it opened as one snapshot, so a same-size, same-time replacement of the
@@ -186,13 +118,13 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
         );
 
         let deliveredTailByte: number | undefined;
-        pageOpsWorkerMock.run.mockImplementation(async (_type: string, payload: { source: Blob; query?: TPdfViewerQuery }) => {
-            if (payload.query?.kind === 'document') {
-                return { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false };
+        engineRun.mockImplementation(async (job: { options?: { payload?: TPdfViewerQuery } }, inputs: readonly Blob[]) => {
+            if (job.options?.payload?.kind === 'document') {
+                return viewerResult({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false });
             }
-            const tail = new Uint8Array(await payload.source.slice(2 * 1024 * 1024, 3 * 1024 * 1024).arrayBuffer());
+            const tail = new Uint8Array(await inputs[0]!.slice(2 * 1024 * 1024, 3 * 1024 * 1024).arrayBuffer());
             deliveredTailByte = tail.at(-1);
-            return {
+            return viewerResult({
                 kind: 'page',
                 pageNumber: 1,
                 ref: { num: 1, gen: 0 },
@@ -201,7 +133,7 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
                 userUnit: 1,
                 hasAnnotations: false,
                 hasStructure: false,
-            };
+            });
         });
 
         const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
@@ -238,30 +170,45 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
         }
     });
 
-    it('rejects a 0-byte document cleanly without whole reads through real WASM', async () => {
-        await stubRealPageOpsWasmWorker();
-        const emptyBlob = createRangeBlob(new Uint8Array(0));
+    it('rejects a 0-byte document cleanly without whole reads', async () => {
+        engineRun.mockRejectedValueOnce(Object.assign(new Error('empty PDF'), { code: 'invalid-request' }));
+        const emptyBlob = new NoWholeReadBlob([new Uint8Array(0)]);
         const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
 
-        await expect(loadBrowserPdfDocument(emptyBlob)).rejects.toThrow();
-        expect(emptyBlob.log.wholeReads).toBe(0);
+        await expect(loadBrowserPdfDocument(emptyBlob)).rejects.toThrow('empty PDF');
+        expect(emptyBlob.wholeReads).toBe(0);
     });
 
-    it('reads an immutable large Blob by range without whole reads through real WASM', async () => {
-        await stubRealPageOpsWasmWorker();
-        const pdf = await PDFDocument.create();
-        pdf.addPage([200, 300]);
-        pdf.addPage([400, 500]);
-        const source = createRangeBlob(new Uint8Array(await pdf.save()));
-        const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
+    it('passes an immutable large Blob by reference without whole reads', async () => {
+        const source = new NoWholeReadBlob([new Uint8Array(1024)]);
+        engineRun.mockImplementation(async (job: { options?: { payload?: TPdfViewerQuery } }, inputs: readonly Blob[]) => {
+            expect(inputs[0]).toBe(source);
+            const query = job.options?.payload;
+            if (query?.kind === 'document') {
+                return viewerResult({ kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false });
+            }
+            if (query?.kind === 'page' && query.pageNumber === 2) {
+                return viewerResult({
+                    kind: 'page',
+                    pageNumber: 2,
+                    ref: { num: 2, gen: 0 },
+                    view: [0, 0, 400, 500],
+                    rotation: 0,
+                    userUnit: 1,
+                    hasAnnotations: false,
+                    hasStructure: false,
+                });
+            }
+            throw new Error(`Unexpected query: ${JSON.stringify(query)}`);
+        });
 
+        const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
         const document = await loadBrowserPdfDocument(source);
         try {
             expect(document.numPages).toBe(2);
             const page = await document.getPage(2);
             expect(page.getViewport({ scale: 1 })).toMatchObject({ width: 400, height: 500 });
-            expect(source.log.wholeReads).toBe(0);
-            expect(source.log.slices.length).toBeGreaterThan(0);
+            expect(source.wholeReads).toBe(0);
         } finally {
             await document.loadingTask.destroy();
         }
@@ -282,16 +229,16 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
         browserDocumentStoreMock.assertDocumentRevisionCurrent.mockResolvedValue(undefined);
 
         let deliveredFromRefresh: number | undefined;
-        pageOpsWorkerMock.run.mockImplementation(async (_type: string, payload: { source: Blob; query?: TPdfViewerQuery }) => {
-            if (payload.query?.kind === 'document') {
-                return { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false };
+        engineRun.mockImplementation(async (job: { options?: { payload?: TPdfViewerQuery } }, inputs: readonly Blob[]) => {
+            if (job.options?.payload?.kind === 'document') {
+                return viewerResult({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false });
             }
-            if (payload.source === staleBlob) {
+            if (inputs[0] === staleBlob) {
                 throw new DOMException('The requested file could not be read.', 'NotReadableError');
             }
-            const chunk = new Uint8Array(await payload.source.slice(1024 * 1024, 1024 * 1024 + 32).arrayBuffer());
+            const chunk = new Uint8Array(await inputs[0]!.slice(1024 * 1024, 1024 * 1024 + 32).arrayBuffer());
             deliveredFromRefresh = chunk[0];
-            return {
+            return viewerResult({
                 kind: 'page',
                 pageNumber: 1,
                 ref: { num: 1, gen: 0 },
@@ -300,7 +247,7 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
                 userUnit: 1,
                 hasAnnotations: false,
                 hasStructure: false,
-            };
+            });
         });
 
         const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
@@ -322,29 +269,27 @@ describe('browserPdfDocument (loadBrowserPdfDocument)', () => {
         );
 
         // Non-NotReadableError read failures propagate without refreshing the Blob.
-        pageOpsWorkerMock.run.mockRejectedValueOnce(new Error('Corrupt page stream'));
+        engineRun.mockRejectedValueOnce(new Error('Corrupt page stream'));
         await expect(document.getPage(1).then((p) => p.getTextContent())).rejects.toThrow('Corrupt page stream');
         expect(browserDocumentStoreMock.readableRevision).toHaveBeenCalledTimes(2);
     });
 
-    it('aborts pending loadBrowserPdfDocument and propagates cancellation to the worker request', async () => {
-        let workerSignal: AbortSignal | undefined;
-        pageOpsWorkerMock.run.mockImplementationOnce(
-            (_type: string, _payload: unknown, options?: { requireWorker?: boolean; signal?: AbortSignal }) => {
-                workerSignal = options?.signal;
-                return new Promise<never>(() => undefined);
-            },
-        );
+    it('aborts pending loadBrowserPdfDocument and propagates cancellation to the engine request', async () => {
+        let engineSignal: AbortSignal | undefined;
+        engineRun.mockImplementationOnce((_job: unknown, _inputs: unknown, options?: { signal?: AbortSignal }) => {
+            engineSignal = options?.signal;
+            return new Promise<never>(() => undefined);
+        });
         const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
         const controller = new AbortController();
         const pending = loadBrowserPdfDocument(new Blob(['%PDF-1.7']), { signal: controller.signal });
 
-        await vi.waitFor(() => expect(pageOpsWorkerMock.run).toHaveBeenCalledTimes(1));
-        expect(workerSignal?.aborted).toBe(false);
+        await vi.waitFor(() => expect(engineRun).toHaveBeenCalledTimes(1));
+        expect(engineSignal?.aborted).toBe(false);
 
         controller.abort(new DOMException('OCR was canceled', 'AbortError'));
 
         await expect(pending).rejects.toThrow('OCR was canceled');
-        expect(workerSignal?.aborted).toBe(true);
+        expect(engineSignal?.aborted).toBe(true);
     });
 });

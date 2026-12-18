@@ -1,22 +1,14 @@
-import type { IOcrErrorEnvelope, IOcrDiagnostic, TOcrSearchablePdfPages, TOcrCompletionOutcome } from '@contracts/electronApiOcr';
+import type { IOcrDiagnostic, IOcrErrorEnvelope, TOcrCompletionOutcome, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
-import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
 
 export interface IOcrPipelinePaths {
     tessdataPath: string;
-    pdfPageOpsBinary?: string;
     tempDir: string;
 }
 
 type TOcrLogLevel = 'debug' | 'warn' | 'error';
 
 export type TWorkerLog = (level: TOcrLogLevel, message: string, data?: Record<string, unknown>) => void;
-
-export interface IOcrPdfPageRequest {
-    pageNumber: number;
-    languages: string[];
-    paintedTextBoxes?: readonly TPdfOcrNormalizedBox[];
-}
 
 export type TOcrPdfPageSelection = TOcrSearchablePdfPages;
 

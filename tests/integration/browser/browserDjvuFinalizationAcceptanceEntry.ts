@@ -6,7 +6,9 @@ import { browserDurableDjvuJobs } from '@app/platform/browser-api/browserDurable
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import type { IDjvuConvertResult, IDjvuOpenResult } from '@contracts/electronApiDjvu';
 import { requireRequestId } from '@contracts/shared';
-import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { openPickedIndirectDjvu, completeBrowserDjvuOpeningLease } from '@app/platform/browser-api/browserDjvuComponents';
+import { openDocumentPaths } from '@app/platform/browser-api/browserWorkingCopyService';
+import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversion';
 import { createBrowserImageExportCapability } from '@app/platform/browser-api/createBrowserImageExportCapability';
 import { requirePageNumber } from '@contracts/pageNumbers';
 
@@ -114,8 +116,24 @@ async function stageDjvuFixture(fixturePath: string) {
     );
 }
 
-async function installDirectDjvuJpegAcceptance() {
-    const source = await stageDjvuFixture('/fixtures/mixed-dpi.djvu');
+async function stageIndirectDjvu() {
+    async function file(name: string) {
+        const response = await fetch(`/fixtures/indirect/${name}`);
+        return new File([await response.blob()], name);
+    }
+    const result = await openPickedIndirectDjvu(
+        { file: await file('index.djvu') },
+        [await file('high-dpi.djvu'), await file('low-dpi.djvu')],
+        openDocumentPaths,
+    );
+    if (result?.kind !== 'djvu') {
+        throw new Error('Indirect DjVu did not open');
+    }
+    return result.originalPath;
+}
+
+async function installDirectDjvuJpegAcceptance(indirect: boolean) {
+    const source = indirect ? await stageIndirectDjvu() : await stageDjvuFixture('/fixtures/mixed-dpi.djvu');
     const output = await browserDocumentStore.createStoredDocument('direct-jpeg.pdf', new Uint8Array(), {
         mimeType: 'application/pdf',
         kind: 'working',
@@ -134,15 +152,17 @@ async function installDirectDjvuJpegAcceptance() {
                     output,
                     { pdfStrategy: 'direct', preserveBookmarks: false, subsample: 2 },
                     [2, 1],
+                    { reportSourceText: true },
                 );
                 if (!result.success || !result.pdfPath) {
                     throw new Error(result.error ?? 'Direct DjVu export did not produce a PDF');
                 }
                 const bytes = await browserDocumentStore.read(result.pdfPath);
-                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { pdf: encodeBase64(bytes) });
+                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { pdf: encodeBase64(bytes), notice: result.notice });
             } catch (error) {
                 Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { error: String(error) });
             } finally {
+                completeBrowserDjvuOpeningLease(source);
                 await browserDocumentStore.remove(output);
                 await browserDocumentStore.remove(source);
             }
@@ -210,23 +230,8 @@ async function installFolderFailureAcceptance(mode: string) {
     const root = await navigator.storage.getDirectory();
     const directory = await root.getDirectoryHandle(`failed-${crypto.randomUUID()}`, { create: true });
     Reflect.set(window, 'showDirectoryPicker', async () => directory);
-    const failedImages = Promise.withResolvers<Awaited<ReturnType<typeof readDirectoryImages>>>();
-    Reflect.set(globalThis, '__evbReadFailedFolderImages', () => failedImages.promise);
-    const toBlob = HTMLCanvasElement.prototype.toBlob;
     const createWritable = FileSystemFileHandle.prototype.createWritable;
     const getFile = FileSystemFileHandle.prototype.getFile;
-    let encodes = 0;
-    HTMLCanvasElement.prototype.toBlob = function (...args) {
-        encodes += 1;
-        if (mode === 'encode' && encodes === 2) {
-            void readDirectoryImages(directory).then((files) => {
-                failedImages.resolve(files);
-                args[0](null);
-            }, failedImages.reject);
-            return;
-        }
-        return toBlob.apply(this, args);
-    };
     let failedHandleName: string | null = null;
     FileSystemFileHandle.prototype.createWritable = async function (options) {
         if (this.name !== 'document-pages-002.jpg') {
@@ -306,12 +311,8 @@ async function installFolderFailureAcceptance(mode: string) {
             } catch (failure) {
                 error = failure instanceof Error ? failure.message : String(failure);
             } finally {
-                HTMLCanvasElement.prototype.toBlob = toBlob;
                 FileSystemFileHandle.prototype.createWritable = createWritable;
                 FileSystemFileHandle.prototype.getFile = getFile;
-            }
-            if (mode === 'encode') {
-                await failedImages.promise;
             }
             const failed = await readDirectoryImages(directory);
             const recent = await browserDocumentStore.getRecentFiles();
@@ -321,7 +322,7 @@ async function installFolderFailureAcceptance(mode: string) {
                     .map((item) => browserDocumentStore.exists(item.originalPath)),
             );
             const retry =
-                mode === 'encode'
+                mode === 'retry'
                     ? await createBrowserImageExportCapability().exportPdfToImages(
                           source,
                           [requirePageNumber(1), requirePageNumber(2)],

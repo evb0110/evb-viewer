@@ -20,6 +20,7 @@ pub struct JpegMetadata {
     /// Horizontal and vertical density, each from its own JFIF axis.
     pub dpi: Option<(u32, u32)>,
     pub icc_profile: Option<Vec<u8>>,
+    pub orientation: u16,
 }
 
 /// Upper pixel bound for two-pass Huffman optimization so full-frame block
@@ -104,11 +105,13 @@ pub fn parse_jpeg_metadata(bytes: &[u8]) -> Result<JpegMetadata> {
         height: frame.height,
         components: frame.components,
         dpi: frame.dpi,
+        orientation: frame.orientation,
         icc_profile,
     })
 }
 
 struct JpegFrame {
+    orientation: u16,
     width: u32,
     height: u32,
     components: u8,
@@ -127,6 +130,7 @@ fn walk_jpeg_metadata(
 
     let mut offset = 2usize;
     let mut dpi = None;
+    let mut orientation = 1;
     let mut dimensions = None;
     let mut frame_component_ids = None;
     let mut saw_scan = false;
@@ -178,6 +182,11 @@ fn walk_jpeg_metadata(
 
         if marker == JPEG_APP0_MARKER {
             dpi = dpi.or_else(|| read_jfif_dpi(bytes, offset, segment_length));
+        }
+        if marker == 0xe1 && !saw_scan {
+            if let Some(value) = exif_orientation(&bytes[offset + 2..segment_end]) {
+                orientation = value;
+            }
         }
         if marker == JPEG_APP2_MARKER && segment_length >= 16 {
             let payload = &bytes[offset + 2..segment_end];
@@ -242,11 +251,35 @@ fn walk_jpeg_metadata(
         return Err(format!("Unsupported JPEG component count: {components}").into());
     }
     Ok(JpegFrame {
+        orientation,
         width,
         height,
         components,
         dpi,
     })
+}
+
+// APP1 may hold XMP instead. Read only IFD0 and never follow Exif subdirectory offsets.
+fn exif_orientation(payload: &[u8]) -> Option<u16> {
+    let tiff = payload.strip_prefix(b"Exif\0\0").unwrap_or(payload);
+    let offset = tiff.get(4..8)?.try_into().ok()?;
+    let (ifd, read): (u32, fn([u8; 2]) -> u16) = match tiff.get(..4)? {
+        b"II*\0" => (u32::from_le_bytes(offset), u16::from_le_bytes),
+        b"MM\0*" => (u32::from_be_bytes(offset), u16::from_be_bytes),
+        _ => return None,
+    };
+    if ifd < 8 {
+        return None;
+    }
+    let directory = tiff.get(ifd as usize..)?;
+    let count = read(directory.get(..2)?.try_into().ok()?);
+    for entry in directory[2..].chunks_exact(12).take(usize::from(count)) {
+        if read([entry[0], entry[1]]) == 0x112 {
+            let value = read([entry[8], entry[9]]);
+            return Some(if (1..=8).contains(&value) { value } else { 1 });
+        }
+    }
+    Some(1)
 }
 
 pub fn validate_jpeg_decodable(bytes: &[u8], width: u32, height: u32) -> Result<()> {

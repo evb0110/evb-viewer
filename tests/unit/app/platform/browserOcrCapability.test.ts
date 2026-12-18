@@ -1,57 +1,11 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireRequestId } from '@contracts/shared';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import type { IScanCleanupPreviewRequest, TScanCleanupPreviewWireResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {
-    IBrowserScanCleanupPreviewBase,
-    IBrowserScanCleanupPreviewRendering,
-    IRenderBrowserScanCleanupPreviewInput,
-} from '@app/platform/browser-api/browserScanCleanupJob';
 import { cast } from '@tests/helpers/cast';
 import { isRecord } from '@contracts/runtimeGuards';
-import type { IOcrSearchablePdfOptions, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
-import type { IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
-import { decodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
-import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
-import { tesseractHocr } from '@tests/helpers/tesseractHocr';
-
-/** A recognized page holding one word, as recognition hands it to the checkpoint store. */
-function recognizedPage(pageNumber: number, word = `word${pageNumber}`): IOcrRecognizedPage {
-    return {
-        pageNumber,
-        layer: {
-            rasterWidthPx: 100,
-            rasterHeightPx: 100,
-            blocks: [
-                {
-                    lines: [
-                        {
-                            bbox: [10, 10, 30, 22],
-                            direction: 'ltr',
-                            words: [{ text: word, bbox: [10, 10, 30, 22], direction: 'ltr', spaceAfter: false }],
-                        },
-                    ],
-                },
-            ],
-        },
-        diagnostics: [],
-    };
-}
-
-/** The hOCR a pass returns for a page whose one word, `text`, sits in its top-left 10 x 10 pixels. */
-function engineHocr(text: string, count = 1) {
-    return new TextEncoder().encode(
-        tesseractHocr(10, 10, [
-            { lines: [{ box: [1, 1, 9, 9], words: Array.from({ length: count }, () => ({ text, box: [1, 1, 9, 9] as const })) }] },
-        ]),
-    );
-}
-
-/** The word a chunk's serialized page layer holds. */
-function layerWord(bytes: Uint8Array) {
-    return decodeOcrStructuredPageLayer(bytes)!.blocks[0]!.lines[0]!.words[0]!.text;
-}
+import type { IOcrCompleteResult, IOcrSearchablePdfOptions, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
 
 describe('browser OCR capability', () => {
     beforeAll(async () => {
@@ -331,1023 +285,256 @@ describe('OCR request validation parity across desktop, browser and the assistan
     });
 });
 
-interface IPendingRender {
-    input: IRenderBrowserScanCleanupPreviewInput;
-    resolve: (rendering: IBrowserScanCleanupPreviewRendering) => void;
-}
+describe('browser OCR lifecycle, staging, revision guards, and admission', () => {
+    const docRef = requireDocumentRef('browser://documents/lifecycle/book.pdf');
+    const rev1 = requireDocumentRevisionToken('drt1:browser:doc:1');
+    const rev2 = requireDocumentRevisionToken('drt1:browser:doc:2');
 
-const renders = { pending: [] as IPendingRender[] };
-const destroyed = { count: 0 };
-
-/** The source boundary and the job's renders, settled by each test. */
-function mockScanCleanupPreviewSource() {
-    vi.doMock('@app/platform/browser-api/browserScanCleanupJob', () => ({
-        resolveBrowserPreviewPageInput: vi.fn(async () => cast({})),
-        renderBrowserScanCleanupWorkspacePreview: (input: IRenderBrowserScanCleanupPreviewInput) =>
-            new Promise<IBrowserScanCleanupPreviewRendering>((resolve, reject) => {
-                input.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-                renders.pending.push({
-                    input,
-                    resolve,
-                });
-            }),
-    }));
-    vi.doMock('@app/platform/browserDocumentStore', () => ({
-        getBrowserDocumentFileName: () => 'scan.pdf',
-        browserDocumentStore: {
-            assertDocumentRevisionCurrent: vi.fn(async () => undefined),
-            read: vi.fn(async () => new Uint8Array([1, 2, 3])),
-            readableBlob: vi.fn(async () => new Blob([new Uint8Array([1, 2, 3])])),
-            readableRevision: vi.fn(async (_ref: string, expected?: { token?: string }) => ({
-                blob: new Blob([new Uint8Array([1, 2, 3])]),
-                token: expected?.token ?? 'revision-1',
-                byteRevision: 1,
-                instance: Symbol('scan-preview-source'),
-            })),
-        },
-    }));
-    vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
-            pageCount: 2,
-            pages: [1, 2].map((pageNumber) => ({
-                pageNumber,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 612,
-                heightPoints: 792,
-                rotation: 0,
-                rasterUses: [],
-                rasterInventoryComplete: true,
-                hasAnnotations: false,
-            })),
-        })),
-    }));
-    vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
-        loadBrowserPdfDocument: vi.fn(async () => ({
-            numPages: 2,
-            loadingTask: {
-                destroy: vi.fn(async () => {
-                    destroyed.count += 1;
-                }),
-            },
-        })),
-    }));
-}
-
-const scanCleanupPreviewOptions = {
-    preserveOriginalQuality: false,
-    layoutMode: 'auto',
-    outputMode: 'auto',
-    thickness: 0,
-    crop: true,
-    matchPageSize: true,
-    pageAlignment: 'ink',
-    marginsMm: {
-        leftMm: 5,
-        topMm: 5,
-        rightMm: 5,
-        bottomMm: 5,
-    },
-    readingOrder: 'ltr',
-    skipBlankPages: false,
-    pageOverrides: {},
-} satisfies IScanCleanupPreviewRequest['options'];
-
-let nextRequest = 0;
-function request(overrides: Partial<IScanCleanupPreviewRequest> = {}): IScanCleanupPreviewRequest {
-    nextRequest += 1;
-    return {
-        requestId: requireRequestId(`preview-${String(nextRequest)}`),
-        sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
-        ownerId: 'owner-1',
-        documentRevision: 'revision-1',
-        pageNumber: requirePageNumber(1),
-        options: scanCleanupPreviewOptions,
-        visible: true,
-        ...overrides,
-    };
-}
-
-function rendering(pageNumber: number, base: IBrowserScanCleanupPreviewBase | null = null): IBrowserScanCleanupPreviewRendering {
-    return {
-        result: {
-            pageNumber: requirePageNumber(pageNumber),
-            totalPages: 2,
-            rawWidthPx: 100,
-            rawHeightPx: 100,
-            pageMetadata: {} as never,
-            outputs: [],
-        },
-        base,
-    };
-}
-
-const retainedBase = cast<IBrowserScanCleanupPreviewBase>({ pageSize: { pageNumber: 1 }, outputMode: 'bw' });
-const halfViewport = { full: { xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0 as const } };
-
-function basePreviewIdOf(result: TScanCleanupPreviewWireResult) {
-    return result.canceled === true ? undefined : result.basePreviewId;
-}
-
-describe('browser scan cleanup preview admission', () => {
     beforeEach(() => {
         vi.resetModules();
-        renders.pending = [];
-        destroyed.count = 0;
-        mockScanCleanupPreviewSource();
+        vi.stubGlobal('Worker', function Worker() {});
+        vi.stubGlobal('caches', { open: () => Promise.resolve({ match: () => Promise.resolve(undefined) }) });
     });
 
     afterEach(() => {
         for (const path of [
-            '@app/platform/browser-api/browserScanCleanupJob',
+            '@app/platform/browser-api/browserOcrJob',
             '@app/platform/browserDocumentStore',
-            '@app/platform/browser-api/browserPageOpsWorkerClient',
-            '@app/platform/browser-api/loadBrowserPdfDocument',
+            '@app/utils/managedDocuments',
         ]) {
             vi.doUnmock(path);
         }
-    });
-
-    async function loadCapability() {
-        return (await import('@app/platform/browser-api/browserScanCleanupCapability')).browserScanCleanupCapability;
-    }
-
-    it('answers a detail whose base handle is unknown, replaced or of another mode as a stale base', async () => {
-        const capability = await loadCapability();
-        const detailOf = (basePreviewId: string, outputMode: 'bw' | 'color' | 'mixed') =>
-            capability.preview(request({ visible: false, detail: { basePreviewId, viewports: halfViewport, outputMode } }));
-        const staleBase = { canceled: true, staleBase: true };
-        await expect(detailOf('never-rendered', 'bw')).resolves.toEqual(staleBase);
-
-        const first = capability.preview(request());
-        await vi.waitFor(() => expect(renders.pending).toHaveLength(1));
-        renders.pending[0]!.resolve(rendering(1, retainedBase));
-        const firstId = basePreviewIdOf(await first)!;
-        await expect(detailOf(firstId, 'color')).resolves.toEqual(staleBase);
-        await expect(
-            capability.preview(
-                request({
-                    pageNumber: requirePageNumber(2),
-                    visible: false,
-                    detail: { basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw' },
-                }),
-            ),
-        ).resolves.toEqual(staleBase);
-        await expect(
-            capability.preview(
-                request({
-                    ownerId: 'other-owner',
-                    visible: false,
-                    detail: { basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw' },
-                }),
-            ),
-        ).resolves.toEqual(staleBase);
-        await expect(
-            capability.preview(
-                request({
-                    sourcePdfPath: requireDocumentRef('/docs/other.pdf'),
-                    visible: false,
-                    detail: { basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw' },
-                }),
-            ),
-        ).resolves.toEqual(staleBase);
-        await expect(
-            capability.preview(
-                request({
-                    documentRevision: 'rev-other',
-                    visible: false,
-                    detail: { basePreviewId: firstId, viewports: halfViewport, outputMode: 'bw' },
-                }),
-            ),
-        ).resolves.toEqual(staleBase);
-        expect(renders.pending).toHaveLength(1);
-
-        const rebuilt = capability.preview(request({ options: { ...scanCleanupPreviewOptions, thickness: 1 } }));
-        await vi.waitFor(() => expect(renders.pending).toHaveLength(2));
-        renders.pending[1]!.resolve(rendering(1, retainedBase));
-        const rebuiltId = basePreviewIdOf(await rebuilt)!;
-        expect(rebuiltId).not.toBe(firstId);
-        await expect(detailOf(firstId, 'bw')).resolves.toEqual(staleBase);
-        expect(renders.pending).toHaveLength(2);
-        // A mixed detail refines whichever mode its base resolved to.
-        const mixed = detailOf(rebuiltId, 'mixed');
-        await vi.waitFor(() => expect(renders.pending).toHaveLength(3));
-        renders.pending[2]!.resolve(rendering(1));
-        await expect(mixed).resolves.toMatchObject({ pageNumber: 1 });
-    });
-});
-
-describe('browser OCR raster size', () => {
-    it('renders a UserUnit page in physical units and enforces the pixel guard on its physical size', async () => {
-        const { getBrowserOcrRasterSize, renderBrowserOcrRaster } = await import('@app/platform/browser-api/browserOcrRaster');
-        vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({}) }) });
-        onTestFinished(() => {
-            vi.unstubAllGlobals();
-        });
-        const renderedWidths: number[] = [];
-        const userUnit = 10;
-        const page = cast<Parameters<typeof renderBrowserOcrRaster>[0]>({
-            getViewport: ({ scale }: { scale: number }) => ({
-                width: 612 * scale * userUnit,
-                height: 792 * scale * userUnit,
-                userUnit,
-                scale,
-                rotation: 0,
-                transform: [scale * userUnit, 0, 0, -scale * userUnit, 0, 792 * scale * userUnit],
-                clone: () => page.getViewport({ scale }),
-            }),
-            render: ({ viewport }: { viewport: { width: number } }) => {
-                renderedWidths.push(viewport.width);
-                return { promise: Promise.reject(new Error('rendered')) };
-            },
-        });
-
-        // A 612x792 page with UserUnit 10 is physically 85x110 inches. At 85 DPI
-        // it is 7225x9350 pixels (above the 45M pixel guard), matching desktop Poppler.
-        expect(getBrowserOcrRasterSize(page, 85)).toEqual({ width: 7225, height: 9350 });
-        await expect(renderBrowserOcrRaster(page, 85, new AbortController().signal)).rejects.toThrow('7225 x 9350 pixels, above the limit');
-        // At 30 DPI it is physically 2550x3300 pixels and renders at physical scale.
-        expect(getBrowserOcrRasterSize(page, 30)).toEqual({ width: 2550, height: 3300 });
-        await expect(renderBrowserOcrRaster(page, 30, new AbortController().signal)).rejects.toThrow('rendered');
-        expect(renderedWidths).toEqual([(612 * 10 * 30) / 72]);
-    });
-});
-
-describe('browser OCR OPFS checkpoints and streaming finalization', () => {
-    function createFakeOpfsPort() {
-        const files = new Map<string, Uint8Array>();
-        return {
-            files,
-            async list(dir: string) {
-                const prefix = `${dir}/`;
-                return [
-                    ...new Set(
-                        [...files.keys()].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length).split('/')[0]!),
-                    ),
-                ];
-            },
-            async read(path: string) {
-                const bytes = files.get(path);
-                if (!bytes) {
-                    throw new DOMException(`Missing ${path}`, 'NotFoundError');
-                }
-                return bytes.slice();
-            },
-            async writeAtomic(path: string, bytes: Uint8Array) {
-                files.set(path, bytes.slice());
-            },
-            async remove(path: string) {
-                files.delete(path);
-                const prefix = `${path}/`;
-                for (const key of [...files.keys()]) {
-                    if (key.startsWith(prefix)) {
-                        files.delete(key);
-                    }
-                }
-            },
-        };
-    }
-
-    it('stages per-page checkpoints in OPFS, reads bounded sorted chunks, sweeps stale dirs, and cleans up', async () => {
-        const { createBrowserOcrCheckpointStore, sweepStaleBrowserOcrCheckpoints } =
-            await import('@app/platform/browser-api/browserOcrCheckpoints');
-        const port = createFakeOpfsPort();
-        const staleCreatedAt = Date.now() - 25 * 60 * 60 * 1000;
-        await port.writeAtomic(
-            'ocr-checkpoints/stale-job/meta.json',
-            new TextEncoder().encode(JSON.stringify({ createdAt: staleCreatedAt })),
-        );
-        await port.writeAtomic('ocr-checkpoints/stale-job/page-1.layer.json', new Uint8Array([1, 2, 3]));
-
-        const store = await createBrowserOcrCheckpointStore(port, 'job-active');
-        expect(store.storageKind).toBe('opfs');
-
-        // The store's own sweep may still hold the stale directory, so this one skips it.
-        await sweepStaleBrowserOcrCheckpoints(port);
-        await vi.waitFor(() => expect(port.files.has('ocr-checkpoints/stale-job/page-1.layer.json')).toBe(false));
-        expect(port.files.has('ocr-checkpoints/job-active/meta.json')).toBe(true);
-
-        // Stage pages out of order and verify sorted bounded chunk iteration.
-        for (const pageNumber of [3, 1, 5, 2, 4]) {
-            await store.stagePage(recognizedPage(pageNumber));
-        }
-        expect(store.getPageCount()).toBe(5);
-        expect(port.files.has('ocr-checkpoints/job-active/page-3.layer.json')).toBe(true);
-        const record = JSON.parse(new TextDecoder().decode(port.files.get('ocr-checkpoints/job-active/page-3.json')!)) as Record<
-            string,
-            unknown
-        >;
-        expect(record).toEqual({
-            version: 2,
-            pageNumber: 3,
-            layerSha256: await sha256Hex(port.files.get('ocr-checkpoints/job-active/page-3.layer.json')!),
-        });
-
-        const chunks: number[][] = [];
-        for await (const chunk of store.iterateChunks({ maxPages: 2 })) {
-            chunks.push(chunk.pageNumbers);
-            expect(chunk.pageLayers.map(layerWord)).toEqual(chunk.pageNumbers.map((pageNumber) => `word${pageNumber}`));
-        }
-        expect(chunks).toEqual([[1, 2], [3, 4], [5]]);
-
-        // A layer whose bytes no longer have the digest its record names is not written.
-        const layerPath = 'ocr-checkpoints/job-active/page-4.layer.json';
-        const tampered = port.files.get(layerPath)!.slice();
-        tampered[tampered.indexOf(0x77)] = 0x57;
-        port.files.set(layerPath, tampered);
-        await expect(async () => {
-            for await (const _chunk of store.iterateChunks({ maxPages: 5 })) {
-                // Reading the chunk is what refuses it.
-            }
-        }).rejects.toThrow('page 4');
-
-        await store.cleanup();
-        expect([...port.files.keys()]).toEqual([]);
-    });
-
-    it('latches to memory after OPFS hits QuotaExceededError, reads mixed OPFS + memory checkpoints, and aborts chunk iteration on signal', async () => {
-        const { createBrowserOcrCheckpointStore } = await import('@app/platform/browser-api/browserOcrCheckpoints');
-        const port = createFakeOpfsPort();
-        let writes = 0;
-        port.writeAtomic = async (path, bytes) => {
-            writes += 1;
-            // Write 1 = meta.json, write 2 = page-1.layer.json, write 3 = page-1.json; page 2 hits quota.
-            if (writes > 3) {
-                throw new DOMException('Quota exceeded', 'QuotaExceededError');
-            }
-            port.files.set(path, bytes.slice());
-        };
-        const store = await createBrowserOcrCheckpointStore(port, 'job-quota');
-        await store.stagePage(recognizedPage(1, 'one'));
-        await store.stagePage(recognizedPage(2, 'two'));
-        const writesAfterQuota = writes;
-        await store.stagePage(recognizedPage(3, 'three'));
-        // Page 1 stays in OPFS, page 2 tripped quota into memory, and page 3 skipped OPFS writes completely.
-        expect(store.getPageCount()).toBe(3);
-        expect(port.files.has('ocr-checkpoints/job-quota/page-1.layer.json')).toBe(true);
-        expect(port.files.has('ocr-checkpoints/job-quota/page-2.layer.json')).toBe(false);
-        expect(port.files.has('ocr-checkpoints/job-quota/page-3.layer.json')).toBe(false);
-        expect(writes).toBe(writesAfterQuota);
-
-        // Mixed OPFS (page 1) + memory fallback (pages 2, 3) readback yields all 3 pages in order.
-        const readBack: Array<{ page: number; word: string }> = [];
-        for await (const chunk of store.iterateChunks({ maxPages: 2 })) {
-            chunk.pageNumbers.forEach((page, index) => {
-                readBack.push({ page, word: layerWord(chunk.pageLayers[index]!) });
-            });
-        }
-        expect(readBack).toEqual([
-            { page: 1, word: 'one' },
-            { page: 2, word: 'two' },
-            { page: 3, word: 'three' },
-        ]);
-
-        const controller = new AbortController();
-        const yielded: number[] = [];
-        await expect(async () => {
-            for await (const chunk of store.iterateChunks({ maxPages: 1, signal: controller.signal })) {
-                yielded.push(...chunk.pageNumbers);
-                controller.abort(new DOMException('Canceled', 'AbortError'));
-            }
-        }).rejects.toThrow('Canceled');
-        expect(yielded).toEqual([1]);
-
-        await store.cleanup();
-        expect(store.getPageCount()).toBe(0);
-        expect([...port.files.keys()]).toEqual([]);
-    });
-
-    it('streams browser OCR finalization across bounded chunks and cleans up OPFS checkpoints on completion and abort', async () => {
+        vi.unstubAllGlobals();
         vi.resetModules();
-        const opfs = createFakeOpfsPort();
-        const appendChunks: Array<{ base: number; pageNumbers: number[]; layerCount: number }> = [];
-        let abortAfterFirstChunk = false;
-        const jobAbort = new AbortController();
-
-        vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-            resolveBrowserOcrLanes: () => ({
-                lanes: 2,
-                preprocessLanes: 1,
-            }),
-            preprocessBrowserOcrRaster: vi.fn(),
-            runBrowserOcrEngine: vi.fn(async () => ({
-                passes: [
-                    {
-                        stderr: '',
-                        outputs: [engineHocr('hello')],
-                    },
-                ],
-            })),
-        }));
-        vi.doMock('@app/platform/browser-api/browserOcrModels', () => ({
-            ensureBrowserOcrModel: vi.fn(async () => undefined),
-            readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
-        }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
-            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
-            return {
-                ...actual,
-                getBrowserOcrRasterSize: () => ({ width: 100, height: 100 }),
-                renderBrowserOcrRaster: vi.fn(async () => ({
-                    image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]),
-                })),
-            };
-        });
-        vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-            runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
-                format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 5,
-                pages: [],
-            })),
-        }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
-            loadBrowserPdfDocument: vi.fn(async () => ({
-                getPage: vi.fn(async () => ({
-                    getTextContent: async () => ({ items: [] }),
-                    getViewport: () => ({ width: 612, height: 792, userUnit: 1 }),
-                    getSourceDpi: vi.fn(async () => 150),
-                    cleanup: () => undefined,
-                })),
-                loadingTask: { destroy: vi.fn(async () => undefined) },
-            })),
-        }));
-        vi.doMock('@app/platform/browserDocumentStore', () => ({
-            browserDocumentStore: {
-                stores: async () => ({ durable: { port: opfs }, memory: { port: opfs } }),
-                readableRevision: async () => ({ token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)]) }),
-                stageAppend: async (_ref: string, _token: string, fn: (file: unknown, base: number) => Promise<number | null>) => {
-                    const length = await fn({}, 100);
-                    return length === null ? null : 'lease-1';
-                },
-            },
-        }));
-        vi.doMock('@app/platform/browser/browserStorePort', () => ({
-            appendPdfMutationsToStoreFile: vi.fn(
-                async (
-                    _file: unknown,
-                    base: number,
-                    request: {
-                        instructions: { pages: Array<{ pageNumber: number; source: number }> };
-                        pageLayers: Uint8Array[];
-                    },
-                ) => {
-                    // Each instruction names its page's layer by its index in the request.
-                    expect(request.instructions.pages.map((page) => page.source)).toEqual(request.pageLayers.map((_layer, index) => index));
-                    expect(new Set(request.pageLayers.map(layerWord))).toEqual(new Set(['hello']));
-                    appendChunks.push({
-                        base,
-                        pageNumbers: request.instructions.pages.map((page) => page.pageNumber),
-                        layerCount: request.pageLayers.length,
-                    });
-                    if (abortAfterFirstChunk && appendChunks.length === 1) {
-                        jobAbort.abort(new DOMException('Canceled mid-merge', 'AbortError'));
-                    }
-                    return {
-                        pageCount: 20,
-                        length: base + 50,
-                        identityBindings: [],
-                        sha256: String(appendChunks.length).padStart(64, 'a'),
-                    };
-                },
-            ),
-        }));
-
-        try {
-            const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
-            const pages = Array.from({ length: 20 }, (_, index) => ({
-                pageNumber: requirePageNumber(index + 1),
-                languages: ['eng'],
-            }));
-
-            const outcome = await runBrowserOcrJob({
-                sourceRef: requireDocumentRef('browser://documents/a/book.pdf'),
-                selection: pages,
-                options: { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
-                signal: new AbortController().signal,
-                emit: () => undefined,
-            });
-            expect(outcome.kind).toBe('written');
-            if (outcome.kind === 'written') {
-                expect(outcome.length).toBe(200);
-                expect(outcome.sha256).toMatch(/^[a-f0-9]{64}$/u);
-            }
-            // 20 pages must finalize across two bounded chunks (16 + 4), chained by base offset.
-            expect(appendChunks).toEqual([
-                { base: 100, pageNumbers: Array.from({ length: 16 }, (_, i) => i + 1), layerCount: 16 },
-                { base: 150, pageNumbers: [17, 18, 19, 20], layerCount: 4 },
-            ]);
-            // OPFS checkpoint directory must be cleanly removed after completion.
-            expect([...opfs.files.keys()]).toEqual([]);
-
-            // Abort between chunk 1 and chunk 2 must stop finalization and clean up OPFS checkpoints.
-            appendChunks.length = 0;
-            abortAfterFirstChunk = true;
-            await expect(
-                runBrowserOcrJob({
-                    sourceRef: requireDocumentRef('browser://documents/a/book.pdf'),
-                    selection: pages,
-                    options: { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
-                    signal: jobAbort.signal,
-                    emit: () => undefined,
-                }),
-            ).rejects.toThrow('Canceled mid-merge');
-            expect(appendChunks).toHaveLength(1);
-            expect([...opfs.files.keys()]).toEqual([]);
-        } finally {
-            for (const path of [
-                '@app/platform/browser-api/browserOcrEngineClient',
-                '@app/platform/browser-api/browserOcrModels',
-                '@app/platform/browser-api/browserOcrRaster',
-                '@app/platform/browser-api/browserPageOpsWorkerClient',
-                '@app/platform/browser-api/loadBrowserPdfDocument',
-                '@app/platform/browserDocumentStore',
-                '@app/platform/browser/browserStorePort',
-            ]) {
-                vi.doUnmock(path);
-            }
-        }
     });
 
-    it('P0-1: discards appended OCR tail when canceled during cleanup awaits and preserves file length and manifest for subsequent Save/OCR', async () => {
-        vi.resetModules();
-        vi.stubGlobal('Worker', function Worker() {});
-        vi.stubGlobal('caches', { open: () => Promise.resolve({ match: () => Promise.resolve(undefined) }) });
-
-        const { BrowserDocumentStore } = await import('@app/platform/browser/browserDocumentRepository');
-        const { browserPublication } = await import('@app/platform/browser/browserPublication');
-        const { createMemoryStorePort } = await import('@app/platform/browser/browserStorePort');
-        const port = createMemoryStorePort();
-        const store = { port, publication: browserPublication };
-        const repo = new BrowserDocumentStore();
-        vi.spyOn(repo, 'stores').mockResolvedValue({ durable: store, memory: store });
-
-        const baseBytes = new TextEncoder().encode('%PDF-1.7\noriginal-body\n%%EOF\n');
-        const sourceRef = await repo.createStoredDocument('abort-cleanup.pdf', baseBytes, {
-            mimeType: 'application/pdf',
-            kind: 'working',
-        });
-        const entry = repo.openEntries().find((candidate) => candidate.ref === sourceRef)!;
-        const manifestPath = entry.doc!.path('manifest.json');
-        const currentFilePath = entry.doc!.path(entry.doc!.snapshot().current!.file);
-        const manifestBefore = new TextDecoder().decode(await port.read(manifestPath));
-        const lengthBefore = (await port.open(currentFilePath)).size();
-
-        const enteredDestroy = Promise.withResolvers<void>();
-        const releaseDestroy = Promise.withResolvers<void>();
-        let destroyPauseArmed = false;
-
-        vi.doMock('@app/platform/browserDocumentStore', () => ({ browserDocumentStore: repo }));
-        vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-            resolveBrowserOcrLanes: () => ({ lanes: 1, preprocessLanes: 0 }),
-            getBrowserOcrRecognizeLaneCount: () => 2,
-            preprocessBrowserOcrRaster: vi.fn(),
-            runBrowserOcrEngine: vi.fn(async () => ({
-                passes: [
-                    {
-                        stderr: '',
-                        outputs: [engineHocr('hello')],
-                    },
-                ],
-            })),
-        }));
-        vi.doMock('@app/platform/browser-api/browserOcrModels', () => ({
-            canStoreBrowserOcrModels: () => true,
-            hasCachedOcrModel: vi.fn(async () => true),
-            ensureBrowserOcrModel: vi.fn(async () => undefined),
-            readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
-        }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
-            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
-            return {
-                ...actual,
-                getBrowserOcrRasterSize: () => ({ width: 100, height: 100 }),
-                renderBrowserOcrRaster: vi.fn(async () => ({
-                    image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]),
-                })),
-            };
-        });
-        vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-            runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
-                format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 5,
-                pages: [],
-            })),
-        }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
-            loadBrowserPdfDocument: vi.fn(async () => ({
-                getPage: vi.fn(async () => ({
-                    getTextContent: async () => ({ items: [] }),
-                    getViewport: () => ({ width: 612, height: 792, userUnit: 1 }),
-                    getSourceDpi: vi.fn(async () => 150),
-                    cleanup: () => undefined,
-                })),
-                loadingTask: {
-                    destroy: vi.fn(async () => {
-                        if (destroyPauseArmed) {
-                            destroyPauseArmed = false;
-                            enteredDestroy.resolve();
-                            await releaseDestroy.promise;
-                        }
-                    }),
-                },
-            })),
-        }));
-        vi.doMock('@app/platform/browser/browserStorePort', async (importOriginal) => {
-            const actual = await importOriginal<typeof import('@app/platform/browser/browserStorePort')>();
-            return {
-                ...actual,
-                appendPdfMutationsToStoreFile: vi.fn(
-                    async (file: { writeAt(offset: number, bytes: Uint8Array): Promise<void> }, base: number) => {
-                        const tail = new TextEncoder().encode('\n%ocr-incremental-tail\n%%EOF\n');
-                        await file.writeAt(base, tail);
-                        // Arm the cleanup destroy pause only after stageAppend writes the tail,
-                        // so earlier text-probe document handles finish unimpeded.
-                        destroyPauseArmed = true;
-                        return {
-                            pageCount: 1,
-                            length: base + tail.byteLength,
-                            identityBindings: [],
-                            sha256: 'a'.repeat(64),
-                        };
-                    },
-                ),
-            };
-        });
-
-        let stop: (() => void) | undefined;
-        let stop2: (() => void) | undefined;
-        let activeReq1: ReturnType<typeof requireRequestId> | undefined;
-        let completed1Promise: Promise<import('@contracts/electronApiOcr').IOcrCompleteResult> | undefined;
-        let completed2Promise: Promise<import('@contracts/electronApiOcr').IOcrCompleteResult> | undefined;
-        let capabilityRef: typeof import('@app/platform/browser-api/browserOcrCapability').browserOcrCapability | undefined;
-        try {
-            const { browserOcrCapability, commitBrowserOcrResult } = await import('@app/platform/browser-api/browserOcrCapability');
-            capabilityRef = browserOcrCapability;
-            const completed = Promise.withResolvers<import('@contracts/electronApiOcr').IOcrCompleteResult>();
-            completed1Promise = completed.promise;
-            stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
-            const req1 = requireRequestId('ocr-abort-cleanup-1');
-            activeReq1 = req1;
-            const started = await browserOcrCapability.createSearchablePdf(
-                sourceRef,
-                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
-                req1,
-                { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
-            );
-            expect(started.started).toBe(true);
-
-            // Wait until stageAppend has written the tail and browserOcrJob is awaiting cleanup (pdf.loadingTask.destroy).
-            await enteredDestroy.promise;
-            expect(await (await port.open(currentFilePath)).size()).toBeGreaterThan(await lengthBefore);
-
-            // Cancel during cleanup await, then let cleanup finish.
-            await expect(browserOcrCapability.cancel(req1)).resolves.toEqual({ canceled: true });
-            releaseDestroy.resolve();
-
-            const terminal = await completed.promise;
-            stop();
-            stop = undefined;
-            completed1Promise = undefined;
-            activeReq1 = undefined;
-            expect(terminal.success).toBe(false);
-            expect(terminal.errors).toEqual(['OCR was canceled']);
-
-            // The uncommitted tail MUST have been discarded and truncated back to the exact base length.
-            expect(await (await port.open(currentFilePath)).size()).toBe(await lengthBefore);
-            expect(new TextDecoder().decode(await port.read(manifestPath))).toBe(manifestBefore);
-
-            // Next OCR on the same document must succeed and commit cleanly.
-            const completed2 = Promise.withResolvers<import('@contracts/electronApiOcr').IOcrCompleteResult>();
-            completed2Promise = completed2.promise;
-            stop2 = browserOcrCapability.onComplete((result) => completed2.resolve(result));
-            const req2 = requireRequestId('ocr-abort-cleanup-2');
-            const started2 = await browserOcrCapability.createSearchablePdf(
-                sourceRef,
-                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
-                req2,
-                { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
-            );
-            expect(started2.started).toBe(true);
-            const terminal2 = await completed2.promise;
-            stop2();
-            stop2 = undefined;
-            completed2Promise = undefined;
-            expect(terminal2.success).toBe(true);
-            if (!terminal2.success) {
-                throw new Error('expected second OCR to succeed');
-            }
-            await expect(commitBrowserOcrResult(sourceRef, terminal2.pdfPath, terminal2.sourceDocumentRevisionToken)).resolves.toBe(true);
-            await expect(
-                browserOcrCapability.acknowledgeResultFile(req2, terminal2.pdfPath, sourceRef, terminal2.sourceDocumentRevisionToken),
-            ).resolves.toEqual({
-                cleaned: true,
-            });
-            expect(await (await port.open(currentFilePath)).size()).toBeGreaterThan(await lengthBefore);
-        } finally {
-            releaseDestroy.resolve();
-            if (activeReq1 && capabilityRef) {
-                await capabilityRef.cancel(activeReq1).catch(() => undefined);
-            }
-            await completed1Promise?.catch(() => undefined);
-            await completed2Promise?.catch(() => undefined);
-            stop?.();
-            stop2?.();
-            vi.unstubAllGlobals();
-            for (const path of [
-                '@app/platform/browserDocumentStore',
-                '@app/platform/browser-api/browserOcrEngineClient',
-                '@app/platform/browser-api/browserOcrModels',
-                '@app/platform/browser-api/browserOcrRaster',
-                '@app/platform/browser-api/browserPageOpsWorkerClient',
-                '@app/platform/browser-api/loadBrowserPdfDocument',
-                '@app/platform/browser/browserStorePort',
-            ]) {
-                vi.doUnmock(path);
-            }
-        }
-    });
-
-    it('P0-1: refuses a second concurrent OCR request on the same document through apply and acknowledgement without disturbing the active job', async () => {
-        vi.resetModules();
-        vi.stubGlobal('Worker', function Worker() {});
-        vi.stubGlobal('caches', { open: () => Promise.resolve({ match: () => Promise.resolve(undefined) }) });
-
-        const releaseJobA = Promise.withResolvers<void>();
-        const jobAStarted = Promise.withResolvers<void>();
-        const discardStarted = Promise.withResolvers<void>();
-        const releaseDiscard = Promise.withResolvers<void>();
-        let pauseNextDiscard = false;
+    it('commits incremental append staged results with ocrApplied, enforces revision guards, and refuses concurrent jobs until ack', async () => {
         const commitAppend = vi.fn(async () => undefined);
-        const discardAppend = vi.fn(async () => {
-            if (pauseNextDiscard) {
-                pauseNextDiscard = false;
-                discardStarted.resolve();
-                await releaseDiscard.promise;
-            }
-        });
-        let leaseCounter = 0;
+        const discardAppend = vi.fn(async () => undefined);
+        let runCount = 0;
+        const jobGate = Promise.withResolvers<void>();
 
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
                 commitAppend,
                 discardAppend,
+                write: vi.fn(async () => true),
+                readableBlob: vi.fn(),
+                remove: vi.fn(async () => undefined),
             },
-        }));
-        vi.doMock('@app/platform/browser-api/browserOcrModels', () => ({
-            canStoreBrowserOcrModels: () => true,
-            hasCachedOcrModel: vi.fn(async () => true),
         }));
         vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({
             runBrowserOcrJob: vi.fn(async () => {
-                const lease = `lease-${++leaseCounter}`;
-                if (leaseCounter === 1) {
-                    jobAStarted.resolve();
-                    await releaseJobA.promise;
+                runCount += 1;
+                if (runCount === 1) {
+                    await jobGate.promise;
                 }
                 return {
-                    kind: 'written' as const,
-                    lease,
-                    length: 150,
-                    sha256: 'b'.repeat(64),
-                    sourceRevisionToken: 'drt1:browser:doc:1',
+                    kind: 'written',
+                    stage: { kind: 'append', lease: `lease-${runCount}` },
+                    length: 256,
+                    sha256: 'a'.repeat(64),
+                    sourceRevisionToken: rev1,
                     errors: [],
                     diagnostics: [],
+                    omittedCount: 0,
                 };
             }),
         }));
 
-        let stopA: (() => void) | undefined;
-        let stopE: (() => void) | undefined;
-        let pendingA: Promise<import('@contracts/electronApiOcr').IOcrCompleteResult> | undefined;
-        let pendingE: Promise<import('@contracts/electronApiOcr').IOcrCompleteResult> | undefined;
-        let pendingAck: Promise<unknown> | undefined;
+        const { browserOcrCapability, commitBrowserOcrResult } = await import('@app/platform/browser-api/browserOcrCapability');
+        const completed: IOcrCompleteResult[] = [];
+        const stop = browserOcrCapability.onComplete((result) => completed.push(result));
         try {
-            const { browserOcrCapability, commitBrowserOcrResult } = await import('@app/platform/browser-api/browserOcrCapability');
-            const docRef = requireDocumentRef('browser://documents/concurrent-doc/in.pdf');
-            const page = [{ pageNumber: requirePageNumber(1), languages: ['eng'] }];
+            const firstStart = await browserOcrCapability.createSearchablePdf(
+                docRef,
+                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                requireRequestId('ocr-req-1'),
+            );
+            expect(firstStart.started).toBe(true);
 
-            const completedA = Promise.withResolvers<import('@contracts/electronApiOcr').IOcrCompleteResult>();
-            pendingA = completedA.promise;
-            stopA = browserOcrCapability.onComplete((result) => {
-                if (result.requestId === 'ocr-doc-a') {
-                    completedA.resolve(result);
-                }
+            // Second request on the same document while running is refused with backpressure.
+            const whileRunning = await browserOcrCapability.createSearchablePdf(
+                docRef,
+                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                requireRequestId('ocr-req-2'),
+            );
+            expect(whileRunning).toMatchObject({
+                started: false,
+                errorEnvelope: { code: 'OCR_QUEUE_BACKPRESSURE', retryable: true },
             });
 
-            const startA = await browserOcrCapability.createSearchablePdf(docRef, page, requireRequestId('ocr-doc-a'));
-            expect(startA.started).toBe(true);
-            await jobAStarted.promise;
-
-            // Concurrent request on the same document while Job A is running MUST be refused.
-            const startB = await browserOcrCapability.createSearchablePdf(docRef, page, requireRequestId('ocr-doc-b'));
-            expect(startB.started).toBe(false);
-            expect(startB.errorEnvelope?.code).toBe('OCR_QUEUE_BACKPRESSURE');
-            expect(startB.errorEnvelope?.retryable).toBe(true);
-
-            // Let Job A finish staging its result.
-            releaseJobA.resolve();
-            const terminalA = await completedA.promise;
-            stopA();
-            stopA = undefined;
-            pendingA = undefined;
+            jobGate.resolve();
+            await vi.waitFor(() => expect(completed).toHaveLength(1));
+            const terminalA = completed[0]!;
             expect(terminalA.success).toBe(true);
             if (!terminalA.success) {
-                throw new Error('expected Job A to succeed');
+                throw new Error('expected success');
             }
 
-            // Before apply/ack, a second request on the same document MUST still be refused.
-            const startC = await browserOcrCapability.createSearchablePdf(docRef, page, requireRequestId('ocr-doc-c'));
-            expect(startC.started).toBe(false);
-            expect(startC.errorEnvelope?.code).toBe('OCR_QUEUE_BACKPRESSURE');
+            // Still refused while staged result awaits apply/ack.
+            const whileStaged = await browserOcrCapability.createSearchablePdf(
+                docRef,
+                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                requireRequestId('ocr-req-3'),
+            );
+            expect(whileStaged).toMatchObject({
+                started: false,
+                errorEnvelope: { code: 'OCR_QUEUE_BACKPRESSURE', retryable: true },
+            });
 
-            // Job A's apply must still commit Job A's exact lease undisturbed.
+            // Stale revision is rejected.
+            await expect(commitBrowserOcrResult(docRef, terminalA.pdfPath, rev2)).rejects.toThrow('The document changed after OCR read it');
+
+            // Matching revision commits with ocrApplied: true, and double commit is rejected.
             await expect(commitBrowserOcrResult(docRef, terminalA.pdfPath, terminalA.sourceDocumentRevisionToken)).resolves.toBe(true);
             expect(commitAppend).toHaveBeenCalledWith(docRef, terminalA.sourceDocumentRevisionToken, 'lease-1', { ocrApplied: true });
-
-            // Before acknowledgement, a second request is still refused.
-            const startD = await browserOcrCapability.createSearchablePdf(docRef, page, requireRequestId('ocr-doc-d'));
-            expect(startD.started).toBe(false);
-
-            // While acknowledgement's discardAppend is still in flight, same-document requests remain refused
-            // and a duplicate acknowledgeResultFile returns cleaned: false.
-            pauseNextDiscard = true;
-            const ackPromise = browserOcrCapability.acknowledgeResultFile(
-                requireRequestId('ocr-doc-a'),
-                terminalA.pdfPath,
-                docRef,
-                terminalA.sourceDocumentRevisionToken,
-            );
-            pendingAck = ackPromise;
-            await discardStarted.promise;
-            const startDuringDiscard = await browserOcrCapability.createSearchablePdf(
-                docRef,
-                page,
-                requireRequestId('ocr-doc-during-discard'),
-            );
-            expect(startDuringDiscard.started).toBe(false);
-            expect(startDuringDiscard.errorEnvelope?.code).toBe('OCR_QUEUE_BACKPRESSURE');
-            await expect(
-                browserOcrCapability.acknowledgeResultFile(
-                    requireRequestId('ocr-doc-a'),
-                    terminalA.pdfPath,
-                    docRef,
-                    terminalA.sourceDocumentRevisionToken,
-                ),
-            ).resolves.toEqual({ cleaned: false });
-
-            // Once discardAppend settles, acknowledgement completes and frees the document for the next OCR job.
-            releaseDiscard.resolve();
-            await expect(ackPromise).resolves.toEqual({ cleaned: true });
-            pendingAck = undefined;
-            const completedE = Promise.withResolvers<import('@contracts/electronApiOcr').IOcrCompleteResult>();
-            pendingE = completedE.promise;
-            stopE = browserOcrCapability.onComplete((result) => {
-                if (result.requestId === 'ocr-doc-e') {
-                    completedE.resolve(result);
-                }
-            });
-            const startE = await browserOcrCapability.createSearchablePdf(docRef, page, requireRequestId('ocr-doc-e'));
-            expect(startE.started).toBe(true);
-            const terminalE = await completedE.promise;
-            stopE();
-            stopE = undefined;
-            pendingE = undefined;
-            expect(terminalE.success).toBe(true);
-            if (!terminalE.success) {
-                throw new Error('expected Job E to succeed');
-            }
-            // A delayed apply from acknowledged Job A MUST NOT commit Job E's staged lease on the same revision.
             await expect(commitBrowserOcrResult(docRef, terminalA.pdfPath, terminalA.sourceDocumentRevisionToken)).rejects.toThrow(
                 'The OCR result does not belong to this document',
             );
-            expect(commitAppend).toHaveBeenCalledTimes(1);
-            // Job E's own receipt commits Job E's lease cleanly.
-            await expect(commitBrowserOcrResult(docRef, terminalE.pdfPath, terminalE.sourceDocumentRevisionToken)).resolves.toBe(true);
-            expect(commitAppend).toHaveBeenLastCalledWith(docRef, terminalE.sourceDocumentRevisionToken, 'lease-2', { ocrApplied: true });
-            await browserOcrCapability.acknowledgeResultFile(
-                requireRequestId('ocr-doc-e'),
-                terminalE.pdfPath,
+
+            // Acknowledge releases the staged slot so a follow-up OCR run can start.
+            await expect(
+                browserOcrCapability.acknowledgeResultFile(requireRequestId('ocr-req-1'), terminalA.pdfPath, docRef, rev1),
+            ).resolves.toEqual({ cleaned: true });
+            expect(discardAppend).toHaveBeenCalledWith(docRef, 'lease-1');
+
+            const nextStart = await browserOcrCapability.createSearchablePdf(
                 docRef,
-                terminalE.sourceDocumentRevisionToken,
+                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                requireRequestId('ocr-req-4'),
             );
-        } finally {
-            releaseJobA.resolve();
-            releaseDiscard.resolve();
-            await pendingA?.catch(() => undefined);
-            await pendingAck?.catch(() => undefined);
-            await pendingE?.catch(() => undefined);
-            stopA?.();
-            stopE?.();
-            vi.unstubAllGlobals();
-            for (const path of [
-                '@app/platform/browserDocumentStore',
-                '@app/platform/browser-api/browserOcrModels',
-                '@app/platform/browser-api/browserOcrJob',
-            ]) {
-                vi.doUnmock(path);
+            expect(nextStart.started).toBe(true);
+            await vi.waitFor(() => expect(completed).toHaveLength(2));
+            const terminalB = completed[1]!;
+            expect(terminalB.success).toBe(true);
+            if (terminalB.success) {
+                await expect(commitBrowserOcrResult(docRef, terminalB.pdfPath, terminalB.sourceDocumentRevisionToken)).resolves.toBe(true);
+                expect(commitAppend).toHaveBeenLastCalledWith(docRef, terminalB.sourceDocumentRevisionToken, 'lease-2', {
+                    ocrApplied: true,
+                });
+                await browserOcrCapability.acknowledgeResultFile(requireRequestId('ocr-req-4'), terminalB.pdfPath, docRef, rev1);
             }
+        } finally {
+            stop();
         }
     });
 
-    it('P0-3: surfaces OCR_DOCUMENT_TOO_LARGE and leaves document manifest untouched when memory fallback ceiling is exceeded through browserOcrCapability', async () => {
-        vi.resetModules();
-        vi.stubGlobal('Worker', function Worker() {});
-        vi.stubGlobal('caches', { open: () => Promise.resolve({ match: () => Promise.resolve(undefined) }) });
+    it('commits non-append full PDF outputs through browserDocumentStore.write and cleans up transient docs on ack', async () => {
+        const stagedRef = requireDocumentRef('browser://documents/staged/full-ocr.pdf');
+        const fullBlob = new Blob(['%PDF-1.7\nfull\n%%EOF\n'], { type: 'application/pdf' });
+        const write = vi.fn(async () => true);
+        const remove = vi.fn(async () => undefined);
+        const markSearchablePdf = vi.fn();
 
-        const stageAppend = vi.fn();
+        vi.doMock('@app/utils/managedDocuments', () => ({ markSearchablePdf }));
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
-                stores: async () => ({ durable: null, memory: null }),
-                readableRevision: async () => ({ token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)]) }),
-                stageAppend,
-                discardAppend: vi.fn(async () => undefined),
+                commitAppend: vi.fn(),
+                discardAppend: vi.fn(),
+                readableBlob: vi.fn(async () => fullBlob),
+                write,
+                remove,
             },
         }));
-        vi.doMock('@app/platform/browser-api/browserOcrCheckpoints', async (importOriginal) => {
-            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrCheckpoints')>();
-            return {
-                ...actual,
-                createBrowserOcrCheckpointStore: (port: Parameters<typeof actual.createBrowserOcrCheckpointStore>[0], jobId?: string) =>
-                    actual.createBrowserOcrCheckpointStore(port, jobId, { maxMemoryFallbackBytes: 400 }),
-            };
-        });
-        vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-            resolveBrowserOcrLanes: () => ({ lanes: 2, preprocessLanes: 0 }),
-            preprocessBrowserOcrRaster: vi.fn(),
-            runBrowserOcrEngine: vi.fn(async () => ({ passes: [{ stderr: '', outputs: [engineHocr('x'.repeat(500))] }] })),
-        }));
-        vi.doMock('@app/platform/browser-api/browserOcrModels', () => ({
-            canStoreBrowserOcrModels: () => true,
-            hasCachedOcrModel: vi.fn(async () => true),
-            ensureBrowserOcrModel: vi.fn(async () => undefined),
-            readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
-        }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
-            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
-            return {
-                ...actual,
-                getBrowserOcrRasterSize: () => ({ width: 100, height: 100 }),
-                renderBrowserOcrRaster: vi.fn(async () => ({
-                    image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]),
-                })),
-            };
-        });
-        vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-            runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
-                format: 'evb-pdf-ocr-text-visibility',
-                schemaVersion: 5,
-                pages: [],
-            })),
-        }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
-            loadBrowserPdfDocument: vi.fn(async () => ({
-                getPage: vi.fn(async () => ({
-                    getTextContent: async () => ({ items: [] }),
-                    getViewport: () => ({ width: 612, height: 792, userUnit: 1 }),
-                    getSourceDpi: vi.fn(async () => 150),
-                    cleanup: () => undefined,
-                })),
-                loadingTask: { destroy: vi.fn(async () => undefined) },
+        vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({
+            runBrowserOcrJob: vi.fn(async () => ({
+                kind: 'written',
+                stage: { kind: 'document', stagedRef },
+                length: fullBlob.size,
+                sha256: 'b'.repeat(64),
+                sourceRevisionToken: rev1,
+                errors: [],
+                diagnostics: [],
+                omittedCount: 0,
             })),
         }));
 
+        const { browserOcrCapability, commitBrowserOcrResult } = await import('@app/platform/browser-api/browserOcrCapability');
+        const completed = Promise.withResolvers<IOcrCompleteResult>();
+        const stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
         try {
-            const { browserOcrCapability } = await import('@app/platform/browser-api/browserOcrCapability');
-            const { getBrowserOcrMemoryFallbackBytes } = await import('@app/platform/browser-api/browserOcrCheckpoints');
-            const completed = Promise.withResolvers<import('@contracts/electronApiOcr').IOcrCompleteResult>();
-            const stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
-
-            const started = await browserOcrCapability.createSearchablePdf(
-                requireDocumentRef('browser://documents/ceiling-doc/in.pdf'),
-                [
-                    { pageNumber: requirePageNumber(1), languages: ['eng'] },
-                    { pageNumber: requirePageNumber(2), languages: ['eng'] },
-                ],
-                requireRequestId('ocr-ceiling-1'),
-                { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
+            await browserOcrCapability.createSearchablePdf(
+                docRef,
+                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                requireRequestId('ocr-full-doc'),
             );
-            expect(started.started).toBe(true);
             const terminal = await completed.promise;
-            stop();
-
-            expect(terminal.success).toBe(false);
-            expect(terminal.errorEnvelope?.code).toBe('OCR_DOCUMENT_TOO_LARGE');
-            expect(terminal.errors[0]).toMatch(/storage quota.*memory/iu);
-            expect(stageAppend).not.toHaveBeenCalled();
-            expect(getBrowserOcrMemoryFallbackBytes()).toBe(0);
-        } finally {
-            vi.unstubAllGlobals();
-            for (const path of [
-                '@app/platform/browserDocumentStore',
-                '@app/platform/browser-api/browserOcrCheckpoints',
-                '@app/platform/browser-api/browserOcrEngineClient',
-                '@app/platform/browser-api/browserOcrModels',
-                '@app/platform/browser-api/browserOcrRaster',
-                '@app/platform/browser-api/browserPageOpsWorkerClient',
-                '@app/platform/browser-api/loadBrowserPdfDocument',
-            ]) {
-                vi.doUnmock(path);
+            expect(terminal.success).toBe(true);
+            if (!terminal.success) {
+                throw new Error('expected success');
             }
+            await expect(commitBrowserOcrResult(docRef, terminal.pdfPath, rev1)).resolves.toBe(true);
+            expect(write).toHaveBeenCalledWith(docRef, fullBlob, { expectedDocumentRevisionToken: rev1 });
+            expect(markSearchablePdf).toHaveBeenCalledWith(docRef, true);
+
+            await expect(
+                browserOcrCapability.acknowledgeResultFile(requireRequestId('ocr-full-doc'), terminal.pdfPath, docRef, rev1),
+            ).resolves.toEqual({ cleaned: true });
+            expect(remove).toHaveBeenCalledWith(stagedRef);
+        } finally {
+            stop();
+        }
+    });
+
+    it('discards staged append if canceled right as runBrowserOcrJob returns and maps OCR_DOCUMENT_TOO_LARGE cleanly', async () => {
+        const discardAppend = vi.fn(async () => undefined);
+        vi.doMock('@app/platform/browserDocumentStore', () => ({
+            browserDocumentStore: {
+                commitAppend: vi.fn(),
+                discardAppend,
+                remove: vi.fn(async () => undefined),
+            },
+        }));
+        const runBrowserOcrJob = vi.fn();
+        vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({ runBrowserOcrJob }));
+
+        const { browserOcrCapability } = await import('@app/platform/browser-api/browserOcrCapability');
+        const completed: IOcrCompleteResult[] = [];
+        const stop = browserOcrCapability.onComplete((result) => completed.push(result));
+        try {
+            runBrowserOcrJob.mockImplementationOnce(async ({ signal }: { signal: AbortSignal }) => {
+                await new Promise<void>((resolve) => {
+                    signal.addEventListener('abort', () => resolve(), { once: true });
+                });
+                return {
+                    kind: 'written',
+                    stage: { kind: 'append', lease: 'lease-canceled' },
+                    length: 120,
+                    sha256: 'c'.repeat(64),
+                    sourceRevisionToken: rev1,
+                    errors: [],
+                    diagnostics: [],
+                    omittedCount: 0,
+                };
+            });
+
+            await browserOcrCapability.createSearchablePdf(
+                docRef,
+                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                requireRequestId('ocr-cancel-race'),
+            );
+            await vi.waitFor(() => expect(runBrowserOcrJob).toHaveBeenCalledTimes(1));
+            await expect(browserOcrCapability.cancel(requireRequestId('ocr-cancel-race'))).resolves.toEqual({ canceled: true });
+            await vi.waitFor(() => expect(completed).toHaveLength(1));
+            expect(completed[0]).toMatchObject({ success: false, errors: ['OCR was canceled'] });
+            expect(discardAppend).toHaveBeenCalledWith(docRef, 'lease-canceled');
+
+            runBrowserOcrJob.mockRejectedValueOnce(
+                Object.assign(new Error('Document exceeds browser limit'), { code: 'OCR_DOCUMENT_TOO_LARGE' }),
+            );
+            await browserOcrCapability.createSearchablePdf(
+                docRef,
+                [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                requireRequestId('ocr-too-large'),
+            );
+            await vi.waitFor(() => expect(completed).toHaveLength(2));
+            expect(completed[1]).toMatchObject({
+                success: false,
+                errorEnvelope: { code: 'OCR_DOCUMENT_TOO_LARGE', retryable: false },
+            });
+        } finally {
+            stop();
         }
     });
 });

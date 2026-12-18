@@ -19,7 +19,14 @@ import {
     readPdfTextAnnotationRecords,
 } from '@tests/e2e/electron/helpers/fixtures';
 import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import { openAnnotationsTab, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import {
+    clickVisibleToolbarButton,
+    goToPageViaToolbar,
+    openAnnotationsTab,
+    openPdfInApp,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
 import {
     clickLatestVisibleNoteWindowClose,
     createFreeTextAnnotationWithPointer,
@@ -37,7 +44,7 @@ import {
 } from '@tests/e2e/electron/helpers/workspaceExpose';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { checkPdfWithEngineAndExternalQpdf } from '@tests/e2e/electron/helpers/externalQpdf';
 
 const E2E_TIMEOUT_MS = 180_000;
 const SAVE_TIMEOUT_MS = 60_000;
@@ -207,8 +214,25 @@ const DAMAGED_XREF_CASES = [
 // The saved file must be structurally clean, not merely recoverable, and carry
 // every page's original text.
 async function expectSavedPdfKeepsGeneratedText(path: string) {
-    await runDesktopQpdfWasm({ command: 'check', inputPath: path }, { commandLabel: 'qpdf(e2e-save-pipeline-check)' });
+    await checkPdfWithEngineAndExternalQpdf(path);
     expect(await extractPdfDocumentText(path)).toEqual(await extractPdfDocumentText(GENERATED_TEXT_FIXTURE));
+}
+
+async function saveAsThroughMenu(page: Page, destination: string) {
+    await clickFoundAsUser(page, () => document.querySelector<HTMLButtonElement>('.save-split-trigger'), null, {
+        description: 'Save options',
+    });
+    await clickFoundAsUser(
+        page,
+        () =>
+            Array.from(document.querySelectorAll<HTMLButtonElement>('.save-split-menu [data-slot="item"]')).find((button) =>
+                button.textContent?.trim().startsWith('Save As'),
+            ),
+        null,
+        { description: 'Save As' },
+    );
+    await expect.poll(() => existsSync(destination), { timeout: SAVE_TIMEOUT_MS }).toBe(true);
+    await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
 }
 
 async function waitForVisibleSidebarNoteText(page: Page, text: string) {
@@ -436,24 +460,49 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             const copied = await page.evaluate(() => navigator.clipboard.readText());
             expect(copied).toMatch(/EACCES|permission denied/iu);
             expect(copied).toContain('Error ID:');
-            await clickFoundAsUser(page, () => document.querySelector<HTMLButtonElement>('.save-split-trigger'), null, {
-                description: 'Save options',
-            });
-            await clickFoundAsUser(
-                page,
-                () =>
-                    Array.from(document.querySelectorAll<HTMLButtonElement>('.save-split-menu [data-slot="item"]')).find((button) =>
-                        button.textContent?.trim().startsWith('Save As'),
-                    ),
-                null,
-                { description: 'Save As' },
-            );
-            await expect.poll(() => existsSync(destination), { timeout: SAVE_TIMEOUT_MS }).toBe(true);
-            await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
+            await saveAsThroughMenu(page, destination);
             expect((await readPdfTextAnnotationRecords(destination)).filter((note) => note.contents === noteText)).toHaveLength(1);
             expect(await readFile(source)).toEqual(originalBytes);
             await waitForVisibleSidebarNoteText(page, noteText);
             expect(await isSaveButtonEnabled(page)).toBe(false);
+        },
+        E2E_TIMEOUT_MS,
+    );
+
+    it.runIf(process.platform !== 'win32')(
+        'renders unseen pages and saves edits after the open PDF moves out of its folder',
+        async () => {
+            const source = await createMultiPageTextFixturePdf(`move-open-${Date.now()}.pdf`, 32);
+            const moved = createFixturePath(`moved-original-${Date.now()}.pdf`);
+            const destination = createFixturePath(`moved-save-as-${Date.now()}.pdf`);
+            const originalHash = await hashFile(source);
+            session = await startElectronE2ESession(`e2e-move-open-${Date.now()}`, {
+                clean: true,
+                initialOpenPaths: [source],
+                extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: destination },
+            });
+            const { page } = session;
+            await waitForOpenedPdf(page, source);
+            await rename(source, moved);
+            await goToPageViaToolbar(page, 32);
+            await waitForVisibleMountedPdfCanvases(page);
+            await clickVisibleToolbarButton(page, 'Zoom In');
+            await waitForVisibleMountedPdfCanvases(page);
+            await goToPageViaToolbar(page, 1);
+            await waitForVisibleMountedPdfCanvases(page);
+
+            const note = 'Edit after moving the open PDF';
+            await createStickyNoteWithPointer(page, note, { x: 0.62, y: 0.3 });
+            await clickLatestVisibleNoteWindowClose(page);
+            await waitForNoOpenNoteWindows(page);
+            await waitForSaveFrontierReady(page);
+            await saveAsThroughMenu(page, destination);
+            expect(existsSync(source)).toBe(false);
+            expect(await hashFile(moved)).toBe(originalHash);
+            expect((await readPdfTextAnnotationRecords(destination)).filter((item) => item.contents === note)).toHaveLength(1);
+            await clickAsUser(page, '.editor-pane.is-active .tab.is-active .tab-close');
+            await openPdfInApp(page, destination);
+            await waitForVisibleSidebarNoteText(page, note);
         },
         E2E_TIMEOUT_MS,
     );

@@ -1,5 +1,3 @@
-import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
-import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { linkSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,17 +11,11 @@ import { requirePageIndex } from '@contracts/pageNumbers';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 
 const mocks = vi.hoisted(() => ({
-    runDesktopPageOpsWasm: vi.fn(),
+    runDesktopEngine: vi.fn(),
 }));
 
-vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({ resolveNativePageOpsPath: () => '/mock/evb-pdf-page-ops' }));
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
-    runDesktopPageOpsWasm: (path: string, request: TDesktopPageOpsRequest, options: unknown) => {
-        return mocks.runDesktopPageOpsWasm(path, request, options);
-    },
-}));
-vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
-    runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => mocks.runDesktopPageOpsWasm('/mock/qpdf', command, options),
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: (...args: unknown[]) => mocks.runDesktopEngine(...args),
 }));
 
 const bookmark = (title: string, pageIndex: number | null, items: IPdfBookmarkEntry[] = []): IPdfBookmarkEntry => ({
@@ -41,9 +33,11 @@ let tempRoot = '';
 describe('page metadata remap', () => {
     beforeEach(() => {
         tempRoot = mkdtempSync(join(tmpdir(), 'evb-page-metadata-remap-'));
-        mocks.runDesktopPageOpsWasm.mockReset();
-        mocks.runDesktopPageOpsWasm.mockImplementation(async (_path: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
-            'command' in request ? { stdout: '', stderr: '', exitCode: 0 } : { report: [] },
+        mocks.runDesktopEngine.mockReset();
+        mocks.runDesktopEngine.mockImplementation(async (job: { kind: string }) =>
+            job.kind === 'pdf-structure'
+                ? { output: null, report: { pageCount: 2, warnings: [] } }
+                : { output: null, report: { pageCount: 2, bytes: 0, appended: false, data: [] } },
         );
     });
 
@@ -83,30 +77,38 @@ describe('page metadata remap', () => {
             bookmarks: [pending],
             untitledBookmarkLabel: 'Untitled',
         };
-        mocks.runDesktopPageOpsWasm.mockImplementation(async (_binary: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
-            'command' in request
-                ? { stdout: '2', stderr: '', exitCode: 0 }
+        mocks.runDesktopEngine.mockImplementation(async (job: { kind: string }) =>
+            job.kind === 'pdf-structure'
+                ? { output: null, report: { pageCount: 2, warnings: [] } }
                 : {
-                      bookmarks: [
-                          {
-                              ...pending,
-                              pageIndex: 1,
-                              originalDestination: {
-                                  ...pending.originalDestination,
-                                  sourceTarget: 1,
-                              },
-                              items: [
+                      output: null,
+                      report: {
+                          pageCount: 2,
+                          bytes: 0,
+                          appended: false,
+                          data: {
+                              bookmarks: [
                                   {
-                                      ...child,
-                                      pageIndex: 0,
+                                      ...pending,
+                                      pageIndex: 1,
                                       originalDestination: {
-                                          ...child.originalDestination,
-                                          sourceTarget: 0,
+                                          ...pending.originalDestination,
+                                          sourceTarget: 1,
                                       },
+                                      items: [
+                                          {
+                                              ...child,
+                                              pageIndex: 0,
+                                              originalDestination: {
+                                                  ...child.originalDestination,
+                                                  sourceTarget: 0,
+                                              },
+                                          },
+                                      ],
                                   },
                               ],
                           },
-                      ],
+                      },
                   },
         );
         const source = await resolvePageMetadataSourceTargets(metadata, '/source.pdf', {
@@ -128,12 +130,20 @@ describe('page metadata remap', () => {
     });
 
     it("leaves the document's own page labels to the page engine and remaps unsaved ones as ranges", async () => {
-        mocks.runDesktopPageOpsWasm.mockResolvedValue({
-            bookmarks: [],
-            pageLabels: [
-                { pageIndex: 0, style: 'r', prefix: 'front-' },
-                { pageIndex: 2, style: 'D', prefix: 'chapter-' },
-            ],
+        mocks.runDesktopEngine.mockResolvedValue({
+            output: null,
+            report: {
+                pageCount: 4,
+                bytes: 0,
+                appended: false,
+                data: {
+                    bookmarks: [],
+                    pageLabels: [
+                        { pageIndex: 0, style: 'r', prefix: 'front-' },
+                        { pageIndex: 2, style: 'D', prefix: 'chapter-' },
+                    ],
+                },
+            },
         });
         const front = { startPage: 1, style: 'r' as const, prefix: 'front-', startNumber: 1 };
         const read = (prefix: string) =>
@@ -284,7 +294,7 @@ describe('page metadata remap', () => {
         ]);
     });
 
-    it('refuses an in-place append when the working-copy inode is shared', async () => {
+    it('refuses a metadata remap when the working-copy inode is shared', async () => {
         const originalPath = join(tempRoot, 'original.pdf');
         const workingCopyPath = join(tempRoot, 'working.pdf');
         writeFileSync(originalPath, 'pdf');
@@ -306,6 +316,6 @@ describe('page metadata remap', () => {
                 cancelGroup: 'page-remap-shared-inode',
             }),
         ).rejects.toThrow('exclusively owned working-copy inode');
-        expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
+        expect(mocks.runDesktopEngine).not.toHaveBeenCalled();
     });
 });

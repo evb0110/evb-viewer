@@ -11,18 +11,18 @@ function center(node) {
     return [String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2))];
 }
 
-function findProbe(adb) {
+async function findProbe(adb) {
     let expanded = false;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
         // PDF preparation is asynchronous and a translucent chooser can leave
         // document.hasFocus() true. Probing the changing WebView before Android
         // focuses its chooser can crash UIAutomator during Binder teardown.
-        const windows = adb(['shell', 'dumpsys', 'window', 'displays']).toString();
+        const windows = (await adb(['shell', 'dumpsys', 'window', 'displays'])).toString();
         if (!/mCurrentFocus=Window\{[^}\n]*ChooserActivity/u.test(windows)) {
             continue;
         }
-        const xml = adb(['shell', '-tt', 'uiautomator dump /dev/tty']).toString();
+        const xml = (await adb(['shell', '-tt', 'uiautomator dump /dev/tty'])).toString();
         const target = xml.match(/<node [^>]*(?:text|content-desc)="EVB Probe"[^>]*>/u)?.[0];
         if (target) {
             assert.doesNotMatch(xml, /(?:text|content-desc)="EVB Viewer"/u, 'EVB must not offer to share to itself');
@@ -32,7 +32,7 @@ function findProbe(adb) {
         const handle = xml.match(/<node [^>]*resource-id="android:id\/drag"[^>]*>/u)?.[0];
         if (handle && !expanded) {
             const [x, y] = center(handle);
-            adb(['shell', 'input', 'swipe', x, y, x, '0']);
+            await adb(['shell', 'input', 'swipe', x, y, x, '0']);
             expanded = true;
         }
     }
@@ -48,8 +48,8 @@ export async function runShareSmoke(page, adb, name) {
         return findProbe(adb);
     };
     const receipt = 'files/' + name;
-    const delivered = () =>
-        adb(['shell', "run-as com.evbviewer.app.test sh -c 'if test -s " + receipt + "; then echo received; fi'"])
+    const delivered = async () =>
+        (await adb(['shell', "run-as com.evbviewer.app.test sh -c 'if test -s " + receipt + "; then echo received; fi'"]))
             .toString()
             .trim() === 'received';
     const expectViewer = async () => {
@@ -63,7 +63,7 @@ export async function runShareSmoke(page, adb, name) {
     await menu('View').click();
     await page.getByRole('dialog', { name: 'View', exact: true }).waitFor();
     await page.getByRole('menuitemradio', { name: 'Single Page', exact: true }).waitFor();
-    adb(['shell', 'input', 'keyevent', 'BACK']);
+    await adb(['shell', 'input', 'keyevent', 'BACK']);
     await menu('View').waitFor();
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-submenu-id') === 'view');
     const search = page.getByRole('textbox', { name: 'Search tools', exact: true });
@@ -80,9 +80,9 @@ export async function runShareSmoke(page, adb, name) {
     await page.getByRole('dialog', { name: 'More tools', exact: true }).waitFor({ state: 'hidden' });
 
     await share();
-    adb(['shell', 'input', 'keyevent', 'BACK']);
+    await adb(['shell', 'input', 'keyevent', 'BACK']);
     await expectViewer();
-    assert.equal(delivered(), false, 'Backing out must not send a document');
+    assert.equal(await delivered(), false, 'Backing out must not send a document');
 
     // A fresh, unsaved edit must reach the receiver rather than the imported file.
     const note = 'Share ' + randomUUID();
@@ -98,15 +98,15 @@ export async function runShareSmoke(page, adb, name) {
     await editor.press('Escape');
     await editor.waitFor({ state: 'hidden' });
     const [x, y] = await share();
-    adb(['shell', 'input', 'tap', x, y]);
+    await adb(['shell', 'input', 'tap', x, y]);
     // Android can briefly refocus the WebView between dismissing the chooser
     // and starting the recipient. Wait for the recipient's copy, not focus alone.
     const deadline = Date.now() + 30_000;
-    while (!delivered()) {
+    while (!(await delivered())) {
         assert.ok(Date.now() < deadline, 'Read-only recipient did not receive ' + name);
     }
     await expectViewer();
-    const bytes = adb(['exec-out', 'run-as', 'com.evbviewer.app.test', 'cat', receipt]);
+    const bytes = await adb(['exec-out', 'run-as', 'com.evbviewer.app.test', 'cat', receipt]);
     const pdf = await PDFDocument.load(bytes);
     assert.equal(pdf.getPageCount(), 2);
     const annotations = pdf.getPage(0).node.Annots()?.asArray() ?? [];

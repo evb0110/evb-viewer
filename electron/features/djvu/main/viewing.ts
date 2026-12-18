@@ -8,7 +8,6 @@ import { isAllowedDjvuTempPdfPath } from '@electron/features/djvu/main/isAllowed
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { runtimeConfig } from '@electron/runtimeConfig';
 import { createLogger } from '@electron/utils/createLogger';
-import { isJobBrokerLowMemoryAdmissionError, JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS } from '@electron/resources/jobBroker';
 import { getErrorMessage } from '@electron/utils/error';
 import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 import { isErrnoException } from '@contracts/runtimeGuards';
@@ -202,7 +201,7 @@ export async function getAdmittedDjvuViewingSource(djvuPath: string, senderId: n
         : null;
 }
 
-/** Read only the header before admitting a source to any DjVuLibre probe. */
+/** Read only the header before admitting a source to any DjVu probe. */
 async function readDjvuInputFormat(djvuPath: string) {
     const handle = await open(djvuPath, 'r');
     try {
@@ -264,15 +263,12 @@ export async function handleDjvuOpenForViewing(
         }
         await waitForTestDjvuOpenHold(signal);
         // A DjVu header whose container is shorter than it declares still goes
-        // to DjVuLibre, which can show the pages it holds; only a failure
+        // to DjVu, which can show the pages it holds; only a failure
         // below is reported as a damaged document.
         // The page-source probe can fail on a file the plain page count still
         // reads, so a genuine probe failure falls back; cancellation does not.
-        const pageSourceInfo = await getDjvuPageSourceInfoForViewing(djvuPath, 1, {
-            ...probeOptions,
-            memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-        }).catch((error: unknown) => {
-            if (isDjvuOpenCanceled(error, signal) || isJobBrokerLowMemoryAdmissionError(error)) {
+        const pageSourceInfo = await getDjvuPageSourceInfoForViewing(djvuPath, 1, probeOptions).catch((error: unknown) => {
+            if (isDjvuOpenCanceled(error, signal)) {
                 throw error;
             }
             return null;

@@ -110,6 +110,11 @@ GRADLE
 }
 prepare "$work/old" "$historical" HistoricalStable
 prepare "$work/new" "$current" ChannelSwitch
+git archive "$current" native public/fonts/annotation | tar -x -C "$work/new"
+if [[ "$expectedAbi" == x86_64 ]]; then
+    # Change only the archived disposable fixture, never the release build.
+    echo "android.buildTypes.release.ndk.abiFilters.with { clear(); add('x86_64') }" >> "$work/new/android/app/build.gradle"
+fi
 
 python3 - "$work/new/android/app/src/main/java/com/evbviewer/app/ota/UpdaterPlugin.kt" <<'PY'
 from pathlib import Path
@@ -157,7 +162,7 @@ cp -R android/app/src/main/assets/public "$newAssets/public"
 node --input-type=module <<'NODE'
 import { readFileSync } from 'node:fs';
 const web = JSON.parse(readFileSync('android/app/src/main/assets/evb-web-manifest.json', 'utf8'));
-if (web.version !== '0.1.606' || web.bridgeAbi !== 6) throw Error('Build the current Android workspace with EVB_APP_VERSION=0.1.606 first');
+if (web.version !== '0.1.606' || web.bridgeAbi !== 8) throw Error('Build the current Android workspace with EVB_APP_VERSION=0.1.606 first');
 NODE
 
 build() {
@@ -177,7 +182,7 @@ NODE
     gradle "$project" "-PevbChannel=$channel" :app:packageRelease
     local apk="$work/feed/EVB-Viewer-$version-android-arm64.apk"
     cp "$project/android/app/build/outputs/apk/release/app-release.apk" "$apk"
-    if [[ "$abi" == 6 ]]; then
+    if [[ "$abi" == 8 ]]; then
         node --input-type=module - "$work" "$assets" "$current" "$channel" <<'NODE'
 import { createAndroidReleaseArtifacts } from './scripts/release/androidReleaseArtifacts.mjs';
 const [work, assets, commitSha, channel] = process.argv.slice(2);
@@ -192,12 +197,12 @@ NODE
     fi
 }
 
-# The three ABI 6 fixtures intentionally share the candidate web payload.
+# The three ABI 8 fixtures intentionally share the candidate web payload.
 # Their embedded/native release metadata, signed manifests and APKs differ.
 echo "Historical .605 $historical; channel-aware candidate $current"
-build "$work/new" 0.1.606 106060 stable 6
-build "$work/new" 0.1.607-nightly.20261215.1 106061 nightly 6
-build "$work/new" 0.1.607 106070 stable 6
+build "$work/new" 0.1.606 106060 stable 8
+build "$work/new" 0.1.607-nightly.20261215.1 106061 nightly 8
+build "$work/new" 0.1.607 106070 stable 8
 cp "$work/feed/"*.{apk,json.sig} "$work/new/android/app/src/androidTest/assets/"
 cp "$work/feed/"*web-manifest.json "$work/new/android/app/src/androidTest/assets/"
 cp "$work/feed/"EVB-Viewer-0.1.606-android-{arm64.apk,web-manifest.json,web-manifest.json.sig} "$work/old/android/app/src/androidTest/assets/"
@@ -205,8 +210,7 @@ gradle "$work/new" :app:assembleReleaseAndroidTest
 build "$work/old" 0.1.605 106050 stable 5
 gradle "$work/old" :app:assembleReleaseAndroidTest
 runner=android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
-# The public package names say arm64. A supplemental x64 execution is meaningful
-# only while all six locally built packages actually contain portable bytecode.
+# Check the exact native payload in each disposable package.
 fixtures=("$work/feed/"*.apk "$work/old/$runner" "$work/new/$runner")
 [[ ${#fixtures[@]} == 6 ]]
 for package in "${fixtures[@]}"; do
@@ -215,16 +219,18 @@ for package in "${fixtures[@]}"; do
     grep -Fxq "Signer #1 certificate SHA-256 digest: $EVB_ANDROID_SIGNING_CERT_SHA256" <<<"$receipt"
     openssl dgst -sha256 "$package"
 done
-python3 - "${fixtures[@]}" <<'PY'
+python3 - "$expectedAbi" "${fixtures[@]}" <<'PY'
 import sys
 from zipfile import ZipFile
-for apk in sys.argv[1:]:
+for apk in sys.argv[2:]:
     with ZipFile(apk) as package:
         names = package.namelist()
+        libraries = [n for n in names if n.startswith("lib/") or n.lower().endswith(".so")]
+        expected = [] if "androidTest" in apk or "0.1.605-" in apk else [f"lib/{sys.argv[1]}/libevb_engine.so"]
         if ("classes.dex" not in names or "AndroidManifest.xml" not in names or len(names) != len(set(names))
-                or any(n.startswith("lib/") or n.lower().endswith(".so") for n in names)):
-            raise SystemExit("Fixture contains native code or is not a unique-entry Android bytecode package")
-print("Verified all four APKs and both test runners: one disposable signer, DEX only, no JNI.")
+                or libraries != expected):
+            raise SystemExit("Unexpected fixture contents or engine ABI")
+print("Verified all four APKs and both test runners: one disposable signer, expected engine ABIs.")
 PY
 if [[ "$mode" == --build-only ]]; then
     echo 'Fixture packages signed and built. No installation or consent exercised.'

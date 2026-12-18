@@ -1,0 +1,82 @@
+//! I/O available to a document job. Inputs are immutable snapshots. All names
+//! passed to the scratch methods are relative to this job's private directory.
+use std::io::{self, Write};
+
+pub trait Host {
+    fn input_len(&self, index: usize) -> io::Result<u64>;
+    fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
+    fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>>;
+    fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>>;
+    fn rename(&self, from: &str, to: &str) -> io::Result<()>;
+    fn remove(&self, name: &str) -> io::Result<()>;
+    /// Returns Interrupted when the job is cancelled.
+    fn progress(&self, completed: u32, total: u32) -> io::Result<()>;
+    fn workers(&self) -> usize;
+
+    fn input(&self, index: usize) -> io::Result<Vec<u8>> {
+        let size = usize::try_from(self.input_len(index)?)
+            .map_err(|_| io::Error::other("Input exceeds address space"))?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(size).map_err(io::Error::other)?;
+        data.resize(size, 0);
+        self.read_at(index, 0, &mut data)?;
+        Ok(data)
+    }
+
+    /// Publish a finished page to a subsequent run only after the write succeeds.
+    fn checkpoint(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let staging = format!("{name}.part");
+        {
+            let mut file = self.create(&staging)?;
+            file.write_all(bytes)?;
+            file.flush()?;
+        }
+        self.rename(&staging, name)
+    }
+}
+
+/// Present one snapshot as a seekable input to streaming decoders.
+pub struct Input<'a, H> {
+    host: &'a H,
+    index: usize,
+    offset: u64,
+    len: u64,
+}
+
+impl<'a, H: Host> Input<'a, H> {
+    pub fn open(host: &'a H, index: usize) -> io::Result<Self> {
+        Ok(Self {
+            host,
+            index,
+            offset: 0,
+            len: host.input_len(index)?,
+        })
+    }
+}
+
+impl<H: Host> io::Read for Input<'_, H> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self
+            .len
+            .saturating_sub(self.offset)
+            .min(buffer.len() as u64) as usize;
+        if n != 0 {
+            self.host
+                .read_at(self.index, self.offset, &mut buffer[..n])?;
+            self.offset += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+impl<H: Host> io::Seek for Input<'_, H> {
+    fn seek(&mut self, from: io::SeekFrom) -> io::Result<u64> {
+        self.offset = match from {
+            io::SeekFrom::Start(offset) => Some(offset),
+            io::SeekFrom::End(delta) => self.len.checked_add_signed(delta),
+            io::SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.offset)
+    }
+}

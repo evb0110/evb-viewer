@@ -3,12 +3,7 @@
 import '@app/platform/legacyBrowserBuiltins';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
-import {
-    createDjvuLibreEngine,
-    type IDjvuLibreDocument,
-    type IDjvuPageLayerSummary,
-    type TDjvuLibreModuleFactory,
-} from '@djvu-core/djvuLibreEngine';
+import { createDjvuEngine, type IDjvuDocument } from '@djvu-core/djvuEngine';
 import type {
     IDjvuComponentDirectory,
     IDjvuDocInfo,
@@ -17,12 +12,10 @@ import type {
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
-} from '@djvu-core/djvuLibreTypes';
+} from '@djvu-core/djvuTypes';
 import { buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex } from '@djvu-core/djvuOutline';
 import { compileWasmWithDeadline, handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import { getErrorMessage } from '@app/utils/error';
-import { loadBrowserRasterIoWasmTool } from '@app/platform/browser-api/browserRasterIoWasm';
-import { encodeBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 import {
     createDjvuImageData,
     encodeDjvuCanvas,
@@ -57,12 +50,6 @@ export type TBrowserDjvuWorkerRequest =
       }
     | {
           id: number;
-          type: 'getPageLayerSummary';
-          pageNumber: number;
-          defaultForegroundSubsample?: number;
-      }
-    | {
-          id: number;
           type: 'renderPage';
           pageNumber: number;
           options?: IDjvuRenderPageOptions;
@@ -74,27 +61,6 @@ export type TBrowserDjvuWorkerRequest =
           targetWidth: number;
           targetHeight: number;
           quality: number;
-      }
-    | {
-          id: number;
-          type: 'renderPagePng';
-          pageNumber: number;
-      }
-    | {
-          id: number;
-          type: 'renderMaskPbm';
-          pageNumber: number;
-      }
-    | {
-          id: number;
-          type: 'renderBackgroundRgb';
-          pageNumber: number;
-      }
-    | {
-          id: number;
-          type: 'renderPagePpm';
-          pageNumber: number;
-          options?: Omit<IDjvuRenderPageOptions, 'pixelFormat'>;
       }
     | {
           id: number;
@@ -141,28 +107,11 @@ export type TBrowserDjvuWorkerResponse =
           memory: IWasmLinearMemorySample;
       };
 
-let cachedFactoryPromise: Promise<TDjvuLibreModuleFactory> | null = null;
 let cachedModulePromise: Promise<WebAssembly.Module> | null = null;
-
-function loadDjvuFactory(): Promise<TDjvuLibreModuleFactory> {
-    if (!cachedFactoryPromise) {
-        const moduleUrl = new URL(browserWasmPath('evb-djvulibre.mjs'), self.location.href).href;
-        const pending = (import(/* @vite-ignore */ moduleUrl) as Promise<{ default: TDjvuLibreModuleFactory }>).then(
-            (imported) => imported.default,
-        );
-        pending.catch(() => {
-            if (cachedFactoryPromise === pending) {
-                cachedFactoryPromise = null;
-            }
-        });
-        cachedFactoryPromise = pending;
-    }
-    return cachedFactoryPromise;
-}
 
 function loadDjvuWasmModule(): Promise<WebAssembly.Module> {
     if (!cachedModulePromise) {
-        const wasmUrl = new URL(browserWasmPath('evb-djvulibre.wasm'), self.location.href).href;
+        const wasmUrl = new URL(browserWasmPath('evb-djvu.wasm'), self.location.href).href;
         const pending = compileWasmWithDeadline(wasmUrl, DJVU_FETCH_STALL_TIMEOUT_MS);
         pending.catch(() => {
             if (cachedModulePromise === pending) {
@@ -174,17 +123,9 @@ function loadDjvuWasmModule(): Promise<WebAssembly.Module> {
     return cachedModulePromise;
 }
 
-const engine = createDjvuLibreEngine({
-    loadEngine: async () => {
-        const [factory, module] = await Promise.all([loadDjvuFactory(), loadDjvuWasmModule()]);
-        return {
-            factory,
-            module,
-        };
-    },
-});
+const engine = createDjvuEngine({ loadEngine: loadDjvuWasmModule });
 
-let activeDoc: IDjvuLibreDocument | null = null;
+let activeDoc: IDjvuDocument | null = null;
 let activeOpenState: { initBytes: Uint8Array; hasComponents: boolean } | null = null;
 let cachedDocInfo: IDjvuDocInfo | null = null;
 let cachedPageComponentMap: Map<string, number> | null = null;
@@ -252,7 +193,7 @@ function attachComponentPort(port: MessagePort) {
     };
 }
 
-async function ensureActiveDoc(): Promise<IDjvuLibreDocument> {
+async function ensureActiveDoc(): Promise<IDjvuDocument> {
     if (!activeDoc) {
         if (!activeOpenState) {
             throw new Error('No DjVu document is open in this worker');
@@ -276,7 +217,7 @@ function recycleEngineIfAboveHighWater(): void {
     engine.dispose();
 }
 
-async function ensureDocInfo(doc: IDjvuLibreDocument): Promise<IDjvuDocInfo> {
+async function ensureDocInfo(doc: IDjvuDocument): Promise<IDjvuDocInfo> {
     if (!cachedDocInfo) {
         cachedDocInfo = await doc.getDocInfo();
         cachedPageComponentMap = buildDjvuPageComponentMap(cachedDocInfo.files);
@@ -337,12 +278,6 @@ async function handleRequest(
             const info: IDjvuPageInfo = await (await ensureActiveDoc()).getPageInfo(request.pageNumber);
             return { data: info };
         }
-        case 'getPageLayerSummary': {
-            const summary: IDjvuPageLayerSummary = await (
-                await ensureActiveDoc()
-            ).getPageLayerSummary(request.pageNumber, request.defaultForegroundSubsample);
-            return { data: summary };
-        }
         case 'renderPage': {
             const doc = await ensureActiveDoc();
             const rendered: IDjvuRenderedPage = await doc.renderPage(request.pageNumber, request.options);
@@ -373,39 +308,6 @@ async function handleRequest(
             } finally {
                 releaseDjvuCanvas(canvas);
             }
-        }
-        case 'renderPagePng': {
-            const encoded = await encodeBrowserDjvuPagePng(await ensureActiveDoc(), loadBrowserRasterIoWasmTool, request.pageNumber);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: encoded,
-                ...(encoded ? { transfer: toTransferable(encoded.png) } : {}),
-            };
-        }
-        case 'renderMaskPbm': {
-            const pbm = await (await ensureActiveDoc()).renderMaskPbm(request.pageNumber);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: pbm,
-                ...(pbm ? { transfer: toTransferable(pbm) } : {}),
-            };
-        }
-        case 'renderBackgroundRgb': {
-            const bg = await (await ensureActiveDoc()).renderBackgroundRgb(request.pageNumber);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: bg,
-                ...(bg ? { transfer: toTransferable(bg.rgb) } : {}),
-            };
-        }
-        case 'renderPagePpm': {
-            const doc = await ensureActiveDoc();
-            const result = await doc.renderPagePpm(request.pageNumber, request.options);
-            recycleEngineIfAboveHighWater();
-            return {
-                data: result,
-                ...(result ? { transfer: toTransferable(result.ppm) } : {}),
-            };
         }
         case 'getOutline': {
             const outline: IDjvuOutlineRawItem[] = await (await ensureActiveDoc()).getOutline();

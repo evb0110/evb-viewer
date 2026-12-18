@@ -1,8 +1,5 @@
-import { encodeRgbPngFallback } from '@app/platform/browser-api/encodeRgbPngFallback';
-import { runBrowserScanCleanupWorkerRequest, warmBrowserRasterIoPngWasm } from '@app/platform/browser-api/browserScanCleanupWorkerClient';
-import { openBrowserTiffStageClient } from '@app/platform/browser-api/browserTiffExportWorkerClient';
-import { BROWSER_TIFF_STAGE_LOCK_FILE, BROWSER_TIFF_STAGE_ROOT_DIR } from '@app/platform/browser-api/browserTiffStage';
-import { compileBrowserRasterIoWasmOnce } from '@app/platform/browser-api/browserRasterIoWasm';
+import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
+import type { RasterSize } from '@contracts/engine.generated';
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
     const owned = new Uint8Array(bytes.byteLength);
@@ -18,12 +15,14 @@ async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
     return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function extractPngFirstFilterByte(png: Uint8Array): Promise<number> {
+async function inspectPngStructure(png: Uint8Array): Promise<{ firstFilter: number; chunkTypes: string[] }> {
     const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
     const chunks: Uint8Array[] = [];
+    const chunkTypes: string[] = [];
     for (let offset = 8; offset < png.byteLength;) {
         const length = view.getUint32(offset, false);
         const type = String.fromCharCode(png[offset + 4]!, png[offset + 5]!, png[offset + 6]!, png[offset + 7]!);
+        chunkTypes.push(type);
         if (type === 'IDAT') {
             chunks.push(png.subarray(offset + 8, offset + 8 + length));
         }
@@ -37,7 +36,7 @@ async function extractPngFirstFilterByte(png: Uint8Array): Promise<number> {
         pos += chunk.byteLength;
     }
     const inflated = await inflateZlib(idat);
-    return inflated[0]!;
+    return { firstFilter: inflated[0]!, chunkTypes };
 }
 
 async function decodePngToRgbaHash(png: Uint8Array): Promise<{ width: number; height: number; rgbaHash: string }> {
@@ -59,21 +58,18 @@ async function decodePngToRgbaHash(png: Uint8Array): Promise<{ width: number; he
     }
 }
 
-function makeRgbPpm(width: number, height: number, seed: number): { ppm: Uint8Array<ArrayBuffer>; rgb: Uint8Array<ArrayBuffer> } {
-    const rgb = new Uint8Array(width * height * 3);
+function makeOpaqueRgbaPattern(width: number, height: number, seed: number): Uint8Array<ArrayBuffer> {
+    const rgba = new Uint8Array(width * height * 4);
     for (let y = 0; y < height; y += 1) {
         for (let x = 0; x < width; x += 1) {
-            const idx = (y * width + x) * 3;
-            rgb[idx] = (x * 7 + y * 3 + seed) & 0xff;
-            rgb[idx + 1] = (x * 5 + y * 11 + seed * 3) & 0xff;
-            rgb[idx + 2] = ((x ^ y) * 13 + seed * 7) & 0xff;
+            const idx = (y * width + x) * 4;
+            rgba[idx] = (x * 7 + y * 3 + seed) & 0xff;
+            rgba[idx + 1] = (x * 5 + y * 11 + seed * 3) & 0xff;
+            rgba[idx + 2] = ((x ^ y) * 13 + seed * 7) & 0xff;
+            rgba[idx + 3] = 255;
         }
     }
-    const header = new TextEncoder().encode(`P6\n${width} ${height}\n255\n`);
-    const ppm = new Uint8Array(header.byteLength + rgb.byteLength);
-    ppm.set(header, 0);
-    ppm.set(rgb, header.byteLength);
-    return { ppm, rgb };
+    return rgba;
 }
 
 function makeRgbaPattern(width: number, height: number, seed: number): Uint8Array<ArrayBuffer> {
@@ -179,143 +175,62 @@ async function decodeClassicDeflateTiffInBrowser(bytes: Uint8Array) {
     return pages;
 }
 
-async function listStageSessionEntries(): Promise<string[]> {
-    const root = await navigator.storage.getDirectory();
-    let stageRoot: FileSystemDirectoryHandle;
-    try {
-        stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: false });
-    } catch {
-        return [];
+async function exportTiff(sizes: RasterSize[], pages: Uint8Array<ArrayBuffer>[], maxPartBytes?: number, cancel?: AbortController) {
+    const { report, output } = await runBrowserEngine<'image-export'>(
+        {
+            kind: 'image-export',
+            options: { source: { rgba: sizes }, format: 'multipage-tiff', desktop: false, ...(maxPartBytes ? { maxPartBytes } : {}) },
+        },
+        pages.map((page) => new Blob([page])),
+        {
+            signal: cancel?.signal,
+            onProgress(done) {
+                if (done === 1) {
+                    cancel?.abort();
+                }
+            },
+        },
+    );
+    if (!output) {
+        throw new Error('Missing TIFF');
     }
-    const entries: string[] = [];
-    for await (const [name] of (stageRoot as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
-        entries.push(name);
-    }
-    return entries;
+    return Promise.all(
+        report.files.map(async (file) => new Uint8Array(await output.slice(file.offset, file.offset + file.length).arrayBuffer())),
+    );
 }
 
-let pendingPreviewPpm: Uint8Array<ArrayBuffer> | null = null;
-let pendingPreviewController: AbortController | null = null;
-
 const scenarios = {
-    async startColdPreviewPngWhileWasmHeld() {
-        const { ppm, rgb } = makeRgbPpm(320, 240, 11);
-        const expectedJsPng = encodeRgbPngFallback(320, 240, rgb);
-        const expectedDecoded = await decodePngToRgbaHash(expectedJsPng);
-
-        pendingPreviewPpm = ppm;
-        pendingPreviewController = new AbortController();
-
-        // Server holds /wasm/evb-raster-io.wasm until after this cold encode returns.
-        // Kick off warmup, then immediately dispatch encode-png without waiting.
-        warmBrowserRasterIoPngWasm();
-        const coldResult = await runBrowserScanCleanupWorkerRequest('encode-png', { ppm: ppm.slice() }, pendingPreviewController.signal);
-        const coldDecoded = await decodePngToRgbaHash(coldResult.png);
-
-        return {
-            // IHDR color type: the Wasm encoder writes RGB (2), the browser's RGBA (6).
-            coldColorType: coldResult.png[25]!,
-            expectedHash: expectedDecoded.rgbaHash,
-            coldHash: coldDecoded.rgbaHash,
-            coldPngBytes: coldResult.png.byteLength,
-        };
-    },
-
-    async finishWarmPreviewPngAfterWasmReleased() {
-        if (!pendingPreviewPpm || !pendingPreviewController) {
-            throw new Error('Cold preview PNG scenario was not started');
-        }
-        // Wait for the released warmup response to compile and broadcast to active workers.
-        // Flushing one microtask ensures warmBrowserRasterIoPngWasm()'s `.then()` callback has
-        // posted the precompiled module to the worker queue ahead of the next encode-png message.
-        await compileBrowserRasterIoWasmOnce();
-        await Promise.resolve();
-
-        const warmResult = await runBrowserScanCleanupWorkerRequest(
-            'encode-png',
-            { ppm: pendingPreviewPpm.slice() },
-            pendingPreviewController.signal,
-        );
-        const warmFilter = await extractPngFirstFilterByte(warmResult.png);
-        const warmDecoded = await decodePngToRgbaHash(warmResult.png);
-
-        return {
-            warmFilter,
-            warmHash: warmDecoded.rgbaHash,
-            warmPngBytes: warmResult.png.byteLength,
-        };
-    },
-
-    async reclaimAbandonedOpfsSessionWhilePreservingActiveSibling() {
-        const pageRgba = makeRgbaPattern(64, 48, 9);
-        const expectedHash = await sha256Hex(pageRgba);
-
-        // 1. Open an active session that holds its exclusive `.lock` handle.
-        const activeClient = await openBrowserTiffStageClient();
-        if (!activeClient) {
-            throw new Error('Expected active TIFF stage client in Chromium OPFS');
-        }
-        let secondClient: Awaited<ReturnType<typeof openBrowserTiffStageClient>> = null;
-        let thirdClient: Awaited<ReturnType<typeof openBrowserTiffStageClient>> = null;
-        try {
-            await activeClient.appendPage({ width: 64, height: 48, dpiX: 150, dpiY: 150, rgba: pageRgba.slice() });
-
-            // 2. Plant an unlocked abandoned sibling directory (simulating a crashed tab).
-            const root = await navigator.storage.getDirectory();
-            const stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: true });
-            const abandonedDir = await stageRoot.getDirectoryHandle('session-abandoned-crash', { create: true });
-            await abandonedDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, { create: true });
-            await abandonedDir.getFileHandle('part-001.tif', { create: true });
-
-            // 3. Opening a second session must reclaim the abandoned dir while preserving the locked active sibling.
-            secondClient = await openBrowserTiffStageClient();
-            if (!secondClient) {
-                throw new Error('Expected second TIFF stage client in Chromium OPFS');
-            }
-            const entriesAfterSecondOpen = await listStageSessionEntries();
-
-            // 4. Finalize activeClient's part (closing part-001.tif while keeping `.lock` open for host streaming)
-            //    and open a third session to confirm `.lock` still protects activeClient during copy.
-            const finished = await activeClient.finish();
-            if (!finished.completedPart) {
-                throw new Error('Expected finalized part from activeClient');
-            }
-            thirdClient = await openBrowserTiffStageClient();
-            if (!thirdClient) {
-                throw new Error('Expected third TIFF stage client in Chromium OPFS');
-            }
-            const entriesAfterThirdOpen = await listStageSessionEntries();
-
-            const chunks: Uint8Array[] = [];
-            await activeClient.copyStagedPartToSink(finished.completedPart.fileName, {
-                write: async (chunk) => {
-                    chunks.push(chunk.slice());
+    async enginePngRoundTrip() {
+        const rgba = makeOpaqueRgbaPattern(320, 240, 11);
+        const expectedHash = await sha256Hex(rgba);
+        const { report, output } = await runBrowserEngine<'image-export'>(
+            {
+                kind: 'image-export',
+                options: {
+                    source: { rgba: [{ width: 320, height: 240, dpiX: 300, dpiY: 300 }] },
+                    format: 'png',
+                    desktop: false,
                 },
-                close: async () => undefined,
-                abort: async () => true,
-            });
-            const bytes = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
-            let pos = 0;
-            for (const c of chunks) {
-                bytes.set(c, pos);
-                pos += c.byteLength;
-            }
-            const decodedActive = await decodeClassicDeflateTiffInBrowser(bytes);
-
-            return {
-                activeSessionId: activeClient.sessionId,
-                secondSessionId: secondClient.sessionId,
-                thirdSessionId: thirdClient.sessionId,
-                entriesAfterSecondOpen,
-                entriesAfterThirdOpen,
-                expectedHash,
-                decodedActiveHash: decodedActive[0]?.rgbaHash ?? '',
-            };
-        } finally {
-            await thirdClient?.dispose();
-            await secondClient?.dispose();
-            await activeClient.dispose();
+            },
+            [new Blob([rgba])],
+        );
+        if (!output || report.files.length !== 1) {
+            throw new Error('Engine PNG export produced unexpected output');
         }
+        const entry = report.files[0]!;
+        const png = new Uint8Array(await output.slice(entry.offset, entry.offset + entry.length).arrayBuffer());
+        const structure = await inspectPngStructure(png);
+        const decoded = await decodePngToRgbaHash(png);
+        return {
+            signature: [...png.subarray(0, 8)],
+            firstFilter: structure.firstFilter,
+            hasPhysBeforeIdat:
+                structure.chunkTypes.includes('pHYs') && structure.chunkTypes.indexOf('pHYs') < structure.chunkTypes.indexOf('IDAT'),
+            width: decoded.width,
+            height: decoded.height,
+            expectedHash,
+            decodedHash: decoded.rgbaHash,
+        };
     },
 
     async stagedMultiPageDeflateTiffAndSplit() {
@@ -325,129 +240,41 @@ const scenarios = {
         const expected1 = await sha256Hex(page1);
         const expected2 = await sha256Hex(page2);
 
-        const client1 = await openBrowserTiffStageClient();
-        if (!client1) {
-            throw new Error('Expected seekable OPFS TIFF stage client to be available in Chromium');
-        }
-        let part1Bytes = new Uint8Array(0);
-        try {
-            const a1 = await client1.appendPage({ width: 500, height: 300, dpiX: 240, dpiY: 360, rgba: page1.slice() });
-            const a2 = await client1.appendPage({ width: 41, height: 29, dpiX: 150, dpiY: 300, rgba: page2.slice() });
-            const fin = await client1.finish();
-            if (a1.completedPart !== null || a2.completedPart !== null || fin.completedPart === null) {
-                throw new Error('Expected one finalized TIFF part');
-            }
-            const chunks: Uint8Array[] = [];
-            await client1.copyStagedPartToSink(fin.completedPart.fileName, {
-                write: async (chunk) => {
-                    chunks.push(chunk.slice());
-                },
-                close: async () => undefined,
-                abort: async () => true,
-            });
-            const totalLen = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-            part1Bytes = new Uint8Array(totalLen);
-            let pos = 0;
-            for (const c of chunks) {
-                part1Bytes.set(c, pos);
-                pos += c.byteLength;
-            }
-            await client1.removePart(fin.completedPart.fileName);
-        } finally {
-            await client1.dispose();
+        const [part1Bytes] = await exportTiff(
+            [
+                { width: 500, height: 300, dpiX: 240, dpiY: 360 },
+                { width: 41, height: 29, dpiX: 150, dpiY: 300 },
+            ],
+            [page1, page2],
+        );
+        if (!part1Bytes) {
+            throw new Error('Missing first part');
         }
         const decodedSinglePart = await decodeClassicDeflateTiffInBrowser(part1Bytes);
-        const remainingAfterSingle = await listStageSessionEntries();
-
-        // 2. Dynamic part split at a low test limit in real Chromium OPFS.
         const splitPages = [1, 2, 3, 4].map((n) => makeRgbaPattern(200, 140, n * 17));
         const splitExpectedHashes = await Promise.all(splitPages.map((p) => sha256Hex(p)));
-        // Probe single-page compressed size with a quick session.
-        const probeClient = await openBrowserTiffStageClient();
-        let probeLimit = 0;
-        try {
-            await probeClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice() });
-            const pFin = await probeClient!.finish();
-            probeLimit = pFin.completedPart!.byteLength + 1024;
-        } finally {
-            await probeClient!.dispose();
-        }
-
-        const splitParts: Uint8Array[] = [];
-        const splitClient = await openBrowserTiffStageClient({ maxPartByteLength: probeLimit });
-        try {
-            const readAndDrop = async (fileName: string) => {
-                const chunks: Uint8Array[] = [];
-                await splitClient!.copyStagedPartToSink(fileName, {
-                    write: async (chunk) => {
-                        chunks.push(chunk.slice());
-                    },
-                    close: async () => undefined,
-                    abort: async () => true,
-                });
-                const buf = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
-                let pos = 0;
-                for (const c of chunks) {
-                    buf.set(c, pos);
-                    pos += c.byteLength;
-                }
-                splitParts.push(buf);
-                await splitClient!.removePart(fileName);
-            };
-            for (const rgba of splitPages) {
-                const { completedPart } = await splitClient!.appendPage({
-                    width: 200,
-                    height: 140,
-                    dpiX: 300,
-                    dpiY: 300,
-                    rgba: rgba.slice(),
-                });
-                if (completedPart !== null) {
-                    await readAndDrop(completedPart.fileName);
-                }
-            }
-            const { completedPart: finalPart } = await splitClient!.finish();
-            if (finalPart !== null) {
-                await readAndDrop(finalPart.fileName);
-            }
-        } finally {
-            await splitClient!.dispose();
-        }
-        const decodedSplitPages = (await Promise.all(splitParts.map((part) => decodeClassicDeflateTiffInBrowser(part)))).flat();
-        const remainingAfterSplit = await listStageSessionEntries();
-
-        // 3. Real Chromium K1 cancellation while holding an active FileSystemSyncAccessHandle.
-        const abortController = new AbortController();
-        const cancelClient = await openBrowserTiffStageClient({ signal: abortController.signal });
+        const size = { width: 200, height: 140, dpiX: 300, dpiY: 300 };
+        const probeLimit = (await exportTiff([size], [splitPages[0]!]))[0]!.length + 1024;
+        const sizes = splitPages.map(() => size);
+        const splitParts = await exportTiff(sizes, splitPages, probeLimit);
+        const decodedSplitPages = (await Promise.all(splitParts.map(decodeClassicDeflateTiffInBrowser))).flat();
         let cancelErrorName = '';
         try {
-            await cancelClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice() });
-            // Handle is actively open in the dedicated worker right now; abort triggers terminate() + K1 OPFS cleanup!
-            abortController.abort(new DOMException('Canceled mid-export', 'AbortError'));
-            try {
-                await cancelClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[1]!.slice() });
-            } catch (error) {
-                cancelErrorName = error instanceof Error || error instanceof DOMException ? error.name : String(error);
-            }
-        } finally {
-            await cancelClient!.dispose();
+            await exportTiff(sizes, splitPages, undefined, new AbortController());
+        } catch (error) {
+            cancelErrorName = error instanceof Error || error instanceof DOMException ? error.name : String(error);
         }
-        const remainingAfterCancel = await listStageSessionEntries();
-
         return {
             uncompressedBytes: page1.byteLength + page2.byteLength,
             compressedBytes: part1Bytes.byteLength,
             expected1,
             expected2,
             decodedSinglePart,
-            remainingAfterSingle,
             splitLimit: probeLimit,
             splitPartSizes: splitParts.map((p) => p.byteLength),
             splitExpectedHashes,
             splitDecodedHashes: decodedSplitPages.map((p) => p.rgbaHash),
-            remainingAfterSplit,
             cancelErrorName,
-            remainingAfterCancel,
         };
     },
 };

@@ -19,7 +19,7 @@ import { requireLeaseId } from '@contracts/shared';
 
 const validValidation = {
     isValid: true,
-    tool: 'qpdf' as const,
+    tool: 'native' as const,
     errors: [],
     warnings: [],
 };
@@ -35,8 +35,8 @@ const validStagedOutput = {
         inode: '2',
     },
     validations: {
-        qpdfCheck: true,
-        qpdfResult: validValidation,
+        structureCheck: true,
+        structureResult: validValidation,
         tailCheck: true,
         semanticCheck: false,
         fsynced: true,

@@ -20,22 +20,20 @@ export function resolveOutputPathConflict(file: IImageExportTarget, reservedPath
     if (stagedPath !== undefined && resolve(dirname(stagedPath)) !== resolve(dirname(targetPath))) {
         throw new Error(`Image export staged output is not beside its target: ${targetPath}`);
     }
-    if (allowOverwrite) {
-        const candidatePath = protectedSuffix ? buildOutputPathWithSuffix(targetPath, protectedSuffix) : targetPath;
-        if (reservedPaths.has(normalizePathForLookup(candidatePath))) {
-            throw new Error(`Duplicate image export target: ${candidatePath}`);
+    for (let conflict = 0; ; conflict += 1) {
+        const suffix = conflict ? `${protectedSuffix}-${conflict}` : protectedSuffix;
+        const candidate = suffix ? buildOutputPathWithSuffix(targetPath, suffix) : targetPath;
+        // Keep the identity we actually reserved. Another writer can replace
+        // the path with a symlink between reservation and publication.
+        const reservedKey = normalizePathForLookup(candidate);
+        if (!reservedPaths.has(reservedKey) && (allowOverwrite || !existsSync(candidate))) {
+            reservedPaths.add(reservedKey);
+            return { targetPath: candidate, reservedKey };
         }
-        reservedPaths.add(normalizePathForLookup(candidatePath));
-        return candidatePath;
+        if (allowOverwrite) {
+            throw new Error(`Duplicate image export target: ${candidate}`);
+        }
     }
-    let candidatePath = buildOutputPathWithSuffix(targetPath, protectedSuffix);
-    let conflictNumber = 1;
-    while (reservedPaths.has(normalizePathForLookup(candidatePath)) || existsSync(candidatePath)) {
-        candidatePath = buildOutputPathWithSuffix(targetPath, `${protectedSuffix}-${conflictNumber}`);
-        conflictNumber += 1;
-    }
-    reservedPaths.add(normalizePathForLookup(candidatePath));
-    return candidatePath;
 }
 
 interface IOutputPathTarget {
@@ -48,14 +46,15 @@ export function resolveSuffixedOutputPathConflicts(
     allowSingleOverwrite = true,
     reservedPaths = new Set<string>(),
 ) {
-    return targets.map(({ path, suffix }) =>
-        resolveOutputPathConflict(
-            {
-                targetPath: path,
-                suffix,
-                allowOverwrite: targets.length === 1 && allowSingleOverwrite,
-            },
-            reservedPaths,
-        ),
+    return targets.map(
+        ({ path, suffix }) =>
+            resolveOutputPathConflict(
+                {
+                    targetPath: path,
+                    suffix,
+                    allowOverwrite: targets.length === 1 && allowSingleOverwrite,
+                },
+                reservedPaths,
+            ).targetPath,
     );
 }

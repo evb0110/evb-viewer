@@ -26,7 +26,7 @@ const validStagedArtifact = {
         inode: '2',
     },
     validations: {
-        qpdfCheck: false,
+        structureCheck: false,
         tailCheck: false,
         semanticCheck: false,
         fsynced: false,
@@ -241,7 +241,7 @@ describe('feature IPC codec maps', () => {
             ...validStagedArtifact,
             validations: {
                 ...validStagedArtifact.validations,
-                qpdfCheck: true,
+                structureCheck: true,
             },
         };
 

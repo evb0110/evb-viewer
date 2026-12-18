@@ -362,7 +362,6 @@ import {
     resolveScanCleanupOutputPlacement,
     resolveScanCleanupPageLayout,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/public';
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
@@ -469,7 +468,6 @@ const {
     sourceSha256 = null,
     pageSource = null,
     pageSourcePending = false,
-    pdfPageBorrow = null,
     ownerId = null,
     sessionState = null,
     active = undefined,
@@ -485,7 +483,6 @@ const {
     sourceSha256?: string | null;
     pageSource?: IDocumentPageSource | null;
     pageSourcePending?: boolean;
-    pdfPageBorrow?: IScanCleanupPdfPageBorrow | null;
     /** Stable per-tab owner id when view session state starts fresh. */
     ownerId?: string | null;
     sessionState?: IScanCleanupTabSessionState | null;
@@ -528,7 +525,6 @@ const workspaceSession = useScanCleanupWorkspaceSession({
     totalPages: () => totalPages,
     initialPreviewPage: () => sessionState?.previewPage,
     initialPreviewViewMode: () => sessionState?.previewViewMode,
-    pdfPageBorrow: () => pdfPageBorrow,
     saveViewState: (state) => emit('update:session-state', state),
 });
 const {

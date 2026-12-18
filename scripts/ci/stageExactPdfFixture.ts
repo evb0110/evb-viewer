@@ -1,24 +1,14 @@
-import { BROWSER_QPDF_ENGINE_WASM_SHA256 } from '@contracts/browserQpdfEngine';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { fsyncFile } from '@electron/utils/fsyncPath';
-import {
-    executeDesktopQpdfCommand,
-    loadQpdfModuleFactory,
-    loadQpdfWasmModule,
-    resolveDesktopQpdfMjsPath,
-    resolveDesktopQpdfWasmPath,
-    type IDesktopQpdfResult,
-    type TQpdfEmscriptenFactory,
-} from '@node-runtime/qpdfWasmRunner';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants as fsConstants, createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { constants as fsConstants, createReadStream, createWriteStream, readFileSync } from 'node:fs';
 import { copyFile, mkdir, rename, stat, unlink } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
 import * as v from 'valibot';
 
 export type TExactPdfFixtureCopyMode = 'clone' | 'stream';
@@ -359,161 +349,6 @@ async function hashFile(path: string, timeoutMs: number, signal?: AbortSignal) {
     });
 }
 
-let standaloneQpdfWasmPromise: Promise<{ wasmModule: WebAssembly.Module; mjsPath: string }> | null = null;
-let standaloneQpdfRuntimePromise: Promise<{ wasmModule: WebAssembly.Module; factory: TQpdfEmscriptenFactory }> | null = null;
-
-function resolveBuiltQpdfWorkerPath(): string | null {
-    const currentDir = dirname(fileURLToPath(import.meta.url));
-    const candidate = resolve(currentDir, '..', '..', 'dist-electron', 'pdf-page-ops-worker.js');
-    return existsSync(candidate) ? candidate : null;
-}
-
-function getStandaloneQpdfWasm() {
-    if (standaloneQpdfWasmPromise === null) {
-        const currentDir = dirname(fileURLToPath(import.meta.url));
-        const wasmPath = resolveDesktopQpdfWasmPath({ currentDir, isPackaged: false });
-        if (wasmPath === null) {
-            return Promise.reject(new Error('evb-qpdf.wasm was not found'));
-        }
-        const mjsPath = resolveDesktopQpdfMjsPath(wasmPath);
-        // The standalone CLI has no bundled desktop digest manifest. Both
-        // targets use the same pinned qpdf module.
-        const pending = loadQpdfWasmModule(wasmPath, BROWSER_QPDF_ENGINE_WASM_SHA256).then((wasmModule) => ({ wasmModule, mjsPath }));
-        standaloneQpdfWasmPromise = pending;
-        void pending.catch(() => {
-            if (standaloneQpdfWasmPromise === pending) {
-                standaloneQpdfWasmPromise = null;
-            }
-        });
-    }
-    return standaloneQpdfWasmPromise;
-}
-
-function getStandaloneQpdfRuntime() {
-    if (standaloneQpdfRuntimePromise === null) {
-        const pending = getStandaloneQpdfWasm().then(async ({ wasmModule, mjsPath }) => ({
-            wasmModule,
-            factory: await loadQpdfModuleFactory(mjsPath),
-        }));
-        standaloneQpdfRuntimePromise = pending;
-        void pending.catch(() => {
-            if (standaloneQpdfRuntimePromise === pending) {
-                standaloneQpdfRuntimePromise = null;
-            }
-        });
-    }
-    return standaloneQpdfRuntimePromise;
-}
-
-async function runQpdfInWorker(
-    workerPath: string,
-    wasmModule: WebAssembly.Module,
-    mjsPath: string,
-    command: { command: 'check' | 'page-count'; inputPath: string },
-    signal: AbortSignal,
-): Promise<IDesktopQpdfResult> {
-    throwIfAborted(signal);
-    const worker = new Worker(workerPath, {
-        workerData: {
-            kind: 'qpdf',
-            wasmModule,
-            mjsPath,
-        },
-    });
-    return new Promise<IDesktopQpdfResult>((resolveResult, rejectResult) => {
-        let settled = false;
-        const finish = (settle: () => void) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            worker.removeAllListeners();
-            void worker.terminate().then(settle, settle);
-        };
-        const onAbort = () => {
-            finish(() => rejectResult(abortError(signal)));
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-        worker.on('message', (rawReply: unknown) => {
-            if (settled || typeof rawReply !== 'object' || rawReply === null) {
-                return;
-            }
-            const reply = rawReply as { id?: unknown; ok?: unknown; data?: IDesktopQpdfResult; error?: unknown };
-            if (reply.id !== 1) {
-                return;
-            }
-            if (reply.ok === true && reply.data !== undefined) {
-                const data = reply.data;
-                finish(() => {
-                    if (signal.aborted) {
-                        rejectResult(abortError(signal));
-                        return;
-                    }
-                    resolveResult(data);
-                });
-                return;
-            }
-            const message = typeof reply.error === 'string' && reply.error.length > 0 ? reply.error : 'qpdf worker failed';
-            finish(() => rejectResult(new Error(message)));
-        });
-        worker.on('error', (error: Error) => {
-            finish(() => rejectResult(error));
-        });
-        worker.on('exit', (code: number) => {
-            finish(() => rejectResult(new Error(`qpdf worker exited unexpectedly with code ${code}`)));
-        });
-        if (signal.aborted) {
-            onAbort();
-            return;
-        }
-        worker.postMessage({
-            id: 1,
-            command,
-            options: {
-                commandLabel: 'qpdf(stage-exact-fixture)',
-                maxStdoutBytes: 128 * 1024,
-                maxStderrBytes: 128 * 1024,
-            },
-        });
-    });
-}
-
-async function runQpdf(command: { command: 'check' | 'page-count'; inputPath: string }, timeoutMs: number, signal?: AbortSignal) {
-    const deadlineMs = Date.now() + timeoutMs;
-    const operation = createStageAbortController(timeoutMs, signal);
-    try {
-        throwIfAborted(operation.signal);
-        const workerPath = resolveBuiltQpdfWorkerPath();
-        let result: IDesktopQpdfResult;
-        if (workerPath !== null) {
-            const { wasmModule, mjsPath } = await raceWithAbort(getStandaloneQpdfWasm(), operation.signal);
-            throwIfAborted(operation.signal);
-            result = await runQpdfInWorker(workerPath, wasmModule, mjsPath, command, operation.signal);
-        } else {
-            const { wasmModule, factory } = await raceWithAbort(getStandaloneQpdfRuntime(), operation.signal);
-            throwIfAborted(operation.signal);
-            result = await raceWithAbort(
-                executeDesktopQpdfCommand(wasmModule, factory, command, {
-                    commandLabel: 'qpdf(stage-exact-fixture)',
-                    maxStdoutBytes: 128 * 1024,
-                    maxStderrBytes: 128 * 1024,
-                }),
-                operation.signal,
-            );
-        }
-        throwIfAborted(operation.signal);
-        if (Date.now() >= deadlineMs) {
-            throw new Error(`Exact fixture staging exceeded ${timeoutMs}ms`);
-        }
-        return result;
-    } catch (error) {
-        throw new Error(`qpdf failed for ${command.inputPath}`, { cause: error });
-    } finally {
-        operation.dispose();
-    }
-}
-
 export async function readExactPdfFixtureIdentity(path: string, options: IExactPdfIdentityOptions = {}): Promise<IExactPdfFixtureIdentity> {
     const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -527,32 +362,22 @@ export async function readExactPdfFixtureIdentity(path: string, options: IExactP
     if (fileStat.size > maxBytes) {
         throw new Error(`Exact PDF fixture exceeds the ${maxBytes}-byte resource limit: ${path}`);
     }
-    const siblingController = new AbortController();
-    const onAbort = () => siblingController.abort(options.signal?.reason);
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    let pageCountOutput: string;
-    let sha256: string;
+    const operation = createStageAbortController(timeoutMs, options.signal);
+    const siblings = new AbortController();
+    const signal = AbortSignal.any([operation.signal, siblings.signal]);
     try {
-        [{ stdout: pageCountOutput }, sha256] = await Promise.all([
-            runQpdf({ command: 'page-count', inputPath: path }, timeoutMs, siblingController.signal),
-            hashFile(path, timeoutMs, siblingController.signal),
+        const [{ report }, sha256] = await Promise.all([
+            runDesktopEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [path], { signal }),
+            hashFile(path, timeoutMs, signal),
         ]);
-    } catch (error) {
-        siblingController.abort(error);
-        throw error;
+        if (report.warnings.length > 0) {
+            throw new Error(`Exact PDF fixture needs repair: ${report.warnings.join(', ')}`);
+        }
+        return { bytes: fileStat.size, pages: report.pageCount, sha256 };
     } finally {
-        options.signal?.removeEventListener('abort', onAbort);
+        siblings.abort();
+        operation.dispose();
     }
-    await runQpdf({ command: 'check', inputPath: path }, timeoutMs, options.signal);
-    const pages = Number.parseInt(pageCountOutput.trim(), 10);
-    if (!Number.isSafeInteger(pages) || pages <= 0) {
-        throw new Error(`qpdf returned an invalid page count for ${path}: ${pageCountOutput}`);
-    }
-    return {
-        bytes: fileStat.size,
-        pages,
-        sha256,
-    };
 }
 
 export async function stageExactPdfFixture(options: IStageExactPdfFixtureOptions): Promise<IExactPdfFixtureStageResult> {
@@ -654,8 +479,10 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-    main().catch((error) => {
-        console.error(getErrorMessage(error));
-        process.exitCode = 1;
-    });
+    main()
+        .finally(shutdownDesktopEngine)
+        .catch((error) => {
+            console.error(getErrorMessage(error));
+            process.exitCode = 1;
+        });
 }

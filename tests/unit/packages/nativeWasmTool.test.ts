@@ -1,7 +1,5 @@
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
-import { createPdfSearchWasmRunner, PdfSearchNativeError } from '@electron/features/search/pdfSearchWasmRunner';
-import { PDF_SEARCH_WASM_EXPORT_PREFIX } from '@contracts/searchIndexWire';
 import {
     callNativeWasmTool,
     callNativeWasmToolWithRecovery,
@@ -55,27 +53,6 @@ function createRecovery(runError = new Error('Desktop run failed')) {
     };
 }
 
-function desktopRunnerWithTwoInstances(first: ReturnType<typeof createTool>) {
-    const second = createTool();
-    new Uint8Array(first.memory.buffer)[outputPointer] = 41;
-    new Uint8Array(second.memory.buffer)[outputPointer] = 42;
-    const searchAbi = { prefix: PDF_SEARCH_WASM_EXPORT_PREFIX, runExport: 'run' };
-    const instanceFor = (tool: ReturnType<typeof createTool>) => ({
-        exports: createExports(tool, searchAbi),
-    });
-    const instantiate = vi
-        .spyOn(WebAssembly, 'Instance')
-        .mockImplementationOnce(function () {
-            return instanceFor(first);
-        })
-        .mockImplementationOnce(function () {
-            return instanceFor(second);
-        });
-    onTestFinished(() => void instantiate.mockRestore());
-    const module = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
-    return createPdfSearchWasmRunner(module);
-}
-
 describe('readNativeWasmTool', () => {
     it('rejects exports with the wrong allocation ABI version', () => {
         expect(
@@ -91,38 +68,6 @@ describe('readNativeWasmTool', () => {
 });
 
 describe('native WASM byte calls', () => {
-    it('reports a Desktop run trap as a panic, skips guest free and serves the next call on a fresh instance', () => {
-        const tool = createTool();
-        tool.run.mockImplementation(() => {
-            throw new WebAssembly.RuntimeError('search run trapped');
-        });
-        const runner = desktopRunnerWithTwoInstances(tool);
-        const request = Uint8Array.of(1);
-
-        expect(() => runner.run(request)).toThrow(
-            expect.objectContaining({
-                name: PdfSearchNativeError.name,
-                code: 'panic',
-                message: 'search run trapped',
-            }),
-        );
-        expect(tool.free).not.toHaveBeenCalled();
-        expect(runner.run(request)).toEqual(Uint8Array.of(42));
-    });
-
-    it('keeps Desktop output when guest free traps and serves the next call on a fresh instance', () => {
-        const tool = createTool();
-        tool.free.mockImplementation(() => {
-            throw new WebAssembly.RuntimeError('search free trapped');
-        });
-        const runner = desktopRunnerWithTwoInstances(tool);
-        const request = Uint8Array.of(1);
-
-        expect(runner.run(request)).toEqual(Uint8Array.of(41));
-        expect(runner.run(request)).toEqual(Uint8Array.of(42));
-        expect(tool.free).toHaveBeenCalledExactlyOnceWith(requestPointer, 1);
-    });
-
     it.each([0, limits.maxRequestBytes + 1])('rejects a %i-byte request before allocation', (size) => {
         const tool = createTool();
         const recovery = createRecovery();

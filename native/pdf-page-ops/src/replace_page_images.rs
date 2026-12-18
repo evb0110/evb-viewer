@@ -296,6 +296,7 @@ fn classify_page_images_in(
 /// `write_replace_page_images_path` appends, empty when no page was replaced,
 /// and the report it prints. Instructions name replacement PDFs by their index
 /// in `replacements`.
+#[cfg(test)]
 pub(crate) fn replace_page_images_bytes(
     data: &[u8],
     instructions: &[u8],
@@ -314,10 +315,10 @@ pub(crate) fn replace_page_images_bytes(
             "replace-page-images names a replacement PDF the request does not carry",
         ));
     }
-    if data.len() > PAGE_OP_WASM_MAX_BUFFER_BYTES {
+    if data.len() > PAGE_OP_MAX_BUFFER_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
-            "Page-op WASM input exceeds the input admission ceiling",
+            "Page-op input exceeds the input admission ceiling",
         ));
     }
     let page_numbers: Vec<u32> = instructions
@@ -390,7 +391,7 @@ pub(crate) fn replace_page_images_to_source<S: ByteSource>(
     Ok((pages, serde_json::to_vec(&report.json)?))
 }
 
-fn replace_page_images_in<R: Clone + PartialEq>(
+pub(crate) fn replace_page_images_in<R: Clone + PartialEq>(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     instructions: &ReplacePageImagesFile<R>,
@@ -403,7 +404,7 @@ fn replace_page_images_in<R: Clone + PartialEq>(
     let resolver = PageTreeResolver::new(&incremental.previous_document)?;
     let mut replacement: Option<LoadedReplacement<R>> = None;
     let mut reports = Vec::with_capacity(instructions.pages.len());
-    let mut replaced = false;
+    let mut changed_pages = Vec::new();
     for page in &instructions.pages {
         if replacement
             .as_ref()
@@ -434,14 +435,16 @@ fn replace_page_images_in<R: Clone + PartialEq>(
             replacement_page_id,
             instructions.max_byte_ratio,
         )?;
-        replaced |= outcome == ReplacePageOutcome::Replaced;
+        if outcome == ReplacePageOutcome::Replaced {
+            changed_pages.push(page.page_number);
+        }
         reports.push(serde_json::json!({
             "pageNumber": page.page_number, "outcome": outcome,
             "sourceBytes": source_bytes, "replacementBytes": replacement_bytes,
         }));
     }
 
-    if replaced {
+    if !changed_pages.is_empty() {
         incremental.new_document.version = incremental.get_prev_documents().version.clone();
     }
     Ok(PassReport {
@@ -449,7 +452,11 @@ fn replace_page_images_in<R: Clone + PartialEq>(
             "format": "evb-pdf-replace-page-images",
             "pages": reports,
         }),
-        changed: replaced,
+        changed: !changed_pages.is_empty(),
+        #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+        changed_pages,
+        #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+        summary: Default::default(),
     })
 }
 

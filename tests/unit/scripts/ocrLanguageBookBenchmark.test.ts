@@ -1,6 +1,7 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as v from 'valibot';
-import { PRIVATE_OCR_BOOKS_SCHEMA, validateSamplePages } from '@scripts/ocrLanguageBookBenchmark';
+import { PRIVATE_OCR_BOOKS_SCHEMA, validateSamplePages, verifyBookSamples } from '@scripts/ocrLanguageBookBenchmark';
 
 function fixture() {
     return {
@@ -52,6 +53,22 @@ describe('private OCR holdout', () => {
             const value = fixture();
             Object.assign(value.books[0]!, patch);
             expect(v.safeParse(PRIVATE_OCR_BOOKS_SCHEMA, value).success).toBe(false);
+        }
+    });
+    it('refuses manifests placed inside the checkout', async () => {
+        const prevCi = process.env.CI;
+        const prevGha = process.env.GITHUB_ACTIONS;
+        delete process.env.CI;
+        delete process.env.GITHUB_ACTIONS;
+        try {
+            await expect(verifyBookSamples(resolve('scripts/manifest.json'))).rejects.toThrow('outside the checkout');
+        } finally {
+            if (prevCi !== undefined) {
+                process.env.CI = prevCi;
+            }
+            if (prevGha !== undefined) {
+                process.env.GITHUB_ACTIONS = prevGha;
+            }
         }
     });
 });

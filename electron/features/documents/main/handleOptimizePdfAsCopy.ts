@@ -28,7 +28,7 @@ import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
 import { createRequestId, parseRequestId, type TRequestId } from '@contracts/shared';
 import { createLogger } from '@electron/utils/createLogger';
 import { showSaveDialogWithExtension } from '@electron/features/documents/main/documentDialogCommon';
-import { normalizePdfOptimizeOptions, optimizePdfToFile } from '@electron/features/documents/main/pdfOptimization';
+import { optimizePdfToFile } from '@electron/features/documents/main/pdfOptimization';
 import type { IDocumentsDialogContext, IDocumentsWebContentsContext } from '@electron/features/documents/documentsContexts';
 
 const logger = createLogger('documents-pdfOptimization');
@@ -63,7 +63,7 @@ export function createOptimizeProgressReporter(context: IDocumentsWebContentsCon
 export async function handleOptimizePdfAsCopy(
     context: IDocumentsDialogContext,
     workingPath: string,
-    rawOptions: IPdfOptimizeOptions,
+    options: IPdfOptimizeOptions,
     rawRequestId?: string,
     revisionOptions?: IDocumentMutationRevisionOptions,
 ) {
@@ -71,7 +71,6 @@ export async function handleOptimizePdfAsCopy(
     if (!normalizedWorkingPath) {
         throw new Error('Invalid file path');
     }
-    const options = normalizePdfOptimizeOptions(rawOptions);
     const requestId = parseRequestId(normalizeOptionalIpcRequestId(rawRequestId)) ?? createRequestId('pdf-optimize');
     const expectedDocumentRevisionToken = normalizeExpectedDocumentRevisionToken(revisionOptions);
 
@@ -125,7 +124,6 @@ export async function handleOptimizePdfAsCopy(
             return await optimizePdfToFile(source, targetPath, options, {
                 requestId,
                 signal: operation.signal,
-                cancelGroup: operation.cancelGroup,
                 onProgress: createOptimizeProgressReporter(context, requestId),
             });
         } catch (error) {

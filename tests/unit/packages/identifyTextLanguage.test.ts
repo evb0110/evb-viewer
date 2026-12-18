@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { identifyTextLanguage } from '@ocr-core/identifyTextLanguage';
-import { foldOcrLanguageText } from '@ocr-core/ocrLanguageFeatures';
+import { identifyTextLanguage } from '@scripts/lib/identifyTextLanguage';
+import { foldOcrLanguageText } from '@scripts/lib/ocrLanguageFeatures';
 
 describe('independent OCR language samples', () => {
     it('scores prose not used by the generator, without reading the language model', () => {

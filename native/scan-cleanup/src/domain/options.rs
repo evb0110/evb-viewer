@@ -23,7 +23,6 @@ fn default_max_dimension() -> u32 {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum BinarizationMode {
     Otsu,
@@ -34,7 +33,6 @@ pub enum BinarizationMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum DespeckleLevel {
     Off,
@@ -45,7 +43,6 @@ pub enum DespeckleLevel {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutMode {
     #[default]
@@ -60,7 +57,6 @@ pub enum LayoutMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(type = "0 | 90 | 180 | 270"))]
 pub enum OrthogonalRotation {
     #[default]
     None,
@@ -124,7 +120,6 @@ impl<'de> Deserialize<'de> for OrthogonalRotation {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum OutputMode {
     #[default]
@@ -174,7 +169,6 @@ impl From<ResolvedOutputMode> for OutputMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum PageAlignment {
     TopLeft,
@@ -211,14 +205,10 @@ impl PageAlignment {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManualContentBoxes {
-    #[cfg_attr(test, ts(optional = nullable))]
     pub full: Option<NormalizedRect>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub left: Option<NormalizedRect>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub right: Option<NormalizedRect>,
 }
 
@@ -229,14 +219,10 @@ impl ManualContentBoxes {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct AutomaticSkewDegrees {
-    #[cfg_attr(test, ts(optional = nullable))]
     pub full: Option<f64>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub left: Option<f64>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub right: Option<f64>,
 }
 
@@ -247,7 +233,6 @@ impl AutomaticSkewDegrees {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NormalizedSplit {
     #[serde(rename = "xNormalized")]
@@ -257,7 +242,6 @@ pub struct NormalizedSplit {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NormalizedRect {
     #[serde(rename = "xNormalized")]
@@ -273,7 +257,6 @@ pub struct NormalizedRect {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NormalizedZonePoint {
     #[serde(rename = "xNormalized")]
@@ -283,7 +266,6 @@ pub struct NormalizedZonePoint {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NormalizedZonePolygon {
     pub points: Vec<NormalizedZonePoint>,
@@ -400,7 +382,6 @@ impl NormalizedZonePolygon {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum PictureZoneLayer {
     Eraser1,
@@ -410,7 +391,6 @@ pub enum PictureZoneLayer {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PictureZone {
     pub polygon: NormalizedZonePolygon,
@@ -422,7 +402,6 @@ pub struct PictureZone {
 /// ERASER1 (force binary), PAINTER2 (force picture), then ERASER3 and fill
 /// zones (force binary). Array order therefore cannot change layer priority.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManualZones {
     pub picture: Vec<PictureZone>,
@@ -430,14 +409,13 @@ pub struct ManualZones {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlacementOverrides {
-    #[cfg_attr(test, ts(optional = nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub full: Option<PageAlignment>,
-    #[cfg_attr(test, ts(optional = nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<PageAlignment>,
-    #[cfg_attr(test, ts(optional = nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub right: Option<PageAlignment>,
 }
 
@@ -449,14 +427,11 @@ pub struct PlacementOverrides {
 /// measurement and the document-wide calibration behind both; native only
 /// places what it is told.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlacementAnchor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub y_normalized: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub x: Option<PlacementAnchorX>,
 }
 
@@ -473,7 +448,6 @@ impl PlacementAnchor {
 
 /// The print-frame landmark a horizontal anchor names.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum PrintLandmarkKind {
     BodyLeft,
@@ -484,7 +458,6 @@ pub enum PrintLandmarkKind {
 /// A point on the entire upright source sheet, normalized on its width and
 /// height.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SheetPoint {
     pub x_normalized: f64,
@@ -494,7 +467,6 @@ pub struct SheetPoint {
 /// A horizontal Ink anchor: the source landmark lands this many physical
 /// points from the usable canvas midpoint.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlacementAnchorX {
     pub source: SheetPoint,
@@ -506,14 +478,10 @@ pub struct PlacementAnchorX {
 pub const MAX_PLACEMENT_OFFSET_POINTS: f64 = 14_400.0;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlacementAnchors {
-    #[cfg_attr(test, ts(optional = nullable))]
     pub full: Option<PlacementAnchor>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub left: Option<PlacementAnchor>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub right: Option<PlacementAnchor>,
 }
 
@@ -524,7 +492,6 @@ impl PlacementAnchors {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DewarpOptions {
     /// Directrix points use source-rotated page coordinates: after the page's
@@ -536,7 +503,6 @@ pub struct DewarpOptions {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarginsMm {
     pub left_mm: f64,
@@ -563,24 +529,18 @@ impl MarginsMm {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExperimentalOptions {
     pub auto_dewarp: bool,
-    #[cfg_attr(test, ts(optional = nullable))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_dewarp_depth: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolvedTextToneDiagnostics {
-    #[cfg_attr(test, ts(optional = nullable))]
     pub full: Option<TextToneDiagnostics>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub left: Option<TextToneDiagnostics>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub right: Option<TextToneDiagnostics>,
 }
 
@@ -599,23 +559,18 @@ impl ResolvedTextToneDiagnostics {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CleanupOptions {
     pub dpi: f64,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub source_dpi: Option<f64>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub source_has_bilevel_layer: bool,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub source_background_dpi: Option<f64>,
     /// The trusted MRC selection mask is known to be an incomplete ink
     /// carrier (the producer authored a full-resolution background and left
     /// detail there). Mixed composition keeps that background underneath and
     /// stays safe; bilevel output must not adopt the selection as its ink.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub trusted_selection_incomplete: bool,
     /// Set by the batch adapter only after both extracted source-MRC layers
     /// pass their aspect-ratio and format checks. A bare trusted selection is
@@ -626,10 +581,8 @@ pub struct CleanupOptions {
     /// sample. This is runtime state, never caller-authored manifest input.
     #[serde(skip)]
     pub page_ink_consistency: Option<PageInkConsistencyContext>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub requested_render_dpi: Option<f64>,
     /// Optional preview tile in normalized final intrinsic-output space.
-    #[cfg_attr(test, ts(optional = nullable))]
     pub render_crop: Option<NormalizedRect>,
     #[serde(default)]
     pub binarization: BinarizationMode,
@@ -639,20 +592,17 @@ pub struct CleanupOptions {
     pub normalize_illumination: bool,
     pub despeckle: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub despeckle_level: DespeckleLevel,
     pub output_mode: OutputMode,
     /// Locked Auto representation decision. `None` preserves native policy for
     /// an explicitly selected Mixed mode.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub prefer_soft_alpha_foreground: Option<bool>,
     #[serde(default, skip_serializing_if = "ResolvedTextToneDiagnostics::is_empty")]
     pub resolved_text_tone_diagnostics: ResolvedTextToneDiagnostics,
     /// Internal detail-tile replay. The full leaf owns capture-quality
     /// decisions; tile histograms can contain only a few letters or margin.
     #[serde(skip)]
-    #[cfg_attr(test, ts(skip))]
     #[doc(hidden)]
     pub capture_detail_replay: Option<bool>,
     #[serde(default)]
@@ -660,7 +610,6 @@ pub struct CleanupOptions {
     /// OCR-only raster preparation: detect light text on a dark page and
     /// otherwise pass the source raster through without scan cleanup.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub ocr_polarity_only: bool,
     #[serde(default)]
     pub layout: LayoutMode,
@@ -668,15 +617,11 @@ pub struct CleanupOptions {
     /// by side, as a spread export lays out facing pages. It holds for the
     /// page as authored, before any orthogonal rotation.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub facing_pair_geometry: bool,
     #[serde(rename = "manualSplit")]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub manual_split_x: Option<NormalizedSplit>,
-    #[cfg_attr(test, ts(optional = nullable))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_split: Option<NormalizedSplit>,
-    #[cfg_attr(test, ts(optional = nullable))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual_skew_degrees: Option<f64>,
     #[serde(default)]
@@ -688,7 +633,6 @@ pub struct CleanupOptions {
     #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
     pub automatic_content_boxes: ManualContentBoxes,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub manual_zones: ManualZones,
     pub crop_content: bool,
     pub match_page_size: bool,
@@ -702,14 +646,11 @@ pub struct CleanupOptions {
     /// acquisition marks and the certified cut's leaf boundaries. A direct
     /// request without it measures the same geometry from canonical pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub source_cleanup_geometry: Option<crate::domain::source_geometry::SourceCleanupGeometry>,
     #[serde(rename = "margins")]
-    #[cfg_attr(test, ts(optional = nullable))]
     pub margins_mm: Option<MarginsMm>,
     #[serde(skip)]
     pub margins_pixels: Option<[f64; 4]>,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub dewarp: Option<DewarpOptions>,
     #[serde(default)]
     pub experimental: ExperimentalOptions,

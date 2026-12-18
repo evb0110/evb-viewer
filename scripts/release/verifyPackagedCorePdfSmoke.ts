@@ -9,12 +9,12 @@ import { PDFDocument } from 'pdf-lib';
 import puppeteer from 'puppeteer-core';
 import type { Page } from 'puppeteer-core';
 import { APP_LOG_FILE_NAME } from '@contracts/logRecord';
+import type { TDocumentRef } from '@contracts/documentRef';
 import { PACKAGED_STARTUP_READY_MARKER } from '@contracts/packagedStartupReadyMarker';
 import type { IPageOpsMetadataSnapshot } from '@contracts/electronApiPageOps';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
 import { isErrnoException } from '@contracts/runtimeGuards';
-import type { TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     assertNoPackagedRendererFailures,
     assertNoRetiredNativeToolRequests,
@@ -27,6 +27,7 @@ import { findFreePort, isProcessAlive } from '@scripts/electron-run/electronRunP
 import { capturePackagedCorePdfFailureArtifacts } from '@tests/e2e/electron/helpers/capturePackagedCorePdfFailureArtifacts';
 import {
     assertOcrPdfSemanticOutput,
+    extractPdfDocumentTextInApp,
     getActiveWorkspaceWorkingCopyPath,
     readDocumentBytes,
     runOcrSearchablePdf,
@@ -57,36 +58,6 @@ const STARTUP_TIMEOUT_MS = 75_000;
 const OPERATION_TIMEOUT_MS = 45_000;
 const SHUTDOWN_TIMEOUT_MS = 8_000;
 type TConnectedBrowser = Awaited<ReturnType<typeof puppeteer.connect>>;
-
-/**
- * One semantic operation below per packaged worker bundle, each started from
- * app.asar.unpacked by the packaged main process. Keyed by every bundle id, so
- * a new bundle does not type-check until this smoke covers it or says why not.
- * Each covered entry was checked by removing that bundle from a local package
- * and watching this smoke fail.
- */
-const PACKAGED_WORKER_ROLE_OPERATIONS = {
-    // Shared utility-process host foundation; feature slices (Scan Cleanup,
-    // DjVu, Search, PageOps, QPDF, PDF Combine, and Image Encode) wire onto it.
-    'desktop-engine-host': null,
-    'pdf-search': 'native search finds the Latin fixture text',
-    'pdf-text': 'search extracts Latin and multi-script page text via evb-pdf-page-ops.wasm, and hybrid OCR probes existing text',
-    'pdf-page-ops': 'document open and metadata-preserving page rotation',
-    'pdf-image-combine-staged-host': 'PNG image export',
-    // Parallel assembly runs only for 5+ page combines under a multi-token
-    // lease (DjVu to PDF conversion, Scan Cleanup apply). DjVu conversion needs
-    // a .pdf Save destination, and this session answers every Save dialog with
-    // the PNG export path.
-    'pdf-image-combine-prepare': null,
-    'djvu-engine': 'a five-page DjVu opens for viewing',
-    'ocr-engine-host': 'OCR of the scanned and hybrid fixtures',
-    'ocr-engine': 'OCR of the scanned and hybrid fixtures',
-    'scan-cleanup-engine': 'Scan Cleanup page detection and preview',
-    // The threaded engine runs only for single-page Scan Cleanup apply runs;
-    // this smoke stops at detection and preview.
-    'scan-cleanup-engine-threads-controller': null,
-    'scan-cleanup-engine-thread': null,
-} as const satisfies Record<TWorkerBundleId, string | null>;
 
 const PACKAGED_SMOKE_BOOKMARKS: IPdfBookmarkEntry[] = [
     {
@@ -180,10 +151,11 @@ const OCR_FIXTURE_FONT = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     '../../scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf',
 );
-// Lines the packaged main process or workers log when text extraction,
-// existing-text / painted-text probing, or packaged WASM loading fails.
+// Lines the packaged main process or engine log when text extraction,
+// existing-text / painted-text probing, engine startup, or packaged WASM
+// loading fails.
 const TEXT_PROBE_FAILURE_PATTERN =
-    /Existing-text probe failed|Painted-text box probe failed|WASM integrity check failed|evb-pdf-page-ops\.wasm was not found|Rust viewer (?:document|page geometry|text|structure) query (?:returned unsupported|is unsupported)|PDF\.js asset|PDF\.js snapshot|pdfjsAssetRoot/u;
+    /Existing-text probe failed|Painted-text box probe failed|WASM integrity check failed|The document engine is missing|evb-(?:pdf-page-ops|pdf-reader|pdf-tile|pdf-search|djvu)\.wasm was not found|Rust viewer (?:document|page geometry|text|structure) query (?:returned unsupported|is unsupported)|PDF\.js asset|PDF\.js snapshot|pdfjsAssetRoot/u;
 
 export function assertNoPackagedTextProbeFailures(sources: readonly string[]) {
     const failures = sources.flatMap((text) => text.split(/\r?\n/u)).filter((line) => TEXT_PROBE_FAILURE_PATTERN.test(line));
@@ -355,6 +327,7 @@ async function run() {
     let owned: IOwnedPackagedProcess | null = null;
     let browser: TConnectedBrowser | null = null;
     let page: Page | null = null;
+    let rotationCopy: TDocumentRef | null = null;
     let primaryError: Error | null = null;
     const cleanupErrors: Error[] = [];
     const recordCleanupError = (error: unknown): void => {
@@ -473,7 +446,19 @@ async function run() {
         const originalHashBeforeRotation = sha256(await readFile(fixturePath));
 
         phaseTracker.setPhase('rotate pages and verify metadata');
-        const workingCopyPath = await getActiveWorkspaceWorkingCopyPath(page);
+        // This direct IPC mutation bypasses the workspace's revision adoption.
+        // Fork the saved document so the live viewer keeps its pinned revision.
+        const workingCopyPath = await page.evaluate(
+            async (source) => {
+                const copies = (window as IE2EWindow).electronAPI?.documentWorkingCopy;
+                if (!copies?.createWorkingCopyFromPath || !copies.cleanupFile) {
+                    throw new Error('electronAPI working copy capability is unavailable');
+                }
+                return copies.createWorkingCopyFromPath(source);
+            },
+            await getActiveWorkspaceWorkingCopyPath(page),
+        );
+        rotationCopy = workingCopyPath;
         const rotateResult = await rotatePages(page, workingCopyPath, [1], 2, 90, PACKAGED_SMOKE_METADATA);
         if (!rotateResult.success) {
             throw new Error('Packaged smoke page rotation failed');
@@ -501,9 +486,8 @@ async function run() {
         }
         await assertNoPageOperationResidue(workingCopyPath);
 
-        // Exercise a full qpdf --check validation via the packaged evb-qpdf.wasm worker.
-        phaseTracker.setPhase('validate PDF with qpdf WASM');
-        const qpdfValidation = await page.evaluate(
+        phaseTracker.setPhase('validate the saved PDF structure');
+        const validation = await page.evaluate(
             async ({ pdfPath }) => {
                 const api = (window as IE2EWindow).electronAPI;
                 if (!api?.documentPdf?.validatePdfPath) {
@@ -513,8 +497,8 @@ async function run() {
             },
             { pdfPath: workingCopyPath },
         );
-        if (!qpdfValidation.isValid || qpdfValidation.tool !== 'qpdf') {
-            throw new Error(`Packaged smoke qpdf WASM validation failed: ${JSON.stringify(qpdfValidation)}`);
+        if (!validation.isValid || validation.tool !== 'native') {
+            throw new Error(`Packaged smoke PDF structure validation failed: ${JSON.stringify(validation)}`);
         }
 
         phaseTracker.setPhase('search Latin text');
@@ -600,11 +584,11 @@ async function run() {
         if (!ocr.success || !ocr.pdfPath) {
             throw new Error(`Packaged smoke OCR failed: ${ocr.errors.join('; ')}`);
         }
-        await assertOcrPdfSemanticOutput(ocr.pdfPath, 'lantern');
+        await assertOcrPdfSemanticOutput(ocr.pdfPath, 'lantern', page);
 
         // Run scan-cleanup detection and preview against the 1-page scanned PDF
-        // while it is active so the worker, UI surface, and preview rendering
-        // run without paying the 3-page hybrid fixture raster cost.
+        // while it is active so evb-engine, the UI surface, and preview
+        // rendering run without paying the 3-page hybrid fixture raster cost.
         phaseTracker.setPhase('run scan-cleanup detection and preview');
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface', {
@@ -620,11 +604,7 @@ async function run() {
             { timeout: STARTUP_TIMEOUT_MS },
         );
 
-        // Hybrid pages keep their painted folio and footnote. The OCR job first
-        // probes that existing text through the pdf-text worker backed by the
-        // packaged evb-pdf-page-ops.wasm module; any module or probe failure
-        // surfaces as a completion message and would duplicate or drop the
-        // painted text.
+        // The job must preserve painted folios and footnotes on hybrid pages without duplication.
         phaseTracker.setPhase('open and OCR hybrid PDF');
         await openPdfInApp(page, hybridOcrFixturePath, STARTUP_TIMEOUT_MS);
         await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
@@ -640,7 +620,10 @@ async function run() {
         if (hybridOcr.errors.length > 0) {
             throw new Error(`Packaged smoke hybrid OCR reported warnings: ${hybridOcr.errors.join('; ')}`);
         }
-        const hybridWords = await readHybridScannedFolioWordCounts(hybridOcr.pdfPath);
+        const activePage = page;
+        const hybridWords = await readHybridScannedFolioWordCounts(hybridOcr.pdfPath, (pdfPath) =>
+            extractPdfDocumentTextInApp(activePage, pdfPath),
+        );
         if (Object.values(hybridWords.counts).some((count) => count !== 1)) {
             throw new Error(
                 `Packaged smoke hybrid OCR did not keep painted text exactly once: ${JSON.stringify(hybridWords.counts)} ${JSON.stringify(hybridWords.pages)}`,
@@ -663,9 +646,6 @@ async function run() {
             'Packaged core-PDF smoke passed: OCR, hybrid OCR, open, annotation save, metadata-preserving rotate, source isolation, ' +
                 'search, multi-script search, image export, DjVu viewing, and scan-cleanup preview.',
         );
-        for (const [role, operation] of Object.entries(PACKAGED_WORKER_ROLE_OPERATIONS)) {
-            console.log(`  worker ${role}: ${operation ?? 'not exercised by this single-session smoke'}`);
-        }
     } catch (error) {
         primaryError = phaseTracker.annotateError(error);
         try {
@@ -675,6 +655,11 @@ async function run() {
         }
     } finally {
         phaseTracker.setPhase('teardown');
+        if (page && rotationCopy) {
+            await page
+                .evaluate((ref) => (window as IE2EWindow).electronAPI?.documentWorkingCopy.cleanupFile(ref), rotationCopy)
+                .catch(recordCleanupError);
+        }
         await quitAppGracefully(page, owned?.exited);
         let launchStopped = true;
         if (owned) {

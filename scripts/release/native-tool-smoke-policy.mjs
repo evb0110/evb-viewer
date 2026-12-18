@@ -5,8 +5,12 @@ import releaseTargetManifest from './generated-release-targets.cjs';
 export const RELEASE_TARGET_MANIFEST = releaseTargetManifest.manifest;
 
 // Exit-code and output-signature policy for packaged native tools that expose a
-// version smoke command (currently the macOS print helper).
+// version smoke command.
 const PACKAGED_TOOL_SMOKE_POLICY = {
+    'evb-engine': {
+        allowedExitCodes: new Set([0]),
+        expectedOutputTokens: ['evb-engine'],
+    },
     'pdf-print-dialog': {
         allowedExitCodes: new Set([0]),
         expectedOutputTokens: ['evb-pdf-print-dialog'],

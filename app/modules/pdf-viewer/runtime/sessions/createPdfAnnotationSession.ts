@@ -818,11 +818,11 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         if (!document) {
             return;
         }
-        // Save As can keep the store's text boxes while loading their new PDF.
-        // Join that revision's parse before deciding which appearances to retain.
+        // A saved path can start painting before its ready transition. Only
+        // the parse bound to this reader can identify its original appearances.
         const pageIndex = page.pageNumber - 1;
         if (
-            !annotationProjectionReady.value &&
+            !readPdfDocumentOriginalAnnotations(document) &&
             annotationEditorSurface.getEntitiesForPage(pageIndex).some((entity) => entity.kind === 'text-box')
         ) {
             await ensureAnnotationProjectionReady();

@@ -29,8 +29,7 @@ pub(crate) mod layout;
 pub(crate) mod visibility;
 
 #[cfg(test)]
-pub(crate) use visibility::ocr_text_visibility_from_source;
-pub(crate) use visibility::OcrTextVisibilitySession;
+pub(crate) use visibility::{ocr_text_visibility_from_source, OcrTextVisibilitySession};
 pub(crate) use visibility::{OcrLayerLine, PageCover};
 #[cfg(test)]
 use visibility::{

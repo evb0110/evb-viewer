@@ -1,5 +1,3 @@
-import type * as TDdjvuConversionModule from '@electron/features/djvu/main/ddjvuConversion';
-import type * as TEmbedBookmarksModule from '@electron/features/djvu/main/embedBookmarksIntoPdfFile';
 import type * as TPdfExportModule from '@electron/features/djvu/main/pdfExport';
 import type * as TViewingModule from '@electron/features/djvu/main/viewing';
 
@@ -31,9 +29,6 @@ const mocks = vi.hoisted(() => ({
     getDjvuOutputJobState: vi.fn(),
     subscribeDjvuProgress: vi.fn(),
     cancelConversion: vi.fn(),
-    convertDjvuToPdfFile: vi.fn(),
-    withDjvuNativeResourceLease: vi.fn(),
-    buildCompactDjvuAwarePdfFromDjvu: vi.fn(),
     detectDjvuHasText: vi.fn(),
     isAllowedDjvuViewingPath: vi.fn(),
     getDjvuPageSizesForViewing: vi.fn(),
@@ -41,7 +36,6 @@ const mocks = vi.hoisted(() => ({
     renderDjvuPagePreview: vi.fn(),
     releaseDjvuViewingPath: vi.fn(),
     cleanupDjvuTempPdfPath: vi.fn(),
-    pruneStaleDjvuArtifactJobs: vi.fn(),
     getRecentFiles: vi.fn(),
     readDjvuPageText: vi.fn(),
     sendPlatformEvent: vi.fn(),
@@ -49,11 +43,7 @@ const mocks = vi.hoisted(() => ({
     printManagedTempPdfPath: vi.fn(),
     optimizeGeneratedPdfForInteraction: vi.fn(async () => undefined),
     hostResourceTier: 'high' as 'low' | 'medium' | 'high',
-    embedBookmarksIntoPdfFile: null as
-        | ((
-              ...args: Parameters<typeof TEmbedBookmarksModule.embedBookmarksIntoPdfFile>
-          ) => ReturnType<typeof TEmbedBookmarksModule.embedBookmarksIntoPdfFile>)
-        | null,
+    runDesktopEngine: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -73,6 +63,7 @@ vi.mock('electron', () => ({
 vi.mock('@electron/features/djvu/main/estimateSizes', () => ({ estimateSizes: mocks.estimateSizes }));
 vi.mock('@electron/features/djvu/main/metadata', () => ({
     getDjvuPageCount: mocks.getDjvuPageCount,
+    getDjvuIndirectComponents: async () => [],
     getDjvuResolution: mocks.getDjvuResolution,
     getDjvuOutlineBookmarks: mocks.getDjvuOutlineBookmarks,
     getDjvuPageComponentMap: mocks.getDjvuPageComponentMap,
@@ -92,7 +83,6 @@ vi.mock('@electron/features/djvu/main/viewing', async (importOriginal) => ({
     releaseDjvuViewingPath: mocks.releaseDjvuViewingPath,
     cleanupDjvuTempPdfPath: mocks.cleanupDjvuTempPdfPath,
 }));
-vi.mock('@electron/features/djvu/main/djvuArtifactManifest', () => ({ pruneStaleDjvuArtifactJobs: mocks.pruneStaleDjvuArtifactJobs }));
 vi.mock('@electron/recentFiles', () => ({ getRecentFiles: mocks.getRecentFiles }));
 vi.mock('@electron/features/djvu/main/pagePreview', () => ({
     DJVU_PAGE_SIZE_ARRAY_MAX_PAGES: 10_000,
@@ -102,15 +92,13 @@ vi.mock('@electron/features/djvu/main/pagePreview', () => ({
 }));
 vi.mock('@electron/features/djvu/main/ddjvuConversion', () => ({
     cancelConversion: mocks.cancelConversion,
-    convertDjvuToPdfFile: mocks.convertDjvuToPdfFile,
-    withDjvuNativeResourceLease: mocks.withDjvuNativeResourceLease,
-}));
-vi.mock('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu', () => ({
-    buildCompactDjvuAwarePdfFromDjvu: mocks.buildCompactDjvuAwarePdfFromDjvu,
 }));
 vi.mock('@electron/features/djvu/main/textSearch', () => ({
     detectDjvuHasText: mocks.detectDjvuHasText,
     readDjvuPageText: mocks.readDjvuPageText,
+}));
+vi.mock('@electron/features/search/public', () => ({
+    searchIndexedDocument: vi.fn(),
 }));
 vi.mock('@electron/utils/sendPlatformEvent', () => ({ sendPlatformEvent: mocks.sendPlatformEvent }));
 vi.mock('@electron/utils/printHandoff', () => ({
@@ -130,14 +118,7 @@ vi.mock('@electron/resources/hostResourceProfile', () => ({
         tier: mocks.hostResourceTier,
     }),
 }));
-vi.mock('@electron/features/djvu/main/embedBookmarksIntoPdfFile', async (importOriginal) => {
-    const actual = await importOriginal<typeof TEmbedBookmarksModule>();
-    return {
-        ...actual,
-        embedBookmarksIntoPdfFile: (...args: Parameters<typeof TEmbedBookmarksModule.embedBookmarksIntoPdfFile>) =>
-            (mocks.embedBookmarksIntoPdfFile ?? actual.embedBookmarksIntoPdfFile)(...args),
-    };
-});
+vi.mock('@electron/engine', () => ({ runDesktopEngine: mocks.runDesktopEngine }));
 
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -148,7 +129,6 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 const { default: prepareDjvuMainBindings } = await import('@electron/features/djvu/mainBindings');
-const { configureMainJobBroker, mainJobBroker } = await import('@electron/resources/jobBroker');
 
 function registerDjvuIpcAdapter() {
     registerPlatformFeatureHandlers(
@@ -162,15 +142,6 @@ function registerDjvuIpcAdapter() {
         prepareDjvuMainBindings(),
     );
 }
-
-configureMainJobBroker({
-    logicalCpus: 8,
-    totalRamBytes: 16 * 1024 * 1024 * 1024,
-    safeMode: false,
-    detectedTier: 'high',
-    performanceMode: 'auto',
-    tier: 'high',
-});
 
 function createIpcEvent(senderId: number) {
     return { sender: createTestEventSender(senderId, mocks.senderSend) };
@@ -209,7 +180,6 @@ describe('registerDjvuIpcAdapter', () => {
         mocks.handlers.clear();
         vi.clearAllMocks();
         mocks.hostResourceTier = 'high';
-        mocks.embedBookmarksIntoPdfFile = null;
 
         mocks.getDjvuPageCount.mockResolvedValue(1);
         mocks.getDjvuResolution.mockResolvedValue(300);
@@ -223,8 +193,6 @@ describe('registerDjvuIpcAdapter', () => {
         mocks.handleDjvuCancel.mockResolvedValue({ canceled: true });
         mocks.handleDjvuOpenForViewing.mockResolvedValue({ success: true });
         mocks.cancelConversion.mockResolvedValue(true);
-        mocks.convertDjvuToPdfFile.mockReset();
-        mocks.withDjvuNativeResourceLease.mockImplementation(async (options: { task: () => Promise<unknown> }) => options.task());
         mocks.isAllowedDjvuViewingPath.mockReturnValue(true);
         mocks.getDjvuPageSizesForViewing.mockResolvedValue([
             {
@@ -251,14 +219,7 @@ describe('registerDjvuIpcAdapter', () => {
         });
         mocks.releaseDjvuViewingPath.mockReturnValue(undefined);
         mocks.cleanupDjvuTempPdfPath.mockResolvedValue(undefined);
-        mocks.pruneStaleDjvuArtifactJobs.mockResolvedValue(0);
         mocks.getRecentFiles.mockResolvedValue([]);
-    });
-
-    it('prunes only manifest-owned stale artifact jobs during registration', () => {
-        registerDjvuIpcAdapter();
-
-        expect(mocks.pruneStaleDjvuArtifactJobs).toHaveBeenCalledOnce();
     });
 
     it('releases symlinked viewing paths using the opened spelling while the source still exists', async () => {
@@ -389,9 +350,7 @@ describe('registerDjvuIpcAdapter', () => {
                 pageNumber: 1,
             });
 
-            expect(mocks.getDjvuPageSourceInfoForViewing).toHaveBeenCalledWith(realPath, 1, {
-                memoryAdmissionTimeoutMs: 20_000,
-            });
+            expect(mocks.getDjvuPageSourceInfoForViewing).toHaveBeenCalledWith(realPath, 1);
             expect(mocks.isAllowedDjvuViewingPath).not.toHaveBeenCalled();
         } finally {
             rmSync(tempRoot, {
@@ -629,16 +588,8 @@ describe('registerDjvuIpcAdapter', () => {
         expect(mocks.renderDjvuPagePreview).not.toHaveBeenCalled();
     });
 
-    it('cancels a sender first queued preview on main-frame navigation before broker admission', async () => {
+    it('cancels a sender queued preview on main-frame navigation before starting render', async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'evb-djvu-preview-nav-queued-test-'));
-        const capacity = mainJobBroker.getSnapshot().capacity;
-        const blocker = await mainJobBroker.acquire({
-            ownerId: 'busy-heavy-job',
-            kind: 'heavy-work',
-            priority: 'user',
-            memoryAdmissionTimeoutMs: null,
-            resources: capacity,
-        });
         try {
             const realPath = join(tempRoot, 'real.djvu');
             writeFileSync(realPath, new Uint8Array([1]));
@@ -647,27 +598,26 @@ describe('registerDjvuIpcAdapter', () => {
             allowOpenPath(realPath, event.sender as never);
             registerDjvuIpcAdapter();
             const handler = getHandler('djvu:renderPagePreview');
+            const [firstActive, secondActive] = createPendingPreviews(2);
 
-            const queuedPreview = handler(event, realPath, 1, {
-                previewRequestId: 'first-queued-preview',
+            const run1 = handler(event, realPath, 1, { previewRequestId: 'active-1', subsample: 3 });
+            const run2 = handler(event, realPath, 2, { previewRequestId: 'active-2', subsample: 3 });
+            await vi.waitFor(() => expect(mocks.renderDjvuPagePreview).toHaveBeenCalledTimes(2));
+
+            const queuedPreview = handler(event, realPath, 3, {
+                previewRequestId: 'queued-preview',
                 subsample: 3,
             });
             const queuedRejection = expect(queuedPreview).rejects.toThrow('Renderer navigation canceled DjVu preview operations');
-            await vi.waitFor(() => expect(mainJobBroker.getSnapshot().queued).toBe(1));
 
             event.sender.emit('did-start-navigation', {}, 'https://example.test/next', false, true);
             await queuedRejection;
 
-            expect(blocker.release()).toBe(true);
-            await Promise.resolve();
-            await Promise.resolve();
-            expect(mocks.renderDjvuPagePreview).not.toHaveBeenCalled();
-            expect(mainJobBroker.getSnapshot()).toMatchObject({
-                active: 0,
-                queued: 0,
-            });
+            resolvePreview(firstActive!, 1);
+            resolvePreview(secondActive!, 2);
+            await Promise.allSettled([run1, run2]);
+            expect(mocks.renderDjvuPagePreview).toHaveBeenCalledTimes(2);
         } finally {
-            blocker.release();
             rmSync(tempRoot, {
                 force: true,
                 recursive: true,
@@ -866,13 +816,8 @@ describe('native DjVu open admission', async () => {
         ['compact-djvu-aware', 'text'],
         ['direct', 'no text'],
         ['compact-djvu-aware', 'no text'],
-        ['direct', 'unreadable text'],
-        ['compact-djvu-aware', 'unreadable text'],
     ] as const)('reports omitted source text on a %s export unless the scan proves no text (%s)', async (pdfStrategy, source) => {
         const { handleDjvuConvertToPdf } = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
-        const { withDjvuNativeResourceLease } = await vi.importActual<typeof TDdjvuConversionModule>(
-            '@electron/features/djvu/main/ddjvuConversion',
-        );
         const { allowDjvuWritePath } = await import('@electron/features/djvu/main/exportPaths');
         const { PDFDocument } = await import('pdf-lib');
         const pdf = await PDFDocument.create();
@@ -885,18 +830,13 @@ describe('native DjVu open admission', async () => {
         const senderId = 109;
         const event = createIpcEvent(senderId);
         allowDjvuWritePath(outputPath, senderId);
-        const writeOutput = async (targetOutputPath: string) => {
-            writeFileSync(targetOutputPath, pdfBytes);
+        mocks.runDesktopEngine.mockImplementationOnce(async (_job, _inputs, { outputPath }) => {
+            writeFileSync(outputPath, pdfBytes);
             return {
-                success: true,
-                outputPath: targetOutputPath,
-                fileSize: pdfBytes.byteLength,
+                output: outputPath,
+                report: { pageCount: 1, strategy: pdfStrategy, sourceTextNotPreserved: source !== 'no text' },
             };
-        };
-
-        mocks.withDjvuNativeResourceLease.mockImplementation(withDjvuNativeResourceLease);
-        mocks.getDjvuPageCount.mockResolvedValueOnce(1);
-        mocks.getDjvuResolution.mockResolvedValueOnce(300);
+        });
         mocks.getDjvuPageSizesForViewing.mockResolvedValueOnce([
             {
                 width: 100,
@@ -904,18 +844,6 @@ describe('native DjVu open admission', async () => {
                 dpi: 300,
             },
         ]);
-        mocks.convertDjvuToPdfFile.mockImplementationOnce(async (_input: string, targetOutputPath: string) =>
-            writeOutput(targetOutputPath),
-        );
-        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: { outputPath: string }) =>
-            writeOutput(options.outputPath),
-        );
-        if (source === 'unreadable text') {
-            mocks.detectDjvuHasText.mockRejectedValueOnce(new Error('corrupt_text: DjVu text layer could not be decoded'));
-        } else {
-            mocks.detectDjvuHasText.mockResolvedValueOnce(source === 'text');
-        }
-
         try {
             const result = await handleDjvuConvertToPdf(
                 {
@@ -932,7 +860,6 @@ describe('native DjVu open admission', async () => {
             );
 
             expect(result).toMatchObject({ success: true });
-            expect(mocks.detectDjvuHasText).toHaveBeenCalledOnce();
             if (source === 'no text') {
                 expect(result).not.toHaveProperty('notice');
             } else {
@@ -948,9 +875,6 @@ describe('native DjVu open admission', async () => {
 
     it('emits pdf:print:native-dialog-opened with the DjVu print requestId when the native print dialog opens', async () => {
         const { handleDjvuPrintPath } = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
-        const { withDjvuNativeResourceLease } = await vi.importActual<typeof TDdjvuConversionModule>(
-            '@electron/features/djvu/main/ddjvuConversion',
-        );
         const { PDFDocument } = await import('pdf-lib');
         const pdf = await PDFDocument.create();
         pdf.addPage([100, 100]);
@@ -962,12 +886,11 @@ describe('native DjVu open admission', async () => {
         const event = createIpcEvent(senderId);
         const requestId = requireRequestId('djvu-print-current-page-1');
 
-        mocks.withDjvuNativeResourceLease.mockImplementation(withDjvuNativeResourceLease);
         mocks.getDjvuPageCount.mockResolvedValueOnce(2);
         mocks.getDjvuResolution.mockResolvedValueOnce(300);
-        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: { outputPath: string }) => {
-            writeFileSync(options.outputPath, pdfBytes);
-            return { success: true, outputPath: options.outputPath, fileSize: pdfBytes.byteLength };
+        mocks.runDesktopEngine.mockImplementationOnce(async (_job, _inputs, { outputPath }) => {
+            writeFileSync(outputPath, pdfBytes);
+            return { output: outputPath, report: { pageCount: 1, strategy: 'compact-djvu-aware', sourceTextNotPreserved: false } };
         });
         mocks.printManagedTempPdfPath.mockImplementationOnce(
             async (_context: unknown, _pdfPath: string, _title: string, handoffOptions?: { onNativeDialogOpened?: () => void }) => {

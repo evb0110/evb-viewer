@@ -10,7 +10,7 @@ import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunW
 import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
 import { collectDescendantPidsUnix, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
 import { readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { checkPdfWithEngineAndExternalQpdf, readExternalQpdfObject } from '@tests/e2e/electron/helpers/externalQpdf';
 
 export const LARGE_PDF_TIMEOUT_MS = 360_000;
 
@@ -214,13 +214,9 @@ export async function expectCleanAnnotationHydration(page: Page) {
 }
 
 export async function qpdfCheck(filePath: string) {
-    await runDesktopQpdfWasm(
-        { command: 'check', inputPath: filePath },
-        {
-            timeoutMs: 120_000,
-            commandLabel: 'qpdf(e2e-large-check)',
-        },
-    );
+    await checkPdfWithEngineAndExternalQpdf(filePath, {
+        timeoutMs: 120_000,
+    });
 }
 
 export async function readQpdfObject(
@@ -231,23 +227,9 @@ export async function readQpdfObject(
     },
     streamData: 'filtered' | 'none' | 'raw' = 'raw',
 ) {
-    const { stdout } = await runDesktopQpdfWasm(
-        {
-            command: 'inspect',
-            inspect: {
-                kind: 'object',
-                inputPath: filePath,
-                objectNumber: String(objectRef.objectNumber),
-                generation: String(objectRef.generationNumber),
-                ...(streamData === 'none' ? {} : { stream: streamData }),
-            },
-        },
-        {
-            timeoutMs: 120_000,
-            commandLabel: 'qpdf(e2e-large-read-object)',
-        },
-    );
-    return stdout;
+    return readExternalQpdfObject(filePath, objectRef, streamData, {
+        timeoutMs: 120_000,
+    });
 }
 
 export function parseRectFromQpdfObject(value: string): [number, number, number, number] {

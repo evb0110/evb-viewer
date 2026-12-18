@@ -1,12 +1,5 @@
 use crate::{image::assert_pixel_limit, Result};
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 use serde::Serialize;
 use std::{
     fs::File,
@@ -14,16 +7,8 @@ use std::{
 };
 
 #[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 pub struct NetpbmProbe {
     pub magic: String,
     pub width: u32,
@@ -194,14 +179,7 @@ pub(crate) fn read_netpbm_file_admitted(
 }
 
 /// Reads a PGM or PPM stream from any seekable reader with a known total length.
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 pub(crate) fn read_netpbm_reader_admitted<R: Read + Seek>(
     reader: R,
     file_len: u64,
@@ -285,14 +263,7 @@ pub(crate) fn read_pbm_p4_reader_admitted<R: Read + Seek>(
     })
 }
 
-#[cfg(any(
-    test,
-    all(
-        target_family = "wasm",
-        target_os = "unknown",
-        feature = "wasm-host-io"
-    )
-))]
+#[cfg(test)]
 pub(crate) fn probe_netpbm_reader<R: Read>(input: R, max_pixels: u64) -> Result<NetpbmProbe> {
     let mut reader = CountingReader::new(input);
     let header = read_netpbm_header(&mut reader, max_pixels)?;

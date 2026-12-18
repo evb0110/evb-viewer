@@ -1,5 +1,4 @@
 import { tryOnScopeDispose } from '@vueuse/core';
-import { useBrowserToolPanelPrewarm } from '@app/composables/useBrowserToolPanelPrewarm';
 import type {
     IPdfOptimizeCandidateResult,
     IPdfOptimizeDraftSample,
@@ -52,7 +51,7 @@ export interface IPdfOptimizeDialogInspection {
 }
 
 /** A one-click change to the settings that may get a smaller copy. */
-export type TPdfOptimizeSuggestion = 'switchToHighQuality' | 'disableLinearize' | 'openCustom';
+export type TPdfOptimizeSuggestion = 'switchToHighQuality' | 'openCustom';
 
 export interface IPdfOptimizeDialogNotice {
     kind: 'notSmaller' | 'invalid' | 'documentChanged' | 'failed';
@@ -159,7 +158,6 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     const isOptimizeDialogSaving = ref(false);
     const optimizeNotice = shallowRef<IPdfOptimizeDialogNotice | null>(null);
     const isOptimizeDialogRunning = computed(() => optimizeRequestId.value !== null);
-    useBrowserToolPanelPrewarm('optimize', () => optimizeDialogOpen.value || isOptimizeDialogRunning.value);
     // Each session is a generation; work an earlier one started lands nowhere.
     // Hiding the dialog keeps the session, so a reveal shows the same run and
     // the dialog keeps its own form state.
@@ -483,9 +481,6 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             suggestion,
             options,
         });
-        if (settings.linearize) {
-            return notice(t('optimizePdf.notice.linearize'), 'disableLinearize');
-        }
         if (settings.mode === 'lossless') {
             return inspection === null || inspection.imageSummary.imageCount > 0
                 ? notice(t('optimizePdf.notice.losslessNothing'), 'switchToHighQuality')

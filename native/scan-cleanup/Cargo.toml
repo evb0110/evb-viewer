@@ -8,13 +8,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-# rlib for in-process requests and the harness; cdylib for the browser engine.
+# rlib for in-process document jobs, evb-engine (native/WASM/Android), and the harness.
 [lib]
-crate-type = ["rlib", "cdylib"]
-
-[features]
-default = ["wasm-exports"]
-wasm-exports = []
+crate-type = ["rlib"]
 
 [dependencies]
 evb-ml = { version = "0.1.0", path = "../evb-ml" }
@@ -32,8 +28,5 @@ thiserror.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
-evb-native-support = { version = "0.1.0", path = "../evb-native-support", features = ["ts"] }
 jpeg-encoder = "0.7.1"
-scan-primitives = { version = "0.1.0", path = "../scan-primitives", features = ["ts"] }
-ts-rs = "12.0.1"
 zune-jpeg = "0.5.15"

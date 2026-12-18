@@ -12,37 +12,15 @@ import {
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { IPdfOptimizeProgress } from '@contracts/electronApiDocuments';
 import { createRequestId } from '@contracts/shared';
-import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
-import { readPpmDimensions } from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import { createCliRustRenderers } from '@scripts/scanCleanupCliAdapters';
+import { shutdownDesktopEngine } from '@electron/engine';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-import { installPdfImageCombineTestLane } from '@tests/helpers/pdfImageCombineTestLane';
-import { installPdfTextTestLane } from '@tests/helpers/pdfTextTestLane';
 
 const execFileAsync = promisify(execFile);
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
-let uninstallPdfImageCombineLane: (() => void) | null = null;
-let uninstallPdfTextLane: (() => void) | null = null;
-
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-    uninstallPdfImageCombineLane = installPdfImageCombineTestLane();
-    uninstallPdfTextLane = installPdfTextTestLane();
-});
 
 afterAll(async () => {
-    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
-    uninstallPdfTextLane?.();
-    uninstallPdfTextLane = null;
-    uninstallPdfImageCombineLane?.();
-    uninstallPdfImageCombineLane = null;
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
+    await shutdownDesktopEngine();
 });
 
-vi.mock('@electron/native-tools/qpdfWasmWorkerClient', { spy: true });
 
 const state = vi.hoisted(() => ({ tempRoot: '' }));
 
@@ -58,80 +36,6 @@ vi.mock('electron', () => ({
 vi.mock('@electron/utils/appTempDir', () => ({
     getAppTempDir: () => state.tempRoot,
 }));
-
-vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@electron/pdf/pdfRasterHost')>();
-    return {
-        ...actual,
-        openPdfRasterJob: async (options: { sourcePath: string; scratchRoot?: string }) => {
-            const renderers = createCliRustRenderers(resolve('.'));
-            const stageDir = await mkdtemp(join(options.scratchRoot ?? state.tempRoot, 'opt-raster-mock-'));
-            const dummyPaths = { pdftoppmBinary: 'pdf-raster-host', qpdfBinary: 'qpdf' };
-            let counter = 0;
-            return {
-                renderPage: async (req: {
-                    page: number;
-                    dpi: number;
-                    userUnit?: number;
-                    channels: 1 | 3;
-                    annotations: 'disable' | 'enable';
-                }) => {
-                    counter += 1;
-                    const ppmPath = join(stageDir, `page-${String(req.page)}-${String(counter)}.ppm`);
-                    await renderers.renderPagePpm(
-                        dummyPaths,
-                        () => {},
-                        req.page,
-                        options.sourcePath,
-                        ppmPath,
-                        req.dpi * (req.userUnit ?? 1),
-                        undefined,
-                        undefined,
-                        undefined,
-                        undefined,
-                        undefined,
-                        req.annotations === 'disable' ? 'exclude' : 'include',
-                    );
-                    if (req.channels === 1) {
-                        const raw = await readFile(ppmPath);
-                        let newlines = 0;
-                        let headerEnd = 0;
-                        while (headerEnd < raw.length && newlines < 3) {
-                            if (raw[headerEnd] === 0x0a) {
-                                newlines += 1;
-                            }
-                            headerEnd += 1;
-                        }
-                        const dims = raw.subarray(0, headerEnd).toString('ascii').split(/\s+/u);
-                        const width = Number(dims[1]);
-                        const height = Number(dims[2]);
-                        const grayHeader = Buffer.from(`P5\n${String(width)} ${String(height)}\n255\n`, 'ascii');
-                        const gray = Buffer.allocUnsafe(grayHeader.length + width * height);
-                        grayHeader.copy(gray, 0);
-                        for (let i = 0, src = headerEnd, dst = grayHeader.length; i < width * height; i += 1, src += 3, dst += 1) {
-                            gray[dst] = Math.round(0.299 * raw[src]! + 0.587 * raw[src + 1]! + 0.114 * raw[src + 2]!);
-                        }
-                        const pgmPath = join(stageDir, `page-${String(req.page)}-${String(counter)}.pgm`);
-                        await writeFile(pgmPath, gray);
-                        await rm(ppmPath, { force: true });
-                        return { outputPath: pgmPath, bytes: gray.byteLength, width, height, channels: 1 as const };
-                    }
-                    const [ppmStat, dims] = await Promise.all([stat(ppmPath), readPpmDimensions(ppmPath)]);
-                    return { outputPath: ppmPath, bytes: ppmStat.size, width: dims.width, height: dims.height, channels: 3 as const };
-                },
-                close: async (closeOptions?: { keepStagedOutputs?: boolean }) => {
-                    await renderers.dispose();
-                    if (!closeOptions?.keepStagedOutputs) {
-                        await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
-                    }
-                },
-                cleanupStagedOutputs: async () => {
-                    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
-                },
-            };
-        },
-    };
-});
 
 const SCAN_FIXTURE = resolve('tests/fixtures/optimize-searchable-ccitt.pdf');
 const TYPESET_PHOTO_FIXTURE = resolve('tests/fixtures/optimize-typeset-photo.pdf');
@@ -183,12 +87,10 @@ beforeAll(async () => {
 describe('desktop PDF optimization with source-only page preflight', () => {
     beforeAll(async () => {
         state.tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-optimize-test-'));
-        process.env.EVB_PDF_IMAGE_COMBINE_ENABLE = '1';
     });
 
     afterAll(async () => {
-        shutdownPdfPageOpsWorkers();
-        await shutdownQpdfWasmWorkers();
+        await shutdownDesktopEngine();
         if (state.tempRoot) {
             await rm(state.tempRoot, {
                 recursive: true,
@@ -197,7 +99,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
         }
     });
 
-    it('advances progress cleanly and leaves text-only PDFs untouched without saving a larger copy', async () => {
+    it('preserves text and progress and refuses to save an already compact copy', async () => {
         const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
         const inputPath = join(state.tempRoot, 'text-only-12.pdf');
         const outputPath = join(state.tempRoot, 'text-only-12-out.pdf');
@@ -226,10 +128,18 @@ describe('desktop PDF optimization with source-only page preflight', () => {
             },
         );
 
-        expect(result.outcome).toBe('not-smaller');
+        expect(result.outcome).toBe('saved');
+        expect((await stat(outputPath)).size).toBeLessThan(originalBytes.length);
+        expect(await extractText(outputPath)).toBe(await extractText(inputPath));
+        const secondPath = join(state.tempRoot, 'text-only-12-repeat.pdf');
+        const repeat = await optimizePdfToFile(outputPath, secondPath, { preset: 'balancedScanned' }, {
+            requestId: createRequestId('opt-text-repeat'),
+        });
+        expect(repeat.outcome).toBe('not-smaller');
+        expect(repeat.optimizedBytes).toBeGreaterThanOrEqual(repeat.originalBytes!);
+        expect(existsSync(secondPath)).toBe(false);
         expect(result.optimizedPages).toBe(0);
         expect(result.pageCount).toBe(12);
-        expect(existsSync(outputPath)).toBe(false);
         expect(await readFile(inputPath)).toEqual(originalBytes);
 
         // Progress percents must be monotonically non-decreasing and reach 100%.
@@ -282,15 +192,13 @@ describe('desktop PDF optimization with source-only page preflight', () => {
 
 });
 
-describe('desktop PDF optimization through the append-extent pilot', () => {
+describe('desktop PDF optimization through the native engine', () => {
     beforeAll(async () => {
-        state.tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-optimize-extents-'));
-        process.env.EVB_PDF_IMAGE_COMBINE_ENABLE = '1';
+        state.tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-optimize-repeat-'));
     });
 
     afterAll(async () => {
-        shutdownPdfPageOpsWorkers();
-        await shutdownQpdfWasmWorkers();
+        await shutdownDesktopEngine();
         await rm(state.tempRoot, { recursive: true, force: true });
     });
 
@@ -302,46 +210,32 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
     }
 
     async function leftoverScratch() {
-        return (await readdir(state.tempRoot)).filter((name) => name.startsWith('pdfExport-scope-'));
+        return (await readdir(state.tempRoot)).filter((name) => name.startsWith('engine-'));
     }
 
-    it.each([false, true])('publishes the same Optimize result as full scratch copies (linearize %s)', async (linearize) => {
+    it.each([false, true])('publishes the same Optimize result on repeat runs (stripThumbnails %s)', async (stripThumbnails) => {
         const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
-        const inputPath = join(state.tempRoot, `extents-${String(linearize)}.pdf`);
+        const inputPath = join(state.tempRoot, `repeat-${String(stripThumbnails)}.pdf`);
         await writeFile(inputPath, mixedScanPhotoPdf);
         const input = await readFile(inputPath);
-        const run = (appendExtents: 'off' | 'simulate-clone-miss') =>
+        const run = (attempt: 'first' | 'repeat') =>
             optimizePdfToFile(
                 inputPath,
-                join(state.tempRoot, `extents-${String(linearize)}-${appendExtents}.pdf`),
-                { preset: 'blackAndWhite', settings: { linearize } },
-                { requestId: createRequestId(`opt-extents-${appendExtents}`), appendExtents },
+                join(state.tempRoot, `repeat-${String(stripThumbnails)}-${attempt}.pdf`),
+                { preset: 'blackAndWhite', settings: { stripThumbnails } },
+                { requestId: createRequestId(`opt-repeat-${attempt}`) },
             );
-        const control = await run('off');
-        vi.mocked(runDesktopQpdfWasm).mockClear();
-        const pilot = await run('simulate-clone-miss');
-
-        const finalInput = vi
-            .mocked(runDesktopQpdfWasm)
-            .mock.calls.find(([, options]) => options?.commandLabel === 'qpdf(pdf-optimize-final)')?.[1]?.appendExtentInput;
-        // Base, then one sealed tail for the scan replacement and one for the photo recompression.
-        expect(finalInput?.segments).toHaveLength(3);
-        const [base, ...tails] = finalInput!.segments;
-        expect(base!.path).toBe(inputPath);
-        for (const tail of tails) {
-            expect(Number(tail.witness.size)).toBeLessThan(input.byteLength / 4);
-            expect(existsSync(tail.path)).toBe(false);
-        }
-
-        expect(pilot).toEqual({ ...control, path: expect.anything() });
-        expect(pilot.outcome).toBe('saved');
-        expect(pilot.diagnostics?.linearizeRequested).toBe(linearize);
-        const [controlBytes, pilotBytes] = await Promise.all([
-            readFile(join(state.tempRoot, `extents-${String(linearize)}-off.pdf`)),
-            readFile(join(state.tempRoot, `extents-${String(linearize)}-simulate-clone-miss.pdf`)),
+        const control = await run('first');
+        const repeat = await run('repeat');
+        expect(repeat).toEqual({ ...control, path: expect.anything() });
+        expect(repeat.outcome).toBe('saved');
+        expect(repeat.diagnostics?.changedPageNumbers.length).toBeGreaterThan(0);
+        const [controlBytes, repeatBytes] = await Promise.all([
+            readFile(join(state.tempRoot, `repeat-${String(stripThumbnails)}-first.pdf`)),
+            readFile(join(state.tempRoot, `repeat-${String(stripThumbnails)}-repeat.pdf`)),
         ]);
-        expect(withoutIds(pilotBytes)).toEqual(withoutIds(controlBytes));
-        expect(await extractText(join(state.tempRoot, `extents-${String(linearize)}-simulate-clone-miss.pdf`))).toContain(
+        expect(withoutIds(repeatBytes)).toEqual(withoutIds(controlBytes));
+        expect(await extractText(join(state.tempRoot, `repeat-${String(stripThumbnails)}-repeat.pdf`))).toContain(
             'Synthetic searchable scan page 2',
         );
         expect(await readFile(inputPath)).toEqual(input);
@@ -366,10 +260,9 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
                 { preset: 'blackAndWhite' },
                 {
                     requestId: createRequestId(`opt-drift-${phase}`),
-                    appendExtents: 'simulate-clone-miss',
                     onProgress: (progress) => {
                         if (progress.phase === phase && statSync(inputPath).mtimeMs === seconds * 1000) {
-                            // Same bytes and the same mtime: only the change time and the held descriptor see it.
+                            // Same bytes and the same mtime: only the change time reveals the write.
                             writeFileSync(inputPath, input);
                             utimesSync(inputPath, seconds + 1, seconds + 1);
                             utimesSync(inputPath, seconds, seconds);
@@ -386,7 +279,6 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
                 { preset: 'blackAndWhite' },
                 {
                     requestId: createRequestId(`opt-cancel-${phase}`),
-                    appendExtents: 'simulate-clone-miss',
                     signal: controller.signal,
                     onProgress: (progress) => {
                         if (progress.phase === phase) {
@@ -404,7 +296,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
                     inputPath,
                     outputPath,
                     { preset: 'blackAndWhite' },
-                    { requestId: createRequestId(`opt-healthy-${phase}`), appendExtents: 'simulate-clone-miss' },
+                    { requestId: createRequestId(`opt-healthy-${phase}`) },
                 ),
             ).resolves.toMatchObject({ outcome: 'saved' });
             expect(await readFile(inputPath)).toEqual(input);

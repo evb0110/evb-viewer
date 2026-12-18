@@ -7,7 +7,7 @@ import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import {
     isBrowserFilePickerSetupDeniedError,
     isBrowserFullReadTooLargeError,
-    isBrowserQpdfEngineUnavailableError,
+    isBrowserEngineUnavailableError,
 } from '@app/utils/browserOpenErrors';
 import { getDocumentRefBaseName } from '@app/utils/documentRef';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -23,7 +23,7 @@ export function describeBrowserEngineLimit(error: unknown, t: TTranslateFn) {
             ),
         });
     }
-    if ((error instanceof Error && error.name === 'BrowserPageOpsWorkerUnavailableError') || isBrowserQpdfEngineUnavailableError(error)) {
+    if (isBrowserEngineUnavailableError(error)) {
         return t('errors.browser.documentToolsUnavailable');
     }
     return null;

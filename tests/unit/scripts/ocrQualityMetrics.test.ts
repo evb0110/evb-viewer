@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
     buildOcrQualityCaseCatalog,
+    compareWordBoxesAndConfidence,
+    countSyriacWords,
     editDistance,
+    evaluateCheckpointWordQuality,
+    evaluateEarlyPrintReading,
+    evaluateSyriacHistoricalReading,
     measureOcrQuality,
     normalizeFaithfulOcrText,
     normalizeCompatibilityOcrText,
@@ -11,6 +16,7 @@ import {
     retainsCriticalToken,
     tokenizeFaithfulOcrWords,
     tokenizeOcrWords,
+    wordsReadRight,
 } from '@scripts/ocrQualityMetrics.mjs';
 import { numericOcrTokens } from '@scripts/ocrWordTokens.mjs';
 
@@ -177,5 +183,184 @@ describe('OCR quality corpus CLI case selection', () => {
         expect(() => parseOcrQualityCorpusArgs(['--cases', ''])).toThrow(/--cases requires a value/u);
         expect(() => parseOcrQualityCorpusArgs(['--cases=, ,'])).toThrow(/--cases requires at least one case ID/u);
         expect(() => parseOcrQualityCorpusArgs(['--report-json'])).toThrow(/--report-json requires a value/u);
+    });
+
+    it('supports special early-print and Syriac fixture cases and expands sub-languages in selection', () => {
+        const extendedCatalog = buildOcrQualityCaseCatalog({
+            legacyCases: [{ id: 'faded-english-receipt', language: 'eng' }],
+            languageCodes: ['eng', 'ell', 'grc', 'syr'],
+            mixedDocuments: [{ id: 'mixed-rtl-scripts', selectedLanguages: ['ara', 'heb', 'syr'] }],
+            specialCases: [
+                {
+                    id: 'early-print-breviary-1677',
+                    kind: 'early-print',
+                    languages: ['lat'],
+                    requiredModels: ['lat', 'ita_old', 'fra', 'lat_dictionary'],
+                },
+                {
+                    id: 'syriac-eusebius-p40',
+                    kind: 'syriac-fixture',
+                    languages: ['syr'],
+                    requiredModels: ['syr'],
+                },
+            ],
+        });
+
+        const ellSelection = resolveOcrQualitySelection(['ell-p1-v1'], extendedCatalog);
+        expect(ellSelection.requiredModels).toEqual(['ell', 'grc']);
+
+        const specialSelection = resolveOcrQualitySelection(['early-print-breviary-1677', 'syriac-eusebius-p40'], extendedCatalog);
+        expect(specialSelection.cases.map((entry) => entry.kind)).toEqual(['early-print', 'syriac-fixture']);
+        expect(specialSelection.requiredModels).toEqual(['lat', 'ita_old', 'fra', 'lat_dictionary', 'syr']);
+    });
+});
+
+describe('OCR checkpoint box, confidence, early-print and Syriac quality checks', () => {
+    it('evaluates early-print long-s, ligature and real-f invariants without weakening thresholds', () => {
+        const gt = [
+            'OFFICIUM fit duplex in diebus à Feria',
+            'quinta in Cœna Domini uſque ad Feriam iij.',
+            'Paſchæ in feſto Chriſti & Eccleſiæ hæc Sanctorum',
+            'Defunctorum depoſitionis prædicta Officium fit Duplex',
+            'totum Officium fit de Duplici.',
+        ].join('\n');
+
+        expect(wordsReadRight(gt, gt)).toBe(1);
+        const good = evaluateEarlyPrintReading(gt, gt);
+        expect(good.passed).toBe(true);
+        expect(good.missingWords).toEqual([]);
+        expect(good.forbiddenMisreads).toEqual([]);
+        expect(good.officiumFitCount).toBe(2);
+
+        const broken = evaluateEarlyPrintReading(gt, gt.replace('uſque', 'ufque').replace('Officium fit', 'Officium ſit'));
+        expect(broken.passed).toBe(false);
+        expect(broken.missingWords).toContain('uſque');
+        expect(broken.forbiddenMisreads).toContain('ufque');
+        expect(broken.officiumFitCount).toBe(1);
+    });
+
+    it('evaluates Syriac historical reading coverage, anchor retention, and confidence floor', () => {
+        const anchors = ['ܒܛܝܠܘܬܐ', 'ܡܡܙܓܐܝܬ', 'ܦܘܠܚܢܐ', 'ܒܫܘܠܛܢܐ', 'ܫܘܒܩܢܐ', 'ܐܫܬܚܠܦ', 'ܠܡܥܒܕ'];
+        const fullText = [...anchors, ...Array.from({ length: 160 }, () => 'ܕܐܠܗܐ')].join(' ');
+        expect(countSyriacWords(fullText)).toBe(167);
+
+        const passing = evaluateSyriacHistoricalReading({
+            rawText: fullText,
+            viewerText: fullText,
+            popplerText: fullText,
+            meanConfidence: 78.5,
+        });
+        expect(passing.passed).toBe(true);
+        expect(passing.missingAnchors).toEqual([]);
+
+        const failing = evaluateSyriacHistoricalReading({
+            rawText: fullText,
+            viewerText: 'ܒܛܝܠܘܬܐ',
+            popplerText: fullText.replace('ܫܘܒܩܢܐ', ''),
+            meanConfidence: 62,
+        });
+        expect(failing.passed).toBe(false);
+        expect(failing.missingAnchors).toContain('ܫܘܒܩܢܐ');
+        expect(failing.failures.some((msg) => msg.includes('viewerText'))).toBe(true);
+        expect(failing.failures.some((msg) => msg.includes('mean confidence'))).toBe(true);
+    });
+
+    it('validates checkpoint word boxes, confidences, and layer text integrity', () => {
+        const valid = evaluateCheckpointWordQuality({
+            layer: {
+                rasterWidthPx: 1000,
+                rasterHeightPx: 500,
+                blocks: [
+                    {
+                        lines: [
+                            {
+                                bbox: [10, 20, 200, 50],
+                                words: [
+                                    { text: 'Hello', bbox: [10, 20, 90, 50], spaceAfter: true },
+                                    { text: 'world', bbox: [100, 20, 200, 50], spaceAfter: false },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            text: 'Hello world',
+            words: [
+                { text: 'Hello', bbox: [10, 20, 90, 50], confidence: 96 },
+                { text: 'world', bbox: [100, 20, 200, 50], confidence: 92 },
+            ],
+            meanConfidence: 94,
+            expectNonEmpty: true,
+        });
+        expect(valid).toMatchObject({
+            passed: true,
+            wordCount: 2,
+            layerWordCount: 2,
+            meanConfidence: 94,
+            minConfidence: 92,
+            maxConfidence: 96,
+            invalidBoxCount: 0,
+            invalidConfidenceCount: 0,
+            layerTextMatches: true,
+        });
+
+        const invalid = evaluateCheckpointWordQuality({
+            layer: {
+                rasterWidthPx: 100,
+                rasterHeightPx: 100,
+                blocks: [
+                    {
+                        lines: [
+                            {
+                                bbox: [0, 0, 120, 50],
+                                words: [{ text: 'Oops', bbox: [10, 20, 150, 50], spaceAfter: false }],
+                            },
+                        ],
+                    },
+                ],
+            },
+            text: 'Different text',
+            words: [{ text: 'Oops', bbox: [50, 20, 40, 50], confidence: 120 }],
+            meanConfidence: 80,
+            expectNonEmpty: true,
+        });
+        expect(invalid.passed).toBe(false);
+        expect(invalid.invalidLayerBoxCount).toBe(1);
+        expect(invalid.invalidWordBoxCount).toBe(1);
+        expect(invalid.invalidConfidenceCount).toBe(1);
+        expect(invalid.layerTextMatches).toBe(false);
+
+        const blankControl = evaluateCheckpointWordQuality({
+            layer: null,
+            text: '',
+            words: [],
+            meanConfidence: null,
+            expectNonEmpty: false,
+        });
+        expect(blankControl.passed).toBe(true);
+    });
+
+    it('compares reference and actual word boxes and confidences using the S8 IoU matching metric', () => {
+        const ref = [
+            { text: 'Alpha', bbox: [10, 10, 100, 40] as const, confidence: 94 },
+            { text: 'Beta', bbox: [110, 10, 200, 40] as const, confidence: 88 },
+        ];
+        const actual = [
+            { text: 'Alpha', bbox: [10, 10, 100, 40] as const, confidence: 93 },
+            { text: 'Beta', bbox: [112, 10, 200, 40] as const, confidence: 90 },
+        ];
+        const match = compareWordBoxesAndConfidence(ref, actual);
+        expect(match).toMatchObject({
+            exactBoxCount: 1,
+            matchedCount: 2,
+            unmatchedReferenceCount: 0,
+            unmatchedActualCount: 0,
+            textMatches: true,
+            confidenceMae: 1.5,
+        });
+
+        const missed = compareWordBoxesAndConfidence(ref, [actual[0]!]);
+        expect(missed.unmatchedReferenceCount).toBe(1);
+        expect(missed.confidenceMae).toBeGreaterThan(50);
     });
 });

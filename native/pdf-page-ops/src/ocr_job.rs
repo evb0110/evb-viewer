@@ -1,0 +1,766 @@
+//! Public Rust hooks for `evb-engine` S9 OCR job orchestration.
+//!
+//! Keeps PDF I/O sparse and range-backed on `Host`, while preparing owned
+//! per-page slices/rasters that CPU worker threads can render and recognize
+//! without sharing `&impl Host`.
+use crate::job_source::Source as HostSource;
+use crate::ocr_layer::{
+    ocr_text_layer_to_source_batched, parse_ocr_page_layer,
+    visibility::{evb_ocr_strip_increment_json_from_source, OcrTextVisibilitySession},
+};
+use crate::pdf_source::viewer::ViewerSourceSession;
+use crate::pdf_source::{ByteSource, ScanCleanupSourceSession};
+use crate::scan_cleanup_pdf::{
+    render_scan_cleanup_raster_session, RenderScanCleanupRasterFileReport,
+};
+use crate::types::{domain_error, Result};
+use base64::Engine as _;
+use evb_native_support::{job::Host, NativeErrorCode};
+use evb_pdf_reader::{
+    pdf_source::viewer::data::ReaderQuery,
+    viewer_text::{TextBox, TextOptions},
+};
+#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+use evb_pdf_tile::{SinglePageSlice, TileBackground};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::io::{self, Write};
+
+/// OCR raster admission ceilings matching `PDF_RASTER_LIMIT_PRESETS.ocr`.
+pub const OCR_MAX_RASTER_PIXELS: u64 = 45_000_000;
+pub const OCR_MAX_RASTER_DIMENSION_PX: u32 = 40_000;
+#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+const TILE_SIZE_PX: u32 = 1024;
+const DEFAULT_PDF_FONT_ASCENT: f64 = 0.8;
+
+struct ChainedSource<'a, H> {
+    host: &'a H,
+    base_len: u64,
+    increment: &'a [u8],
+}
+
+impl<H: Host> ByteSource for ChainedSource<'_, H> {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let total = self.base_len.saturating_add(self.increment.len() as u64);
+        if offset > total || buffer.len() as u64 > total - offset {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let base_take = self
+            .base_len
+            .saturating_sub(offset)
+            .min(buffer.len() as u64) as usize;
+        if base_take > 0 {
+            self.host.read_at(0, offset, &mut buffer[..base_take])?;
+        }
+        if base_take < buffer.len() {
+            let inc_start = (offset + base_take as u64 - self.base_len) as usize;
+            let inc_len = buffer.len() - base_take;
+            buffer[base_take..].copy_from_slice(&self.increment[inc_start..inc_start + inc_len]);
+        }
+        Ok(())
+    }
+
+    fn copy_range(&self, mut offset: u64, mut len: u64, output: &mut impl Write) -> io::Result<()> {
+        let mut buffer = vec![0; len.min(65536) as usize];
+        while len > 0 {
+            let n = len.min(buffer.len() as u64) as usize;
+            self.read_at(offset, &mut buffer[..n])?;
+            output.write_all(&buffer[..n])?;
+            offset += n as u64;
+            len -= n as u64;
+        }
+        Ok(())
+    }
+}
+
+/// Per-page text visibility report projected for `evb_ocr_policy::selection`.
+#[derive(Clone, Debug)]
+pub struct PageVisibility {
+    pub page_number: u32,
+    pub evb_ocr_layer: bool,
+    pub painted_text: bool,
+    pub hidden_text: bool,
+    pub uncertain: Option<String>,
+    pub unsupported: Option<String>,
+    pub image_coverage: f64,
+    pub bitonal_image_coverage: f64,
+}
+
+/// Owned per-page raster source prepared on the calling thread and ready for
+/// CPU-only decoding/tile rendering on worker threads without `Host` access.
+pub enum PreparedOcrPageRaster {
+    /// Already decoded RGB raster (top-down, packed 3 bytes per pixel).
+    Rgb {
+        width: usize,
+        height: usize,
+        data: Vec<u8>,
+    },
+    /// Self-contained single-page display slice ready for `evb-pdf-tile`.
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    TileSlice {
+        slice: Vec<u8>,
+        width: usize,
+        height: usize,
+        matrix: [f64; 6],
+    },
+}
+
+impl PreparedOcrPageRaster {
+    pub fn dimensions(&self) -> (usize, usize) {
+        match self {
+            Self::Rgb { width, height, .. } => (*width, *height),
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+            Self::TileSlice { width, height, .. } => (*width, *height),
+        }
+    }
+
+    /// Materializes packed RGB pixels (`width * height * 3`, top-down).
+    pub fn into_rgb(self) -> Result<(usize, usize, Vec<u8>)> {
+        match self {
+            Self::Rgb {
+                width,
+                height,
+                data,
+            } => Ok((width, height, data)),
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+            Self::TileSlice {
+                slice,
+                width,
+                height,
+                mut matrix,
+            } => {
+                let mut page = SinglePageSlice::open(slice)?;
+                let total_bytes = width
+                    .checked_mul(height)
+                    .and_then(|px| px.checked_mul(3))
+                    .ok_or_else(|| {
+                        domain_error(NativeErrorCode::TooLarge, "OCR raster size overflow")
+                    })?;
+                let mut rgb = vec![0u8; total_bytes];
+                let w = u32::try_from(width).map_err(|_| {
+                    domain_error(NativeErrorCode::TooLarge, "OCR raster width overflow")
+                })?;
+                let h = u32::try_from(height).map_err(|_| {
+                    domain_error(NativeErrorCode::TooLarge, "OCR raster height overflow")
+                })?;
+                let [_, _, _, _, tx, ty] = matrix;
+                for y in (0..h).step_by(TILE_SIZE_PX as usize) {
+                    let tile_h = TILE_SIZE_PX.min(h - y);
+                    matrix[5] = ty - f64::from(y);
+                    for x in (0..w).step_by(TILE_SIZE_PX as usize) {
+                        let tile_w = TILE_SIZE_PX.min(w - x);
+                        matrix[4] = tx - f64::from(x);
+                        let rgba =
+                            page.render_tile(tile_w, tile_h, TileBackground::OpaqueWhite, matrix)?;
+                        for (row_idx, row) in rgba.chunks_exact(tile_w as usize * 4).enumerate() {
+                            let dst_start = ((y as usize + row_idx) * width + x as usize) * 3;
+                            for (dst, src) in rgb[dst_start..dst_start + tile_w as usize * 3]
+                                .chunks_exact_mut(3)
+                                .zip(row.chunks_exact(4))
+                            {
+                                dst.copy_from_slice(&src[..3]);
+                            }
+                        }
+                    }
+                }
+                Ok((width, height, rgb))
+            }
+        }
+    }
+}
+
+/// Reusable sparse PDF session for one OCR job over `inputs[0]`.
+pub struct OcrPdfSession<'a, H: Host> {
+    host: &'a H,
+    len: u64,
+    page_count: u32,
+    viewer: ViewerSourceSession<HostSource<'a, H>>,
+    scan_session: Option<ScanCleanupSourceSession<HostSource<'a, H>>>,
+    scan_session_failed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentQueryResponse {
+    page_count: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageQueryResponse {
+    view: [f64; 4],
+    rotation: i64,
+    user_unit: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextContentResponse {
+    items: Vec<serde_json::Value>,
+    #[serde(default)]
+    styles: BTreeMap<String, TextStyleResponse>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextStyleResponse {
+    #[serde(default)]
+    vertical: bool,
+    ascent: Option<f64>,
+    descent: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextItemResponse {
+    str: String,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    font_name: Option<String>,
+    #[serde(default, rename = "hasEOL")]
+    has_eol: bool,
+    #[serde(default)]
+    transform: Option<[f64; 6]>,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+}
+
+impl<'a, H: Host> OcrPdfSession<'a, H> {
+    pub fn open(host: &'a H) -> Result<Self> {
+        let len = host.input_len(0)?;
+        if len == 0 {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "Source PDF is empty",
+            ));
+        }
+        let mut viewer =
+            ViewerSourceSession::persistent_decrypting(HostSource { host, index: 0 }, len)?;
+        let doc_bytes = viewer.execute_reader_query(ReaderQuery::Document, Some(""))?;
+        let DocumentQueryResponse { page_count } = serde_json::from_slice(&doc_bytes)?;
+        viewer.finish_request();
+        Ok(Self {
+            host,
+            len,
+            page_count,
+            viewer,
+            scan_session: None,
+            scan_session_failed: false,
+        })
+    }
+
+    pub fn page_count(&self) -> u32 {
+        self.page_count
+    }
+
+    pub fn inspect_text_visibility(&self, page_numbers: &[u32]) -> Result<Vec<PageVisibility>> {
+        let mut session = OcrTextVisibilitySession::open(
+            HostSource {
+                host: self.host,
+                index: 0,
+            },
+            self.len,
+        )?;
+        let report = session.inspect_pages(page_numbers, false)?;
+        Ok(report
+            .pages
+            .into_iter()
+            .map(|p| PageVisibility {
+                page_number: p.page_number,
+                evb_ocr_layer: p.evb_ocr_layer,
+                painted_text: p.painted_text,
+                hidden_text: p.hidden_text,
+                uncertain: p.uncertain,
+                unsupported: p.unsupported,
+                image_coverage: p.image_coverage,
+                bitonal_image_coverage: p.bitonal_image_coverage,
+            })
+            .collect())
+    }
+
+    pub fn strip_evb_ocr_increment(&self, page_numbers: &[u32]) -> Result<Vec<u8>> {
+        if page_numbers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let json = evb_ocr_strip_increment_json_from_source(
+            HostSource {
+                host: self.host,
+                index: 0,
+            },
+            self.len,
+            page_numbers,
+        )?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct StripReport {
+            strip_increment_base64: Option<String>,
+        }
+        let parsed: StripReport = serde_json::from_slice(&json)?;
+        let Some(encoded) = parsed.strip_increment_base64 else {
+            return Ok(Vec::new());
+        };
+        Ok(base64::engine::general_purpose::STANDARD.decode(encoded)?)
+    }
+
+    /// Extracts whole-page OCR classification text (`TextBox::Media`,
+    /// annotation text, `/ActualText`). Pages whose probe fails or returns
+    /// `null` are omitted (distinct from `Some("")` for an empty page).
+    pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, String>> {
+        let options = TextOptions {
+            text_box: TextBox::Media,
+            include_annotation_text: true,
+            apply_actual_text: true,
+            disable_normalization: true,
+            include_marked_content: false,
+            omit_unmapped_text: false,
+            include_char_metrics: false,
+        };
+        let mut texts = HashMap::with_capacity(page_numbers.len());
+        for &page_number in page_numbers {
+            if page_number == 0 || page_number > self.page_count {
+                continue;
+            }
+            let raw = self.viewer.execute_reader_query(
+                ReaderQuery::Text {
+                    page_number,
+                    options: options.clone(),
+                },
+                Some(""),
+            );
+            self.viewer.finish_request();
+            let Ok(bytes) = raw else {
+                continue;
+            };
+            if let Some(content) = parse_text_content(&bytes) {
+                texts.insert(page_number, concat_text_items(&content));
+            }
+        }
+        Ok(texts)
+    }
+
+    /// Probes normalized `[0..1]` displayed-page painted text boxes for hybrid
+    /// pages, optionally overlaid with an EVB-stripped incremental revision.
+    pub fn probe_painted_text_boxes(
+        &mut self,
+        increment: Option<&[u8]>,
+        page_numbers: &[u32],
+    ) -> Result<HashMap<u32, Vec<[f64; 4]>>> {
+        if page_numbers.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut out = HashMap::with_capacity(page_numbers.len());
+        match increment {
+            Some(inc) if !inc.is_empty() => {
+                let total_len = self
+                    .len
+                    .checked_add(inc.len() as u64)
+                    .ok_or_else(|| domain_error(NativeErrorCode::TooLarge, "PDF size overflow"))?;
+                let mut reader = ViewerSourceSession::persistent_decrypting(
+                    ChainedSource {
+                        host: self.host,
+                        base_len: self.len,
+                        increment: inc,
+                    },
+                    total_len,
+                )?;
+                collect_painted_boxes(&mut reader, self.page_count, page_numbers, &mut out);
+            }
+            _ => {
+                collect_painted_boxes(&mut self.viewer, self.page_count, page_numbers, &mut out);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Physical DPI of the page's dominant scan image, or `None` when absent
+    /// or unmeasurable.
+    pub fn page_source_dpi(&mut self, page_number: u32) -> Result<Option<f64>> {
+        let dpi = crate::page_source_dpi(&mut self.viewer, page_number);
+        self.viewer.finish_request();
+        Ok(dpi.unwrap_or_default().map(|dpi| dpi as f64))
+    }
+
+    /// Prepares one page's raster at physical `dpi`. Tries the native
+    /// scan-cleanup direct raster fast path first, then falls back to a
+    /// display-intent single-page slice for `evb-pdf-tile`.
+    pub fn prepare_page_raster(
+        &mut self,
+        page_number: u32,
+        dpi: f64,
+    ) -> Result<PreparedOcrPageRaster> {
+        let page_bytes = self
+            .viewer
+            .execute_reader_query(ReaderQuery::Page { page_number }, Some(""))?;
+        let page: PageQueryResponse = serde_json::from_slice(&page_bytes)?;
+        let rotation = page.rotation.rem_euclid(360);
+        let user_unit = if page.user_unit.is_finite() && page.user_unit > 0.0 {
+            page.user_unit
+        } else {
+            1.0
+        };
+        let view_w = page.view[2] - page.view[0];
+        let view_h = page.view[3] - page.view[1];
+        if !(view_w.is_finite() && view_h.is_finite() && view_w > 0.0 && view_h > 0.0) {
+            self.viewer.finish_request();
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                format!("Page {page_number} has non-positive view box"),
+            ));
+        }
+        let scale = user_unit * dpi / 72.0;
+        let (mut w, mut h) = (
+            (view_w * scale).ceil().max(1.0) as u32,
+            (view_h * scale).ceil().max(1.0) as u32,
+        );
+        if matches!(rotation, 90 | 270) {
+            std::mem::swap(&mut w, &mut h);
+        }
+        let pixels = u64::from(w) * u64::from(h);
+        if pixels == 0 || pixels > OCR_MAX_RASTER_PIXELS || w.max(h) > OCR_MAX_RASTER_DIMENSION_PX {
+            self.viewer.finish_request();
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "OCR raster {w}x{h} exceeds limits ({OCR_MAX_RASTER_PIXELS} pixels, {OCR_MAX_RASTER_DIMENSION_PX} px max dimension)"
+                ),
+            ));
+        }
+
+        // Fast path: direct scan image decode via `render_scan_cleanup_raster_session`.
+        if !self.scan_session_failed {
+            if self.scan_session.is_none() {
+                match ScanCleanupSourceSession::open(
+                    HostSource {
+                        host: self.host,
+                        index: 0,
+                    },
+                    self.len,
+                ) {
+                    Ok(session) => self.scan_session = Some(session),
+                    Err(_) => self.scan_session_failed = true,
+                }
+            }
+            if let Some(scan_session) = self.scan_session.as_mut() {
+                let req = serde_json::to_vec(&serde_json::json!({
+                    "pageNumber": page_number,
+                    "dpi": dpi,
+                    "renderBox": "viewport",
+                    "includeAnnotations": true,
+                    "nativeSamplesOnly": true,
+                    "maxPixels": OCR_MAX_RASTER_PIXELS,
+                }))?;
+                let mut ppm = Vec::new();
+                if let Ok(RenderScanCleanupRasterFileReport::Rendered { width, height, .. }) =
+                    render_scan_cleanup_raster_session(scan_session, &req, &mut ppm)
+                {
+                    if let Some(rgb) = strip_p6_header(ppm, width, height) {
+                        self.viewer.finish_request();
+                        return Ok(PreparedOcrPageRaster::Rgb {
+                            width,
+                            height,
+                            data: rgb,
+                        });
+                    }
+                }
+            }
+        }
+
+        // General PDF fallback: display-intent single-page slice rendered by `evb-pdf-tile`.
+        #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+        {
+            let slice = crate::page_slice(
+                &mut self.viewer,
+                page_number,
+                evb_pdf_reader::pdf_source::viewer::appearances::Intent::Display,
+            )?;
+            self.viewer.finish_request();
+            let [x1, y1, x2, y2] = page.view;
+            let matrix = match rotation {
+                90 => [0.0, scale, scale, 0.0, -y1 * scale, -x1 * scale],
+                180 => [-scale, 0.0, 0.0, scale, x2 * scale, -y1 * scale],
+                270 => [0.0, -scale, -scale, 0.0, y2 * scale, x2 * scale],
+                _ => [scale, 0.0, 0.0, -scale, -x1 * scale, y2 * scale],
+            };
+            Ok(PreparedOcrPageRaster::TileSlice {
+                slice,
+                width: w as usize,
+                height: h as usize,
+                matrix,
+            })
+        }
+        #[cfg(not(any(not(target_family = "wasm"), feature = "optimization")))]
+        {
+            self.viewer.finish_request();
+            Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "Tile renderer is not enabled in this build",
+            ))
+        }
+    }
+}
+
+fn strip_p6_header(ppm: Vec<u8>, width: usize, height: usize) -> Option<Vec<u8>> {
+    let header = format!("P6\n{width} {height}\n255\n");
+    let expected = width.checked_mul(height)?.checked_mul(3)?;
+    if ppm.starts_with(header.as_bytes()) && ppm.len() == header.len() + expected {
+        Some(ppm[header.len()..].to_vec())
+    } else {
+        None
+    }
+}
+
+#[derive(Deserialize)]
+struct TextQueryEnvelope {
+    kind: String,
+    content: Option<TextContentResponse>,
+}
+
+fn parse_text_content(bytes: &[u8]) -> Option<TextContentResponse> {
+    let envelope: TextQueryEnvelope = serde_json::from_slice(bytes).ok()?;
+    if envelope.kind == "text" {
+        envelope.content
+    } else {
+        None
+    }
+}
+
+fn concat_text_items(content: &TextContentResponse) -> String {
+    let mut out = String::new();
+    for entry in &content.items {
+        let Ok(item) = serde_json::from_value::<TextItemResponse>(entry.clone()) else {
+            continue;
+        };
+        out.push_str(&item.str);
+        if item.has_eol {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn collect_painted_boxes<S: ByteSource>(
+    reader: &mut ViewerSourceSession<S>,
+    page_count: u32,
+    page_numbers: &[u32],
+    out: &mut HashMap<u32, Vec<[f64; 4]>>,
+) {
+    let options = TextOptions::default();
+    for &page_number in page_numbers {
+        if page_number == 0 || page_number > page_count {
+            continue;
+        }
+        let geom = reader.execute_reader_query(ReaderQuery::Page { page_number }, Some(""));
+        let text = reader.execute_reader_query(
+            ReaderQuery::Text {
+                page_number,
+                options: options.clone(),
+            },
+            Some(""),
+        );
+        reader.finish_request();
+        let (Ok(geom_bytes), Ok(text_bytes)) = (geom, text) else {
+            continue;
+        };
+        let Ok(page) = serde_json::from_slice::<PageQueryResponse>(&geom_bytes) else {
+            continue;
+        };
+        let Some(content) = parse_text_content(&text_bytes) else {
+            continue;
+        };
+        if let Some(boxes) = project_painted_boxes(&page, &content) {
+            out.insert(page_number, boxes);
+        }
+    }
+}
+
+fn project_painted_boxes(
+    page: &PageQueryResponse,
+    content: &TextContentResponse,
+) -> Option<Vec<[f64; 4]>> {
+    let [x1, y1, x2, y2] = page.view;
+    let w = x2 - x1;
+    let h = y2 - y1;
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let rotation = page.rotation.rem_euclid(360);
+    let (vw, vh, [va, vb, vc, vd, ve, vf]) = match rotation {
+        90 => (h, w, [0.0, 1.0, 1.0, 0.0, -y1, -x1]),
+        180 => (w, h, [-1.0, 0.0, 0.0, 1.0, x2, -y1]),
+        270 => (h, w, [0.0, -1.0, -1.0, 0.0, y2, x2]),
+        _ => (w, h, [1.0, 0.0, 0.0, -1.0, -x1, y2]),
+    };
+    let mut boxes = Vec::new();
+    for entry in &content.items {
+        let Ok(item) = serde_json::from_value::<TextItemResponse>(entry.clone()) else {
+            continue;
+        };
+        if item.str.trim().is_empty() {
+            continue;
+        }
+        let Some([ta, tb, tc, td, te, tf]) = item.transform else {
+            continue;
+        };
+        if ![ta, tb, tc, td, te, tf].into_iter().all(f64::is_finite) {
+            continue;
+        }
+        let sx = ta.hypot(tb);
+        let sy = tc.hypot(td);
+        let style = item
+            .font_name
+            .as_deref()
+            .and_then(|name| content.styles.get(name));
+        let vertical = style.is_some_and(|s| s.vertical) || item.dir.as_deref() == Some("ttb");
+        let finite_pos = |v: Option<f64>| v.filter(|x| x.is_finite() && *x > 0.0);
+        let finite_metric = |v: Option<f64>| v.filter(|x| x.is_finite());
+        let advance = if vertical {
+            finite_pos(item.height).unwrap_or(if sy > 0.0 { sy } else { sx })
+        } else {
+            finite_pos(item.width).unwrap_or(sx)
+        };
+        let cross = if vertical {
+            finite_pos(item.width).unwrap_or(if sx > 0.0 { sx } else { sy })
+        } else {
+            finite_pos(item.height).unwrap_or(if sy > 0.0 { sy } else { sx })
+        };
+        if !(advance > 0.0 && cross > 0.0) {
+            continue;
+        }
+        let raw_ascent = finite_metric(style.and_then(|s| s.ascent));
+        let raw_descent = finite_metric(style.and_then(|s| s.descent));
+        let ascent = raw_ascent.unwrap_or_else(|| {
+            raw_descent.map_or(DEFAULT_PDF_FONT_ASCENT, |descent| 1.0 + descent)
+        });
+        let descent = raw_descent.unwrap_or(ascent - 1.0);
+        let (cross_min, cross_max) = if (ascent - descent).abs() > 0.05 {
+            (ascent.min(descent) * cross, ascent.max(descent) * cross)
+        } else {
+            (0.0, cross)
+        };
+        let (base_ux, base_uy) = if sx > 0.0 {
+            (ta / sx, tb / sx)
+        } else {
+            (1.0, 0.0)
+        };
+        let (ux, uy) = if vertical {
+            (base_uy, -base_ux)
+        } else {
+            (base_ux, base_uy)
+        };
+        let (vx, vy) = if vertical {
+            (base_ux, base_uy)
+        } else if sy > 0.0 {
+            (tc / sy, td / sy)
+        } else {
+            (-base_uy, base_ux)
+        };
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for (along, across) in [
+            (0.0, cross_min),
+            (advance, cross_min),
+            (0.0, cross_max),
+            (advance, cross_max),
+        ] {
+            let x = te + ux * along + vx * across;
+            let y = tf + uy * along + vy * across;
+            let dx = va * x + vc * y + ve;
+            let dy = vb * x + vd * y + vf;
+            min_x = min_x.min(dx);
+            min_y = min_y.min(dy);
+            max_x = max_x.max(dx);
+            max_y = max_y.max(dy);
+        }
+        let bx1 = (min_x / vw).clamp(0.0, 1.0);
+        let by1 = (min_y / vh).clamp(0.0, 1.0);
+        let bx2 = (max_x / vw).clamp(0.0, 1.0);
+        let by2 = (max_y / vh).clamp(0.0, 1.0);
+        if [bx1, by1, bx2, by2].into_iter().all(f64::is_finite) && bx2 > bx1 && by2 > by1 {
+            boxes.push([bx1, by1, bx2, by2]);
+        }
+    }
+    Some(boxes)
+}
+
+/// Validates a serialized `OcrStructuredPageLayer` JSON payload using the
+/// writer's own parser and ceilings.
+pub fn validate_layer_json(bytes: &[u8]) -> Result<()> {
+    let _ = parse_ocr_page_layer(bytes, "ocr-page-layer")?;
+    Ok(())
+}
+
+/// Streams `inputs[0]` plus batched incremental OCR text-layer revisions
+/// directly into scratch `"output"`, returning `(page_count, sha256_hex)`.
+/// Removes `"output"` if writing or verification fails.
+pub fn write_searchable_pdf<H: Host>(
+    host: &H,
+    page_numbers: &[u32],
+    load_layer: impl Fn(usize) -> Result<Vec<u8>>,
+) -> Result<(u32, String)> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PageRef {
+        page_number: u32,
+        source: usize,
+    }
+    #[derive(Serialize)]
+    struct Instructions {
+        pages: Vec<PageRef>,
+    }
+
+    let len = host.input_len(0)?;
+    let instructions = serde_json::to_vec(&Instructions {
+        pages: page_numbers
+            .iter()
+            .enumerate()
+            .map(|(index, &page_number)| PageRef {
+                page_number,
+                source: index,
+            })
+            .collect(),
+    })?;
+
+    let result = (|| -> Result<(u32, String)> {
+        let mut output = host.create("output")?;
+        let mut hasher = Sha256::new();
+        // Copy immutable source PDF in bounded 1 MiB chunks while hashing.
+        let mut buffer = vec![0u8; len.min(1 << 20) as usize];
+        let mut offset = 0u64;
+        while offset < len {
+            let take = (len - offset).min(buffer.len() as u64) as usize;
+            host.read_at(0, offset, &mut buffer[..take])?;
+            output.write_all(&buffer[..take])?;
+            hasher.update(&buffer[..take]);
+            offset += take as u64;
+        }
+        let page_count = ocr_text_layer_to_source_batched(
+            HostSource { host, index: 0 },
+            len,
+            &instructions,
+            load_layer,
+            |_at, revision| {
+                output.write_all(revision)?;
+                hasher.update(revision);
+                Ok(revision.to_vec())
+            },
+        )?;
+        output.flush()?;
+        let mut digest = String::with_capacity(64);
+        for byte in hasher.finalize() {
+            write!(digest, "{byte:02x}")?;
+        }
+        Ok((page_count, digest))
+    })();
+
+    if result.is_err() {
+        let _ = host.remove("output");
+    }
+    result
+}

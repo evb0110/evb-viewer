@@ -1,29 +1,23 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 import type * as TExtractBrowserSearchPageTextModule from '@app/platform/browser-api/extractBrowserSearchPageText';
 import type * as TLoadBrowserPdfDocumentModule from '@app/platform/browser-api/loadBrowserPdfDocument';
-import type { IBrowserPageOpsWorkerRequestMap } from '@contracts/browserPageOpsWorker';
-import { buildPdfWithUnsupportedText, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-const NativeWebAssembly = WebAssembly;
 
 const mocks = vi.hoisted(() => ({
     assertDocumentRevisionCurrent: vi.fn(),
     cleanupDocument: vi.fn(),
     destroyDocument: vi.fn(),
+    engineRun: vi.fn(),
     extractBrowserSearchPageData: vi.fn(),
     getPage: vi.fn(),
     loadBrowserPdfDocument: vi.fn(),
-    pageOps: vi.fn(),
     readableBlob: vi.fn(),
     readableRevision: vi.fn(),
     yieldToBrowser: vi.fn(),
 }));
 
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({ runBrowserPageOpsWorkerRequest: mocks.pageOps }));
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine: mocks.engineRun }));
 vi.mock('@app/platform/browserDocumentStore', () => ({
     browserDocumentStore: {
         stat: async () => ({ size: 1 }),
@@ -48,88 +42,99 @@ vi.mock('@app/platform/browser-api/extractBrowserSearchPageText', async (importO
     extractBrowserSearchPageData: mocks.extractBrowserSearchPageData,
 }));
 
-function toArrayBuffer(data: Uint8Array): ArrayBuffer {
-    const copy = new ArrayBuffer(data.byteLength);
-    new Uint8Array(copy).set(data);
-    return copy;
+function ocrVisibilityResult(
+    pages: Array<{
+        pageNumber: number;
+        paintedText: boolean;
+        evbOcrLayer: boolean;
+        evbOcrLines: Array<{ text: string; words?: unknown[] }> | null;
+    }>,
+) {
+    return {
+        output: null,
+        report: {
+            pageCount: pages.length,
+            bytes: 0,
+            data: {
+                format: 'evb-pdf-ocr-text-visibility',
+                schemaVersion: 5,
+                pages: pages.map((page) => ({
+                    pageNumber: page.pageNumber,
+                    evbOcrLayer: page.evbOcrLayer,
+                    paintedText: page.paintedText,
+                    hiddenText: false,
+                    uncertain: null,
+                    unsupported: null,
+                    evbOcrLines:
+                        page.evbOcrLines?.map((line) => ({
+                            block: 0,
+                            text: line.text,
+                            left: 0,
+                            right: 100,
+                            baseline: 10,
+                            size: 12,
+                        })) ?? null,
+                    imageCoverage: 0,
+                    bitonalImageCoverage: 0,
+                    rotation: 0,
+                })),
+            },
+            appended: false,
+        },
+    };
 }
 
-class RangeBlob extends Blob {
-    public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number; bytesRead: number };
-    private readonly length: number;
-    private readonly readAt: (start: number, end: number) => Uint8Array;
-    private readonly offset: number;
+function sidecarCropResult(pages: Array<{ pageNumber: number; cropped?: boolean }>) {
+    const header = JSON.stringify({ format: 'evb-pdf-page-sizes', version: 1 });
+    const chunk = JSON.stringify({
+        pages: pages.map(({ pageNumber, cropped }) => ({
+            pageNumber,
+            mediaXPoints: 0,
+            mediaYPoints: 0,
+            mediaWidthPoints: 612,
+            mediaHeightPoints: 792,
+            cropXPoints: cropped ? 50 : 0,
+            cropYPoints: cropped ? 50 : 0,
+            cropWidthPoints: cropped ? 512 : 612,
+            cropHeightPoints: cropped ? 692 : 792,
+        })),
+    });
+    const bytes = new TextEncoder().encode(`${header}\n${chunk}\n`);
+    return {
+        output: new Blob([bytes]),
+        report: { pageCount: pages.length, bytes: bytes.byteLength, data: null, appended: false },
+    };
+}
 
-    public constructor(
-        length: number,
-        readAt: (start: number, end: number) => Uint8Array,
-        log: { slices: Array<{ start: number; end: number }>; wholeReads: number; bytesRead: number } = {
-            slices: [],
-            wholeReads: 0,
-            bytesRead: 0,
-        },
-        offset = 0,
-    ) {
-        super([]);
-        this.length = length;
-        this.readAt = readAt;
-        this.log = log;
-        this.offset = offset;
-    }
+function viewerDataResult(data: unknown) {
+    return {
+        output: null,
+        report: { pageCount: 0, bytes: 0, data, appended: false },
+    };
+}
 
-    public override get size() {
-        return this.length;
-    }
-
-    public override slice(start = 0, end = this.length) {
-        const from = Math.max(0, Math.min(this.length, start));
-        const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
-        return new RangeBlob(to - from, this.readAt, this.log, this.offset + from);
-    }
-
-    public read(): ArrayBuffer {
-        this.log.bytesRead += this.length;
-        return toArrayBuffer(this.readAt(this.offset, this.offset + this.length));
-    }
+class NoWholeReadBlob extends Blob {
+    public wholeReads = 0;
 
     public override arrayBuffer(): Promise<ArrayBuffer> {
-        this.log.wholeReads += 1;
+        this.wholeReads += 1;
         return Promise.reject(new Error('An immutable large Blob must never be read whole'));
     }
 }
 
-function createRangeBlob(bytes: Uint8Array) {
-    return new RangeBlob(bytes.byteLength, (start, end) => bytes.slice(start, end));
-}
-
-async function stubRealPageOpsWasmAndLoader() {
-    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
-    vi.stubGlobal('WebAssembly', NativeWebAssembly);
-    const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-    vi.stubGlobal(
-        'fetch',
-        vi.fn(async () => new Response(toArrayBuffer(wasmBytes))),
-    );
-    vi.stubGlobal(
-        'FileReaderSync',
-        class {
-            public readAsArrayBuffer(blob: Blob) {
-                if (!(blob instanceof RangeBlob)) {
-                    throw new TypeError('Expected a RangeBlob slice');
-                }
-                return blob.read();
-            }
-        },
-    );
-    const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+async function stubEngineSearchLoader(
+    handler: (
+        job: { kind: string; options?: { operation?: string; pages?: number[]; payload?: unknown } },
+        inputs: readonly Blob[],
+    ) => Promise<unknown>,
+) {
     const actualLoader = await vi.importActual<typeof TLoadBrowserPdfDocumentModule>('@app/platform/browser-api/loadBrowserPdfDocument');
     const actualExtract = await vi.importActual<typeof TExtractBrowserSearchPageTextModule>(
         '@app/platform/browser-api/extractBrowserSearchPageText',
     );
     const counts = {
         ocrTextVisibility: 0,
-        readPageCropStatuses: 0,
+        readPageSizesSidecar: 0,
         document: 0,
         page: 0,
         text: 0,
@@ -137,37 +142,28 @@ async function stubRealPageOpsWasmAndLoader() {
     };
     mocks.loadBrowserPdfDocument.mockImplementation(actualLoader.loadBrowserPdfDocument);
     mocks.extractBrowserSearchPageData.mockImplementation(actualExtract.extractBrowserSearchPageData);
-    type TSearchOperation = 'readViewerData' | 'ocrTextVisibility' | 'readPageCropStatuses';
-    type TSearchRequest = { [K in TSearchOperation]: [K, IBrowserPageOpsWorkerRequestMap[K]] }[TSearchOperation];
-    mocks.pageOps.mockImplementation(async (...[type, payload]: TSearchRequest) => {
-        if (type === 'readViewerData') {
-            const kind = payload.query.kind;
-            if (kind === 'document' || kind === 'page' || kind === 'text') {
-                counts[kind] += 1;
-            } else {
-                counts.otherViewerQueries += 1;
+    mocks.engineRun.mockImplementation(
+        async (
+            job: { kind: string; options?: { operation?: string; pages?: number[]; payload?: { kind?: string } } },
+            inputs: readonly Blob[],
+        ) => {
+            const op = job.options?.operation;
+            if (op === 'readViewerData') {
+                const kind = job.options?.payload?.kind;
+                if (kind === 'document' || kind === 'page' || kind === 'text') {
+                    counts[kind] += 1;
+                } else {
+                    counts.otherViewerQueries += 1;
+                }
+            } else if (op === 'ocrTextVisibility') {
+                counts.ocrTextVisibility += 1;
+            } else if (op === 'readPageSizesSidecar') {
+                counts.readPageSizesSidecar += 1;
             }
-            return tryRunBrowserPageOpsWithWasm(type, payload);
-        }
-        counts[type] += 1;
-        return tryRunBrowserPageOpsWithWasm(type, payload);
-    });
+            return handler(job, inputs);
+        },
+    );
     return { counts };
-}
-
-async function createGeneratedVectorPdf(pageCount: number) {
-    const pdf = await PDFDocument.create();
-    const font = await pdf.embedFont(StandardFonts.Helvetica);
-    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-        const page = pdf.addPage([612, 792]);
-        page.drawText(`Vector page ${pageNumber} searchable token-${pageNumber}`, {
-            x: 48,
-            y: 720,
-            size: 12,
-            font,
-        });
-    }
-    return new Uint8Array(await pdf.save());
 }
 
 describe('browserSearchCore', () => {
@@ -192,7 +188,12 @@ describe('browserSearchCore', () => {
             numPages: 1,
         });
         mocks.yieldToBrowser.mockResolvedValue(undefined);
-        mocks.pageOps.mockResolvedValue({ pages: [] });
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string } }) => {
+            if (job.options?.operation === 'readPageSizesSidecar') {
+                return sidecarCropResult([]);
+            }
+            return ocrVisibilityResult([]);
+        });
     });
 
     afterEach(() => {
@@ -213,30 +214,23 @@ describe('browserSearchCore', () => {
             pageWidth: 612,
             pageHeight: 792,
         });
-        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
-            if (type === 'readPageCropStatuses') {
-                return {
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        cropStatus: 'uncropped',
-                    })),
-                };
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string; pages?: number[] } }) => {
+            if (job.options?.operation === 'readPageSizesSidecar') {
+                return sidecarCropResult([{ pageNumber: 1, cropped: false }]);
             }
-            return {
-                pages: [
-                    {
-                        pageNumber: 1,
-                        paintedText: false,
-                        evbOcrLayer: true,
-                        evbOcrLines: [
-                            {
-                                text: 'שלום',
-                                words: [],
-                            },
-                        ],
-                    },
-                ],
-            };
+            return ocrVisibilityResult([
+                {
+                    pageNumber: 1,
+                    paintedText: false,
+                    evbOcrLayer: true,
+                    evbOcrLines: [
+                        {
+                            text: 'שלום',
+                            words: [],
+                        },
+                    ],
+                },
+            ]);
         });
         const signal = new AbortController().signal;
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
@@ -255,32 +249,38 @@ describe('browserSearchCore', () => {
             expect(loaderOptions).not.toHaveProperty('onRangeBytesLoaded');
             expect(mocks.getPage).not.toHaveBeenCalled();
             expect(mocks.extractBrowserSearchPageData).not.toHaveBeenCalled();
-            expect(mocks.pageOps).toHaveBeenCalledWith(
-                'ocrTextVisibility',
+            expect(mocks.engineRun).toHaveBeenCalledWith(
                 {
-                    source: pinnedBlob,
-                    pages: [1],
-                    withEvbOcrText: true,
-                    evbOcrTextOnly: true,
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'ocrTextVisibility',
+                        pages: [1],
+                        afterPage: 0,
+                        payload: 'evb-ocr-text-only',
+                    },
                 },
+                [pinnedBlob],
                 { signal },
             );
-            expect(mocks.pageOps).toHaveBeenCalledWith(
-                'readPageCropStatuses',
+            expect(mocks.engineRun).toHaveBeenCalledWith(
                 {
-                    source: pinnedBlob,
-                    pages: [1],
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'readPageSizesSidecar',
+                        afterPage: 1,
+                    },
                 },
+                [pinnedBlob],
                 { signal },
             );
-            const source: Blob = mocks.pageOps.mock.calls[0]![1].source;
+            const source: Blob = (mocks.engineRun.mock.calls[0]![1] as Blob[])[0]!;
             expect(new Uint8Array(await source.arrayBuffer())).toEqual(Uint8Array.of(1));
         } finally {
             await document.destroy();
         }
     });
 
-    it('shares a refreshed file across visibility and crop reads while bounding both to the requested window', async () => {
+    it('shares a refreshed file across visibility and crop reads while bounding visibility to the requested window', async () => {
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const { EVB_LAYER_WINDOW_PAGES } = await import('@app/platform/browser-api/browserOcrTextCatalog');
         const pageCount = 1_000_000;
@@ -296,32 +296,33 @@ describe('browserSearchCore', () => {
             getPage: mocks.getPage,
         });
         const requests: string[] = [];
-        mocks.pageOps.mockImplementation(async (type: string, { source, pages }: { source: Blob; pages: number[] }) => {
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string; pages?: number[] } }, inputs: readonly Blob[]) => {
+            const source = inputs[0]!;
             if (source === original) {
                 throw new DOMException('File expired', 'NotReadableError');
             }
             expect(source).toBe(refreshed);
+            const op = job.options?.operation ?? '';
+            requests.push(op);
+            if (op === 'readPageSizesSidecar') {
+                return sidecarCropResult([{ pageNumber: pageCount, cropped: false }]);
+            }
+            const pages = job.options?.pages ?? [];
             expect(pages.at(-1)).toBe(pageCount);
             expect(pages.length).toBeLessThanOrEqual(EVB_LAYER_WINDOW_PAGES);
-            requests.push(type);
-            return {
-                pages:
-                    type === 'readPageCropStatuses'
-                        ? [{ pageNumber: pageCount, cropStatus: 'uncropped' }]
-                        : [
-                              {
-                                  pageNumber: pageCount,
-                                  paintedText: false,
-                                  evbOcrLayer: true,
-                                  evbOcrLines: [{ text: 'last page', words: [] }],
-                              },
-                          ],
-            };
+            return ocrVisibilityResult([
+                {
+                    pageNumber: pageCount,
+                    paintedText: false,
+                    evbOcrLayer: true,
+                    evbOcrLines: [{ text: 'last page', words: [] }],
+                },
+            ]);
         });
         const pdf = await loadBrowserSearchDocument('/tmp/refresh.pdf');
         try {
             await expect(pdf.extractPage(pageCount)).resolves.toEqual({ pageNumber: pageCount, text: 'last page' });
-            expect(requests).toEqual(['ocrTextVisibility', 'readPageCropStatuses']);
+            expect(requests).toEqual(['ocrTextVisibility', 'readPageSizesSidecar']);
             expect(mocks.readableRevision).toHaveBeenCalledTimes(2);
             expect(mocks.readableRevision).toHaveBeenLastCalledWith('/tmp/refresh.pdf', { token: revision.token });
             expect(mocks.readableBlob).not.toHaveBeenCalled();
@@ -334,9 +335,7 @@ describe('browserSearchCore', () => {
     it.each([
         {
             label: 'effective CropBox is active',
-            cropStatuses: async () => ({
-                pages: [{ pageNumber: 1, cropStatus: 'cropped' }],
-            }),
+            cropStatuses: async () => sidecarCropResult([{ pageNumber: 1, cropped: true }]),
         },
         {
             label: 'crop geometry is unavailable',
@@ -347,20 +346,18 @@ describe('browserSearchCore', () => {
     ])('keeps clipped positioned text instead of unpositioned EVB lines when $label', async ({ cropStatuses }) => {
         // Zero hidden items reported (`croppedText` undefined) because PDF.js can discard cropped glyphs before items exist.
         mocks.extractBrowserSearchPageData.mockResolvedValue({ text: 'שלום גלוי' });
-        mocks.pageOps.mockImplementation(async (type: string) => {
-            if (type === 'readPageCropStatuses') {
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string } }) => {
+            if (job.options?.operation === 'readPageSizesSidecar') {
                 return cropStatuses();
             }
-            return {
-                pages: [
-                    {
-                        pageNumber: 1,
-                        paintedText: false,
-                        evbOcrLayer: true,
-                        evbOcrLines: [{ text: 'שלום גלוי מוסתר', words: [] }],
-                    },
-                ],
-            };
+            return ocrVisibilityResult([
+                {
+                    pageNumber: 1,
+                    paintedText: false,
+                    evbOcrLayer: true,
+                    evbOcrLines: [{ text: 'שלום גלוי מוסתר', words: [] }],
+                },
+            ]);
         });
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const document = await loadBrowserSearchDocument('/tmp/cropped-rtl.pdf');
@@ -378,9 +375,9 @@ describe('browserSearchCore', () => {
     it('stops at the canceled search instead of returning the EVB read', async () => {
         mocks.extractBrowserSearchPageData.mockResolvedValue({ text: 'ש ל ו ם' });
         let continueSearch = true;
-        mocks.pageOps.mockImplementation(async () => {
+        mocks.engineRun.mockImplementation(async () => {
             continueSearch = false;
-            return { pages: [] };
+            return ocrVisibilityResult([]);
         });
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const document = await loadBrowserSearchDocument('/tmp/rtl.pdf');
@@ -548,23 +545,21 @@ describe('browserSearchCore', () => {
             cleanup: mocks.cleanupDocument,
             loadingTask: { destroy: mocks.destroyDocument },
         });
-        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
-            if (type === 'readPageCropStatuses') {
-                return {
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        cropStatus: 'uncropped',
-                    })),
-                };
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string; pages?: number[] } }) => {
+            if (job.options?.operation === 'readPageSizesSidecar') {
+                return sidecarCropResult([
+                    { pageNumber: 1, cropped: false },
+                    { pageNumber: 2, cropped: false },
+                ]);
             }
-            return {
-                pages: (payload.pages ?? []).map((pageNumber) => ({
+            return ocrVisibilityResult(
+                (job.options?.pages ?? []).map((pageNumber) => ({
                     pageNumber,
                     paintedText: false,
                     evbOcrLayer: true,
                     evbOcrLines: [{ text: `שלום ${pageNumber}`, words: [] }],
                 })),
-            };
+            );
         });
 
         const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
@@ -579,30 +574,28 @@ describe('browserSearchCore', () => {
             await doc1.destroy();
         }
 
-        // Case 2: drift occurring during the readPageCropStatuses lookup must fail closed instead of falling back to 'unknown'.
+        // Case 2: drift occurring during the crop status lookup must fail closed instead of falling back to 'unknown'.
         mocks.assertDocumentRevisionCurrent.mockReset();
         mocks.assertDocumentRevisionCurrent.mockResolvedValue(undefined);
         mocks.destroyDocument.mockClear();
         let cropReadObserved = false;
-        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
-            if (type === 'readPageCropStatuses') {
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string; pages?: number[] } }) => {
+            if (job.options?.operation === 'readPageSizesSidecar') {
                 cropReadObserved = true;
                 mocks.assertDocumentRevisionCurrent.mockRejectedValue(new Error('Revision drifted during crop read'));
-                return {
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        cropStatus: 'uncropped',
-                    })),
-                };
+                return sidecarCropResult([
+                    { pageNumber: 1, cropped: false },
+                    { pageNumber: 2, cropped: false },
+                ]);
             }
-            return {
-                pages: (payload.pages ?? []).map((pageNumber) => ({
+            return ocrVisibilityResult(
+                (job.options?.pages ?? []).map((pageNumber) => ({
                     pageNumber,
                     paintedText: false,
                     evbOcrLayer: true,
                     evbOcrLines: [{ text: `שלום ${pageNumber}`, words: [] }],
                 })),
-            };
+            );
         });
         const doc2 = await loadBrowserSearchDocument('/tmp/evb-drift-inflight.pdf');
         try {
@@ -629,25 +622,21 @@ describe('browserSearchCore', () => {
             cleanup: mocks.cleanupDocument,
             loadingTask: { destroy: mocks.destroyDocument },
         });
-        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
-            if (type === 'readPageCropStatuses') {
-                return {
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        cropStatus: 'uncropped',
-                    })),
-                };
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string } }) => {
+            if (job.options?.operation === 'readPageSizesSidecar') {
+                return sidecarCropResult([
+                    { pageNumber: 1, cropped: false },
+                    { pageNumber: 2, cropped: false },
+                ]);
             }
-            return {
-                pages: [
-                    {
-                        pageNumber: 2,
-                        paintedText: false,
-                        evbOcrLayer: true,
-                        evbOcrLines: [{ text: 'שלום', words: [] }],
-                    },
-                ],
-            };
+            return ocrVisibilityResult([
+                {
+                    pageNumber: 2,
+                    paintedText: false,
+                    evbOcrLayer: true,
+                    evbOcrLines: [{ text: 'שלום', words: [] }],
+                },
+            ]);
         });
         mocks.extractBrowserSearchPageData.mockResolvedValue({
             text: 'Alpha',
@@ -667,15 +656,15 @@ describe('browserSearchCore', () => {
         expect(doc.canExtractWordBoxes(1)).toBe(false);
 
         const pageCallsBefore = mocks.getPage.mock.calls.length;
-        const pageOpsCallsBefore = mocks.pageOps.mock.calls.length;
+        const engineCallsBefore = mocks.engineRun.mock.calls.length;
         await expect(doc.extractPage(1)).rejects.toThrow('Browser search document has already been destroyed');
         await expect(doc.extractPage(1, { includeWordBoxes: true })).rejects.toThrow('Browser search document has already been destroyed');
         await expect(doc.extractPage(2)).rejects.toThrow('Browser search document has already been destroyed');
         expect(mocks.getPage).toHaveBeenCalledTimes(pageCallsBefore);
-        expect(mocks.pageOps).toHaveBeenCalledTimes(pageOpsCallsBefore);
+        expect(mocks.engineRun).toHaveBeenCalledTimes(engineCallsBefore);
 
         // In-flight extractPage aborted cleanly when destroy() is called mid-extraction.
-        mocks.pageOps.mockResolvedValue({ pages: [] });
+        mocks.engineRun.mockResolvedValue(ocrVisibilityResult([]));
         const actualExtract = await vi.importActual<typeof TExtractBrowserSearchPageTextModule>(
             '@app/platform/browser-api/extractBrowserSearchPageText',
         );
@@ -823,41 +812,47 @@ describe('browserSearchCore', () => {
         const cropFirstGate = Promise.withResolvers<void>();
         let evbCalls = 0;
         let cropCalls = 0;
-        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }, opts?: { signal?: AbortSignal }) => {
-            if (type === 'ocrTextVisibility') {
-                evbCalls += 1;
-                if (evbCalls === 1) {
-                    evbFirstGate.resolve();
-                    return new Promise<never>((_resolve, reject) => {
-                        opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
-                    });
+        mocks.engineRun.mockImplementation(
+            async (
+                job: { options?: { operation?: string; pages?: number[] } },
+                _inputs: readonly Blob[],
+                opts?: { signal?: AbortSignal },
+            ) => {
+                const op = job.options?.operation;
+                if (op === 'ocrTextVisibility') {
+                    evbCalls += 1;
+                    if (evbCalls === 1) {
+                        evbFirstGate.resolve();
+                        return new Promise<never>((_resolve, reject) => {
+                            opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
+                                once: true,
+                            });
+                        });
+                    }
+                    return ocrVisibilityResult(
+                        (job.options?.pages ?? []).map((pageNumber) => ({
+                            pageNumber,
+                            paintedText: false,
+                            evbOcrLayer: true,
+                            evbOcrLines: [{ text: 'superseded-evb-ok', words: [] }],
+                        })),
+                    );
                 }
-                return {
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        paintedText: false,
-                        evbOcrLayer: true,
-                        evbOcrLines: [{ text: 'superseded-evb-ok', words: [] }],
-                    })),
-                };
-            }
-            if (type === 'readPageCropStatuses') {
-                cropCalls += 1;
-                if (cropCalls === 1) {
-                    cropFirstGate.resolve();
-                    return new Promise<never>((_resolve, reject) => {
-                        opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
-                    });
+                if (op === 'readPageSizesSidecar') {
+                    cropCalls += 1;
+                    if (cropCalls === 1) {
+                        cropFirstGate.resolve();
+                        return new Promise<never>((_resolve, reject) => {
+                            opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
+                                once: true,
+                            });
+                        });
+                    }
+                    return sidecarCropResult([{ pageNumber: 1, cropped: false }]);
                 }
-                return {
-                    pages: (payload.pages ?? []).map((pageNumber) => ({
-                        pageNumber,
-                        cropStatus: 'uncropped',
-                    })),
-                };
-            }
-            return { pages: [] };
-        });
+                return ocrVisibilityResult([]);
+            },
+        );
 
         const doc = await loadBrowserSearchDocument('/tmp/supersede.pdf');
         try {
@@ -880,7 +875,7 @@ describe('browserSearchCore', () => {
         }
 
         // 3) Aborting call 1 during getPage cleans up the late page and allows call 2 to succeed on the same open document.
-        mocks.pageOps.mockResolvedValue({ pages: [] });
+        mocks.engineRun.mockResolvedValue(ocrVisibilityResult([]));
         const latePageCleanup = vi.fn();
         const latePageResolver = Promise.withResolvers<{ cleanup: ReturnType<typeof vi.fn> }>();
         let getPageAttempts = 0;
@@ -911,7 +906,7 @@ describe('browserSearchCore', () => {
         }
 
         // 4) Aborting the document-level loadOptions.signal cancels subsequent cache hits too.
-        mocks.pageOps.mockResolvedValue({ pages: [] });
+        mocks.engineRun.mockResolvedValue(ocrVisibilityResult([]));
         mocks.extractBrowserSearchPageData.mockResolvedValue({
             text: 'Cached',
             words: [{ text: 'Cached', x: 1, y: 1, width: 10, height: 10 }],
@@ -952,20 +947,18 @@ describe('browserSearchCore', () => {
         }
 
         // 2) Pure-EVB page exceeding maxOutputBytes returns overBudget and disables wordBoxSupport.
-        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
-            if (type === 'readPageCropStatuses') {
-                return { pages: (payload.pages ?? []).map((pageNumber) => ({ pageNumber, cropStatus: 'uncropped' })) };
+        mocks.engineRun.mockImplementation(async (job: { options?: { operation?: string } }) => {
+            if (job.options?.operation === 'readPageSizesSidecar') {
+                return sidecarCropResult([{ pageNumber: 1, cropped: false }]);
             }
-            return {
-                pages: [
-                    {
-                        pageNumber: 1,
-                        paintedText: false,
-                        evbOcrLayer: true,
-                        evbOcrLines: [{ text: 'שלום עולם', words: [] }],
-                    },
-                ],
-            };
+            return ocrVisibilityResult([
+                {
+                    pageNumber: 1,
+                    paintedText: false,
+                    evbOcrLayer: true,
+                    evbOcrLines: [{ text: 'שלום עולם', words: [] }],
+                },
+            ]);
         });
         const evbDoc = await loadBrowserSearchDocument('/tmp/over-budget-evb.pdf');
         try {
@@ -980,7 +973,7 @@ describe('browserSearchCore', () => {
         }
 
         // 3) Streaming stops immediately on overBudget without reading subsequent pages and destroys cleanly.
-        mocks.pageOps.mockResolvedValue({ pages: [] });
+        mocks.engineRun.mockResolvedValue(ocrVisibilityResult([]));
         mocks.getPage.mockClear();
         mocks.destroyDocument.mockClear();
         mocks.loadBrowserPdfDocument.mockResolvedValue({
@@ -1143,9 +1136,59 @@ describe('browserSearchCore', () => {
         }
     });
 
-    it('keeps readable pages around unsupported text in Rust browser search and catalog', async () => {
-        await stubRealPageOpsWasmAndLoader();
-        const blob = createRangeBlob(await buildPdfWithUnsupportedText());
+    it('keeps readable pages around unsupported text in browser search and catalog', async () => {
+        await stubEngineSearchLoader(async (job) => {
+            const op = job.options?.operation;
+            if (op === 'ocrTextVisibility') {
+                return ocrVisibilityResult([]);
+            }
+            if (op === 'readViewerData') {
+                const query = job.options?.payload as { kind: string; pageNumber?: number };
+                if (query.kind === 'document') {
+                    return viewerDataResult({ kind: 'document', pageCount: 5, hasLabels: false, hasDestinations: false });
+                }
+                if (query.kind === 'page') {
+                    return viewerDataResult({
+                        kind: 'page',
+                        pageNumber: query.pageNumber!,
+                        ref: { num: query.pageNumber!, gen: 0 },
+                        view: [0, 0, 612, 792],
+                        rotation: 0,
+                        userUnit: 1,
+                        hasAnnotations: false,
+                        hasStructure: false,
+                    });
+                }
+                if (query.kind === 'text') {
+                    const entry = EXPECTED_VISIBLE_PDF_TEXT.find((item) => item.pageNumber === query.pageNumber);
+                    const str = entry?.text ?? '';
+                    const hasUnmappedText = Boolean(entry?.textUnavailable || entry?.incompleteText);
+                    return viewerDataResult({
+                        kind: 'text',
+                        content: {
+                            items: str
+                                ? [
+                                      {
+                                          str,
+                                          dir: 'ltr',
+                                          transform: [12, 0, 0, 12, 48, 720],
+                                          width: 120,
+                                          height: 12,
+                                          fontName: 'F1',
+                                          hasEOL: false,
+                                      },
+                                  ]
+                                : [],
+                            styles: str ? { F1: { fontFamily: 'sans-serif', vertical: false } } : {},
+                            lang: null,
+                            ...(hasUnmappedText ? { hasUnmappedText: true } : {}),
+                        },
+                    });
+                }
+            }
+            throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
+        });
+        const blob = new NoWholeReadBlob([new Uint8Array(64)]);
         const { requireDocumentRef } = await import('@contracts/documentRef');
         const { requireDocumentRevisionToken } = await import('@contracts/documentRevision');
         const ref = requireDocumentRef('browser://documents/test/partial.pdf');
@@ -1160,14 +1203,57 @@ describe('browserSearchCore', () => {
         expect(pages).toEqual(EXPECTED_VISIBLE_PDF_TEXT.map((page) => ({ ...page, pageCount: 5 })));
         const snapshot = await readBrowserDocumentTextSnapshot(ref, token, 5);
         expect(snapshot.pages).toMatchObject(EXPECTED_VISIBLE_PDF_TEXT.filter((page) => page.pageNumber !== 4));
-        expect(blob.log.wholeReads).toBe(0);
+        expect(blob.wholeReads).toBe(0);
     });
 
-    it('measures bounded Rust op54 read/request counts on a 40-page generated vector PDF with zero whole-blob reads and single open', async () => {
-        const { counts } = await stubRealPageOpsWasmAndLoader();
+    it('bounds readViewerData and visibility request counts on a 40-page PDF with zero whole-blob reads and single open', async () => {
         const totalPages = 40;
-        const pdfBytes = await createGeneratedVectorPdf(totalPages);
-        const rangeBlob = createRangeBlob(pdfBytes);
+        const { counts } = await stubEngineSearchLoader(async (job) => {
+            const op = job.options?.operation;
+            if (op === 'ocrTextVisibility') {
+                return ocrVisibilityResult([]);
+            }
+            if (op === 'readViewerData') {
+                const query = job.options?.payload as { kind: string; pageNumber?: number };
+                if (query.kind === 'document') {
+                    return viewerDataResult({ kind: 'document', pageCount: totalPages, hasLabels: false, hasDestinations: false });
+                }
+                if (query.kind === 'page') {
+                    return viewerDataResult({
+                        kind: 'page',
+                        pageNumber: query.pageNumber!,
+                        ref: { num: query.pageNumber!, gen: 0 },
+                        view: [0, 0, 612, 792],
+                        rotation: 0,
+                        userUnit: 1,
+                        hasAnnotations: false,
+                        hasStructure: false,
+                    });
+                }
+                if (query.kind === 'text') {
+                    return viewerDataResult({
+                        kind: 'text',
+                        content: {
+                            items: [
+                                {
+                                    str: `Vector page ${query.pageNumber} searchable token-${query.pageNumber}`,
+                                    dir: 'ltr',
+                                    transform: [12, 0, 0, 12, 48, 720],
+                                    width: 240,
+                                    height: 12,
+                                    fontName: 'F1',
+                                    hasEOL: false,
+                                },
+                            ],
+                            styles: { F1: { fontFamily: 'sans-serif', vertical: false } },
+                            lang: null,
+                        },
+                    });
+                }
+            }
+            throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
+        });
+        const rangeBlob = new NoWholeReadBlob([new Uint8Array(1024)]);
 
         mocks.readableBlob.mockResolvedValue(rangeBlob);
         mocks.readableRevision.mockResolvedValue({
@@ -1189,17 +1275,14 @@ describe('browserSearchCore', () => {
         expect(streamedPages[totalPages - 1]?.text).toContain(`Vector page ${totalPages} searchable token-${totalPages}`);
         expect(streamedPages.every((page) => page.words === undefined)).toBe(true);
 
-        // Single immutable revision open, single document open (no 32-page rotation), one page + text query per page, bounded range reads only.
         expect(mocks.readableRevision).toHaveBeenCalledTimes(1);
         expect(counts.document).toBe(1);
         expect(counts.ocrTextVisibility).toBe(1);
-        expect(counts.readPageCropStatuses).toBe(0);
+        expect(counts.readPageSizesSidecar).toBe(0);
         expect(counts.page).toBe(totalPages);
         expect(counts.text).toBe(totalPages);
-        expect(rangeBlob.log.wholeReads).toBe(0);
-        expect(rangeBlob.log.slices.length).toBeGreaterThan(0);
+        expect(rangeBlob.wholeReads).toBe(0);
 
-        // Verify loadBrowserSearchDocument reuses cached word boxes without a second op54 text read, then fails closed on drift.
         const doc = await loadBrowserSearchDocument('browser://documents/test/vector-40.pdf');
         try {
             const textBefore = counts.text;
@@ -1220,13 +1303,70 @@ describe('browserSearchCore', () => {
         } finally {
             await doc.destroy();
         }
-        expect(rangeBlob.log.wholeReads).toBe(0);
+        expect(rangeBlob.wholeReads).toBe(0);
     });
 
-    it('measures bounded Rust op54 read/request counts on public scan/EVB fixtures with zero whole-blob reads', async () => {
-        const { counts } = await stubRealPageOpsWasmAndLoader();
-        const rtlOcrBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf')));
-        const rtlBlob = createRangeBlob(rtlOcrBytes);
+    it('bypasses viewer page/text queries for uncropped pure-EVB scans while reading non-EVB scans via readViewerData', async () => {
+        let mode: 'evb' | 'ccitt' = 'evb';
+        const { counts } = await stubEngineSearchLoader(async (job) => {
+            const op = job.options?.operation;
+            if (op === 'ocrTextVisibility') {
+                return mode === 'evb'
+                    ? ocrVisibilityResult([
+                          {
+                              pageNumber: 1,
+                              paintedText: false,
+                              evbOcrLayer: true,
+                              evbOcrLines: [{ text: 'שלום עולם', words: [] }],
+                          },
+                      ])
+                    : ocrVisibilityResult([]);
+            }
+            if (op === 'readPageSizesSidecar') {
+                return sidecarCropResult([{ pageNumber: 1, cropped: false }]);
+            }
+            if (op === 'readViewerData') {
+                const query = job.options?.payload as { kind: string; pageNumber?: number };
+                if (query.kind === 'document') {
+                    return viewerDataResult({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false });
+                }
+                if (query.kind === 'page') {
+                    return viewerDataResult({
+                        kind: 'page',
+                        pageNumber: 1,
+                        ref: { num: 1, gen: 0 },
+                        view: [0, 0, 612, 792],
+                        rotation: 0,
+                        userUnit: 1,
+                        hasAnnotations: false,
+                        hasStructure: false,
+                    });
+                }
+                if (query.kind === 'text') {
+                    return viewerDataResult({
+                        kind: 'text',
+                        content: {
+                            items: [
+                                {
+                                    str: 'CCITT page text',
+                                    dir: 'ltr',
+                                    transform: [12, 0, 0, 12, 48, 720],
+                                    width: 100,
+                                    height: 12,
+                                    fontName: 'F1',
+                                    hasEOL: false,
+                                },
+                            ],
+                            styles: { F1: { fontFamily: 'sans-serif', vertical: false } },
+                            lang: null,
+                        },
+                    });
+                }
+            }
+            throw new Error(`Unexpected engine job: ${JSON.stringify(job)}`);
+        });
+
+        const rtlBlob = new NoWholeReadBlob([new Uint8Array(64)]);
         mocks.readableBlob.mockResolvedValue(rtlBlob);
         mocks.readableRevision.mockResolvedValue({
             blob: rtlBlob,
@@ -1241,22 +1381,17 @@ describe('browserSearchCore', () => {
             rtlPages.push({ pageNumber: page.pageNumber, text: page.text, words: page.words });
         }
 
-        expect(rtlPages.length).toBeGreaterThan(0);
-        expect(rtlPages.some((page) => page.text.length > 0)).toBe(true);
-        expect(rtlPages.every((page) => page.words === undefined)).toBe(true);
+        expect(rtlPages).toEqual([{ pageNumber: 1, text: 'שלום עולם', words: undefined }]);
         expect(mocks.readableRevision).toHaveBeenCalledTimes(1);
         expect(counts.document).toBe(1);
         expect(counts.ocrTextVisibility).toBe(1);
-        expect(counts.readPageCropStatuses).toBe(1);
-        // Uncropped pure-EVB scan bypasses op54 page/text extraction completely.
+        expect(counts.readPageSizesSidecar).toBe(1);
         expect(counts.page).toBe(0);
         expect(counts.text).toBe(0);
-        expect(rtlBlob.log.wholeReads).toBe(0);
-        expect(rtlBlob.log.slices.length).toBeGreaterThan(0);
+        expect(rtlBlob.wholeReads).toBe(0);
 
-        // Also measure a non-EVB searchable CCITT scan fixture.
-        const ccittBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-searchable-ccitt.pdf')));
-        const ccittBlob = createRangeBlob(ccittBytes);
+        mode = 'ccitt';
+        const ccittBlob = new NoWholeReadBlob([new Uint8Array(64)]);
         mocks.readableRevision.mockClear();
         mocks.readableBlob.mockResolvedValue(ccittBlob);
         mocks.readableRevision.mockResolvedValue({
@@ -1270,14 +1405,11 @@ describe('browserSearchCore', () => {
         for await (const page of streamBrowserSearchDocumentPages('browser://documents/test/searchable-ccitt.pdf')) {
             ccittPages.push({ pageNumber: page.pageNumber, text: page.text, words: page.words });
         }
-        expect(ccittPages.length).toBeGreaterThan(0);
-        expect(ccittPages.every((page) => page.words === undefined)).toBe(true);
-        expect(mocks.readableRevision).toHaveBeenCalledTimes(1);
+        expect(ccittPages).toEqual([{ pageNumber: 1, text: 'CCITT page text', words: undefined }]);
         expect(counts.document - countsBeforeCcitt.document).toBe(1);
         expect(counts.ocrTextVisibility - countsBeforeCcitt.ocrTextVisibility).toBe(1);
-        expect(counts.page - countsBeforeCcitt.page).toBe(ccittPages.length);
-        expect(counts.text - countsBeforeCcitt.text).toBe(ccittPages.length);
-        expect(ccittBlob.log.wholeReads).toBe(0);
-        expect(ccittBlob.log.slices.length).toBeGreaterThan(0);
+        expect(counts.page - countsBeforeCcitt.page).toBe(1);
+        expect(counts.text - countsBeforeCcitt.text).toBe(1);
+        expect(ccittBlob.wholeReads).toBe(0);
     });
 });

@@ -160,9 +160,7 @@ fn append_overlay_pages(
             source,
             target_id,
             source_id,
-            instruction.matrix,
-            instruction.filter_to_output_page,
-            instruction.normalize_greek_micro_sign,
+            instruction,
             &mut copied,
         )?;
         if let Some(reason) = skipped {
@@ -681,7 +679,7 @@ pub(crate) fn overlay_text_bytes(
         let revision = appended_revision_bytes(&mut incremental)?;
         output
             .try_reserve_exact(revision.len())
-            .map_err(|_| crate::wasm_abi::page_op_output_limit())?;
+            .map_err(|_| crate::page_op_output_limit())?;
         output.extend_from_slice(&revision);
     }
     Ok(ReportedBytes {

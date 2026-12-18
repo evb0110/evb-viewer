@@ -4,7 +4,6 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
 import { resolve } from 'node:path';
-import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
 import { readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource, type IPdfRawTextItem } from '@pdf-core/pdfPageText';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 
@@ -68,38 +67,6 @@ describe('shared pdfPageText owner', () => {
             expect(page.view).toEqual(viewBefore);
             expect(page.getViewport({ scale: 1 }).width).toBe(viewportBefore.width);
             expect(page.getViewport({ scale: 1 }).height).toBe(viewportBefore.height);
-
-            // Cropped-only authored text keeps the page out of OCR across all 3 policies.
-            const visibility = new Map([
-                [
-                    1,
-                    {
-                        pageNumber: 1,
-                        evbOcrLayer: false,
-                        paintedText: true,
-                        hiddenText: false,
-                        uncertain: null,
-                        unsupported: null,
-                        evbOcrLines: null,
-                        imageCoverage: 0,
-                        bitonalImageCoverage: 0,
-                        rotation: 0 as const,
-                    },
-                ],
-            ]);
-            for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
-                const texts = new Map<number, string>();
-                if (ocrProbe.status === 'available') {
-                    texts.set(1, ocrProbe.text);
-                }
-                const selected = selectOcrPagesByExistingText({
-                    pages: [{ pageNumber: 1, languages: ['eng'] }],
-                    supersessionPolicy: policy,
-                    visibility,
-                    texts,
-                });
-                expect(selected.pages).toEqual([]);
-            }
         } finally {
             await loadingTask.destroy();
         }
@@ -242,7 +209,7 @@ describe('shared pdfPageText owner', () => {
         await expect(readPdfPageText(unprovenPage, { purpose: 'ocr-probe' })).rejects.toThrow('process still running');
     });
 
-    it('S1: extracts visible/printable Stamp and text-widget appearance text in ocr-probe and skips page 1 under all policies', async () => {
+    it('S1: extracts visible/printable Stamp and text-widget appearance text in ocr-probe and catalog while excluding it from visible-search', async () => {
         const apStream = 'BT /F1 12 Tf 10 15 Td (Author note) Tj ET';
         const hiddenStream = 'BT /F1 12 Tf 10 15 Td (Hidden note) Tj ET';
         const noViewStream = 'BT /F1 12 Tf 10 15 Td (NoView note) Tj ET';
@@ -289,33 +256,6 @@ describe('shared pdfPageText owner', () => {
                 expect(ocrProbe, fixture.name).toEqual({ status: 'available', text: 'Author note' });
                 expect(catalog, fixture.name).toEqual({ status: 'available', text: 'Author note' });
                 expect(visibleSearch, fixture.name).toEqual({ status: 'available', text: '' });
-
-                const visibility = new Map([
-                    [
-                        1,
-                        {
-                            pageNumber: 1,
-                            evbOcrLayer: false,
-                            paintedText: false,
-                            hiddenText: false,
-                            uncertain: null,
-                            unsupported: null,
-                            evbOcrLines: null,
-                            imageCoverage: 0,
-                            bitonalImageCoverage: 0,
-                            rotation: 0 as const,
-                        },
-                    ],
-                ]);
-                for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
-                    const selected = selectOcrPagesByExistingText({
-                        pages: [{ pageNumber: 1, languages: ['eng'] }],
-                        supersessionPolicy: policy,
-                        visibility,
-                        texts: new Map([[1, ocrProbe.status === 'available' ? ocrProbe.text : '']]),
-                    });
-                    expect(selected.pages, `${fixture.name} under ${policy}`).toEqual([]);
-                }
             } finally {
                 await loadingTask.destroy();
             }
@@ -339,62 +279,8 @@ describe('shared pdfPageText owner', () => {
             if (result.status === 'unavailable') {
                 expect(result.reason).toBe('extraction-failed');
             }
-
-            // K8 unavailable-probe path: absent map entry skips page 1 under missing-only and replace-evb.
-            const texts = new Map<number, string>();
-            if (result.status === 'available') {
-                texts.set(1, result.text);
-            }
-            const selected = selectOcrPagesByExistingText({
-                pages: [{ pageNumber: 1, languages: ['eng'] }],
-                supersessionPolicy: 'missing-only',
-                visibility: new Map(),
-                texts,
-            });
-            expect(selected.pages).toEqual([]);
-            expect(selected.diagnostics).toEqual([
-                expect.objectContaining({
-                    pageNumber: 1,
-                    severity: 'warning',
-                    code: 'OCR_EXISTING_TEXT_SKIPPED',
-                }),
-            ]);
         } finally {
             await loadingTask.destroy();
-        }
-    });
-
-    it('S6: treats a hidden-only page literally containing [text-probe-unavailable] as available text under all three policies', () => {
-        const visibility = new Map([
-            [
-                1,
-                {
-                    pageNumber: 1,
-                    evbOcrLayer: false,
-                    paintedText: false,
-                    hiddenText: true,
-                    uncertain: null,
-                    unsupported: null,
-                    evbOcrLines: null,
-                    imageCoverage: 0,
-                    bitonalImageCoverage: 0,
-                    rotation: 0 as const,
-                },
-            ],
-        ]);
-        const texts = new Map([[1, '[text-probe-unavailable]']]);
-        for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
-            const selected = selectOcrPagesByExistingText({
-                pages: [{ pageNumber: 1, languages: ['eng'] }],
-                supersessionPolicy: policy,
-                visibility,
-                texts,
-            });
-            expect(
-                selected.pages.map((page) => page.pageNumber),
-                policy,
-            ).toEqual([1]);
-            expect(selected.warnings, policy).toEqual([]);
         }
     });
 

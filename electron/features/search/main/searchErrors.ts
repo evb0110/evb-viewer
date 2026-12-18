@@ -1,10 +1,5 @@
 import type { ISearchErrorEnvelope, ISearchErrorEnvelopeCarrier, TSearchErrorCode } from '@contracts/search';
 import { createEpochMs } from '@contracts/timestamps';
-import {
-    isDesktopEngineHostError,
-    isDesktopEngineHostProtocolError,
-    type TDesktopEngineHostError,
-} from '@electron/utils/desktopEngineHostProtocol';
 import { getErrorMessage } from '@electron/utils/error';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
@@ -17,17 +12,6 @@ function trimSearchErrorDetails(details: string) {
         return trimmed;
     }
     return `${trimmed.slice(0, SEARCH_ERROR_DETAILS_MAX_LENGTH - 3)}...`;
-}
-
-function findDesktopEngineHostError(error: unknown): TDesktopEngineHostError | undefined {
-    let current: unknown = error;
-    for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
-        if (isDesktopEngineHostError(current)) {
-            return current;
-        }
-        current = current instanceof Error ? current.cause : undefined;
-    }
-    return undefined;
 }
 
 export class SearchIpcError extends Error implements ISearchErrorEnvelopeCarrier {
@@ -66,7 +50,6 @@ export function toSearchIpcError(error: unknown, fallbackCode: TSearchErrorCode 
     if (error instanceof SearchIpcError) {
         return error;
     }
-    const hostError = findDesktopEngineHostError(error);
     if (hasNativeErrorCode(error)) {
         const code: TSearchErrorCode =
             error.code === 'invalid-request'
@@ -77,23 +60,8 @@ export function toSearchIpcError(error: unknown, fallbackCode: TSearchErrorCode 
         return new SearchIpcError(
             buildSearchErrorEnvelope(code, getErrorMessage(error) || 'Native search failed', {
                 retryable: error.code === 'io' || error.code === 'native-failure',
-                ...(hostError !== undefined ? { details: hostError.code } : {}),
             }),
             { cause: error },
-        );
-    }
-    if (hostError !== undefined) {
-        const isProtocol = isDesktopEngineHostProtocolError(hostError);
-        return new SearchIpcError(
-            buildSearchErrorEnvelope(
-                isProtocol ? 'SEARCH_WORKER_PROTOCOL' : 'SEARCH_WORKER_ERROR',
-                getErrorMessage(error) || hostError.message,
-                {
-                    retryable: !isProtocol,
-                    details: hostError.code,
-                },
-            ),
-            { cause: hostError },
         );
     }
     return new SearchIpcError(

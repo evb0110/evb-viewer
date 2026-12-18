@@ -1,0 +1,24 @@
+[package]
+name = "evb-djvu-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+evb-djvu = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[workspace]
+
+[[bin]]
+name = "container"
+path = "fuzz_targets/container.rs"
+test = false
+doc = false
+
+[patch.crates-io]
+djvu-iw44 = { path = "../vendor/djvu-iw44" }
+zune-jpeg = { path = "../../jpeg-decoder-compat" }

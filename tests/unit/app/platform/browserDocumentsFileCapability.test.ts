@@ -1,8 +1,8 @@
 import { getOptimizedPdfName } from '@app/platform/browser-api/browserFileName';
-import type * as TBrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
 import type * as TBrowserWindowTabs from '@app/platform/browserWindowTabs';
 import { createHash } from 'node:crypto';
 import { requirePdfDateString } from '@contracts/pdfDateString';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -14,7 +14,7 @@ import type { IDocumentsFileCapability } from '@contracts/electronApiDocuments';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import type { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
-import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { FakeLockManager, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 import type { IDocxExportFileCapability } from '@contracts/docxExport';
@@ -94,11 +94,11 @@ function createFileSystemFileHandle(
 }
 
 /**
- * `blob`, one revision's bytes, as a revision too large for qpdf: it reports a size above the engine's input limit,
+ * `blob`, one revision's bytes, as a revision too large for the engine: it reports a size above the engine's input limit,
  * and its slices are its own bytes followed by zeros, so the Rust PDF engine reads it by range without the test allocating that.
  */
-function aboveQpdfInputLimit(blob: Blob) {
-    const size = BROWSER_QPDF_MAX_INPUT_BYTES + 1;
+function aboveEngineInputLimit(blob: Blob) {
+    const size = BROWSER_PAGE_OPS_MAX_REQUEST_BYTES + 1;
     const view = new Blob([blob], { type: blob.type });
     Object.defineProperty(view, 'size', { configurable: true, value: size });
     vi.spyOn(view, 'slice').mockImplementation((start = 0, end = size) => {
@@ -109,29 +109,75 @@ function aboveQpdfInputLimit(blob: Blob) {
     return view;
 }
 
-const qpdfRun = vi.hoisted(() => vi.fn());
-vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => ({
-    ...(await importOriginal<typeof TBrowserQpdfEngineClient>()),
-    runBrowserQpdfCommand: qpdfRun,
-    runBrowserQpdfOptimizeRewrite: (input: Uint8Array, optimize: unknown, options: unknown) =>
-        qpdfRun('optimize-rewrite', input, options, optimize),
-}));
+const engineRun = vi.hoisted(() => vi.fn());
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine: engineRun }));
 
-const browserPdfCombineWorkerMock = vi.hoisted(() => ({
-    canUse: vi.fn(() => false),
-    cloneInput: vi.fn((fileName: string, data: Uint8Array) => ({
-        fileName,
-        data,
-    })),
-    run: vi.fn(),
-}));
-const browserDjvuCapabilityMock = vi.hoisted(() => ({
-    cancel: vi.fn(async () => ({ canceled: true })),
-    runConversion: vi.fn(),
-}));
-const browserAnnotationParseMock = vi.hoisted(() => ({ run: vi.fn() }));
 /** The bytes the engine appends after a document for a native edit. */
 const nativeEditTail = vi.hoisted(() => ({ bytes: Uint8Array.of(2, 3) }));
+
+function pdfOpResult(data: unknown, output: Blob | null = null, pageCount = 1, appended = false) {
+    return {
+        output,
+        report: {
+            pageCount,
+            bytes: output?.size ?? 0,
+            appended,
+            data,
+        },
+    };
+}
+
+async function defaultEngineMock(
+    job: { kind: string; options?: { operation?: string; kind?: string } },
+    inputs: readonly Blob[],
+): Promise<unknown> {
+    if (job.kind === 'fingerprint') {
+        const bytes = new Uint8Array(await inputs[0]!.arrayBuffer());
+        return {
+            output: null,
+            report: {
+                bytes: bytes.byteLength,
+                sha256: createHash('sha256').update(bytes).digest('hex'),
+            },
+        };
+    }
+    if (job.kind === 'pdf-operation') {
+        const op = job.options?.operation;
+        if (op === 'saveMutationsReported') {
+            const output = new Blob([inputs[0]!, nativeEditTail.bytes], { type: 'application/pdf' });
+            return pdfOpResult([], output, 1, true);
+        }
+        if (op === 'decryptFile') {
+            return pdfOpResult({
+                format: 'evb-pdf-decrypt',
+                schemaVersion: 1,
+                outcome: 'opened',
+                wasEncrypted: false,
+                revision: null,
+            });
+        }
+        if (op === 'appendAdmission') {
+            return pdfOpResult({ verdict: 'ok' });
+        }
+        if (op === 'readViewerData') {
+            return pdfOpResult({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false });
+        }
+        if (op === 'conformance') {
+            return pdfOpResult({
+                isSigned: false,
+                isEncrypted: false,
+                isTagged: false,
+                hasAcroForm: false,
+                hasXfa: false,
+                hasAcroFormFields: null,
+                needsRendering: null,
+                pdfaLevel: null,
+                pdfaMetadataReason: 'absent',
+            });
+        }
+    }
+    return { report: { pageCount: 1, warnings: [] }, output: null };
+}
 
 vi.mock('@app/platform/browserWindowTabs', async (importOriginal) => ({
     ...(await importOriginal<typeof TBrowserWindowTabs>()),
@@ -140,41 +186,6 @@ vi.mock('@app/platform/browserWindowTabs', async (importOriginal) => ({
         return createBrowserDocumentRef(fileName);
     },
     retireBrowserDocumentWorkingCopy: async () => {},
-}));
-
-vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
-    BrowserPdfCombineWorkerUnavailableError: class BrowserPdfCombineWorkerUnavailableError extends Error {},
-    canUseBrowserPdfCombineWorker: () => browserPdfCombineWorkerMock.canUse(),
-    cloneCombineWorkerInput: (fileName: string, data: Uint8Array) => browserPdfCombineWorkerMock.cloneInput(fileName, data),
-    runBrowserPdfCombineWorkerRequest: (type: string, payload: unknown) => browserPdfCombineWorkerMock.run(type, payload),
-}));
-vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({ browserDjvuCapability: { cancel: browserDjvuCapabilityMock.cancel } }));
-vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
-    runBrowserDjvuConversion: browserDjvuCapabilityMock.runConversion,
-}));
-// The engine's range SHA-256 of a staged output is the same digest over the Blob's bytes.
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    runBrowserPageOpsWorkerRequest: async (...args: unknown[]) => {
-        const [type, payload] = args as [string, { source: Blob }];
-        if (type !== 'sha256SourceFile') {
-            return browserAnnotationParseMock.run(...args);
-        }
-        const { createHash } = await import('node:crypto');
-        return {
-            sha256: createHash('sha256')
-                .update(new Uint8Array(await payload.source.arrayBuffer()))
-                .digest('hex'),
-            byteLength: payload.source.size,
-        };
-    },
-}));
-// The engine appends the tail after the document's bytes in its own file, as a native edit's revision.
-vi.mock('@app/platform/browser/browserStorePort', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@app/platform/browser/browserStorePort')>()),
-    appendPdfMutationsToStoreFile: async (file: { writeAt(offset: number, bytes: Uint8Array): Promise<void> }, base: number) => {
-        await file.writeAt(base, nativeEditTail.bytes);
-        return { pageCount: 1, length: base + nativeEditTail.bytes.byteLength, identityBindings: [], sha256: 'a'.repeat(64) };
-    },
 }));
 
 function withNativeEditTail(bytes: Uint8Array) {
@@ -326,31 +337,17 @@ afterAll(async () => {
     await Promise.all(storeRoots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
-describe('createBrowserDocumentsFileCapability', () => {
-    beforeEach(() => {
-        vi.unstubAllGlobals();
-        qpdfRun.mockReset();
-        qpdfRun.mockImplementation(async (command) => ({
-            exitCode: 0,
-            stdout: command === 'page-count' ? '1' : '',
-            stderr: '',
-            output: null,
-        }));
-        browserPdfCombineWorkerMock.canUse.mockReset();
-        browserPdfCombineWorkerMock.canUse.mockReturnValue(false);
-        browserPdfCombineWorkerMock.cloneInput.mockClear();
-        browserPdfCombineWorkerMock.run.mockReset();
-        browserDjvuCapabilityMock.runConversion.mockReset();
-        browserAnnotationParseMock.run.mockReset();
-        browserAnnotationParseMock.run.mockImplementation(async (type: string) =>
-            type === 'decrypt'
-                ? { outcome: 'unchanged', wasEncrypted: false }
-                : type === 'readViewerData'
-                  ? { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false }
-                  : undefined,
-        );
-    });
+function expectEngineJobCall(job: unknown, inputs: readonly unknown[]) {
+    expect(engineRun.mock.calls.map(([calledJob, calledInputs]) => [calledJob, calledInputs])).toContainEqual([job, inputs]);
+}
 
+beforeEach(() => {
+    vi.unstubAllGlobals();
+    engineRun.mockReset();
+    engineRun.mockImplementation(defaultEngineMock);
+});
+
+describe('createBrowserDocumentsFileCapability', () => {
     it.each(['commit', 'cancel', 'denied', 'large-download'])('preserves native Save bytes through %s', async (outcome) => {
         const original =
             outcome === 'large-download' ? new Uint8Array(FORMER_DOWNLOAD_FALLBACK_MAX_BYTES + 1) : Uint8Array.of(37, 80, 68, 70, 1);
@@ -402,7 +399,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         const revision = await store.getDocumentRevision(working);
         const { stagedOutput: receipt } = await capability.applyPdfNativeMutationsToWorkingCopy!(
             working,
-            {},
+            { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
             requirePdfDateString('D:20260102000000Z'),
             { expectedDocumentRevisionToken: revision.token },
         );
@@ -483,7 +480,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 ? (
                       await capability.applyPdfNativeMutationsToWorkingCopy!(
                           working,
-                          {},
+                          { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
                           requirePdfDateString('D:20260102000000Z'),
                           revisionOptions,
                       )
@@ -514,32 +511,31 @@ describe('createBrowserDocumentsFileCapability', () => {
             kind: 'working',
         });
         const revisionOptions = await getRevisionOptions(browserDocumentStore, workingRef);
-        browserAnnotationParseMock.run.mockResolvedValue({
-            data: new TextEncoder().encode(
-                [
-                    JSON.stringify({
-                        format: 'evb-pdf-annotation-parse',
-                        schemaVersion: 1,
-                        pageCount: 1,
-                        chunkBytes: 4 * 1024 * 1024,
-                    }),
-                    JSON.stringify({
-                        chunkIndex: 0,
-                        entries: [
-                            {
-                                kind: 'foreign',
-                                pageIndex: 0,
-                                objectNumber: 4,
-                                generationNumber: 0,
-                                name: 'link',
-                                subtype: 'Link',
-                                reason: 'unsupported annotation subtype /Link',
-                            },
-                        ],
-                    }),
-                ].join('\n') + '\n',
-            ),
-        });
+        const jsonlBytes = new TextEncoder().encode(
+            [
+                JSON.stringify({
+                    format: 'evb-pdf-annotation-parse',
+                    schemaVersion: 1,
+                    pageCount: 1,
+                    chunkBytes: 4 * 1024 * 1024,
+                }),
+                JSON.stringify({
+                    chunkIndex: 0,
+                    entries: [
+                        {
+                            kind: 'foreign',
+                            pageIndex: 0,
+                            objectNumber: 4,
+                            generationNumber: 0,
+                            name: 'link',
+                            subtype: 'Link',
+                            reason: 'unsupported annotation subtype /Link',
+                        },
+                    ],
+                }),
+            ].join('\n') + '\n',
+        );
+        engineRun.mockResolvedValueOnce(pdfOpResult(null, new Blob([jsonlBytes]), 1, false));
 
         await expect(capability.parsePdfAnnotations(workingRef, revisionOptions)).resolves.toEqual({
             documentRevisionToken: revisionOptions.expectedDocumentRevisionToken,
@@ -557,14 +553,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 },
             ],
         });
-        expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
-            'parseAnnotations',
-            { source: expect.any(Blob) },
-            {
-                dedicated: true,
-                signal: undefined,
-            },
-        );
+        expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'parseAnnotationsToSink' } }, [expect.any(Blob)]);
     });
 
     it('reads page labels whatever happened to the outline, and reports their own failure', async () => {
@@ -573,15 +562,17 @@ describe('createBrowserDocumentsFileCapability', () => {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
         });
-        browserAnnotationParseMock.run.mockResolvedValueOnce({
-            bookmarksError: 'PDF catalog /Outlines must be a dictionary',
-            pageLabels: [
-                {
-                    pageIndex: 0,
-                    style: 'r',
-                },
-            ],
-        });
+        engineRun.mockResolvedValueOnce(
+            pdfOpResult({
+                bookmarksError: 'PDF catalog /Outlines must be a dictionary',
+                pageLabels: [
+                    {
+                        pageIndex: 0,
+                        style: 'r',
+                    },
+                ],
+            }),
+        );
         await expect(capability.readPdfPageLabelRanges(workingRef)).resolves.toEqual([
             {
                 startPage: 1,
@@ -590,10 +581,12 @@ describe('createBrowserDocumentsFileCapability', () => {
                 startNumber: 1,
             },
         ]);
-        browserAnnotationParseMock.run.mockResolvedValueOnce({
-            bookmarks: [],
-            pageLabelsError: 'PageLabels Nums must contain key/value pairs',
-        });
+        engineRun.mockResolvedValueOnce(
+            pdfOpResult({
+                bookmarks: [],
+                pageLabelsError: 'PageLabels Nums must contain key/value pairs',
+            }),
+        );
         await expect(capability.readPdfPageLabelRanges(workingRef)).rejects.toThrow('PageLabels Nums must contain key/value pairs');
     });
 
@@ -603,20 +596,22 @@ describe('createBrowserDocumentsFileCapability', () => {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
         });
-        browserAnnotationParseMock.run.mockResolvedValueOnce({
-            bookmarks: [],
-            pageLabels: [
-                {
-                    pageIndex: 0,
-                    style: 'r',
-                },
-                {
-                    pageIndex: 1,
-                    prefix: 'Appendix ',
-                    start: 3,
-                },
-            ],
-        });
+        engineRun.mockResolvedValueOnce(
+            pdfOpResult({
+                bookmarks: [],
+                pageLabels: [
+                    {
+                        pageIndex: 0,
+                        style: 'r',
+                    },
+                    {
+                        pageIndex: 1,
+                        prefix: 'Appendix ',
+                        start: 3,
+                    },
+                ],
+            }),
+        );
 
         await expect(capability.readPdfPageLabelRanges(workingRef)).resolves.toEqual([
             {
@@ -632,7 +627,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 startNumber: 3,
             },
         ]);
-        expect(browserAnnotationParseMock.run).toHaveBeenCalledWith('readCatalog', { source: expect.any(Blob) }, { dedicated: true });
+        expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [expect.any(Blob)]);
     });
 
     // PDFs are merged by range and have no such budget.
@@ -837,18 +832,13 @@ describe('createBrowserDocumentsFileCapability', () => {
         const bytes = await createPdfBytes();
         const source = await browserDocumentStore.createStoredDocument('User $& name.pdf', bytes, PDF_SOURCE_OPTIONS);
         const working = await browserDocumentStore.cloneAsWorkingCopy(source);
-        qpdfRun.mockResolvedValue({
-            exitCode: 2,
-            stdout: '',
-            stderr: '/work/input.pdf: damaged',
-            output: null,
-        });
+        engineRun.mockRejectedValue(new Error('/work/input.pdf: damaged'));
         const write = vi.spyOn(browserDocumentStore, 'write');
         const result = await capability.savePdfData(working, bytes, {
             ...(await getRevisionOptions(browserDocumentStore, working)),
             workingCopyOnly: true,
         });
-        expect(result.errors).toEqual(['qpdf(validate-pdf) failed with exit code 2. User $& name.pdf: damaged']);
+        expect(result.errors).toEqual(['User $& name.pdf: damaged']);
         expect(write).not.toHaveBeenCalled();
         expect(bytes.byteLength).toBeGreaterThan(0);
     });
@@ -896,7 +886,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             leaseId: 'save-as-frontier',
             sha256: createHash('sha256').update(stagedBytes).digest('hex'),
             validations: {
-                qpdfCheck: false,
+                structureCheck: false,
                 tailCheck: true,
                 semanticCheck: true,
                 fsynced: true,
@@ -987,7 +977,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 leaseId: 'optimize-frontier',
                 sha256: createHash('sha256').update(frontier).digest('hex'),
                 validations: {
-                    qpdfCheck: false,
+                    structureCheck: false,
                     tailCheck: true,
                     semanticCheck: true,
                     fsynced: true,
@@ -1039,8 +1029,8 @@ describe('createBrowserDocumentsFileCapability', () => {
                 await expect(store.read(saved!)).resolves.toEqual(frontier);
                 await expect(store.getSaveTarget(saved!)).resolves.toMatchObject({ saveName: 'report-optimized.pdf' });
             }
-            // The finalized frontier is published as it is: no check, no second optimization.
-            expect(qpdfRun).not.toHaveBeenCalled();
+            // The finalized frontier is published as it is: no structure check, no pdf-operation, no second optimization.
+            expect(engineRun.mock.calls.filter(([job]) => (job as { kind?: string }).kind !== 'fingerprint')).toEqual([]);
             await expect(store.read(source)).resolves.toEqual(original);
             await expect(store.read(working)).resolves.toEqual(original);
             await expect(store.read(staged)).resolves.toEqual(frontier);
@@ -1081,48 +1071,26 @@ describe('createBrowserDocumentsFileCapability', () => {
             onPdfOptimizeProgress((progress) => phases.push(`${progress.phase}:${progress.percent}`));
             const source = await store.createStoredDocument('report.pdf', original, PDF_SOURCE_OPTIONS);
             const working = await store.cloneAsWorkingCopy(source);
-            const pageOps: string[] = [];
-            browserAnnotationParseMock.run.mockImplementation(async (type: string, payload: { instructions?: unknown }) => {
-                pageOps.push(type);
-                if (type === 'readPageSizes') {
-                    return { pageCount: 1, pages: [] };
+            engineRun.mockImplementation(async (job, inputs, { onProgress } = {}) => {
+                if (job.kind !== 'optimize') {
+                    return defaultEngineMock(job, inputs);
                 }
-                if (type === 'recompressImages') {
-                    expect(payload.instructions).toEqual({ losslessOnly: true, maxByteRatio: 1, stripThumbnails: false });
-                    // A store without files: the worker returns the revision it appended, none here.
-                    return {
-                        status: 'written',
-                        length: 0,
-                        data: new Uint8Array(),
+                if (outcome === 'signed') {
+                    throw new Error('Optimize does not rewrite a signed PDF');
+                }
+                onProgress?.(outcome === 'invalid' ? 5 : 6, 6);
+                return {
+                    report: {
+                        outcome: outcome === 'saved' ? 'ready' : outcome,
+                        preset: 'lossless',
+                        originalBytes: original.byteLength,
+                        optimizedBytes: candidate.byteLength,
                         pageCount: 1,
-                        report: { format: 'evb-pdf-recompress-images', images: [], pages: [] },
-                    };
-                }
-                return {
-                    isSigned: outcome === 'signed',
-                    isEncrypted: false,
-                    isTagged: false,
-                    hasAcroForm: false,
-                    hasXfa: false,
-                };
-            });
-            let checks = 0;
-            qpdfRun.mockImplementation(async (command, _input, _options, optimize) => {
-                if (command === 'optimize-rewrite') {
-                    expect(optimize).toEqual({ compressStreams: true, linearize: false });
-                    return {
-                        exitCode: 0,
-                        stdout: '',
-                        stderr: '',
-                        output: outcome === 'not-smaller' ? original.slice() : candidate.slice(),
-                    };
-                }
-                checks += 1;
-                return {
-                    exitCode: outcome === 'invalid' && checks === 1 ? 2 : 0,
-                    stdout: '',
-                    stderr: outcome === 'invalid' && checks === 1 ? 'damaged' : '',
-                    output: null,
+                        optimizedPages: 0,
+                        validationError: outcome === 'invalid' ? 'damaged' : null,
+                        warnings: [],
+                    },
+                    output: outcome === 'saved' ? new Blob([candidate]) : null,
                 };
             });
 
@@ -1132,12 +1100,12 @@ describe('createBrowserDocumentsFileCapability', () => {
             const prepared = await selection;
             if (outcome === 'picker-cancel') {
                 expect(prepared).toBeNull();
-                expect(qpdfRun).not.toHaveBeenCalled();
+                expect(engineRun).not.toHaveBeenCalled();
             } else if (outcome === 'signed') {
                 await expect(
                     prepared!(working, { preset: 'lossless' }, undefined, await getRevisionOptions(store, working)),
                 ).rejects.toThrow('does not rewrite a signed PDF');
-                expect(qpdfRun).not.toHaveBeenCalled();
+                expect(physical).toEqual(new Uint8Array());
             } else {
                 const result = await prepared!(working, { preset: 'lossless' }, undefined, await getRevisionOptions(store, working));
                 expect(result).toMatchObject({
@@ -1147,8 +1115,6 @@ describe('createBrowserDocumentsFileCapability', () => {
                     pageCount: 1,
                     optimizedPages: 0,
                 });
-                // The lossless image pass ran before the compacting rewrite.
-                expect(pageOps).toEqual(['conformance', 'readPageSizes', 'recompressImages']);
                 if (outcome === 'saved') {
                     expect(result.optimizedBytes).toBe(candidate.byteLength);
                     expect(physical).toEqual(candidate);
@@ -1326,9 +1292,9 @@ describe('createBrowserDocumentsFileCapability', () => {
         expect(originalCreateWritable).not.toHaveBeenCalled();
     });
 
-    // An edit undone while the Rust PDF engine checks a working copy too large for qpdf leaves the token the Save As holds current,
+    // An edit undone while the Rust PDF engine checks a working copy too large for the engine leaves the token the Save As holds current,
     // so only reading the bytes it captured keeps what is checked and what is published one revision.
-    it('publishes from Save As the bytes the Rust PDF engine checked above the qpdf input limit when an edit is made and undone during the check', async () => {
+    it('publishes from Save As the bytes the Rust PDF engine checked above the engine input limit when an edit is made and undone during the check', async () => {
         let written: Uint8Array<ArrayBuffer> | null = null;
         const handle = createFileSystemFileHandle({
             name: 'large.pdf',
@@ -1350,14 +1316,14 @@ describe('createBrowserDocumentsFileCapability', () => {
         const revisionOptions = await getRevisionOptions(store, working);
         const tokenA = revisionOptions.expectedDocumentRevisionToken;
         // Edit B lands once the Save As holds its revision, and is undone once the Rust PDF engine has read the document.
-        // Report both revisions above the qpdf limit even to callers that use `stat` instead of `readableRevision`.
+        // Report both revisions above the engine limit even to callers that use `stat` instead of `readableRevision`.
         const stat = store.stat.bind(store);
         vi.spyOn(store, 'stat').mockImplementation(async (ref) => ({
             ...(await stat(ref)),
-            size: BROWSER_QPDF_MAX_INPUT_BYTES + 1,
+            size: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES + 1,
         }));
         const readableBlob = store.readableBlob.bind(store);
-        vi.spyOn(store, 'readableBlob').mockImplementation(async (ref) => aboveQpdfInputLimit(await readableBlob(ref)));
+        vi.spyOn(store, 'readableBlob').mockImplementation(async (ref) => aboveEngineInputLimit(await readableBlob(ref)));
         const readableRevision = store.readableRevision.bind(store);
         vi.spyOn(store, 'readableRevision').mockImplementationOnce(async (ref, expected) => {
             const revision = await readableRevision(ref, expected);
@@ -1365,14 +1331,18 @@ describe('createBrowserDocumentsFileCapability', () => {
             return revision;
         });
         let checked: Uint8Array | null = null;
-        browserAnnotationParseMock.run.mockImplementationOnce(async (type: string, payload: { source: Blob; query: { kind: string } }) => {
-            expect(type).toBe('readViewerData');
-            expect(payload.query).toEqual({ kind: 'document' });
-            checked = new Uint8Array(await payload.source.slice(0, revisionA.byteLength).arrayBuffer());
-            const { token } = await store.getDocumentRevision(working);
-            await store.restoreRevision(working, tokenA, token);
-            return { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false };
-        });
+        engineRun.mockImplementationOnce(
+            async (job: { kind: string; options?: { operation?: string; payload?: unknown } }, inputs: Blob[]) => {
+                expect(job).toEqual({
+                    kind: 'pdf-operation',
+                    options: { operation: 'readViewerData', afterPage: 0, payload: { kind: 'document' } },
+                });
+                checked = new Uint8Array(await inputs[0]!.slice(0, revisionA.byteLength).arrayBuffer());
+                const { token } = await store.getDocumentRevision(working);
+                await store.restoreRevision(working, tokenA, token);
+                return pdfOpResult({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false });
+            },
+        );
 
         await expect(capability.savePdfAs(working, undefined, revisionOptions)).resolves.not.toBeNull();
         expect(checked).toEqual(revisionA);
@@ -1488,7 +1458,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         expect(await store.getSourceRef(working)).toBe(sourceBefore);
     });
 
-    it('saves the one-time qpdf repair of a working copy qpdf finds damaged, and nothing when the repair stays damaged', async () => {
+    it('saves the one-time repair of a working copy the engine finds damaged, and nothing when the repair stays damaged', async () => {
         const damaged = await createPdfBytes();
         const repaired = await createPdfBytes([300, 300]);
         for (const repairPasses of [true, false]) {
@@ -1499,7 +1469,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 createWritable: async () =>
                     createFileSystemWritableFileStream({
                         write: async (chunk) => {
-                            physical = new Uint8Array(requireArrayBufferChunk(chunk));
+                            physical = await writtenChunkBytes(chunk);
                         },
                     }),
             });
@@ -1507,12 +1477,18 @@ describe('createBrowserDocumentsFileCapability', () => {
                 windowOverrides: { showSaveFilePicker: async () => handle },
             });
             const working = await store.cloneAsWorkingCopy(await store.createStoredDocument('damaged.pdf', damaged, PDF_SOURCE_OPTIONS));
-            qpdfRun.mockImplementation(async (command: string, input: Uint8Array) => ({
-                exitCode: command !== 'rewrite' && (!repairPasses || Buffer.from(input).equals(Buffer.from(damaged))) ? 2 : 0,
-                stdout: command === 'page-count' ? '1' : '',
-                stderr: '',
-                output: command === 'rewrite' ? repaired.slice() : null,
-            }));
+            engineRun.mockImplementation(async (job, inputs: [Blob]) => {
+                if (job.kind !== 'pdf-structure') {
+                    return defaultEngineMock(job, inputs);
+                }
+                if (job.options.kind === 'rewrite') {
+                    return { output: new Blob([repaired]) };
+                }
+                if (!repairPasses || Buffer.from(await inputs[0].arrayBuffer()).equals(Buffer.from(damaged))) {
+                    throw new Error('damaged');
+                }
+                return { report: { pageCount: 1, warnings: [] } };
+            });
             const save = capability.savePdfAs(working, undefined, await getRevisionOptions(store, working));
             if (repairPasses) {
                 await expect(store.read((await save)!)).resolves.toEqual(repaired);
@@ -1521,9 +1497,9 @@ describe('createBrowserDocumentsFileCapability', () => {
                 await expect(save).rejects.toThrow('Working copy is not a valid PDF');
                 expect(physical).toEqual(new Uint8Array());
             }
-            expect(qpdfRun.mock.calls.filter(([command]) => command === 'rewrite')).toHaveLength(1);
+            expect(engineRun.mock.calls.filter(([job]) => job.kind === 'pdf-structure' && job.options.kind === 'rewrite')).toHaveLength(1);
             await expect(store.read(working)).resolves.toEqual(damaged);
-            qpdfRun.mockClear();
+            engineRun.mockClear();
         }
     });
 
@@ -1577,9 +1553,14 @@ describe('createBrowserDocumentsFileCapability', () => {
         lastModified = 2_000;
 
         // 1. Working-copy replacement (e.g. annotation flush before Rotate/Crop) refuses committing onto :1:s.
-        const flushed = await capability.applyPdfNativeMutationsToWorkingCopy!(working, {}, requirePdfDateString('D:20260102000000Z'), {
-            expectedDocumentRevisionToken: initialRevision.token,
-        });
+        const flushed = await capability.applyPdfNativeMutationsToWorkingCopy!(
+            working,
+            { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
+            requirePdfDateString('D:20260102000000Z'),
+            {
+                expectedDocumentRevisionToken: initialRevision.token,
+            },
+        );
         expect(flushed.applied).toBe(true);
         await expect(
             capability.replaceWorkingCopyFromStagedPdfNativeMutation!(working, flushed.stagedOutput!, {
@@ -1591,9 +1572,14 @@ describe('createBrowserDocumentsFileCapability', () => {
         expect(entry.doc?.state().current?.foreign).toBe('staged');
 
         // 2. Save As rescue still builds on the current file with the staged annotation edits.
-        const rescued = await capability.applyPdfNativeMutationsToWorkingCopy!(working, {}, requirePdfDateString('D:20260102000001Z'), {
-            expectedDocumentRevisionToken: initialRevision.token,
-        });
+        const rescued = await capability.applyPdfNativeMutationsToWorkingCopy!(
+            working,
+            { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
+            requirePdfDateString('D:20260102000001Z'),
+            {
+                expectedDocumentRevisionToken: initialRevision.token,
+            },
+        );
         expect(rescued.applied).toBe(true);
         const savedRef = await capability.savePdfAs(
             working,
@@ -1606,12 +1592,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('saves an unmodified handle-backed PDF over the same file with Save As even when the picker or writable invalidates earlier File snapshots', async () => {
-        qpdfRun.mockImplementation(async (command) => ({
-            exitCode: 0,
-            stdout: command === 'page-count' ? '1' : 'No syntax or stream encoding errors found',
-            stderr: '',
-            output: null,
-        }));
+        engineRun.mockImplementation(defaultEngineMock);
         let physical = await createPdfBytes([300, 400]);
         let generation = 0;
         let fileModifiedAt = 1_000;
@@ -1694,12 +1675,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('refuses same-file Save As when an external process replaces the underlying file before refresh', async () => {
-        qpdfRun.mockImplementation(async (command) => ({
-            exitCode: 0,
-            stdout: command === 'page-count' ? '1' : 'No syntax or stream encoding errors found',
-            stderr: '',
-            output: null,
-        }));
+        engineRun.mockImplementation(defaultEngineMock);
         let physical = await createPdfBytes([300, 400]);
         let fileModifiedAt = 1_000;
         let generation = 0;
@@ -1768,12 +1744,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('refuses same-file Save As when another save updates the target file while waiting for the publication lock', async () => {
-        qpdfRun.mockImplementation(async (command) => ({
-            exitCode: 0,
-            stdout: command === 'page-count' ? '1' : 'No syntax or stream encoding errors found',
-            stderr: '',
-            output: null,
-        }));
+        engineRun.mockImplementation(defaultEngineMock);
         let physical = await createPdfBytes([300, 400]);
         let fileModifiedAt = 1_000;
         const createWritable = vi.fn();
@@ -1869,12 +1840,7 @@ it.each(['save', 'save-as'] as const)(
         onTestFinished(() => {
             vi.restoreAllMocks();
         });
-        qpdfRun.mockImplementation(async (command) => ({
-            exitCode: 0,
-            stdout: command === 'page-count' ? '1' : 'No syntax or stream encoding errors found',
-            stderr: '',
-            output: null,
-        }));
+        engineRun.mockImplementation(defaultEngineMock);
         const bytes = await createPdfBytes();
         const source = await store.createStoredDocument('recent-write.pdf', bytes, PDF_SOURCE_OPTIONS);
         const working = await store.cloneAsWorkingCopy(source);
@@ -1921,29 +1887,31 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
         kind: 'working',
     });
     const revision = await browserDocumentStore.getDocumentRevision(workingRef);
-    browserAnnotationParseMock.run.mockResolvedValueOnce({
-        pageCount: 2,
-        pages: [
-            {
-                pageNumber: 1,
-                xPoints: 0,
-                yPoints: 0,
-                widthPoints: 612,
-                heightPoints: 792,
-                rotation: 0,
-                userUnit: 1,
-            },
-            {
-                pageNumber: 2,
-                xPoints: 10,
-                yPoints: 20,
-                widthPoints: 400,
-                heightPoints: 500,
-                rotation: 90,
-                userUnit: 2,
-            },
-        ],
-    });
+    engineRun.mockResolvedValueOnce(
+        pdfOpResult({
+            pageCount: 2,
+            pages: [
+                {
+                    pageNumber: 1,
+                    xPoints: 0,
+                    yPoints: 0,
+                    widthPoints: 612,
+                    heightPoints: 792,
+                    rotation: 0,
+                    userUnit: 1,
+                },
+                {
+                    pageNumber: 2,
+                    xPoints: 10,
+                    yPoints: 20,
+                    widthPoints: 400,
+                    heightPoints: 500,
+                    rotation: 90,
+                    userUnit: 2,
+                },
+            ],
+        }),
+    );
 
     await expect(
         capability.getPdfNativePageSizes!(workingRef, {
@@ -1976,14 +1944,7 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
             },
         ],
     });
-    expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
-        'readPageSizes',
-        { source: expect.any(Blob) },
-        {
-            dedicated: true,
-            requireWorker: true,
-        },
-    );
+    expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'readPageSizes' } }, [expect.any(Blob)]);
 
     // Stale revision token before read is rejected.
     await expect(
@@ -1995,11 +1956,11 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
 
     // An edit + undo that restores the same revision token while readPageSizes is in flight
     // advances byteRevision and must be rejected as stale.
-    browserAnnotationParseMock.run.mockImplementationOnce(async () => {
+    engineRun.mockImplementationOnce(async () => {
         await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), { expectedDocumentRevisionToken: revision.token });
         const editedRev = await browserDocumentStore.getDocumentRevision(workingRef);
         await browserDocumentStore.restoreRevision(workingRef, revision.token, editedRev.token);
-        return {
+        return pdfOpResult({
             pageCount: 1,
             pages: [
                 {
@@ -2012,7 +1973,7 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
                     userUnit: 1,
                 },
             ],
-        };
+        });
     });
     await expect(
         capability.getPdfNativePageSizes!(workingRef, {
@@ -2021,15 +1982,9 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
         }),
     ).rejects.toThrow();
 
-    // Structured WASM failures propagate cleanly so the viewer can fall back.
+    // Structured engine failures propagate cleanly so the viewer can fall back.
     const currentRev = await browserDocumentStore.getDocumentRevision(workingRef);
-    browserAnnotationParseMock.run.mockResolvedValueOnce({
-        status: 'failed',
-        error: {
-            code: 'needs-password',
-            message: 'PDF is encrypted',
-        },
-    });
+    engineRun.mockRejectedValueOnce(Object.assign(new Error('PDF is encrypted'), { code: 'needs-password' }));
     await expect(
         capability.getPdfNativePageSizes!(workingRef, {
             mode: 'exact',
@@ -2038,7 +1993,7 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
     ).rejects.toThrow('PDF is encrypted');
 });
 
-it('reads PDF page display lists through the page-ops worker with revision fencing and AbortSignal cancellation', async () => {
+it('reads PDF page display lists through evb-engine with revision fencing and AbortSignal cancellation', async () => {
     const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
     const workingRef = await browserDocumentStore.createStoredDocument('display-list.pdf', await createPdfBytes([612, 792]), {
         ...PDF_SOURCE_OPTIONS,
@@ -2052,7 +2007,7 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
         { op: 'restore' as const },
     ];
 
-    browserAnnotationParseMock.run.mockResolvedValueOnce({ commands: sampleCommands }).mockResolvedValueOnce({ commands: null });
+    engineRun.mockResolvedValueOnce(pdfOpResult(sampleCommands)).mockResolvedValueOnce(pdfOpResult(null));
 
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
@@ -2060,11 +2015,9 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
             pageNumber: 2,
         }),
     ).resolves.toEqual({ commands: sampleCommands });
-    expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
-        'readPageDisplayList',
-        { source: expect.any(Blob), pageNumber: 2 },
-        { requireWorker: true },
-    );
+    expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [2], afterPage: 0 } }, [
+        expect.any(Blob),
+    ]);
 
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
@@ -2073,8 +2026,8 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
         }),
     ).resolves.toEqual({ commands: null });
 
-    // Invalid options are rejected before calling the worker.
-    browserAnnotationParseMock.run.mockClear();
+    // Invalid options are rejected before calling the engine.
+    engineRun.mockClear();
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
             expectedDocumentRevisionToken: revision.token,
@@ -2093,7 +2046,7 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
             pageNumber: 1,
         }),
     ).rejects.toThrow();
-    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+    expect(engineRun).not.toHaveBeenCalled();
 
     // Stale revision token before read is rejected.
     await expect(
@@ -2102,15 +2055,15 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
             pageNumber: 1,
         }),
     ).rejects.toThrow();
-    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+    expect(engineRun).not.toHaveBeenCalled();
 
     // An edit + undo that restores the same revision token while readPageDisplayList is in flight
     // advances byteRevision and must be rejected as stale.
-    browserAnnotationParseMock.run.mockImplementationOnce(async () => {
+    engineRun.mockImplementationOnce(async () => {
         await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), { expectedDocumentRevisionToken: revision.token });
         const editedRev = await browserDocumentStore.getDocumentRevision(workingRef);
         await browserDocumentStore.restoreRevision(workingRef, revision.token, editedRev.token);
-        return { commands: sampleCommands };
+        return pdfOpResult(sampleCommands);
     });
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
@@ -2119,15 +2072,9 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
         }),
     ).rejects.toThrow();
 
-    // Structured WASM failures propagate cleanly so callers can fall back.
+    // Structured engine failures propagate cleanly so callers can fall back.
     const currentRev = await browserDocumentStore.getDocumentRevision(workingRef);
-    browserAnnotationParseMock.run.mockResolvedValueOnce({
-        status: 'failed',
-        error: {
-            code: 'needs-password',
-            message: 'PDF is encrypted',
-        },
-    });
+    engineRun.mockRejectedValueOnce(Object.assign(new Error('PDF is encrypted'), { code: 'needs-password' }));
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
             expectedDocumentRevisionToken: currentRev.token,
@@ -2135,8 +2082,8 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
         }),
     ).rejects.toThrow('PDF is encrypted');
 
-    // Already-aborted signals reject with AbortError before touching the worker.
-    browserAnnotationParseMock.run.mockClear();
+    // Already-aborted signals reject with AbortError before touching the engine.
+    engineRun.mockClear();
     const preAborted = new AbortController();
     preAborted.abort();
     await expect(
@@ -2146,13 +2093,13 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
             signal: preAborted.signal,
         }),
     ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+    expect(engineRun).not.toHaveBeenCalled();
 
-    // Active signals are forwarded to the worker request and abort in-flight reads.
+    // Active signals are forwarded to the engine request and abort in-flight reads.
     const inFlightController = new AbortController();
     const workerStarted = Promise.withResolvers<void>();
-    browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: { signal?: AbortSignal }) => {
-        expect(options).toEqual({ requireWorker: true, signal: inFlightController.signal });
+    engineRun.mockImplementationOnce((_job: unknown, _inputs: unknown, options?: { signal?: AbortSignal }) => {
+        expect(options).toEqual({ signal: inFlightController.signal });
         workerStarted.resolve();
         return new Promise((_resolve, reject) => {
             inFlightController.signal.addEventListener(
@@ -2172,7 +2119,7 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
 });
 
-it('decodes PDF page images through the page-ops worker with revision fencing and AbortSignal cancellation', async () => {
+it('decodes PDF page images through evb-engine with revision fencing and AbortSignal cancellation', async () => {
     const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
     const workingRef = await browserDocumentStore.createStoredDocument('page-image.pdf', await createPdfBytes([612, 792]), {
         ...PDF_SOURCE_OPTIONS,
@@ -2186,8 +2133,25 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
         height: 2,
     };
     const samplePixels = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+    const decodedResult = pdfOpResult(
+        {
+            status: 'decoded',
+            format: 'rgba8',
+            width: 2,
+            height: 2,
+            byteLength: samplePixels.byteLength,
+            isMask: false,
+            hasAlpha: true,
+            interpolate: false,
+            compatibility: 'exact',
+        },
+        new Blob([samplePixels]),
+        1,
+        false,
+    );
+    const unsupportedResult = pdfOpResult({ status: 'unsupported', reason: 'unsupported filter' }, null, 0, false);
 
-    browserAnnotationParseMock.run.mockResolvedValueOnce({ pixels: samplePixels }).mockResolvedValueOnce({ pixels: null });
+    engineRun.mockResolvedValueOnce(decodedResult).mockResolvedValueOnce(unsupportedResult);
 
     await expect(
         capability.getPdfPageImage(workingRef, {
@@ -2195,10 +2159,12 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
             request: sampleRequest,
         }),
     ).resolves.toEqual({ pixels: samplePixels });
-    expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
-        'decodePageImage',
-        { source: expect.any(Blob), request: sampleRequest },
-        { requireWorker: true },
+    expectEngineJobCall(
+        {
+            kind: 'pdf-operation',
+            options: { operation: 'decodePageImageFile', afterPage: 0, payload: { pageNumber: 2, resource: 'Im0', maxPixels: 4 } },
+        },
+        [expect.any(Blob)],
     );
 
     await expect(
@@ -2208,8 +2174,8 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
         }),
     ).resolves.toEqual({ pixels: null });
 
-    // Invalid options are rejected before calling the worker.
-    browserAnnotationParseMock.run.mockClear();
+    // Invalid options are rejected before calling the engine.
+    engineRun.mockClear();
     await expect(
         capability.getPdfPageImage(workingRef, {
             expectedDocumentRevisionToken: revision.token,
@@ -2234,7 +2200,7 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
             request: sampleRequest,
         }),
     ).rejects.toThrow();
-    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+    expect(engineRun).not.toHaveBeenCalled();
 
     // Stale revision token before read is rejected.
     await expect(
@@ -2243,15 +2209,15 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
             request: sampleRequest,
         }),
     ).rejects.toThrow();
-    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+    expect(engineRun).not.toHaveBeenCalled();
 
     // An edit + undo that restores the same revision token while decodePageImage is in flight
     // advances byteRevision and must be rejected as stale.
-    browserAnnotationParseMock.run.mockImplementationOnce(async () => {
+    engineRun.mockImplementationOnce(async () => {
         await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), { expectedDocumentRevisionToken: revision.token });
         const editedRev = await browserDocumentStore.getDocumentRevision(workingRef);
         await browserDocumentStore.restoreRevision(workingRef, revision.token, editedRev.token);
-        return { pixels: samplePixels };
+        return decodedResult;
     });
     await expect(
         capability.getPdfPageImage(workingRef, {
@@ -2260,15 +2226,9 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
         }),
     ).rejects.toThrow();
 
-    // Structured WASM failures propagate cleanly so callers can fall back.
+    // Structured engine failures propagate cleanly so callers can fall back.
     const currentRev = await browserDocumentStore.getDocumentRevision(workingRef);
-    browserAnnotationParseMock.run.mockResolvedValueOnce({
-        status: 'failed',
-        error: {
-            code: 'needs-password',
-            message: 'PDF is encrypted',
-        },
-    });
+    engineRun.mockRejectedValueOnce(Object.assign(new Error('PDF is encrypted'), { code: 'needs-password' }));
     await expect(
         capability.getPdfPageImage(workingRef, {
             expectedDocumentRevisionToken: currentRev.token,
@@ -2276,8 +2236,8 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
         }),
     ).rejects.toThrow('PDF is encrypted');
 
-    // Already-aborted signals reject with AbortError before touching the worker.
-    browserAnnotationParseMock.run.mockClear();
+    // Already-aborted signals reject with AbortError before touching the engine.
+    engineRun.mockClear();
     const preAborted = new AbortController();
     preAborted.abort();
     await expect(
@@ -2287,13 +2247,13 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
             signal: preAborted.signal,
         }),
     ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+    expect(engineRun).not.toHaveBeenCalled();
 
-    // Active signals are forwarded to the worker request and abort in-flight reads.
+    // Active signals are forwarded to the engine request and abort in-flight reads.
     const inFlightController = new AbortController();
     const workerStarted = Promise.withResolvers<void>();
-    browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: { signal?: AbortSignal }) => {
-        expect(options).toEqual({ requireWorker: true, signal: inFlightController.signal });
+    engineRun.mockImplementationOnce((_job: unknown, _inputs: unknown, options?: { signal?: AbortSignal }) => {
+        expect(options).toEqual({ signal: inFlightController.signal });
         workerStarted.resolve();
         return new Promise((_resolve, reject) => {
             inFlightController.signal.addEventListener(

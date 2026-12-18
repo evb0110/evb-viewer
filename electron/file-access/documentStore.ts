@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, lstatSync, statSync, type BigIntStats } from 'node:fs';
-import { mkdir, open, readdir, rm, stat, truncate } from 'node:fs/promises';
+import { createReadStream, createWriteStream, fstatSync, lstatSync, statSync, type BigIntStats } from 'node:fs';
+import { mkdir, open, readdir, rm, stat, truncate, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { readDirectoryManifest, SIGNED_ORIGINAL_FILE_PATTERN, SIGNED_ORIGINALS_DIR } from '@document-store/collectDocuments';
@@ -52,7 +52,7 @@ import type { IPdfNativePageGeometry } from '@contracts/electronApiDocuments';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { isErrnoException } from '@contracts/runtimeGuards';
 import { createEpochMs } from '@contracts/timestamps';
-import { createDesktopPublication } from '@electron/file-access/documentPublication';
+import { createDesktopPublication, metadataFact } from '@electron/file-access/documentPublication';
 import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
 import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
 import { WorkingCopyMissingError } from '@electron/file-access/workingCopyMissingError';
@@ -116,6 +116,8 @@ export interface IOpenDocument {
      * to the destination and require this to hold, so the person never sees bytes other than the baseline's.
      */
     admission?: BigIntStats;
+    /** Borrowed from the directory. A POSIX descriptor survives renames and unlinks. */
+    openedFile?: FileHandle;
     /** `snapshot` for a fork, such as a print copy: a lookup by the original file never finds it. */
     role: 'current' | 'snapshot';
     openingPageGeometry?: IPdfNativePageGeometry;
@@ -432,7 +434,7 @@ interface IOpenDocumentRegistration extends Omit<IOpenDocument, 'ref' | 'doc' | 
     originalPath?: string;
 }
 
-function register(doc: DocumentDirectory, { originalPath, ...options }: IOpenDocumentRegistration) {
+async function register(doc: DocumentDirectory, { originalPath, ...options }: IOpenDocumentRegistration) {
     const entryBox: { current?: IOpenDocument } = {};
     const session = new OpenDocument(doc, {
         codec: DESKTOP_REVISION_CODEC,
@@ -450,6 +452,7 @@ function register(doc: DocumentDirectory, { originalPath, ...options }: IOpenDoc
         },
     };
     entryBox.current = entry;
+    await holdOpenedSource(entry);
     sessionTouchedDirectories.add(doc.id);
     openDocuments.set(entry.ref, entry);
     return entry;
@@ -572,7 +575,7 @@ export function reopenStoredDocument(id: string, options: { ownerWebContentsId?:
             // A clean document without bytes of its own reads its destination again from here on.
             const admission =
                 destination !== null && !doc.state().current ? await stat(destination, { bigint: true }).catch(() => undefined) : undefined;
-            return register(doc, {
+            return await register(doc, {
                 role: 'current',
                 ...(originalPath === undefined ? {} : { originalPath }),
                 ...(options.ownerWebContentsId === undefined ? {} : { ownerWebContentsId: options.ownerWebContentsId }),
@@ -672,27 +675,94 @@ export function getWorkingCopyRevision(path: string, senderId?: number) {
     return Promise.resolve(getDocumentRevisionInfo(requireOpenDocument(path, senderId)));
 }
 
-async function assertAdmission(entry: IOpenDocument, destination: string) {
+async function admittedPath(entry: IOpenDocument, destination: string) {
     const now = await stat(destination, { bigint: true }).catch((error: unknown) => {
+        if (entry.openedFile && isErrnoException(error) && error.code === 'ENOENT') {
+            return null;
+        }
         throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
             cause: error,
             retryable: true,
         });
     });
+    if (!now) {
+        return requireDocumentFile(entry);
+    }
     if (!entry.admission || !sameIdentity(now, entry.admission)) {
         throw sourceChangedError();
     }
+    return destination;
 }
 
-async function assertHandleAdmission(entry: IOpenDocument, handle: Awaited<ReturnType<typeof open>>) {
+// Windows can refuse atomic replacement of a file with an outstanding read handle.
+async function holdOpenedSource(entry: IOpenDocument) {
+    const { destination, current } = entry.doc.state();
+    const { admission } = entry;
+    if (process.platform === 'win32' || current || !destination || !admission) {
+        return;
+    }
+    const handle = await open(destination, 'r').catch(() => null);
+    if (!handle) {
+        return;
+    }
+    entry.openedFile = handle;
+    entry.doc.holdOpenedSource(
+        metadataFact(admission),
+        async (file) => {
+            await assertHandleAdmission(admission, handle);
+            const size = Number(admission.size);
+            const buffer = new Uint8Array(Math.min(size, 1024 * 1024));
+            for (let offset = 0; offset < size;) {
+                const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+                if (!bytesRead) {
+                    throw sourceChangedError();
+                }
+                await file.writeAt(offset, buffer.subarray(0, bytesRead));
+                offset += bytesRead;
+            }
+            await assertHandleAdmission(admission, handle);
+        },
+        () => handle.close(),
+    );
+}
+
+async function assertHandleAdmission(admission: BigIntStats, handle: FileHandle) {
     const now = await handle.stat({ bigint: true }).catch((error: unknown) => {
         throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
             cause: error,
             retryable: true,
         });
     });
-    if (!entry.admission || !sameIdentity(now, entry.admission)) {
+    if (!sameIdentity(now, admission)) {
         throw sourceChangedError();
+    }
+}
+
+/** A replacement must still fail admission. Only a missing path can fall back to the file held at open. */
+async function withAdmittedFile<T>(
+    entry: IOpenDocument,
+    destination: string,
+    admission: BigIntStats,
+    read: (handle: FileHandle) => Promise<T>,
+) {
+    const handle = await open(destination, 'r').catch((error: unknown) => {
+        if (entry.openedFile && isErrnoException(error) && error.code === 'ENOENT') {
+            return entry.openedFile;
+        }
+        throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
+            cause: error,
+            retryable: true,
+        });
+    });
+    try {
+        await assertHandleAdmission(admission, handle);
+        const result = await read(handle);
+        await assertHandleAdmission(admission, handle);
+        return result;
+    } finally {
+        if (handle !== entry.openedFile) {
+            await handle.close();
+        }
     }
 }
 
@@ -712,21 +782,12 @@ export async function readOpenDocument(entry: IOpenDocument, offset: number, len
     if (!entry.admission) {
         throw sourceChangedError();
     }
-    const handle = await open(destination, 'r').catch((error: unknown) => {
-        throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
-            cause: error,
-            retryable: true,
-        });
-    });
-    try {
-        await assertHandleAdmission(entry, handle);
-        const buffer = new Uint8Array(Math.max(0, Math.min(length, Number(entry.admission.size) - offset)));
+    const { admission } = entry;
+    return withAdmittedFile(entry, destination, admission, async (handle) => {
+        const buffer = new Uint8Array(Math.max(0, Math.min(length, Number(admission.size) - offset)));
         const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, offset);
-        await assertHandleAdmission(entry, handle);
         return buffer.subarray(0, bytesRead);
-    } finally {
-        await handle.close();
-    }
+    });
 }
 
 /** Size and modification time of the document's bytes. Synchronous on purpose (ADR 0001). */
@@ -738,7 +799,11 @@ export function statOpenDocument(entry: IOpenDocument) {
             modifiedAt: Math.trunc(statSync(revisionPath(entry, current)).mtimeMs),
         };
     }
-    const now = destination === null ? null : statSync(destination, { bigint: true });
+    const now =
+        destination === null
+            ? null
+            : (statSync(destination, { bigint: true, throwIfNoEntry: false }) ??
+              (entry.openedFile && fstatSync(entry.openedFile.fd, { bigint: true })));
     if (!now || !entry.admission || !sameIdentity(now, entry.admission)) {
         throw sourceChangedError();
     }
@@ -797,8 +862,13 @@ export async function runWithWorkingCopyReadBacking<TResult>(
     if (destination === null) {
         throw new WorkingCopyMissingError();
     }
-    const assertUnchanged = () => assertAdmission(entry, destination);
-    await assertUnchanged();
+    const input = await admittedPath(entry, destination);
+    if (input !== destination) {
+        return operation(input, () => Promise.resolve());
+    }
+    const assertUnchanged = async () => {
+        await admittedPath(entry, destination);
+    };
     const result = await operation(destination, assertUnchanged);
     await assertUnchanged();
     return result;
@@ -876,10 +946,7 @@ export async function rewriteDocument(
     const removeOutput = () => entry.doc.run(() => rm(output, { force: true }));
     await removeOutput();
     try {
-        if (!current) {
-            await assertAdmission(entry, input);
-        }
-        await rewrite(input, output);
+        await rewrite(current ? input : await admittedPath(entry, input), output);
         if (!(await stat(output).catch(() => null))?.size) {
             throw new Error('The rewrite wrote no revision');
         }
@@ -1145,7 +1212,7 @@ export async function pinOpenDocumentRevision(workingPath: string, expectedRevis
                 if (destination === null) {
                     throw new WorkingCopyMissingError();
                 }
-                await assertAdmission(entry, destination);
+                await admittedPath(entry, destination);
             }
             // Synchronous from here: what is recorded is what was checked.
             assertCurrent();
@@ -1203,25 +1270,10 @@ async function copyRevisionPrefix(source: string, target: string, length: number
  * Copies the file `source` names to the new file `target` through one open handle that holds `admission` before and
  * after the copy: whatever `source` names meanwhile, the bytes come from the file that was admitted.
  */
-async function copyAdmittedFile(source: string, admission: BigIntStats, target: string) {
-    const handle = await open(source, 'r').catch((error: unknown) => {
-        throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
-            cause: error,
-            retryable: true,
-        });
-    });
-    try {
-        const assertAdmitted = async () => {
-            if (!sameIdentity(await handle.stat({ bigint: true }), admission)) {
-                throw sourceChangedError();
-            }
-        };
-        await assertAdmitted();
-        await pipeline(handle.createReadStream({ start: 0, autoClose: false }), createWriteStream(target, { flags: 'wx' }));
-        await assertAdmitted();
-    } finally {
-        await handle.close();
-    }
+async function copyAdmittedFile(entry: IOpenDocument, source: string, admission: BigIntStats, target: string) {
+    await withAdmittedFile(entry, source, admission, (handle) =>
+        pipeline(handle.createReadStream({ start: 0, autoClose: false }), createWriteStream(target, { flags: 'wx' })),
+    );
     if (BigInt((await stat(target)).size) !== admission.size) {
         throw sourceChangedError();
     }
@@ -1236,7 +1288,7 @@ function materializePin(pin: IPinnedRevision) {
         try {
             const { backing } = pin;
             if (backing.kind === 'destination') {
-                await copyAdmittedFile(backing.destination, backing.admission, pin.ref);
+                await copyAdmittedFile(pin.entry, backing.destination, backing.admission, pin.ref);
             } else {
                 await copyRevisionPrefix(backing.file, pin.ref, backing.length);
             }

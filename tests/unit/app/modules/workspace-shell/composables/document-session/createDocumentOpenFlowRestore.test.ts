@@ -107,7 +107,7 @@ describe('createDocumentOpenFlow restore ownership', () => {
         mocks.documentFiles.writeFile.mockResolvedValue(true);
         mocks.documentPdf.validatePdfPath.mockResolvedValue({
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         });
@@ -124,7 +124,7 @@ describe('createDocumentOpenFlow restore ownership', () => {
             workingPath: requireDocumentRef('/tmp/retry-snapshot.pdf'),
         };
         retainDocumentOpenWorkingCopyForRetry(retryableResult);
-        mocks.documentFiles.readFile.mockRejectedValueOnce(new Error('restore read failed'));
+        mocks.documentFiles.statFile.mockRejectedValueOnce(new Error('restore read failed'));
 
         await expect(openFlow.openFile(retryableResult)).resolves.toMatchObject({ status: 'failed' });
         expect(deps.cleanupAbandonedWorkingCopy).not.toHaveBeenCalledWith('/tmp/retry-snapshot.pdf');

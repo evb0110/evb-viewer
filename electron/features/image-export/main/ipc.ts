@@ -1,6 +1,6 @@
 import { createAbortError } from '@contracts/isAbortError';
 import { getErrorMessage } from '@electron/utils/error';
-import { normalizeImageExportFileName, resolveImageExportFormat } from '@pdf-core/imageExportFileName';
+import { normalizeImageExportFileName } from '@pdf-core/imageExportFileName';
 import { BrowserWindow, dialog, screen, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { extname } from 'path';
 import { getAutomationSaveDialogPath } from '@electron/utils/dialogDefaultPaths';
@@ -12,15 +12,9 @@ import {
     runWithWorkingCopyReadBacking,
 } from '@electron/file-access/documentStore';
 import {
-    IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME,
-    ImageExportOutputBudgetError,
-} from '@electron/features/image-export/main/imageExportResourceLimits';
-import {
     exportPdfAsMultiPageTiff,
     exportPdfPagesAsImages,
-    getPdfPageCount,
     IMAGE_EXPORT_ROLLBACK_ERROR_NAME,
-    validateImageExportPath,
 } from '@electron/features/image-export/main/export';
 import { te } from '@electron/te';
 import { isErrnoException } from '@contracts/runtimeGuards';
@@ -36,9 +30,7 @@ import { clamp } from 'es-toolkit/math';
 import { createLogger } from '@electron/utils/createLogger';
 import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
 import { createRequestId, parseRequestId } from '@contracts/shared';
-import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
 import type { SetOptional } from 'type-fest';
-import { exportDjvuAsMultiPageTiff, exportDjvuPagesAsImages } from '@electron/features/image-export/main/djvuImageExport';
 import { createMainJobRegistry, type IMainJobRunContext } from '@electron/operation-lifecycle/createMainJobRegistry';
 import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 import type { ISerializableErrorEnvelope } from '@contracts/serializableError';
@@ -113,7 +105,6 @@ const imageExportJobs = createMainJobRegistry<IImageExportProgress, IImageExport
             kind === 'failed'
                 ? describeImageExportFailure(cause ?? 'Image export failed')
                 : getErrorMessage(cause ?? 'Image export failed'),
-        ...(cause instanceof ImageExportOutputBudgetError ? { details: IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME } : {}),
     }),
     terminalProgress: {
         completed: (latest) => ({
@@ -173,64 +164,11 @@ function validateDjvuSourcePath(path: unknown, senderWebContentsId: number) {
     return openPath;
 }
 
-function normalizeRequestedPageNumbers(pageNumbers: unknown): number[] | undefined {
-    if (pageNumbers === null || pageNumbers === undefined) {
-        return undefined;
-    }
-    if (!Array.isArray(pageNumbers)) {
-        throw new Error('pageNumbers must be an array when provided');
-    }
-    const normalized: number[] = [];
-    const seen = new Set<number>();
-    for (const [index, page] of pageNumbers.entries()) {
-        if (typeof page !== 'number' || !Number.isInteger(page) || page < 1) {
-            throw new Error(`Invalid page number at index ${index}`);
-        }
-        if (seen.has(page)) {
-            throw new Error(`Duplicate page number: ${page}`);
-        }
-        seen.add(page);
-        normalized.push(page);
-    }
-    if (normalized.length === 0) {
-        throw new Error('At least one page number must be provided for scoped export');
-    }
-    return normalized.sort((left, right) => left - right);
-}
-
-async function validateRequestedPageNumbersWithinPdf(
-    pdfPath: string,
-    pageNumbers: number[] | undefined,
-    operationOptions?: {
-        cancelGroup?: string;
-        signal?: AbortSignal;
-    },
-) {
-    if (!pageNumbers) {
-        return;
-    }
-    const pageCount = await getPdfPageCount(pdfPath, operationOptions);
-    const outOfRangePage = pageNumbers.find((pageNumber) => pageNumber > pageCount);
-    if (outOfRangePage !== undefined) {
-        throw new Error(`Page number ${outOfRangePage} exceeds PDF page count (${pageCount})`);
-    }
-}
-
-async function prepareImageExportSource(
-    workingCopyPath: unknown,
-    senderWebContentsId: number,
-    sourceKind: 'pdf' | 'djvu',
-    pageNumbers: unknown,
-    operationOptions: {
-        cancelGroup?: string;
-        signal?: AbortSignal;
-    },
-) {
+function prepareImageExportSource(workingCopyPath: string, senderWebContentsId: number, sourceKind: 'pdf' | 'djvu') {
     const normalizedWorkingCopyPath =
         sourceKind === 'pdf'
             ? validatePdfWorkingCopyRef(workingCopyPath, senderWebContentsId)
             : validateDjvuSourcePath(workingCopyPath, senderWebContentsId);
-    const normalizedPageNumbers = normalizeRequestedPageNumbers(pageNumbers);
     type TReadOperation<T> = (physicalReadPath: string, assertOriginalUnchanged: () => Promise<void>) => Promise<T>;
     // A PDF ref is a working copy or a pin, which the document store reads; a DjVu may be an open file of its own.
     const readsStoredDocument = sourceKind === 'pdf' || getWorkingCopyBackingEntry(normalizedWorkingCopyPath, senderWebContentsId);
@@ -249,15 +187,7 @@ async function prepareImageExportSource(
               await assertOriginalUnchanged();
               return result;
           };
-    if (sourceKind === 'pdf') {
-        await readSource((physicalReadPath) =>
-            validateRequestedPageNumbersWithinPdf(physicalReadPath, normalizedPageNumbers, operationOptions),
-        );
-    }
-    return {
-        readSource,
-        normalizedPageNumbers,
-    };
+    return readSource;
 }
 
 function buildSuggestedName(pageNumbers: number[] | undefined, format: TImageExportProgressFormat) {
@@ -288,14 +218,11 @@ async function runImageExportJob(
     format: TImageExportProgressFormat,
     run: (
         job: TImageExportJobContext,
-        cancelGroup: string,
         reportProgress: (progress: TImageExportProgressPayload) => void,
         beginCommit: () => void,
     ) => Promise<IImageExportResult>,
 ) {
     const normalizedRequestId = normalizeExportRequestId(requestId);
-    // One scope owns the job's PageOps, qpdf and native commands from start until they settle.
-    const cancellation = openCommandCancellationScope({ prefix: 'image-export' });
     let senderLifetimeEnded = false;
     const stopSenderLifetimeWatch = onSenderLifetimeEnd(
         context.sender,
@@ -331,13 +258,11 @@ async function runImageExportJob(
                 mainFrameNavigation: 'cancel',
             },
             onCancel: (reason) => {
-                cancellation.cancel();
                 logger.warn('Canceled image export operation', { jobId: handle.jobId, reason });
             },
             run: async (job) =>
                 run(
                     job,
-                    cancellation.name,
                     (progress) => {
                         const total = Math.max(1, Math.trunc(progress.total));
                         const processed = clamp(Math.trunc(progress.processed), 0, total);
@@ -380,19 +305,10 @@ async function runImageExportJob(
                 canceled: true,
             };
         }
-        throw recreateImageExportFailure(terminal.error);
+        throw new Error(terminal.error.message);
     } finally {
         stopSenderLifetimeWatch();
-        cancellation.close();
     }
-}
-
-function recreateImageExportFailure(error: TImageExportError): Error {
-    const recreated = new Error(error.message);
-    if (error.details === IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME) {
-        recreated.name = IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME;
-    }
-    return recreated;
 }
 
 async function showImageExportDialog(
@@ -433,158 +349,61 @@ async function showImageExportDialog(
     return parentWindow ? dialog.showSaveDialog(parentWindow, dialogOptions) : dialog.showSaveDialog(dialogOptions);
 }
 
-export async function handlePdfExportImages(
+function handleExport(
     context: IImageExportOperationContext,
     workingCopyPath: string,
+    format: TImageExportProgressFormat,
     pageNumbers?: number[],
     requestId?: string,
     sourceKind: 'pdf' | 'djvu' = 'pdf',
-): Promise<{
-    success: boolean;
-    canceled?: boolean;
-    outputPaths?: string[];
-}> {
-    return runImageExportJob(context, workingCopyPath, requestId, 'images', async (job, cancelGroup, reportProgress, beginCommit) => {
-        const { readSource, normalizedPageNumbers } = await prepareImageExportSource(
-            workingCopyPath,
-            context.senderId,
-            sourceKind,
-            pageNumbers,
-            {
-                cancelGroup,
-                signal: job.signal,
-            },
-        );
-        const result = await showImageExportDialog(context.parentWindow, buildSuggestedName(normalizedPageNumbers, 'images'), 'images');
+) {
+    return runImageExportJob(context, workingCopyPath, requestId, format, async (job, reportProgress, beginCommit) => {
+        const readSource = prepareImageExportSource(workingCopyPath, context.senderId, sourceKind);
+        const result = await showImageExportDialog(context.parentWindow, buildSuggestedName(pageNumbers, format), format);
         if (result.canceled || !result.filePath || job.signal.aborted) {
             job.terminal.cancel(createAbortError('Image export canceled'));
-            return {
-                success: false,
-                canceled: true,
-            };
+            return { success: false, canceled: true };
         }
-
-        const imageFormat = resolveImageExportFormat(result.filePath, 'jpeg');
-        const normalizedPath = validateImageExportPath(result.filePath, imageFormat);
-        const exportOptions = {
-            cancelGroup,
-            ...(normalizedPageNumbers ? { pageNumbers: normalizedPageNumbers } : {}),
-            signal: job.signal,
-            scratch: job.scratch,
-            onProgress: reportProgress,
-        };
-        const outputPaths = await readSource((physicalReadPath, assertOriginalUnchanged) =>
-            sourceKind === 'djvu'
-                ? exportDjvuPagesAsImages(physicalReadPath, normalizedPath, {
-                      ...exportOptions,
-                      format: imageFormat,
-                      beforePublish: assertOriginalUnchanged,
-                      onCommitStarted: beginCommit,
-                  })
-                : exportPdfPagesAsImages(physicalReadPath, normalizedPath, {
-                      ...exportOptions,
-                      beforePublish: async () => {
-                          await assertOriginalUnchanged();
-                          beginCommit();
-                      },
-                  }),
-        );
-        if (job.signal.aborted) {
-            job.terminal.cancel(job.signal.reason);
-            return {
-                success: false,
-                canceled: true,
-            };
-        }
-        const exportResult = {
-            success: true,
-            outputPaths,
-        };
-        job.handoff(exportResult);
-        return exportResult;
-    });
-}
-
-export async function handlePdfExportMultiPageTiff(
-    context: IImageExportOperationContext,
-    workingCopyPath: string,
-    pageNumbers?: number[],
-    requestId?: string,
-    sourceKind: 'pdf' | 'djvu' = 'pdf',
-): Promise<{
-    success: boolean;
-    canceled?: boolean;
-    outputPath?: string;
-    outputPaths?: string[];
-}> {
-    return runImageExportJob(
-        context,
-        workingCopyPath,
-        requestId,
-        'multipage-tiff',
-        async (job, cancelGroup, reportProgress, beginCommit) => {
-            const { readSource, normalizedPageNumbers } = await prepareImageExportSource(
-                workingCopyPath,
-                context.senderId,
+        const multi = format === 'multipage-tiff';
+        const target = result.filePath;
+        const run = multi ? exportPdfAsMultiPageTiff : exportPdfPagesAsImages;
+        const outputPaths = await readSource((source, assertOriginalUnchanged) =>
+            run(source, target, {
                 sourceKind,
-                pageNumbers,
-                {
-                    cancelGroup,
-                    signal: job.signal,
-                },
-            );
-            const result = await showImageExportDialog(
-                context.parentWindow,
-                buildSuggestedName(normalizedPageNumbers, 'multipage-tiff'),
-                'multipage-tiff',
-            );
-            if (result.canceled || !result.filePath || job.signal.aborted) {
-                job.terminal.cancel(createAbortError('Image export canceled'));
-                return {
-                    success: false,
-                    canceled: true,
-                };
-            }
-
-            const outputPath = validateImageExportPath(result.filePath, 'tiff');
-            const exportOptions = {
-                cancelGroup,
-                ...(normalizedPageNumbers ? { pageNumbers: normalizedPageNumbers } : {}),
+                ...(pageNumbers ? { pageNumbers } : {}),
                 signal: job.signal,
                 scratch: job.scratch,
                 onProgress: reportProgress,
-            };
-            const exportTiff = sourceKind === 'djvu' ? exportDjvuAsMultiPageTiff : exportPdfAsMultiPageTiff;
-            const outputPaths = await readSource((physicalReadPath, assertOriginalUnchanged) =>
-                exportTiff(physicalReadPath, outputPath, {
-                    ...exportOptions,
-                    beforePublish: async () => {
-                        await assertOriginalUnchanged();
-                        beginCommit();
-                    },
-                }),
-            );
-            if (job.signal.aborted) {
-                job.terminal.cancel(job.signal.reason);
-                return {
-                    success: false,
-                    canceled: true,
-                };
-            }
+                beforePublish: async () => {
+                    await assertOriginalUnchanged();
+                    beginCommit();
+                },
+            }),
+        );
+        const exported = { success: true, outputPaths, ...(multi ? { outputPath: outputPaths[0]! } : {}) };
+        job.handoff(exported);
+        return exported;
+    });
+}
 
-            const firstOutputPath = outputPaths[0];
-            if (!firstOutputPath) {
-                throw new Error('Multi-page TIFF export did not produce an output file');
-            }
-            const exportResult = {
-                success: true,
-                outputPath: firstOutputPath,
-                outputPaths,
-            };
-            job.handoff(exportResult);
-            return exportResult;
-        },
-    );
+export function handlePdfExportImages(
+    context: IImageExportOperationContext,
+    path: string,
+    pages?: number[],
+    requestId?: string,
+    source?: 'pdf' | 'djvu',
+) {
+    return handleExport(context, path, 'images', pages, requestId, source);
+}
+
+export function handlePdfExportMultiPageTiff(
+    context: IImageExportOperationContext,
+    path: string,
+    pages?: number[],
+    requestId?: string,
+    source?: 'pdf' | 'djvu',
+) {
+    return handleExport(context, path, 'multipage-tiff', pages, requestId, source);
 }
 
 function createImageExportOperationContext(context: { sender: WebContents; senderId: number }): IImageExportOperationContext {

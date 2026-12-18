@@ -1,5 +1,16 @@
 use super::*;
 
+pub(crate) const PAGE_OP_MAX_BUFFER_BYTES: usize =
+    evb_native_support::wasm_request_allocation::WASM_MAX_BUFFER_BYTES;
+
+pub(crate) fn page_op_output_limit() -> Box<dyn Error> {
+    domain_error(
+        NativeErrorCode::TooLarge,
+        "Page-op output exceeds the admission ceiling",
+    )
+}
+
+#[cfg(test)]
 pub(crate) struct PageMutationBytes {
     pub(crate) data: Vec<u8>,
     pub(crate) page_count: u32,
@@ -7,33 +18,32 @@ pub(crate) struct PageMutationBytes {
 
 pub(crate) use evb_pdf_reader::pdf_writer::BoundedPdfWriter;
 
+#[cfg(test)]
 pub(crate) fn load_browser_pdf(data: &[u8]) -> Result<Document> {
     let document = load_pdf_bytes(data)?;
     assert_plaintext_base(
         &document,
-        "Encrypted PDFs are not supported by browser page-op WASM",
+        "Encrypted PDFs are not supported by native page ops",
     )?;
     Ok(document)
 }
 
-/// Bytes a writer returns (a whole PDF or an appended revision) with the JSON
-/// report its CLI command prints on success.
+/// Bytes a writer returns (a whole PDF or an appended revision) with its JSON report.
 pub(crate) struct ReportedBytes {
     pub(crate) data: Vec<u8>,
     pub(crate) page_count: u32,
     pub(crate) report: Vec<u8>,
 }
 
-/// A browser document as the base of an appended revision, read through its
-/// cross-reference index as the path wrappers read theirs, with the source
-/// that reads the streams it leaves unread.
+/// A document as the base of an appended revision, read through its
+/// cross-reference index, with the source that reads the streams it leaves unread.
 pub(crate) fn incremental_from_bytes(
     data: &[u8],
 ) -> Result<(SourcePdf<&[u8]>, IncrementalDocument)> {
-    if data.len() > PAGE_OP_WASM_MAX_BUFFER_BYTES {
+    if data.len() > PAGE_OP_MAX_BUFFER_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
-            "Page-op WASM input exceeds the input admission ceiling",
+            "Page-op input exceeds the input admission ceiling",
         ));
     }
     let classify = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
@@ -43,8 +53,7 @@ pub(crate) fn incremental_from_bytes(
     Ok((source, base))
 }
 
-/// The revision a path wrapper appends to its staged copy, checked the same
-/// way before the browser publishes the base bytes followed by it.
+/// The revision an appending pass writes, validated before publishing.
 pub(crate) fn appended_revision_bytes(incremental: &mut IncrementalDocument) -> Result<Vec<u8>> {
     let revision = build_incremental_revision(incremental)?;
     validate_incremental_append_bytes(
@@ -56,16 +65,10 @@ pub(crate) fn appended_revision_bytes(incremental: &mut IncrementalDocument) -> 
     Ok(revision)
 }
 
-/// Decrypts an encrypted browser PDF into plaintext bytes.
-///
-/// Returns the decrypted rewrite in the mutation frame with its actual page count,
-/// or the input bytes unchanged with `page_count = 0` when the input was never
-/// encrypted. A rejected password surfaces as `needs-password` and a
-/// public-key or unknown security handler as `unsupported-filter`, so the
-/// browser build exposes the same three outcomes as the native decrypt CLI.
+/// Decrypts an encrypted PDF into plaintext bytes.
+#[cfg(test)]
 pub(crate) fn decrypt_browser_pdf_bytes(data: &[u8], password: &[u8]) -> Result<PageMutationBytes> {
-    let password =
-        std::str::from_utf8(password).map_err(|_| "Page-op WASM password must be UTF-8 text")?;
+    let password = std::str::from_utf8(password).map_err(|_| "PDF password must be UTF-8 text")?;
     // An empty password is an empty-password attempt: lopdf then fails with
     // InvalidPassword instead of returning a partially-loaded document, so the
     // classification below reports needs-password.
@@ -89,10 +92,7 @@ pub(crate) fn decrypt_browser_pdf_bytes(data: &[u8], password: &[u8]) -> Result<
 }
 
 pub(crate) fn save_document_to_bytes(document: &mut Document) -> Result<Vec<u8>> {
-    save_document_to_bytes_with_limit(
-        document,
-        PAGE_OP_WASM_MAX_BUFFER_BYTES - PAGE_OP_WASM_MUTATION_HEADER_BYTES,
-    )
+    save_document_to_bytes_with_limit(document, PAGE_OP_MAX_BUFFER_BYTES)
 }
 
 pub(crate) fn save_document_to_bytes_with_limit(
@@ -102,20 +102,17 @@ pub(crate) fn save_document_to_bytes_with_limit(
     let mut output = BoundedPdfWriter::new(max_bytes);
     let result = document.save_to(&mut output);
     if output.limit_exceeded {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            "Page-op WASM output exceeds the admission ceiling",
-        ));
+        return Err(page_op_output_limit());
     }
     result?;
     Ok(output.bytes)
 }
 
+#[cfg(test)]
 pub(crate) fn write_bounded_pdf_bytes<T>(
     write: impl FnOnce(BoundedPdfWriter) -> Result<(T, BoundedPdfWriter)>,
 ) -> Result<(T, Vec<u8>)> {
-    let max_bytes = PAGE_OP_WASM_MAX_BUFFER_BYTES - PAGE_OP_WASM_MUTATION_HEADER_BYTES;
-    let writer = BoundedPdfWriter::new(max_bytes);
+    let writer = BoundedPdfWriter::new(PAGE_OP_MAX_BUFFER_BYTES);
     match write(writer) {
         Ok((meta, output)) => Ok((meta, output.bytes)),
         Err(error) => {
@@ -123,10 +120,7 @@ pub(crate) fn write_bounded_pdf_bytes<T>(
                 .to_string()
                 .contains("Page-op WASM output limit exceeded")
             {
-                Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    "Page-op WASM output exceeds the admission ceiling",
-                ))
+                Err(page_op_output_limit())
             } else {
                 Err(error)
             }
@@ -146,14 +140,15 @@ pub(crate) fn get_browser_page_geometry(
     get_page_geometry(document, page_number)
 }
 
+#[cfg(test)]
 pub(crate) fn get_browser_page_geometry_from_bytes(
     data: &[u8],
     page_number: u32,
 ) -> Result<PageGeometry> {
-    if data.len() > PAGE_OP_WASM_MAX_BUFFER_BYTES {
+    if data.len() > PAGE_OP_MAX_BUFFER_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
-            "Page-op WASM input exceeds the input admission ceiling",
+            "Page-op input exceeds the input admission ceiling",
         ));
     }
     get_page_geometry_from_source(data, u64::try_from(data.len())?, page_number)

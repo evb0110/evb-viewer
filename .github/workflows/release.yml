@@ -541,32 +541,17 @@ jobs:
         with:
           path: |
             .tmp/windows-job-launcher
+            .tmp/evb-engine
             .tmp/native-build-manifest
-          key: native-tools-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'rust-toolchain.toml', 'scripts/build-native-tool.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'scripts/native-build-id.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
+          key: native-tools-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/djvu-iw44/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'rust-toolchain.toml', 'scripts/build-native-tool.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'scripts/native-build-id.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
 
       - name: Build native tools
         shell: bash
         env:
           EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
           EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
-          NATIVE_TOOLS_CACHE_HIT: ${{ steps.native-tools-cache.outputs.cache-hit }}
         run: |
-          exe_suffix=""
-          case "$EVB_NATIVE_TARGET_PLATFORM" in
-            mac) platform_arch="darwin-${EVB_NATIVE_TARGET_ARCH}" ;;
-            win) platform_arch="win32-${EVB_NATIVE_TARGET_ARCH}"; exe_suffix=".exe" ;;
-            linux) platform_arch="linux-${EVB_NATIVE_TARGET_ARCH}" ;;
-            *) echo "::error::Unsupported native target platform: $EVB_NATIVE_TARGET_PLATFORM"; exit 1 ;;
-          esac
-          cached_bin=".tmp/windows-job-launcher/${platform_arch}/bin/evb-windows-job-launcher${exe_suffix}"
-          cached_manifest=".tmp/native-build-manifest/${platform_arch}.json"
-          if [ "$NATIVE_TOOLS_CACHE_HIT" = 'true' ] && [ -f "$cached_bin" ] && [ -f "$cached_manifest" ]; then
-            if [ "$EVB_NATIVE_TARGET_PLATFORM" != 'win' ]; then
-              chmod 755 "$cached_bin"
-            fi
-            echo "Reusing cached native tool binary: $cached_bin"
-            exit 0
-          fi
+          # The native builder verifies staged binaries against their source and toolchain receipts.
           if [ "$EVB_NATIVE_TARGET_PLATFORM" = 'win' ] && [ "$EVB_NATIVE_TARGET_ARCH" = 'arm64' ]; then
             rustup target add aarch64-pc-windows-msvc
           fi

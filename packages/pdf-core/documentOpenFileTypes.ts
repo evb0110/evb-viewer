@@ -19,7 +19,7 @@ export function detectDocumentFormat(header: Uint8Array, fileSize: number) {
         return 'empty';
     }
     const head = new TextDecoder('latin1').decode(header);
-    // DjVuLibre also reads bare FORM and the historical SDJV prefix.
+    // DjVu also reads bare FORM and the historical SDJV prefix.
     const formOffset = head.startsWith('FORM') ? 0 : /^(?:AT&T|SDJV)FORM/u.test(head) ? 4 : -1;
     if (formOffset >= 0) {
         if (header.length < formOffset + 12) {

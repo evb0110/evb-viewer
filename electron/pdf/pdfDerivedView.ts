@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, realpath, rm, stat, statfs } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, realpath, rm, stat, statfs } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import * as v from 'valibot';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
@@ -9,23 +9,15 @@ import {
     type TPdfDecryptOutcomeWire,
 } from '@contracts/pdfPageOpsWire.generated';
 import { isErrnoException } from '@contracts/runtimeGuards';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import type { TDesktopPageOpsKind, TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
-import {
-    runDesktopPageOpsWasm,
-    type IRunDesktopPageOpsWasmOptions,
-    type TRunDesktopPageOps,
-} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
 import { readPdfNativePageGeometry, type IPdfPageSize } from '@electron/pdf/pdfPageSizes';
 import {
-    chainJobBrokerRunContext,
     getActiveJobBrokerLease,
     mainJobBroker,
     type IJobBrokerLease,
     type IJobBrokerRunContext,
     type JobBroker,
     type TJobBrokerPriority,
-    type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { getAppTempDir } from '@electron/utils/appTempDir';
@@ -43,7 +35,6 @@ export const PDF_DERIVED_VIEW_DECRYPT_MAX_INPUT_BYTES = 128 * MIB;
 const PDF_DERIVED_VIEW_DECRYPT_BASE_MEMORY_BYTES = 64 * MIB;
 const PDF_DERIVED_VIEW_DECRYPT_MEMORY_MULTIPLIER = 5;
 const PDF_DERIVED_VIEW_REMOVE_CROP_MEMORY_BYTES = 128 * MIB;
-const DEFAULT_DERIVED_VIEW_TIMEOUT_MS = 2 * 60 * 1_000;
 const GEOMETRY_TOLERANCE_PT = 1e-4;
 
 export type TPdfDerivedViewKind = 'remove-crop' | 'decrypt-empty-password';
@@ -96,8 +87,8 @@ export interface ICreatePdfDerivedViewOptions {
     /** Minimum free disk headroom required after charging `sourceBytes + 16 MiB`; defaults to 64 MiB. */
     minFreeDiskHeadroomBytes?: number;
     timeoutMs?: number;
-    /** Optional test hooks for page-ops execution or filesystem free-space probes. */
-    runPageOps?: TRunDesktopPageOps;
+    /** Optional test hooks for filesystem free-space probes (unused legacy hooks kept optional). */
+    runPageOps?: unknown;
     pageOpsBinaryPath?: string | null;
     readFreeSpaceBytes?: (dirPath: string) => Promise<number | null>;
 }
@@ -406,11 +397,6 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
         );
     }
 
-    const pageOpsBinary = options.pageOpsBinaryPath !== undefined ? options.pageOpsBinaryPath : resolveNativePageOpsPath();
-    if (!pageOpsBinary) {
-        throw new PdfDerivedViewError('TOOL_UNAVAILABLE', 'evb-pdf-page-ops Wasm engine is unavailable');
-    }
-
     // Disk admission: sourceBytes + 16 MiB against free scratch minus headroom (D20/P2-05).
     const scratchBase = resolve(options.scratchRoot ?? getAppTempDir());
     await mkdir(scratchBase, { recursive: true });
@@ -441,14 +427,9 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
         throw new PdfDerivedViewError('INVALID_REQUEST', 'Enclosing JobBroker run context does not hold an active lease');
     }
 
-    const pageOpsProofs: Promise<boolean>[] = [];
     const consumerProofs: Promise<boolean>[] = [];
-    const trackPageOpsProof: TTerminationProofSink = (proof) => {
-        pageOpsProofs.push(proof.catch(() => false));
-    };
 
     let standaloneLease: IJobBrokerLease | null = null;
-    let effectiveBrokerRun: IJobBrokerRunContext | undefined;
     if (options.brokerRun !== undefined) {
         if (activeEnclosingLease!.resources.estimatedResidentBytes < requiredMemoryBytes) {
             throw new PdfDerivedViewError(
@@ -456,7 +437,6 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
                 `Enclosing JobBroker lease memory budget (${activeEnclosingLease!.resources.estimatedResidentBytes} B) is below required derived view memory (${requiredMemoryBytes} B)`,
             );
         }
-        effectiveBrokerRun = chainJobBrokerRunContext(options.brokerRun, trackPageOpsProof);
     } else {
         const standaloneBroker = options.broker ?? mainJobBroker;
         const brokerCapacityBytes = standaloneBroker.getSnapshot().capacity.estimatedResidentBytes;
@@ -479,32 +459,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             },
             ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
-        effectiveBrokerRun = {
-            broker: standaloneBroker,
-            lease: standaloneLease,
-            onTerminationProof: trackPageOpsProof,
-            leaseTerminationProof: trackPageOpsProof,
-        };
     }
-
-    const trackedRunOptions = <TOptions extends { onTerminationProof?: TTerminationProofSink }>(cmdOptions: TOptions): TOptions => {
-        const outerProof = cmdOptions.onTerminationProof;
-        return {
-            ...cmdOptions,
-            ...(effectiveBrokerRun === undefined ? {} : { brokerRun: effectiveBrokerRun }),
-            onTerminationProof: (proof: Promise<boolean>) => {
-                trackPageOpsProof(proof);
-                outerProof?.(proof);
-            },
-        };
-    };
-    const runPageOps: TRunDesktopPageOps = options.runPageOps ?? runDesktopPageOpsWasm;
-    const runTrackedPageOps: TRunDesktopPageOps = (wasmPath, request, cmdOptions = {}) =>
-        runPageOps(wasmPath, request, trackedRunOptions(cmdOptions));
-    const runTrackedTypedPageOps = <K extends TDesktopPageOpsKind>(
-        request: TDesktopPageOpsRequest<K>,
-        cmdOptions: IRunDesktopPageOpsWasmOptions = {},
-    ) => runTrackedPageOps(pageOpsBinary, request, cmdOptions);
 
     const assertOriginalSourceCurrent = async () => {
         await options.assertRevisionCurrent?.();
@@ -536,8 +491,6 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
         const stagedPdfPath = join(stageDir, defaultFileName);
         await assertTargetPathSafeBeforeWrite(resolvedSourcePath, stagedPdfPath);
 
-        const timeoutMs = options.timeoutMs ?? DEFAULT_DERIVED_VIEW_TIMEOUT_MS;
-
         let finalPath = stagedPdfPath;
         let finalWitness: IFileIdentity;
         let wasEncrypted: boolean | undefined;
@@ -545,10 +498,8 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
 
         if (options.kind === 'remove-crop') {
             const sourcePages = await readPdfNativePageGeometry(resolvedSourcePath, {
-                pdfPageOpsBinary: pageOpsBinary,
                 tempDir: stageDir,
                 ...(options.signal === undefined ? {} : { signal: options.signal }),
-                runPageOps: runTrackedPageOps,
             });
             for (const page of selectedPages) {
                 if (page > sourcePages.length) {
@@ -563,14 +514,14 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             }
             await assertOriginalSourceCurrent();
 
-            await runTrackedTypedPageOps(
-                { kind: 'removeCrop', inputPath: resolvedSourcePath, outputPath: stagedPdfPath, pages: selectedPages },
-                {
-                    timeoutMs,
-                    commandLabel: 'evb-pdf-page-ops(remove-crop)',
-                    ...(options.signal === undefined ? {} : { signal: options.signal }),
-                },
+            const { output } = await runDesktopEngine(
+                { kind: 'pdf-operation', options: { operation: 'removeCropFile', pages: selectedPages } },
+                [resolvedSourcePath],
+                { outputPath: stagedPdfPath, signal: options.signal },
             );
+            if (output === null) {
+                await copyFile(resolvedSourcePath, stagedPdfPath);
+            }
             if (options.signal?.aborted) {
                 throw abortErrorFromSignal(options.signal);
             }
@@ -579,10 +530,8 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             finalWitness = await assertDistinctRegularOutput(resolvedSourcePath, stagedPdfPath);
 
             const stagedPages = await readPdfNativePageGeometry(stagedPdfPath, {
-                pdfPageOpsBinary: pageOpsBinary,
                 tempDir: stageDir,
                 ...(options.signal === undefined ? {} : { signal: options.signal }),
-                runPageOps: runTrackedPageOps,
             });
             verifyRemoveCropGeometry(sourcePages, stagedPages, selectedPageSet);
             await assertOriginalSourceCurrent();
@@ -593,14 +542,12 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
         } else {
             let outcome: unknown;
             try {
-                outcome = await runTrackedTypedPageOps(
-                    { kind: 'decrypt', inputPath: resolvedSourcePath, outputPath: stagedPdfPath },
-                    {
-                        timeoutMs,
-                        commandLabel: 'evb-pdf-page-ops(decrypt)',
-                        ...(options.signal === undefined ? {} : { signal: options.signal }),
-                    },
+                const { report } = await runDesktopEngine(
+                    { kind: 'pdf-operation', options: { operation: 'decryptFile' } },
+                    [resolvedSourcePath],
+                    { outputPath: stagedPdfPath, signal: options.signal },
                 );
+                outcome = report.data;
             } catch (error) {
                 const mapped = mapNativeDecryptError(error);
                 if (mapped !== null) {
@@ -628,12 +575,6 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             await assertOriginalSourceCurrent();
         }
 
-        // All page-ops commands succeeded; release standalone creation lease only if proofs succeeded.
-        const pageOpsProven = await settleProofs(pageOpsProofs);
-        if (!pageOpsProven) {
-            const detail = `Derived view (${options.kind}) page-ops worker termination could not be proven`;
-            throw markUnprovenNativeTermination(new PdfDerivedViewError('TERMINATION_UNPROVEN', detail), detail);
-        }
         standaloneLease?.release();
         standaloneLease = null;
 
@@ -661,9 +602,8 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
                 return disposeInFlight;
             }
             disposeInFlight = (async (): Promise<IPdfDerivedViewDisposeResult> => {
-                const [pageOpsOk, consumersOk] = await Promise.all([settleProofs(pageOpsProofs), settleProofs(consumerProofs)]);
-                const allProven = pageOpsOk && consumersOk;
-                if (!allProven) {
+                const consumersOk = await settleProofs(consumerProofs);
+                if (!consumersOk) {
                     const detail = `Derived view (${options.kind}) cannot delete stage ${createdStageDir} because worker or renderer exit was not proven`;
                     logger.warn(detail);
                     throw markUnprovenNativeTermination(new PdfDerivedViewError('TERMINATION_UNPROVEN', detail), detail);
@@ -698,17 +638,10 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             dispose,
         };
     } catch (error) {
-        const pageOpsProven = await settleProofs(pageOpsProofs);
         const alreadyUnproven = getUnprovenNativeTerminationDetail(error);
-        if (!pageOpsProven || alreadyUnproven !== undefined) {
-            const detail =
-                alreadyUnproven ??
-                `Derived view (${options.kind}) page-ops worker termination could not be proven; retaining stage and broker lease`;
-            logger.warn(detail, { stageDir });
-            if (alreadyUnproven !== undefined) {
-                throw error;
-            }
-            throw markUnprovenNativeTermination(new PdfDerivedViewError('TERMINATION_UNPROVEN', detail, { cause: error }), detail);
+        if (alreadyUnproven !== undefined) {
+            logger.warn(alreadyUnproven, { stageDir });
+            throw error;
         }
 
         standaloneLease?.release();

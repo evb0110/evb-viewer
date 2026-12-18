@@ -7,7 +7,6 @@ import {
     resolveScanCleanupEffectiveOutputMode,
     type IScanCleanupOptions,
     type IScanCleanupPagePlanEvidence,
-    type IScanCleanupPlacementAnchorCalibration,
     type IScanCleanupPlacementAnchorSummary,
     type IScanCleanupRawPreviewEvent,
     type IScanCleanupRawPreviewResult,
@@ -21,8 +20,6 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { useTimeoutFn } from '@vueuse/core';
-import { scanCleanupDocumentCanvasSignature } from '@evb/scan-cleanup/core/policy/documentCanvas';
-import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     scanCleanupMatchedCanvasOverridesSignature,
@@ -39,7 +36,6 @@ import {
     SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR,
 } from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
 import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
-import { registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 import { toBridgeSafeScanCleanupPayload } from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import { formatScanCleanupErrorByCode } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
@@ -89,9 +85,6 @@ interface IUseScanCleanupPreviewSessionOptions {
     pagePlanEvidenceByPage?: Readonly<Ref<Record<string, IScanCleanupPagePlanEvidence> | undefined>>;
     placementAnchorSummary?: Readonly<Ref<IScanCleanupPlacementAnchorSummary | null>>;
     placementAnchorCalibrationPending?: Readonly<Ref<boolean>>;
-    placementAnchorsByPage: ComputedRef<TScanCleanupPlacementAnchorsByPage>;
-    resolvePlacementAnchorsForPage?: (pageNumber: number) => Promise<IScanCleanupPlacementAnchorCalibration | undefined>;
-    pdfPageBorrow?: (() => IScanCleanupPdfPageBorrow | null | undefined) | undefined;
     previewPage: Ref<number>;
     resolvedOptions?: ComputedRef<IScanCleanupOptions>;
     sourceSha256?: ComputedRef<string | null>;
@@ -155,13 +148,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         maxEntries: 4,
         maxBytes: 48 * 1024 * 1024,
     });
-    const resolvedPlacementAnchorsByPage = new Map<
-        number,
-        {
-            calibrationIdentity: string;
-            anchors: IScanCleanupPreviewRequest['placementAnchors'] | undefined;
-        }
-    >();
     // Map order is retention order.
     const metadataByPage = shallowReactive(new Map<number, IScanCleanupPreviewResult['pageMetadata']>());
     let sequence = 0;
@@ -340,11 +326,18 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         };
     }
 
+    function placementCalibrationData(summary: IScanCleanupPlacementAnchorSummary | null | undefined) {
+        if (summary === null || summary === undefined) {
+            return null;
+        }
+        const { identity: _identity, ...data } = summary;
+        return data;
+    }
+
     function cacheKey(
         pageNumber = options.previewPage.value,
         previewOptions = resolvedOptions.value,
         previewSourcePath = options.sourcePath.value,
-        resolvedPlacementAnchors: IScanCleanupPreviewRequest['placementAnchors'] | null = null,
         coalesceDocumentGeometry = false,
     ) {
         const authoritativeLayout = options.authoritativeLayoutByPage.value.get(pageNumber) ?? null;
@@ -362,51 +355,10 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 authoritativeLayout,
                 detected(pageNumber)?.pagePlanEvidence ?? null,
                 options.layoutDetectionComplete.value,
-                coalesceDocumentGeometry ? null : (resolvedPlacementAnchors ?? placementAnchorsFor(pageNumber) ?? null),
+                coalesceDocumentGeometry ? null : placementCalibrationData(options.placementAnchorSummary?.value),
                 options.detectionResultStoreId?.value ?? null,
             ) + `${SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR}lifecycle:${String(lifecycleGeneration.value)}`
         );
-    }
-
-    function placementAnchorCalibrationIdentity(summary: IScanCleanupPlacementAnchorSummary) {
-        return JSON.stringify(summary.identity);
-    }
-
-    function retainResolvedPlacementAnchors(
-        pageNumber: number,
-        summary: IScanCleanupPlacementAnchorSummary,
-        anchors: IScanCleanupPreviewRequest['placementAnchors'] | undefined,
-    ) {
-        resolvedPlacementAnchorsByPage.delete(pageNumber);
-        resolvedPlacementAnchorsByPage.set(pageNumber, {
-            calibrationIdentity: placementAnchorCalibrationIdentity(summary),
-            anchors: anchors !== undefined && Object.keys(anchors).length > 0 ? anchors : undefined,
-        });
-        while (resolvedPlacementAnchorsByPage.size > PREVIEW_METADATA_PAGE_CACHE_LIMIT) {
-            const oldest = resolvedPlacementAnchorsByPage.keys().next().value;
-            if (oldest === undefined) {
-                break;
-            }
-            resolvedPlacementAnchorsByPage.delete(oldest);
-        }
-    }
-
-    function placementAnchorsFor(pageNumber: number) {
-        const summary = options.placementAnchorSummary?.value ?? null;
-        const resolved = summary === null ? undefined : resolvedPlacementAnchorsByPage.get(pageNumber);
-        if (resolved !== undefined && summary !== null && resolved.calibrationIdentity === placementAnchorCalibrationIdentity(summary)) {
-            return resolved.anchors;
-        }
-        // A retained result store places pages from the main-process
-        // calibration; while that is missing (pending or failed) the renderer's
-        // map covers only its retained window and must not stand in for it.
-        // Without a store, the run sends the renderer's map, so the preview
-        // shows that map too, whether or not a summary was built.
-        if (summary === null && (options.detectionResultStoreId?.value ?? null) !== null && usesScanCleanupInkAlignment(options.settings)) {
-            return undefined;
-        }
-        const anchors = options.placementAnchorsByPage.value.get(pageNumber);
-        return anchors !== undefined && Object.keys(anchors).length > 0 ? anchors : undefined;
     }
 
     function presentationKey(key: string) {
@@ -474,22 +426,8 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             : undefined;
     }
 
-    function requiresAuthoritativePlacement(previewOptions: IScanCleanupOptions, key: string) {
-        return (
-            options.resolvePlacementAnchorsForPage !== undefined &&
-            usesScanCleanupInkAlignment(previewOptions) &&
-            (options.placementAnchorCalibrationPending?.value === true ||
-                (options.placementAnchorSummary?.value !== null && options.placementAnchorSummary?.value !== undefined && !cache.has(key)))
-        );
-    }
-
     function placementCalibrationIsPending(previewOptions: IScanCleanupOptions) {
-        return (
-            options.resolvePlacementAnchorsForPage !== undefined &&
-            options.placementAnchorSummary?.value === null &&
-            options.placementAnchorCalibrationPending?.value === true &&
-            usesScanCleanupInkAlignment(previewOptions)
-        );
+        return options.placementAnchorCalibrationPending?.value === true && usesScanCleanupInkAlignment(previewOptions);
     }
 
     function nextRequestId() {
@@ -508,7 +446,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         pageNumber: number,
         previewOptions: IScanCleanupOptions,
         previewSourcePath: TDocumentRef,
-        placementAnchors: IScanCleanupPreviewRequest['placementAnchors'] | undefined,
     ): IScanCleanupPreviewRequest {
         const documentPrior = detected(pageNumber)?.documentPrior ?? undefined;
         const outputModeRecommendation = resolveOutputModeRecommendation(pageNumber);
@@ -532,33 +469,11 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             ...(outputModeRecommendation === undefined ? {} : { outputModeRecommendation }),
             ...(softAlphaForegroundRecommendation === undefined ? {} : { softAlphaForegroundRecommendation }),
             ...(pagePlanEvidence === undefined ? {} : { pagePlanEvidence }),
-            ...(placementAnchors === undefined ? {} : { placementAnchors }),
             ...(detectionResultStoreId === undefined ? {} : { detectionResultStoreId }),
             ...(pagePlanEvidenceByPage === undefined ? {} : { pagePlanEvidenceByPage }),
             layoutDetectionComplete: options.layoutDetectionComplete.value,
             layoutByPage: layoutByPage.value,
         };
-    }
-
-    /**
-     * Fetches one page's anchors from the main-process calibration. False when
-     * the calibration moved while they were being resolved.
-     */
-    async function retainStorePlacementAnchors(pageNumber: number) {
-        const resolved = await options.resolvePlacementAnchorsForPage?.(pageNumber);
-        if (resolved === undefined) {
-            return true;
-        }
-        const currentSummary = options.placementAnchorSummary?.value;
-        if (
-            currentSummary === null ||
-            currentSummary === undefined ||
-            placementAnchorCalibrationIdentity(resolved.summary) !== placementAnchorCalibrationIdentity(currentSummary)
-        ) {
-            return false;
-        }
-        retainResolvedPlacementAnchors(pageNumber, resolved.summary, resolved.placementAnchors);
-        return true;
     }
 
     function cachePreview(key: string, previewResult: IScanCleanupPreviewResult) {
@@ -686,7 +601,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         ) {
             detail.value = null;
         }
-        const cached = rebuild || requiresAuthoritativePlacement(requestOptions, key) ? undefined : cache.get(key);
+        const cached = rebuild || placementCalibrationIsPending(requestOptions) ? undefined : cache.get(key);
         if (cached) {
             if (inFlightPreviewPages.size > 0) {
                 void enqueueCancelPreview(previousTarget ?? lastCancelTarget, false);
@@ -720,20 +635,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 if (requestSequence !== sequence) {
                     return;
                 }
-                if (options.resolvePlacementAnchorsForPage !== undefined && !(await retainStorePlacementAnchors(requestPage))) {
-                    return;
-                }
-                const resolvedPlacementAnchors = placementAnchorsFor(requestPage);
-                if (requestSequence !== sequence) {
-                    return;
-                }
-                const resolvedKey = cacheKey(requestPage, requestOptions, requestSourcePath, resolvedPlacementAnchors);
-                const resolvedCached = rebuild ? undefined : cache.get(resolvedKey);
-                if (resolvedCached) {
-                    showFrame(resolvedKey, resolvedCached);
-                    loading.value = false;
-                    return;
-                }
                 // One request per page switch. Its raw raster arrives over
                 // `onPreviewRaw` ahead of the cleaned outputs and is displayed
                 // there; this promise settles with the cleaned result that
@@ -742,7 +643,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                     await capability.preview(
                         toBridgeSafeScanCleanupPayload(
                             narrowScanCleanupPreviewRequestToPage({
-                                ...pageRequest(requestId, requestPage, requestOptions, requestSourcePath, resolvedPlacementAnchors),
+                                ...pageRequest(requestId, requestPage, requestOptions, requestSourcePath),
                                 visible: true,
                             }),
                         ),
@@ -753,17 +654,17 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                     return;
                 }
                 if (rebuild) {
-                    if (requestSequence === sequence && rebuild.key === resolvedKey) {
+                    if (requestSequence === sequence && rebuild.key === key) {
                         detailRebuild.value = { previous: rebuild, replacement: previewResult, requestSequence };
                     }
                     return;
                 }
-                cachePreview(resolvedKey, previewResult);
+                cachePreview(key, previewResult);
                 if (requestSequence !== sequence) {
                     return;
                 }
                 retainPageMetadata(previewResult.pageNumber, previewResult.pageMetadata);
-                showFrame(resolvedKey, previewResult);
+                showFrame(key, previewResult);
             } catch (caught) {
                 if (requestSequence !== sequence || isAbortError(caught)) {
                     return;
@@ -890,7 +791,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             const wireResult = await capability.preview(
                 toBridgeSafeScanCleanupPayload(
                     narrowScanCleanupPreviewRequestToPage({
-                        ...pageRequest(requestId, requestPage, requestOptions, requestSourcePath, placementAnchorsFor(requestPage)),
+                        ...pageRequest(requestId, requestPage, requestOptions, requestSourcePath),
                         detail: {
                             basePreviewId,
                             viewports,
@@ -952,15 +853,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     }
 
     const stopRawStream = getScanCleanupCapability()?.onPreviewRaw(acceptStreamedRaw) ?? null;
-    let unregisterPdfPageBorrow: (() => void) | null = null;
-    watch(
-        () => options.pdfPageBorrow?.() ?? null,
-        (borrow) => {
-            unregisterPdfPageBorrow?.();
-            unregisterPdfPageBorrow = borrow ? registerDesktopScanCleanupPdfPageBorrow(options.ownerId, borrow) : null;
-        },
-        { immediate: true },
-    );
 
     watch(
         options.active,
@@ -1012,25 +904,11 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         cache.clear();
         detailSourceCache.clear();
         metadataByPage.clear();
-        resolvedPlacementAnchorsByPage.clear();
         frame.value = null;
         rawResult.value = null;
         detail.value = null;
         staleBaseRebuiltFor = null;
     });
-    watch(
-        () => {
-            const summary = options.placementAnchorSummary?.value;
-            return summary === null || summary === undefined ? null : placementAnchorCalibrationIdentity(summary);
-        },
-        (identity) => {
-            for (const [pageNumber, resolved] of resolvedPlacementAnchorsByPage) {
-                if (resolved.calibrationIdentity !== identity) {
-                    resolvedPlacementAnchorsByPage.delete(pageNumber);
-                }
-            }
-        },
-    );
     // The pane pins its first matched preview until detection settles. Don't
     // keep canceling and rebuilding it as other pages move the provisional
     // canvas or ink anchors. Only coalesce the trigger: the request, cache and
@@ -1038,20 +916,13 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     // user edits and every terminal detection state use their own triggers.
     const requestTrigger = computed(() => {
         const canvas = options.documentCanvasSignature.value;
-        if (
-            !options.detectionPending?.value ||
-            options.layoutDetectionComplete.value ||
-            !canvas ||
-            canvas === scanCleanupDocumentCanvasSignature(null)
-        ) {
+        if (!options.detectionPending?.value || options.layoutDetectionComplete.value || !canvas || canvas === 'null') {
             return cacheKey();
         }
-        return cacheKey(options.previewPage.value, resolvedOptions.value, options.sourcePath.value, null, true);
+        return cacheKey(options.previewPage.value, resolvedOptions.value, options.sourcePath.value, true);
     });
     watch([requestTrigger, () => options.placementAnchorCalibrationPending?.value], () => schedule());
     onBeforeUnmount(() => {
-        unregisterPdfPageBorrow?.();
-        unregisterPdfPageBorrow = null;
         stopRawStream?.();
         cancel();
     });

@@ -1,0 +1,46 @@
+//! Page-level layout analysis (port of Tesseract `SegmentPage` / `TextordPage` / `ColumnFinder`) and the
+//! page recognition API. Submodules follow the Tesseract files; the header of each file states which C++
+//! functions are ported bit-exact and what remains approximate.
+pub mod alignedblob;
+pub mod api;
+pub mod baseline;
+pub mod bbgrid;
+pub mod blobbox;
+pub mod ccnontextdetect;
+pub mod cjkpitch;
+pub mod colfind;
+pub mod colpart;
+pub mod colpartgrid;
+pub mod colpartset;
+pub mod denorm;
+pub mod devanagari;
+pub mod elist;
+pub mod fpchop;
+pub mod geom;
+pub mod imagefind;
+pub mod lept;
+pub mod linefind;
+pub mod lparams;
+pub mod makerow;
+pub mod ocr;
+pub mod oldbasel;
+pub mod outline;
+pub mod par;
+pub mod paragraphs;
+pub mod pbits;
+pub mod recog;
+pub mod sort;
+pub mod strokew;
+pub mod strokewidth;
+pub mod tabfind;
+pub mod tablefind;
+pub mod tabvector;
+pub mod textlineprojection;
+pub mod textord;
+pub mod thresh;
+pub mod topitch;
+pub mod tordmain;
+pub mod tospace;
+pub mod underlin;
+pub mod uzn;
+pub mod wordseg;

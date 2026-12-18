@@ -26,7 +26,7 @@ import {
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
 import { callWorkspaceCommand, readWorkspaceStateValues, requireWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { checkPdfWithEngineAndExternalQpdf, readExternalQpdfObject } from '@tests/e2e/electron/helpers/externalQpdf';
 
 /**
  * Opt in explicitly with:
@@ -603,7 +603,7 @@ async function stageFixture(sourcePath: string): Promise<IStagedFixture> {
 }
 
 async function assertQpdfCheck(pdfPath: string) {
-    await runDesktopQpdfWasm({ command: 'check', inputPath: pdfPath }, { commandLabel: 'qpdf(e2e-xlarge-check)' });
+    await checkPdfWithEngineAndExternalQpdf(pdfPath, { timeoutMs: 120_000 });
 }
 
 async function startRendererHeartbeat(page: Page) {
@@ -1081,19 +1081,9 @@ async function readAnnotationObjectContents(
     pdfPath: string,
     annotation: Pick<IPdfAnnotationIndexEntry, 'generationNumber' | 'objectNumber'>,
 ) {
-    const { stdout } = await runDesktopQpdfWasm(
-        {
-            command: 'inspect',
-            inspect: {
-                kind: 'object',
-                inputPath: pdfPath,
-                objectNumber: String(annotation.objectNumber),
-                generation: String(annotation.generationNumber),
-                stream: 'raw',
-            },
-        },
-        { commandLabel: 'qpdf(e2e-xlarge-read-object)' },
-    );
+    const stdout = await readExternalQpdfObject(pdfPath, annotation, 'raw', {
+        timeoutMs: 120_000,
+    });
     return {
         stdout,
         normalized: stdout.toLowerCase().replace(/\s+/gu, ''),

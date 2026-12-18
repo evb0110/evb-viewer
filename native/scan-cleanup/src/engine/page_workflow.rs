@@ -12,25 +12,17 @@ use crate::engine::render::{
 };
 use crate::engine::render::{quantize_decimal, CleanupWarningEvent};
 use crate::engine::staged_input::invalid;
-#[cfg(test)]
-use crate::engine::staged_input::map_raster_error;
 use crate::ink_consistency::PageInkConsistencyContext;
 use crate::io::{pbm, png, raster};
-#[cfg(test)]
-use crate::protocol::manifest_v3::Page;
 use crate::protocol::{
     manifest_v3::{CanvasScope, DetailRenderGeometry, DocumentCanvas},
     progress::PageStageTimings,
 };
 use crate::split::LayoutClassification;
 use crate::{CleanupOptions, OrthogonalRotation, OutputMode};
-#[cfg(test)]
-use evb_native_support::bounded_io::deserialize_json_file_bounded;
 use evb_native_support::{NativeError, NativeErrorCode};
 use scan_primitives::{BinaryImage, GrayImage, RgbImage};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use std::path::Path;
 use std::{
     borrow::Cow,
     error::Error,
@@ -46,7 +38,6 @@ use std::{
 /// reconciliation inputs the file never carries, which travel beside it as a
 /// [`ReconciliationCandidate`](crate::engine::batch_reconciliation::ReconciliationCandidate).
 #[derive(Clone, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PageResultMetadata {
     pub(crate) version: u32,
@@ -85,30 +76,24 @@ pub(crate) struct PageResultMetadata {
     /// The analysis is of the page's alternate view, which proved a spread
     /// its primary view hid.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     pub(crate) alternate_view: bool,
     /// What the layout rests on. Absent from results written before it was
     /// recorded, which reads as unknown, never as proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub(crate) layout_decision_basis: Option<crate::split::LayoutDecisionBasis>,
     /// The page's own first-pass confidence, kept beside the reconciled one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub(crate) first_pass_confidence: Option<f64>,
     /// Present only while the page stays unresolved against a strong cohort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub(crate) cohort_conflict: Option<crate::split::CohortConflict>,
     /// On a whole-sheet fallback only: the one leaf a verified clean cut
     /// leaves holding content, the other being empty paper.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub(crate) suggested_keep_half: Option<crate::split::KeepHalfSuggestion>,
     /// The page plan's measured source-space cleanup geometry: owned vertical
     /// acquisition marks and the certified cut's leaf boundaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub(crate) source_cleanup_geometry:
         Option<crate::domain::source_geometry::SourceCleanupGeometry>,
     #[serde(skip)]
@@ -181,126 +166,6 @@ pub(crate) struct DetailSourceRasters {
     pub(crate) base_cleaned: Option<raster::DecodedRaster>,
 }
 
-#[cfg(test)]
-fn page_raster_path(page: &Page, raster: PageRaster) -> Option<&Path> {
-    match raster {
-        PageRaster::Input => Some(&page.input_path),
-        PageRaster::CanonicalAnalysis => page.analysis_input_path.as_deref(),
-        PageRaster::TrustedForegroundMask => page.trusted_foreground_mask_path.as_deref(),
-        PageRaster::TrustedMrcBackground => page.trusted_mrc_background_path.as_deref(),
-    }
-}
-
-#[cfg(test)]
-impl Page {
-    fn read_raster<T>(
-        &self,
-        raster: PageRaster,
-        read: impl FnOnce(&Path) -> Result<T, raster::RasterReadError>,
-    ) -> Result<T, NativeError> {
-        let path = page_raster_path(self, raster)
-            .ok_or_else(|| invalid(format!("Page has no {raster:?} raster")))?;
-        read(path).map_err(|error| map_raster_error(error, path, self.source_page_index))
-    }
-}
-
-#[cfg(test)]
-impl PageRasterSource for Page {
-    fn has(&self, raster: PageRaster) -> bool {
-        page_raster_path(self, raster).is_some()
-    }
-
-    fn analysis_is_input(&self) -> bool {
-        self.analysis_input_path.as_ref() == Some(&self.input_path)
-    }
-
-    fn input_is_ppm(&self) -> bool {
-        raster::file_is_ppm(&self.input_path).unwrap_or(false)
-    }
-
-    fn input_may_have_chroma(&self, options: &CleanupOptions) -> Result<bool, NativeError> {
-        self.read_raster(PageRaster::Input, |path| {
-            raster::input_may_have_chroma(path, options.max_pixels, options.max_dimension)
-        })
-    }
-
-    fn read_image(
-        &self,
-        raster: PageRaster,
-        options: &CleanupOptions,
-    ) -> Result<raster::DecodedRaster, NativeError> {
-        self.read_raster(raster, |path| {
-            raster::read_image(path, options.max_pixels, options.max_dimension)
-        })
-    }
-
-    fn read_gray(
-        &self,
-        raster: PageRaster,
-        options: &CleanupOptions,
-    ) -> Result<GrayImage, NativeError> {
-        self.read_raster(raster, |path| {
-            raster::read_gray(path, options.max_pixels, options.max_dimension)
-        })
-    }
-
-    fn read_foreground_selection(
-        &self,
-        raster: PageRaster,
-        options: &CleanupOptions,
-    ) -> Result<GrayImage, NativeError> {
-        self.read_raster(raster, |path| {
-            raster::read_foreground_selection(path, options.max_pixels, options.max_dimension)
-        })
-    }
-
-    fn read_detail_sources(
-        &self,
-        options: &CleanupOptions,
-    ) -> Result<DetailSourceRasters, NativeError> {
-        let detail_plan = self
-            .detail_render_plan
-            .as_ref()
-            .ok_or_else(|| invalid("Page has no detail render plan"))?;
-        let base_metadata: CleanupMetadata = deserialize_json_file_bounded(
-            &detail_plan.base_metadata_path,
-            MAX_DETAIL_METADATA_BYTES,
-            "detail base metadata",
-        )
-        .map_err(|error| {
-            if error.code == NativeErrorCode::TooLarge {
-                error
-            } else {
-                invalid(format!(
-                    "Invalid detail base metadata {}: {error}",
-                    detail_plan.base_metadata_path.display(),
-                ))
-            }
-        })?;
-        let base_source = raster::read_image(
-            &detail_plan.base_raster_path,
-            options.max_pixels,
-            options.max_dimension,
-        )
-        .map_err(|error| {
-            map_raster_error(error, &detail_plan.base_raster_path, self.source_page_index)
-        })?;
-        let base_cleaned = detail_plan
-            .base_cleaned_raster_path
-            .as_ref()
-            .map(|path| {
-                raster::read_image(path, options.max_pixels, options.max_dimension)
-                    .map_err(|error| map_raster_error(error, path, self.source_page_index))
-            })
-            .transpose()?;
-        Ok(DetailSourceRasters {
-            base_metadata,
-            base_source,
-            base_cleaned,
-        })
-    }
-}
-
 /// Everything one page render needs besides its rasters.
 pub(crate) struct PageRenderRequest<'a> {
     pub(crate) options: &'a CleanupOptions,
@@ -314,28 +179,6 @@ pub(crate) struct PageRenderRequest<'a> {
     /// render may publish the separable layers instead of the composite.
     pub(crate) layer_destinations: bool,
     pub(crate) page_ink_consistency: Option<PageInkConsistencyContext>,
-}
-
-impl<'a> PageRenderRequest<'a> {
-    #[cfg(test)]
-    fn for_page(
-        page: &'a Page,
-        canvas_scope: CanvasScope,
-        final_render: bool,
-        page_ink_consistency: Option<PageInkConsistencyContext>,
-    ) -> Self {
-        Self {
-            options: &page.options,
-            source_page_index: page.source_page_index,
-            analysis_dpi: page.analysis_dpi,
-            document_prior: page.document_prior,
-            detail_render_plan: page.detail_render_plan.as_ref().map(|plan| &plan.geometry),
-            canvas_scope,
-            final_render,
-            layer_destinations: false,
-            page_ink_consistency,
-        }
-    }
 }
 
 /// One cleaned page before publication.
@@ -489,7 +332,6 @@ fn render_page_with_fast_path(
     let options = options.clone();
     options.validate().map_err(invalid)?;
     let mut timings = PageStageTimings::default();
-    crate::sub_page_progress::report_sub_page_stage(crate::sub_page_progress::SubPageStage::Decode);
     let decode_started = Instant::now();
     // Strict pinned `ocr_polarity_only` P6 preview fast path: decode gray-only
     // and return passthrough P5 directly whenever neither the dark-cover
@@ -880,46 +722,34 @@ fn finalize_rendered_page(
 /// the PDF assembler, which JPEG-encodes it at once; a lossless PNG would be
 /// encoded here only to be decoded again there.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum BackgroundFile {
+pub enum BackgroundFile {
     Png,
     Ppm,
     Pgm,
 }
 
-impl BackgroundFile {}
-
-/// The planes one output's destination takes besides its composite and
-/// metadata, which every destination takes. The CLI reads them off a manifest
-/// output's paths; the browser engine off its request.
+/// The planes one output's destination takes besides its composite and metadata,
+/// which every destination takes.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct OutputPlanes {
+pub struct OutputPlanes {
     // The destination can put the intrinsic raster at a PDF rectangle.
     // Standalone raster consumers still need the materialized canvas.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub(crate) allow_pdf_placement: bool,
+    pub allow_pdf_placement: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub(crate) bilevel: bool,
+    pub bilevel: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub(crate) background: Option<BackgroundFile>,
+    pub background: Option<BackgroundFile>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub(crate) foreground_mask: bool,
+    pub foreground_mask: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub(crate) foreground_alpha: bool,
+    pub foreground_alpha: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub(crate) picture_mask: bool,
+    pub picture_mask: bool,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    pub(crate) tone_preservation_alpha: bool,
+    pub tone_preservation_alpha: bool,
 }
 
 impl OutputPlanes {
@@ -1346,7 +1176,6 @@ pub(crate) fn classify_page(
     let options = options.clone();
     options.validate().map_err(invalid)?;
     let mut timings = PageStageTimings::default();
-    crate::sub_page_progress::report_sub_page_stage(crate::sub_page_progress::SubPageStage::Decode);
     let decode_started = Instant::now();
     // Analyze produces mode-independent diagnostics even when a concrete mode
     // is selected. A concrete final render does not publish or consume those
@@ -1363,9 +1192,6 @@ pub(crate) fn classify_page(
         .or(gray_input.as_deref())
         .expect("classification input is initialized");
     let options = options.at_scan_resolution(input.width(), input.height());
-    crate::sub_page_progress::report_sub_page_stage(
-        crate::sub_page_progress::SubPageStage::Analyze,
-    );
     let result = analyze_page_with_color_and_document_prior_cached_cancellable(
         input,
         color_input.as_ref().map(|decoded| &decoded.rgb),
@@ -1515,14 +1341,28 @@ pub(crate) fn normalize_trusted_foreground_selection(
 #[cfg(test)]
 mod moved_tests {
     use super::*;
-    use crate::engine::resource_planning::{page_cache_for, request_cache};
+    use crate::cache::SourceFingerprint;
+    use crate::engine::resource_planning::request_cache;
     use crate::engine::staged_input::map_raster_error;
     use crate::io::raster::RasterReadError;
-    use crate::protocol::manifest_v3::Page;
+    use crate::job::{page_cache, AnalysisRaster, RequestRasters};
     use crate::{CleanupOptions, OutputMode};
     use scan_primitives::GrayImage;
-    use std::fs;
     use std::path::Path;
+
+    fn in_memory_rasters(input: &[u8]) -> RequestRasters<'_> {
+        RequestRasters {
+            input,
+            analysis: AnalysisRaster::None,
+            trusted_foreground_selection: None,
+            trusted_foreground_jbig2: false,
+            trusted_mrc_background: None,
+            detail_base_metadata: None,
+            detail_base_source: None,
+            detail_base_cleaned: None,
+            source_page_index: 0,
+        }
+    }
 
     #[test]
     fn trusted_mrc_foreground_uses_sparse_marks_for_either_soft_mask_polarity() {
@@ -1550,44 +1390,31 @@ mod moved_tests {
 
     #[test]
     fn final_render_publishes_measured_source_cleanup_geometry() {
-        let dir = std::env::temp_dir().join(format!(
-            "evb-scan-cleanup-final-geometry-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("page.png");
         let mut image = GrayImage::new(400, 300, 255);
         for y in 0..image.height() {
             image.row_mut(y)[10..13].fill(0);
         }
-        fs::write(&input, crate::io::png::encode_gray(&image).unwrap()).unwrap();
-        let page = Page {
-            input_path: input,
-            analysis_input_path: None,
-            analysis_dpi: None,
-            trusted_foreground_mask_path: None,
-            trusted_mrc_background_path: None,
-            source_page_index: 0,
-            page_metadata_path: dir.join("page.json"),
-            options: CleanupOptions {
-                dpi: 150.0,
-                output_mode: OutputMode::Color,
-                match_page_size: false,
-                ..CleanupOptions::default()
-            },
-            document_prior: None,
-            detail_render_plan: None,
-            pdf_page: None,
-            alternate_input_path: None,
-            alternate_view: None,
-            outputs: Vec::new(),
+        let bytes = crate::io::png::encode_gray(&image).unwrap();
+        let options = CleanupOptions {
+            dpi: 150.0,
+            output_mode: OutputMode::Color,
+            match_page_size: false,
+            ..CleanupOptions::default()
         };
-        let cache = page_cache_for(&page, &request_cache()).unwrap();
         let rendered = render_page(
-            &page,
-            PageRenderRequest::for_page(&page, CanvasScope::Page, true, None),
-            &cache,
+            &in_memory_rasters(&bytes),
+            PageRenderRequest {
+                options: &options,
+                source_page_index: 0,
+                analysis_dpi: None,
+                document_prior: None,
+                detail_render_plan: None,
+                canvas_scope: CanvasScope::Page,
+                final_render: true,
+                layer_destinations: false,
+                page_ink_consistency: None,
+            },
+            &page_cache(0),
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -1595,17 +1422,12 @@ mod moved_tests {
         let metadata = finish_page(rendered, true, None, vec![OutputPlanes::default(); outputs])
             .unwrap()
             .metadata;
-        fs::remove_dir_all(dir).unwrap();
         let geometry = metadata.source_cleanup_geometry.expect("measured geometry");
         assert!(!geometry.vertical_ownership.is_empty());
     }
 
     #[test]
     fn monochrome_render_keeps_a_blue_rule_and_removes_a_black_rail() {
-        let dir =
-            std::env::temp_dir().join(format!("evb-scan-cleanup-chroma-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("page.png");
         let mut image = scan_primitives::RgbImage::new(1200, 800, [255; 3]);
         for y in 20..image.height() - 20 {
             for offset in 0..4 {
@@ -1613,37 +1435,30 @@ mod moved_tests {
                 image.set(560 + offset, y, [0, 0, 192]);
             }
         }
-        fs::write(&input, crate::io::png::encode_rgb(&image).unwrap()).unwrap();
-        let mut page = Page {
-            input_path: input,
-            analysis_input_path: None,
-            analysis_dpi: None,
-            trusted_foreground_mask_path: None,
-            trusted_mrc_background_path: None,
-            source_page_index: 0,
-            page_metadata_path: dir.join("page.json"),
-            options: CleanupOptions {
-                dpi: 150.0,
-                layout: crate::LayoutMode::TwoPage,
-                crop_content: false,
-                match_page_size: false,
-                ..CleanupOptions::default()
-            },
-            document_prior: None,
-            detail_render_plan: None,
-            pdf_page: None,
-            alternate_input_path: None,
-            alternate_view: None,
-            outputs: Vec::new(),
+        let bytes = crate::io::png::encode_rgb(&image).unwrap();
+        let mut options = CleanupOptions {
+            dpi: 150.0,
+            layout: crate::LayoutMode::TwoPage,
+            crop_content: false,
+            match_page_size: false,
+            ..CleanupOptions::default()
         };
         for mode in [OutputMode::Grayscale, OutputMode::Bw] {
-            page.options.output_mode = mode;
-            let cache = request_cache();
-            let cache = page_cache_for(&page, &cache).unwrap();
+            options.output_mode = mode;
             let rendered = render_page(
-                &page,
-                PageRenderRequest::for_page(&page, CanvasScope::Page, true, None),
-                &cache,
+                &in_memory_rasters(&bytes),
+                PageRenderRequest {
+                    options: &options,
+                    source_page_index: 0,
+                    analysis_dpi: None,
+                    document_prior: None,
+                    detail_render_plan: None,
+                    canvas_scope: CanvasScope::Page,
+                    final_render: true,
+                    layer_destinations: false,
+                    page_ink_consistency: None,
+                },
+                &page_cache(0),
                 &AtomicBool::new(false),
             )
             .unwrap();
@@ -1653,47 +1468,22 @@ mod moved_tests {
             assert!(raster.get(x(13), y) > 230, "{mode:?} kept the black rail");
             assert!(raster.get(x(561), y) < 128, "{mode:?} erased the blue rule");
         }
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn render_decode_bypasses_input_cache_while_analyze_retains_it() {
-        let dir = std::env::temp_dir().join(format!(
-            "evb-scan-cleanup-decode-cache-policy-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let input = dir.join("page.png");
-        fs::write(
-            &input,
-            crate::io::png::encode_gray(&GrayImage::new(32, 24, 240)).unwrap(),
-        )
-        .unwrap();
-        let page = Page {
-            input_path: input,
-            analysis_input_path: None,
-            analysis_dpi: None,
-            trusted_foreground_mask_path: None,
-            trusted_mrc_background_path: None,
-            source_page_index: 0,
-            page_metadata_path: dir.join("page.json"),
-            options: CleanupOptions {
-                output_mode: OutputMode::Color,
-                ..CleanupOptions::default()
-            },
-            document_prior: None,
-            detail_render_plan: None,
-            pdf_page: None,
-            alternate_input_path: None,
-            alternate_view: None,
-            outputs: Vec::new(),
+        let bytes = crate::io::png::encode_gray(&GrayImage::new(32, 24, 240)).unwrap();
+        let source = in_memory_rasters(&bytes);
+        let options = CleanupOptions {
+            output_mode: OutputMode::Color,
+            ..CleanupOptions::default()
         };
         let render_cache = request_cache();
-        let render_page_cache = page_cache_for(&page, &render_cache).unwrap();
-        decode_page_inputs(&page, &page.options, &render_page_cache, false, true).unwrap();
+        let render_page_cache =
+            PageCache::new(Arc::clone(&render_cache), SourceFingerprint::in_memory(0));
+        decode_page_inputs(&source, &options, &render_page_cache, false, true).unwrap();
         let render_key =
-            crate::cache::StageCacheKey::decoded(&render_page_cache.source, true, &page.options);
+            crate::cache::StageCacheKey::decoded(&render_page_cache.source, true, &options);
         assert!(render_cache
             .lock()
             .unwrap()
@@ -1701,14 +1491,14 @@ mod moved_tests {
             .is_none());
 
         let analyze_cache = request_cache();
-        let analyze_page_cache = page_cache_for(&page, &analyze_cache).unwrap();
-        decode_page_inputs(&page, &page.options, &analyze_page_cache, true, true).unwrap();
+        let analyze_page_cache =
+            PageCache::new(Arc::clone(&analyze_cache), SourceFingerprint::in_memory(0));
+        decode_page_inputs(&source, &options, &analyze_page_cache, true, true).unwrap();
         assert!(analyze_cache
             .lock()
             .unwrap()
             .get::<crate::io::raster::DecodedRaster>(&render_key)
             .is_some());
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

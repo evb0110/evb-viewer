@@ -18,7 +18,6 @@ coverage/
 
 # Third-party runtime archives are fetched into these roots during install or
 # packaging. Keep only the small checked-in resource assets and notices.
-/resources/djvulibre/
 /resources/poppler/
 /resources/qpdf/
 /resources/tesseract/

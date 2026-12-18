@@ -15,15 +15,13 @@ import {
     getWorkingCopyRevision,
     runWithWorkingCopyReadBacking,
 } from '@electron/file-access/documentStore';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
 import { runNativePdfRead } from '@electron/features/documents/main/nativePdfMetadata';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createLogger } from '@electron/utils/createLogger';
 
 const PARSE_DIRECTORY_PREFIX = 'pdf-annotation-parse-';
 const PARSE_FILE_NAME = 'annotations.jsonl';
-const PARSE_NATIVE_TIMEOUT_MS = 30 * 60 * 1_000;
 const PARSE_DEFAULT_TTL_MS = 10 * 60 * 1_000;
 const PARSE_SWEEP_MAX_ENTRIES = 200;
 const PARSE_MODIFIED_AT = 'D:19700101000000Z';
@@ -125,20 +123,18 @@ async function readAnnotations(path: string, pageIndices: readonly number[] | un
 }
 
 /** Streams the parsed annotations of `inputPath` (only `pages` when given) into the sidecar at `outputPath`. */
-async function runParseNative(inputPath: string, outputPath: string, signal: AbortSignal, cancelGroup: string, pages?: number[]) {
-    const nativePath = resolveNativePageOpsPath();
-    if (!nativePath) {
-        throw new Error('Cannot parse PDF annotations because the native page tool is unavailable');
-    }
-    await runDesktopPageOpsWasm(
-        nativePath,
-        { kind: 'parseAnnotations', inputPath, outputPath, modifiedAt: PARSE_MODIFIED_AT, ...(pages === undefined ? {} : { pages }) },
+async function runParseNative(inputPath: string, outputPath: string, signal: AbortSignal, pages?: number[]) {
+    await runDesktopEngine(
         {
-            timeoutMs: PARSE_NATIVE_TIMEOUT_MS,
-            commandLabel: 'evb-pdf-page-ops(parse-annotations)',
-            signal,
-            cancelGroup,
+            kind: 'pdf-operation',
+            options: {
+                operation: 'parseAnnotationsToSink',
+                ...(pages === undefined ? {} : { pages }),
+                payload: PARSE_MODIFIED_AT,
+            },
         },
+        [inputPath],
+        { outputPath, signal },
     );
 }
 
@@ -169,7 +165,7 @@ export async function parsePdfAnnotations(
             group: 'pdf-annotation-parse',
             navigation: 'Renderer navigation canceled PDF annotation parsing',
         },
-        async (signal, cancelGroup) => {
+        async (signal) => {
             const directory = await mkdtemp(join(getAppTempDir(), PARSE_DIRECTORY_PREFIX));
             activeDirectories.add(directory);
             try {
@@ -180,7 +176,7 @@ export async function parsePdfAnnotations(
                 const pages = pageIndices?.map((index) => index + 1);
                 await runWithWorkingCopyReadBacking(
                     resolvedPath,
-                    (physicalPath) => runParseNative(physicalPath, sidecarPath, signal, cancelGroup, pages),
+                    (physicalPath) => runParseNative(physicalPath, sidecarPath, signal, pages),
                     context.senderId === undefined ? {} : { ownerWebContentsId: context.senderId },
                 );
                 signal.throwIfAborted();

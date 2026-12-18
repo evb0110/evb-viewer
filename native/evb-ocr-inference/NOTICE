@@ -1,0 +1,759 @@
+tesseroxide
+Copyright 2026 The tesseroxide Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+tesseroxide is a Rust port of the Tesseract OCR engine and of the parts of the libraries
+Tesseract uses to read and write images (Leptonica, libjpeg-turbo, libtiff, zlib, OpenJPEG),
+plus imitations of C++ standard library algorithms whose exact behaviour Tesseract's output
+depends on. It contains code translated from, and data tables derived from, those projects.
+All of the source files listed below are modified versions (translations to Rust) of the
+original sources; none of them is a copy of an original file. The only unmodified copies of
+third-party files are the test images named in sections 1 and 8 and the IJG README file
+(licenses/README.ijg, section 3). Their notices follow.
+
+This software is based in part on the work of the Independent JPEG Group.
+
+The license texts of the Rust crates that binary distributions (executables, the C library,
+the Python wheel) link statically are in THIRD-PARTY-LICENSES.
+
+Upstream versions that were translated (release, and commit of the source tree):
+  Tesseract       5.5.3 (db0ec62f81b0737fbbe184d8fea40af5738f8eef), with the 5.5.3 -> 5.5.4
+                  changes to the ported code applied
+  Leptonica       1.87.0 (13275a278eb55b5746e33f95fbf5a2c8f604b3ab)
+  libjpeg-turbo   3.2.0 (c85e6b905bf237038faa936dab160ebfc5da0344)
+  libtiff         4.7.2 (d01a94be176f5f6a87f7ee1c0b32e65416aa2b4d)
+  zlib            1.2.12 (21767c654d31d2dccdde4330529775c6c5fd5389)
+  OpenJPEG        2.5.4 (6c4a29b00211eb0430fa0e5e890f1ce5c80f409f)
+  pytesseract     0.3.14 (df9fce0b5c5ea3cd9182fce8870ab9241d951173)
+
+Contents
+  1. Tesseract OCR                      Apache-2.0
+  2. Leptonica                          BSD-2-Clause
+  3. libjpeg-turbo / IJG JPEG library   IJG License, Zlib
+  4. libtiff                            libtiff license (+ BSD-style notice of tif_lzw.c)
+  5. zlib                               Zlib
+  6. OpenJPEG                           BSD-2-Clause
+  7. C++ standard library algorithms    Apache-2.0 WITH LLVM-exception (LLVM libc++,
+                                        Microsoft STL); HP/SGI STL permission notice;
+                                        MurmurHash2 (public domain)
+  8. pytesseract                        Apache-2.0
+  9. Model files
+
+===============================================================================
+1. Tesseract OCR
+https://github.com/tesseract-ocr/tesseract
+Licensed under the Apache License, Version 2.0 (the same license as tesseroxide; see LICENSE).
+
+  (c) Copyright 1987, Hewlett-Packard Company.
+  (c) Copyright Hewlett-Packard Company, 1988.
+  (c) Copyright Hewlett-Packard Company, 1988-1996.
+  (c) Copyright 1989, Hewlett-Packard Company.
+  (c) Copyright 1990, Hewlett-Packard Company.
+  (c) Copyright 1991, Hewlett-Packard Company.
+  (C) Copyright 1991, Hewlett-Packard Ltd.
+  (C) Copyright 1992, Hewlett-Packard Ltd.
+  (C) Copyright 1993, Hewlett-Packard Ltd.
+  (C) Copyright 1994, Hewlett-Packard Ltd.
+  (C) Copyright 1995, Hewlett-Packard Ltd.
+  (C) Copyright 2006-2020, Google Inc.
+  (C) Copyright 2020, Artifex Software Inc. (src/arch/intsimdmatrixneon.cpp)
+  and the Tesseract contributors.
+
+  (The Hewlett-Packard lines are those that appear in the headers of the ported files.)
+
+The following tesseroxide files are derived from Tesseract 5.5 source code (algorithms,
+data layouts, constants, parameter tables and, where noted, message and help texts):
+
+  src/tables.rs, src/act.rs      src/lstm/functions.{h,cpp} (TanhTable, LogisticTable,
+                                 interpolation), src/ccutil/helpers.h (TRand)
+  src/model.rs, src/reader.rs    src/ccutil/{tessdatamanager,serialis,unicharset,
+                                 unicharcompress}.cpp, src/lstm/{network,lstmrecognizer}.cpp
+  src/forward.rs, src/gemm.rs,   src/lstm/{convolve,fullyconnected,lstm,maxpool,parallel,
+  src/gemm_neon.rs               reconfig,reversed,series,input,networkio,weightmatrix}.cpp,
+                                 src/arch/{intsimdmatrix,intsimdmatrixavx2,intsimdmatrixsse,
+                                 intsimdmatrixneon,dotproduct*,simddetect}.cpp
+  src/netinput.rs,               src/lstm/input.cpp, src/ccstruct/imagedata.cpp (PreScale),
+  src/preprocess.rs, src/image.rs  src/lstm/networkio.cpp (FromPix), src/api/baseapi.cpp (SetImage)
+  src/beam.rs, src/decode.rs     src/lstm/recodebeam.cpp, src/ccutil/{genericheap.h,kdpair.h,
+                                 unicharcompress.cpp}
+  src/dict.rs, src/trie.rs,      src/dict/{dawg,dict,trie}.cpp, src/ccutil/{unicharset,
+  src/unichar.rs                 unicharmap}.cpp
+  src/engine.rs, src/layout.rs   src/lstm/lstmrecognizer.cpp, src/ccmain/{linerec,
+                                 thresholder,tesseractclass}.cpp, src/ccstruct/otsuthr.cpp
+  src/multilang.rs               src/ccmain/{control,tessedit}.cpp
+  src/params.rs,                 src/ccutil/params.cpp, src/ccmain/tessedit.cpp; names, types,
+  src/params_table.rs            defaults and descriptions of the Tesseract 5.5.4 parameters
+  src/tessdata.rs                src/ccutil/ccutil.cpp (main_setup), src/api/baseapi.cpp
+  src/page/*.rs                  page layout analysis: src/textord/*.cpp, src/ccstruct/*.cpp,
+                                 src/ccmain/{pagesegmain,paragraphs,osdetect,
+                                 devanagari_processing}.cpp, src/ccutil/{elst,elst2,clst}.h
+                                 (each file header names its C++ counterparts)
+  src/osd/*.rs                   src/ccmain/osdetect.cpp, src/classify/{adaptmatch,intfx,
+                                 intmatcher,intproto,cluster,normmatch,mfoutline,...}.cpp,
+                                 src/ccstruct/{blobs,normalis}.cpp (the OSD subset of the
+                                 legacy classifier)
+  src/result.rs, src/result/     src/ccmain/{pageiterator,ltrresultiterator,
+                                 resultiterator}.cpp
+  src/render/*.rs                src/api/{renderer,hocrrenderer,altorenderer,pagerenderer,
+                                 pdfrenderer,lstmboxrenderer,wordstrboxrenderer,baseapi}.cpp
+  src/render/pdf.ttf             the glyphless PDF font of src/api/pdf_ttf.h
+                                 ((C) Copyright 2020, Google Inc., Apache-2.0)
+  src/compat/, src/batch.rs      src/api/baseapi.cpp, src/api/renderer.cpp,
+                                 src/ccmain/{tessedit,pageiterator}.cpp,
+                                 src/ccutil/{ccutil,tessdatamanager}.cpp (TessBaseAPI behaviour,
+                                 model loading messages)
+  src/cli.rs, src/bin/           src/tesseract.cpp (command line parsing, help texts, messages)
+  capi/                          include/tesseract/capi.h, src/api/capi.cpp (C API names,
+                                 signatures, enum values, documentation);
+                                 capi/include/tesseract/capi.h reproduces the Tesseract C API
+                                 declarations ((C) Copyright 2012, Google Inc., Apache-2.0);
+                                 capi/include/compat/tesseract/publictypes.h reproduces the
+                                 enums and constants of include/tesseract/publictypes.h
+                                 ((C) Copyright 2010, Google Inc., Apache-2.0)
+  harness/                       C++ tools that link against Tesseract to produce reference data
+
+Test data (not part of the crate package): tests/data/uzn/phototest.tif is an unmodified copy of
+testing/phototest.tif of the tesseract-ocr/test repository (https://github.com/tesseract-ocr/test,
+Apache License 2.0), commit 232ff181c66516116ec0e84c4963f70de15050fd.
+
+===============================================================================
+2. Leptonica
+http://www.leptonica.org/  https://github.com/DanBloomberg/leptonica
+
+  Copyright (C) 2001-2020 Leptonica.  All rights reserved.
+  Copyright (C) 2017 Milner Technologies, Inc.  (pngio.c)
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+  1. Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+  2. Redistributions in binary form must reproduce the above
+     copyright notice, this list of conditions and the following
+     disclaimer in the documentation and/or other materials
+     provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+  ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+  A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL ANY
+  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+  OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The following tesseroxide files are derived from Leptonica 1.87 source code:
+
+  src/image.rs, src/netinput.rs,  pngio.c, pixconv.c (pixRemoveAlpha, pixConvertTo8), blend.c
+  src/preprocess.rs               (pixBlendWithGrayMask), scale1.c, scale2.c, enhance.c (unsharp
+                                  masking), pix2.c, pix3.c, pix5.c, colormap.c
+  src/io/mod.rs, src/io/png.rs,   readfile.c (pixRead), pngio.c, jpegio.c, tiffio.c, bmpio.c,
+  src/io/jpeg.rs, jpeg_lj.rs,     pnmio.c, gifio.c, webpio.c, jp2kio.c, jp2kheader.c,
+  src/io/tiff.rs, bmp.rs, pnm.rs, pix1.c (pixCreate limits), pix2.c, pix3.c, colormap.c,
+  src/io/gif.rs, webp.rs,         rotateorth.c (TIFF orientation)
+  src/io/jp2/mod.rs
+  src/compat/leptread.rs          readfile.c and the format readers' error messages
+  src/page/lept.rs, pbits.rs,     morph.c, seedfill.c, binreduce.c, binexpand.c, conncomp.c,
+  src/page/imagefind.rs,          pix2.c, pix3.c, pix5.c, rop.c, roplow.c, scale2.c,
+  src/page/linefind.rs,           convolve.c, boxbasic.c, boxfunc1.c, pageseg.c
+  src/page/outline.rs,            (pixGenerateHalftoneMask), seedfill.c (pixDistanceFunction)
+  src/page/strokew.rs
+  src/page/thresh.rs              binarize.c (pixOtsuAdaptiveThreshold, pixSauvolaBinarize*),
+                                  pixtiling.c, convolve.c (pixBlockconv), numafunc2.c
+                                  (numaGetHistogramStats), pix4.c, pixconv.c, pix2.c
+  src/render/pdf.rs, g4.rs,       pdfio1.c, pdfio2.c (l_generateCIDataForPdf and encoders),
+                                  tiffio.c (extractG4DataFromFile),
+  src/render/jpegenc.rs,          jpegio.c (pixWriteStreamJpeg), zlibmem.c (zlibCompress),
+  src/render/zlib.rs,             utils1.c (l_getFormattedDate), ptabasic.c, ptafunc1.c,
+  src/render/pagexml.rs           ptafunc2.c, numafunc1.c (Pta polygons)
+  capi/src/lept.rs                calls Leptonica at run time (dlsym) when a C program passes
+                                  a Leptonica Pix*; no Leptonica code is linked into tesseroxide
+
+===============================================================================
+3. libjpeg-turbo and the Independent JPEG Group's JPEG software
+https://libjpeg-turbo.org/  https://github.com/libjpeg-turbo/libjpeg-turbo
+
+The following tesseroxide files are translations of libjpeg-turbo 3.x code (C library code
+inherited from the IJG's libjpeg, and SIMD code):
+
+  src/io/jpeg.rs        jdhuff.c, jdphuff.c, jdarith.c, jdlhuff.c, jddiffct.c, jdlossls.c,
+                        jdsample.c, jdcolor.c, jdmainct.c, jdapimin.c, jdmarker.c (decoder)
+  src/io/jpeg_idct.rs   jidctint.c; simd/arm/jidctint-neon.c; simd/x86_64/jidctint-sse2.asm,
+                        jidctint-avx2.asm
+  src/io/jpeg_color.rs  jdcolor.c; simd/arm/jdcolext-neon.c; simd/x86_64/jdcolext-sse2.asm;
+                        and the SIMD upsampling routines
+  src/io/jpeg_lj.rs     jdhuff.c / jdmarker.c / jdatasrc.c warning behaviour
+  src/render/jpegenc.rs jccolor.c, jcsample.c, jcprepct.c, jfdctint.c, jcdctmgr.c, jccoefct.c,
+                        jchuff.c, jcmarker.c, jcparam.c, jstdhuff.c (encoder)
+  src/render/jpegenc_simd.rs  simd/arm/jfdctint-neon.c, jquanti-neon.c;
+                        simd/x86_64/jfdctint-sse2.asm, jquanti-sse2.asm, jchuff-sse2.asm
+                        (nonzero coefficient mask)
+  src/simd.rs           shared integer-lane helpers used by the kernels above
+
+3a. IJG License (from libjpeg-turbo's README.ijg; applies to the libjpeg code and any
+    modifications to it). The complete README.ijg file of libjpeg-turbo 3.2.0 is included
+    unaltered as licenses/README.ijg (IJG condition 1). Its LEGAL ISSUES section is also
+    reproduced unaltered here:
+
+  This software is the work of Tom Lane, Guido Vollbeding, Philip Gladstone,
+  Bill Allombert, Jim Boucher, Lee Crocker, Bob Friesenhahn, Ben Jackson,
+  Julian Minguillon, Luis Ortiz, George Phillips, Davide Rossi, Ge' Weijers,
+  and other members of the Independent JPEG Group.
+
+  LEGAL ISSUES
+  ============
+
+  In plain English:
+
+  1. We don't promise that this software works.  (But if you find any bugs,
+     please let us know!)
+  2. You can use this software for whatever you want.  You don't have to pay us.
+  3. You may not pretend that you wrote this software.  If you use it in a
+     program, you must acknowledge somewhere in your documentation that
+     you've used the IJG code.
+
+  In legalese:
+
+  The authors make NO WARRANTY or representation, either express or implied,
+  with respect to this software, its quality, accuracy, merchantability, or
+  fitness for a particular purpose.  This software is provided "AS IS", and you,
+  its user, assume the entire risk as to its quality and accuracy.
+
+  This software is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding.
+  All Rights Reserved except as specified below.
+
+  Permission is hereby granted to use, copy, modify, and distribute this
+  software (or portions thereof) for any purpose, without fee, subject to these
+  conditions:
+  (1) If any part of the source code for this software is distributed, then this
+  README file must be included, with this copyright and no-warranty notice
+  unaltered; and any additions, deletions, or changes to the original files
+  must be clearly indicated in accompanying documentation.
+  (2) If only executable code is distributed, then the accompanying
+  documentation must state that "this software is based in part on the work of
+  the Independent JPEG Group".
+  (3) Permission for use of this software is granted only if the user accepts
+  full responsibility for any undesirable consequences; the authors accept
+  NO LIABILITY for damages of any kind.
+
+  These conditions apply to any software derived from or based on the IJG code,
+  not just to the unmodified library.  If you use our work, you ought to
+  acknowledge us.
+
+  Permission is NOT granted for the use of any IJG author's name or company name
+  in advertising or publicity relating to this software or products derived from
+  it.  This software may be referred to only as "the Independent JPEG Group's
+  software".
+
+  We specifically permit and encourage the use of this software as the basis of
+  commercial products, provided that all warranty or liability claims are
+  assumed by the product vendor.
+
+  Changes to the original files (IJG condition 1): the files listed above are
+  translations of the named C/assembly routines to Rust, restricted to the paths
+  Leptonica uses (8-bit sequential/progressive Huffman and arithmetic decoding,
+  8-bit lossless decoding, JDCT_ISLOW, "fancy" upsampling, baseline encoding);
+  hierarchical and 12/16-bit JPEG are not included.
+
+3b. Copyright notices of the ported libjpeg-turbo library files (IJG License, 3a)
+
+  libjpeg-turbo's LICENSE.md applies the IJG License to the libjpeg API library, including
+  any code inherited from libjpeg and any modifications to that code, and the Modified
+  (3-clause) BSD License to the TurboJPEG API library, libspng and the build/test system.
+  Apart from the SIMD code (3c), only libjpeg library code was translated (no TurboJPEG API,
+  libspng or build system code), and each of the files below refers to README.ijg for its
+  conditions of distribution and use, so the libjpeg-turbo modifications in them, including
+  those of D. R. Commander, are under the IJG License. After the line "This file was part of
+  the Independent JPEG Group's software:", the header of each file reads:
+
+  jdhuff.c
+    Copyright (C) 1991-1997, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2009-2011, 2016, 2018-2019, 2022, D. R. Commander.
+    Copyright (C) 2018, Matthias Räncker.
+  jdphuff.c
+    Copyright (C) 1995-1997, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2015-2016, 2018-2022, D. R. Commander.
+  jdarith.c
+    Developed 1997-2015 by Guido Vollbeding.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2015-2020, 2022, D. R. Commander.
+  jdlhuff.c
+    Copyright (C) 1991-1997, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2022, D. R. Commander.
+  jddiffct.c
+    Copyright (C) 1994-1997, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2022, 2024, D. R. Commander.
+  jdlossls.c
+    Copyright (C) 1998, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2022, 2024, 2026, D. R. Commander.
+  jdsample.c
+    Copyright (C) 1991-1996, Thomas G. Lane.
+    libjpeg-turbo Modifications:
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2010, 2015-2016, 2022, 2024-2026, D. R. Commander.
+    Copyright (C) 2015, Google, Inc.
+    Copyright (C) 2019-2020, Arm Limited.
+  jdcolor.c
+    Copyright (C) 1991-1997, Thomas G. Lane.
+    Modified 2011 by Guido Vollbeding.
+    libjpeg-turbo Modifications:
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2009, 2011-2012, 2014-2015, 2022, 2024-2025, D. R. Commander.
+    Copyright (C) 2013, Linaro Limited.
+  jdmainct.c
+    Copyright (C) 1994-1996, Thomas G. Lane.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2010, 2016, 2022, 2024, 2026, D. R. Commander.
+  jdapimin.c
+    Copyright (C) 1994-1998, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2016, 2022, 2024-2025, D. R. Commander.
+  jdmarker.c
+    Copyright (C) 1991-1998, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2012, 2015, 2022, 2024, 2026, D. R. Commander.
+  jdatasrc.c
+    Copyright (C) 1994-1996, Thomas G. Lane.
+    Modified 2009-2011 by Guido Vollbeding.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2013, 2016, 2022, D. R. Commander.
+  jidctint.c
+    Copyright (C) 1991-1998, Thomas G. Lane.
+    Modification developed 2002-2018 by Guido Vollbeding.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2015, 2020, 2022, 2026, D. R. Commander.
+  jccolor.c
+    Copyright (C) 1991-1996, Thomas G. Lane.
+    libjpeg-turbo Modifications:
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2009-2012, 2015, 2022, 2024-2025, D. R. Commander.
+  jcsample.c
+    Copyright (C) 1991-1996, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2015, 2019, 2022, 2024-2026, D. R. Commander.
+  jcprepct.c
+    Copyright (C) 1994-1996, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2022, 2024-2026, D. R. Commander.
+  jfdctint.c
+    Copyright (C) 1991-1996, Thomas G. Lane.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2015, 2020, 2022, D. R. Commander.
+  jcdctmgr.c
+    Copyright (C) 1994-1996, Thomas G. Lane.
+    libjpeg-turbo Modifications:
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2011, 2014-2015, 2022, 2024-2026, D. R. Commander.
+  jccoefct.c
+    Copyright (C) 1994-1997, Thomas G. Lane.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2022, 2024-2025, D. R. Commander.
+  jchuff.c
+    Copyright (C) 1991-1997, Thomas G. Lane.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2009-2011, 2014-2016, 2018-2026, D. R. Commander.
+    Copyright (C) 2015, Matthieu Darbois.
+    Copyright (C) 2018, Matthias Räncker.
+    Copyright (C) 2020, Arm Limited.
+    Copyright (C) 2022, Felix Hanau.
+  jcmarker.c
+    Copyright (C) 1991-1998, Thomas G. Lane.
+    Modified 2003-2010 by Guido Vollbeding.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2010, 2022, D. R. Commander.
+  jcparam.c
+    Copyright (C) 1991-1998, Thomas G. Lane.
+    Modified 2003-2008 by Guido Vollbeding.
+    Lossless JPEG Modifications:
+    Copyright (C) 1999, Ken Murchison.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2009-2011, 2018, 2023-2024, D. R. Commander.
+  jstdhuff.c
+    Copyright (C) 1991-1998, Thomas G. Lane.
+    libjpeg-turbo Modifications:
+    Copyright (C) 2013, 2022, 2024, D. R. Commander.
+
+3c. libjpeg-turbo SIMD code: zlib License
+
+  Copyright notices of the ported SIMD files (the x86-64 files refer to the notice in
+  simd/nasm/jsimdext.inc, which is listed last):
+
+  simd/arm/jidctint-neon.c
+    Copyright (C) 2020, Arm Limited.
+    Copyright (C) 2020, 2024-2025, D. R. Commander.
+  simd/arm/jdcolext-neon.c
+    Copyright (C) 2020, Arm Limited.
+    Copyright (C) 2020, 2025, D. R. Commander.
+  simd/arm/jfdctint-neon.c
+    Copyright (C) 2020, Arm Limited.
+    Copyright (C) 2020, 2024-2025, D. R. Commander.
+  simd/arm/jquanti-neon.c
+    Copyright (C) 2020-2021, Arm Limited.
+    Copyright (C) 2024-2025, D. R. Commander.
+  simd/x86_64/jidctint-sse2.asm
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2009, 2016, 2020, 2024-2025, D. R. Commander.
+    Copyright (C) 2018, Matthias Räncker.
+    Copyright (C) 2023, Aliaksiej Kandracienka.
+    Based on the x86 SIMD extension for IJG JPEG library
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+  simd/x86_64/jidctint-avx2.asm
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2009, 2016, 2018, 2020, 2024-2025, D. R. Commander.
+    Copyright (C) 2018, Matthias Räncker.
+    Based on the x86 SIMD extension for IJG JPEG library
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+  simd/x86_64/jdcolext-sse2.asm
+    Copyright 2009, 2012 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2009, 2012, 2016, 2024-2025, D. R. Commander.
+    Copyright (C) 2018, Matthias Räncker.
+    Copyright (C) 2023, Aliaksiej Kandracienka.
+    Based on the x86 SIMD extension for IJG JPEG library
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+  simd/x86_64/jfdctint-sse2.asm
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2009, 2016, 2020, 2024-2025, D. R. Commander.
+    Copyright (C) 2023, Aliaksiej Kandracienka.
+    Based on the x86 SIMD extension for IJG JPEG library
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+  simd/x86_64/jquanti-sse2.asm
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2009, 2016, 2024-2025, D. R. Commander.
+    Copyright (C) 2018, Matthias Räncker.
+    Based on the x86 SIMD extension for IJG JPEG library
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+  simd/x86_64/jchuff-sse2.asm
+    Copyright (C) 2009-2011, 2014-2016, 2019, 2021, 2023-2025, D. R. Commander.
+    Copyright (C) 2015, Matthieu Darbois.
+    Copyright (C) 2018, Matthias Räncker.
+    Copyright (C) 2023, Aliaksiej Kandracienka.
+    Based on the x86 SIMD extension for IJG JPEG library
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+  simd/nasm/jsimdext.inc
+    Copyright 2009 Pierre Ossman <ossman@cendio.se> for Cendio AB
+    Copyright (C) 2010, 2016, 2018-2019, 2024, D. R. Commander.
+    Copyright (C) 2018, Matthieu Darbois.
+    Copyright (C) 2018, Matthias Räncker.
+    Copyright (C) 2023, Aliaksiej Kandracienka.
+    Based on the x86 SIMD extension for IJG JPEG library - version 1.02
+    Copyright (C) 1999-2006, MIYASAKA Masaru.
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  The tesseroxide files listed above are altered (translated) versions.
+
+===============================================================================
+4. libtiff
+https://libtiff.gitlab.io/libtiff/
+
+  Copyright (c) 1988-1997 Sam Leffler
+  Copyright (c) 1991-1997 Silicon Graphics, Inc.
+  Copyright (c) 2017, Planet Labs  (tif_zstd.c)
+  Copyright (c) 2010, Andrey Kiselev <dron@ak4719.spb.edu>  (tif_lzma.c)
+
+  Permission to use, copy, modify, distribute, and sell this software and
+  its documentation for any purpose is hereby granted without fee, provided
+  that (i) the above copyright notices and this permission notice appear in
+  all copies of the software and related documentation, and (ii) the names of
+  Sam Leffler and Silicon Graphics may not be used in any advertising or
+  publicity relating to the software without the specific, prior written
+  permission of Sam Leffler and Silicon Graphics.
+
+  THE SOFTWARE IS PROVIDED "AS-IS" AND WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS, IMPLIED OR OTHERWISE, INCLUDING WITHOUT LIMITATION, ANY
+  WARRANTY OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+
+  IN NO EVENT SHALL SAM LEFFLER OR SILICON GRAPHICS BE LIABLE FOR
+  ANY SPECIAL, INCIDENTAL, INDIRECT OR CONSEQUENTIAL DAMAGES OF ANY KIND,
+  OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+  WHETHER OR NOT ADVISED OF THE POSSIBILITY OF DAMAGE, AND ON ANY THEORY OF
+  LIABILITY, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE
+  OF THIS SOFTWARE.
+
+  tif_fax3.c / tif_fax3.h: "Decoder support is derived, with permission, from
+  the code in Frank Cringle's viewfax program;
+       Copyright (C) 1990, 1995  Frank D. Cringle."
+
+  tif_lzw.c (additionally (c) 2022 Even Rouault) is derived from the compress
+  program whose code is derived from software contributed to Berkeley by
+  James A. Woods, derived from original work by Spencer Thomas and Joseph Orost.
+  The original Berkeley copyright notice:
+
+  Copyright (c) 1985, 1986 The Regents of the University of California.
+  All rights reserved.
+
+  This code is derived from software contributed to Berkeley by
+  James A. Woods, derived from original work by Spencer Thomas
+  and Joseph Orost.
+
+  Redistribution and use in source and binary forms are permitted
+  provided that the above copyright notice and this paragraph are
+  duplicated in all such forms and that any documentation,
+  advertising materials, and other materials related to such
+  distribution and use acknowledge that the software was developed
+  by the University of California, Berkeley.  The name of the
+  University may not be used to endorse or promote products derived
+  from this software without specific prior written permission.
+  THIS SOFTWARE IS PROVIDED ``AS IS'' AND WITHOUT ANY EXPRESS OR
+  IMPLIED WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED
+  WARRANTIES OF MERCHANTIBILITY AND FITNESS FOR A PARTICULAR PURPOSE.
+
+The following tesseroxide files are derived from libtiff 4.7.2:
+
+  src/io/ccitt.rs       tif_fax3.c, tif_fax3.h, tools/mkg3states.c / tif_fax3sm.c (CCITT
+                        RLE/G3/G4 decoder and its state tables)
+  src/io/ccitt_ref.rs   test reference CCITT decoder (same code tables)
+  src/io/lzw.rs         tif_lzw.c (LZWDecode, LZWDecodeCompat)
+  src/io/tiff.rs        tif_open.c, tif_dirread.c, tif_read.c, tif_strip.c,
+                        tif_getimage.c, tif_color.c (YCbCr, CIE L*a*b*), tif_predict.c,
+                        tif_dumpmode.c, tif_packbits.c, tif_zip.c, tif_zstd.c, tif_lzma.c,
+                        tif_jpeg.c (directory reading, strip handling, predictor, codec
+                        semantics)
+  src/render/g4.rs      tif_fax3.c (Fax3Encode2DRow, Fax4PostEncode)
+  src/render/pdf.rs     tif_dirwrite.c (word alignment of the directory offset)
+
+===============================================================================
+5. zlib
+https://zlib.net/
+
+  zlib 1.2.12
+  Copyright (C) 1995-2022 Jean-loup Gailly and Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  Jean-loup Gailly        Mark Adler
+  jloup@gzip.org          madler@alumni.caltech.edu
+
+The following tesseroxide files are altered versions (translations to Rust) of zlib 1.2.12
+code; they are not the original software:
+
+  src/io/inflate.rs     inflate.c, inftrees.c, adler32.c (inflate with zlib's error
+                        behaviour; with a reworked fast decoding loop)
+  src/render/zlib.rs    deflate.c, trees.c (level 6 deflate, byte-identical output)
+
+===============================================================================
+6. OpenJPEG
+https://www.openjpeg.org/  https://github.com/uclouvain/openjpeg
+
+  The copyright in this software is being made available under the 2-clauses
+  BSD License, included below. This software may be subject to other third
+  party and contributor rights, including patent rights, and no such rights
+  are granted under this license.
+
+  Copyright (c) 2002-2014, Universite catholique de Louvain (UCL), Belgium
+  Copyright (c) 2002-2014, Professor Benoit Macq
+  Copyright (c) 2003-2014, Antonin Descampe
+  Copyright (c) 2003-2009, Francois-Olivier Devaux
+  Copyright (c) 2005, Herve Drolon, FreeImage Team
+  Copyright (c) 2002-2003, Yannick Verschueren
+  Copyright (c) 2001-2003, David Janssens
+  Copyright (c) 2011-2012, Centre National d'Etudes Spatiales (CNES), France
+  Copyright (c) 2012, CS Systemes d'Information, France
+  Copyright (c) 2006-2007, Parvatha Elangovan
+  Copyright (c) 2007, Jonathan Ballard <dzonatas@dzonux.net>
+  Copyright (c) 2007, Callum Lerwick <seg@haxxed.com>
+  Copyright (c) 2008, Jerome Fimes, Communications & Systemes <jerome.fimes@c-s.fr>
+  Copyright (c) 2010-2011, Kaori Hagihara
+  Copyright (c) 2012, Carl Hetherington
+  Copyright (c) 2017, IntoPIX SA <support@intopix.com>
+  and, for the HTJ2K block decoder (ht_dec.c, t1_ht_luts.h):
+  Copyright (c) 2021, Aous Naman
+  Copyright (c) 2021, Kakadu Software Pty Ltd, Australia
+  Copyright (c) 2021, The University of New South Wales, Australia
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions
+  are met:
+  1. Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+  2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS `AS IS'
+  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+  ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+
+The following tesseroxide files are derived from OpenJPEG 2.5.4:
+
+  src/io/jp2/boxes.rs      jp2.c
+  src/io/jp2/j2k.rs        j2k.c
+  src/io/jp2/tcd.rs        tcd.c, t2.c, pi.c, bio.c, tgt.c
+  src/io/jp2/t1.rs         t1.c, mqc.c, mqc_inl.h
+  src/io/jp2/tables.rs     t1_luts.h, mqc.c (tables)
+  src/io/jp2/ht.rs         ht_dec.c
+  src/io/jp2/ht_tables.rs  t1_ht_luts.h
+  src/io/jp2/dwt.rs        dwt.c, mct.c
+  src/io/jp2/mod.rs        decoder setup (openjpeg.c) together with Leptonica jp2kio.c
+
+===============================================================================
+7. C++ standard library algorithms
+
+Tesseract's output depends on the order in which std::sort / std::nth_element leave
+equal-keyed elements and on std::hash<std::string>, so these are imitated per standard
+library.
+
+7a. LLVM libc++ (https://libcxx.llvm.org/) and Microsoft STL (https://github.com/microsoft/STL)
+    Both are licensed under the Apache License v2.0 with LLVM Exceptions
+    (SPDX: Apache-2.0 WITH LLVM-exception; llvm-project LICENSE.TXT, microsoft/STL
+    LICENSE.txt). libc++ is part of the LLVM Project; its contributors are listed in
+    libcxx/CREDITS.TXT. Microsoft STL (microsoft/STL NOTICE.txt):
+
+      Microsoft C++ Standard Library
+      Copyright (c) Microsoft Corporation
+
+    The further notices in microsoft/STL NOTICE.txt belong to other parts of that
+    library (charconv, format, Unicode data), not to <algorithm>. The Apache License 2.0
+    text is in LICENSE; the LLVM exceptions read:
+
+    ---- LLVM Exceptions to the Apache 2.0 License ----
+
+    As an exception, if, as a result of your compiling your source code, portions
+    of this Software are embedded into an Object form of such source code, you
+    may redistribute such embedded portions in such Object form without complying
+    with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+    In addition, if you combine or link compiled forms of this Software with
+    software that is licensed under the GPLv2 ("Combined Software") and if a
+    court of competent jurisdiction determines that the patent provision (Section
+    3), the indemnity provision (Section 9) or other Section of the License
+    conflicts with the conditions of the GPLv2, you may retroactively and
+    prospectively choose to deem waived or otherwise exclude such Section(s) of
+    the License, but only in their entirety and only with respect to the Combined
+    Software.
+
+  src/cxxsort.rs (module libcxx), src/page/sort.rs   libc++ <__algorithm/sort.h>,
+                                 nth_element.h, make_heap.h, sort_heap.h (Xcode 26)
+  src/cxxsort.rs (module msvc)   Microsoft STL <algorithm> (_Sort_unchecked, nth_element)
+  src/render/pagexml.rs          libc++ std::hash<std::string> (__murmur2_or_cityhash, 64-bit:
+                                 CityHash64), used for the PAGE XML reading-order id
+
+7b. CityHash: libc++'s 64-bit std::hash<std::string> is an implementation of CityHash64
+    contributed to libc++ (libcxx/CREDITS.TXT: Google Inc., "Copyright owner and contributor
+    of the CityHash algorithm"). src/render/pagexml.rs follows libc++'s
+    <__functional/hash.h>, which is distributed under the license in 7a; no code from
+    Google's separate CityHash distribution is used.
+
+7c. HP/SGI Standard Template Library 3.x (stl_algo.h, stl_heap.h)
+    src/cxxsort.rs (module libstdcxx) is derived from these algorithms. It reproduces the
+    order in which std::sort, std::nth_element, std::make_heap and std::sort_heap leave
+    equal-keyed elements in a Tesseract built with GCC (docs/cxxsort-libstdcxx.md).
+
+      Copyright (c) 1994
+      Hewlett-Packard Company
+
+      Permission to use, copy, modify, distribute and sell this software
+      and its documentation for any purpose is hereby granted without fee,
+      provided that the above copyright notice appear in all copies and
+      that both that copyright notice and this permission notice appear
+      in supporting documentation.  Hewlett-Packard Company makes no
+      representations about the suitability of this software for any
+      purpose.  It is provided "as is" without express or implied warranty.
+
+      Copyright (c) 1996, 1997
+      Silicon Graphics Computer Systems, Inc.
+
+      Permission to use, copy, modify, distribute and sell this software
+      and its documentation for any purpose is hereby granted without fee,
+      provided that the above copyright notice appear in all copies and
+      that both that copyright notice and this permission notice appear
+      in supporting documentation.  Silicon Graphics makes no
+      representations about the suitability of this software for any
+      purpose.  It is provided "as is" without express or implied warranty.
+
+7d. MurmurHash2 (64-bit, MurmurHash64A) by Austin Appleby: "MurmurHash2 was written by
+    Austin Appleby, and is placed in the public domain. The author hereby disclaims
+    copyright to this source code." Implemented from that source in
+    src/render/pagexml.rs (libstdcxx_hash); with seed 0xc70f6907 it gives the value of
+    std::hash<std::string> on 64-bit GNU libstdc++, used for the PAGE XML reading-order
+    id on Linux.
+
+===============================================================================
+8. pytesseract
+https://github.com/madmaze/pytesseract
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+Author Samuel Hoffstaetter, maintainer Matthias Lee, and contributors.
+
+  python/tesseroxide/__init__.py   reproduces pytesseract's public API (function names,
+                                   signatures, Output types, TesseractError) on top of
+                                   tesseroxide
+  python/tests/data/line.png,      unmodified copies (renamed) of the test images
+  page.jpg, page.tiff              tests/data/test_la.png, test.jpg and test.tiff of
+                                   pytesseract (commit df9fce0b5c5ea3cd9182fce8870ab9241d951173)
+
+===============================================================================
+9. Model files
+
+Model files (.traineddata) are NOT distributed with tesseroxide. The Tesseract models
+(tessdata, tessdata_fast, tessdata_best) are licensed under the Apache License 2.0
+by their authors; see https://github.com/tesseract-ocr/tessdata.

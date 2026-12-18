@@ -3,7 +3,6 @@ import { stat } from 'node:fs/promises';
 import type { IPageOpsMetadataSnapshot, IPageIdentityDelta } from '@contracts/electronApiPageOps';
 import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
 import { splitPdfNativeMutationSetIntoBoundedChunks, type TPdfNativeMutationChunk } from '@pdf-core/nativePdfMutationPolicy';
-import type { TDesktopPageOpsMutations } from '@contracts/desktopPdfPageOps';
 import { normalizePageLabelRanges } from '@pdf-core/pdfPageLabels';
 import { isEqual } from 'es-toolkit/predicate';
 import { createPageIdentityDeltaPageMapper } from '@contracts/electronApiPageOps';
@@ -11,16 +10,14 @@ import { requirePageIndex, pageIndexToPageNumber, pageNumberToPageIndex } from '
 import type { TPageNumber } from '@contracts/pageNumbers';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
+import { isRecord } from '@contracts/runtimeGuards';
+import { runDesktopEngine } from '@electron/engine';
 import { readNativePdfCatalogPart } from '@electron/features/page-ops/main/readNativePdfCatalog';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { decodeMetadataSnapshot } from '@contracts/pageOpsPlatformFeature';
 import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 
-const PAGE_METADATA_REMAP_TIMEOUT_MS = 2 * 60 * 1000;
-
 /** The page labels and outline a metadata chunk carries; these chunks hold nothing else. */
-function toMetadataToolPayload({ bookmarks, pageLabels, continuation }: TPdfNativeMutationChunk): TDesktopPageOpsMutations {
+function toMetadataToolPayload({ bookmarks, pageLabels, continuation }: TPdfNativeMutationChunk) {
     return {
         ...(bookmarks === undefined ? {} : { bookmarks }),
         ...(pageLabels === undefined ? {} : { pageLabels }),
@@ -67,7 +64,7 @@ function remapBookmarkItems(
     });
 }
 
-/** Resolve accepted names and pending references before qpdf rewrites identities. */
+/** Resolve accepted names and pending references before the writer rewrites identities. */
 export async function resolvePageMetadataSourceTargets(
     metadata: IPageOpsMetadataSnapshot | undefined,
     sourcePath: string,
@@ -83,18 +80,14 @@ export async function resolvePageMetadataSourceTargets(
                 (item.pageIndex === null && typeof item.originalDestination?.sourceTarget === 'object') ||
                 needsResolution(item.items),
         );
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native bookmark target resolution is unavailable');
-    }
     // The renderer omits bookmarks it has not read since the last reload. The
-    // working PDF still holds them, and qpdf is about to rewrite their pages, so
+    // working PDF still holds them, and the writer is about to rewrite their pages, so
     // read them here instead of letting a deleted page keep its bookmark. An
     // empty tree over a source without one changes nothing, so it is dropped
     // and no remap appends it; one that empties the source's tree stays.
     if (!metadata?.bookmarks?.length) {
         const source = decodeMetadataSnapshot({
-            bookmarks: await readNativePdfCatalogPart(binaryPath, sourcePath, 'bookmarks', {
+            bookmarks: await readNativePdfCatalogPart(sourcePath, 'bookmarks', {
                 ...options,
                 commandLabel: 'evb-pdf-page-ops(source-bookmarks)',
             }),
@@ -105,7 +98,7 @@ export async function resolvePageMetadataSourceTargets(
     }
     // The page engine carries the document's own page labels; only labels the
     // renderer has not saved yet are written over its output.
-    if (metadata.pageLabelRanges !== undefined && (await hasSourcePageLabels(metadata.pageLabelRanges, binaryPath, sourcePath, options))) {
+    if (metadata.pageLabelRanges !== undefined && (await hasSourcePageLabels(metadata.pageLabelRanges, sourcePath, options))) {
         const { pageLabels: _labels, pageLabelRanges: _ranges, ...rest } = metadata;
         metadata = rest;
     }
@@ -120,18 +113,22 @@ export async function resolvePageMetadataSourceTargets(
             items: metadata.bookmarks?.slice() ?? [],
         },
     })) {
-        const snapshot = await runDesktopPageOpsWasm(
-            binaryPath,
-            { kind: 'readCatalogWithMutations', inputPath: sourcePath, mutations: toMetadataToolPayload(chunk) },
+        const { report } = await runDesktopEngine(
             {
-                ...options,
-                timeoutMs: PAGE_METADATA_REMAP_TIMEOUT_MS,
-                maxResponseBytes: 64 * 1024 * 1024,
-                commandLabel: 'evb-pdf-page-ops(source-bookmark-targets)',
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'readCatalog',
+                    payload: toMetadataToolPayload(chunk),
+                },
             },
+            [sourcePath],
+            { signal: options.signal },
         );
+        if (!isRecord(report.data)) {
+            throw new Error('Native bookmark target resolution returned an invalid response');
+        }
         const resolved = decodeMetadataSnapshot({
-            ...snapshot,
+            ...report.data,
             untitledBookmarkLabel: metadata.untitledBookmarkLabel,
         });
         if (!resolved.bookmarks) {
@@ -150,11 +147,10 @@ export async function resolvePageMetadataSourceTargets(
 /** Whether `ranges` label the pages as the source's own label tree does. An unreadable tree differs. */
 async function hasSourcePageLabels(
     ranges: readonly IPdfPageLabelRange[],
-    binaryPath: string,
     sourcePath: string,
     options: { signal: AbortSignal; cancelGroup: string },
 ) {
-    const source = (await readNativePdfCatalogPart(binaryPath, sourcePath, 'pageLabels', {
+    const source = (await readNativePdfCatalogPart(sourcePath, 'pageLabels', {
         ...options,
         commandLabel: 'evb-pdf-page-ops(source-page-labels)',
     }).catch(() => null)) as Array<{ pageIndex: number; style?: IPdfPageLabelRange['style']; prefix?: string; start?: number }> | null;
@@ -380,32 +376,26 @@ export async function applyPageMetadataRemap(input: {
     if (Object.keys(mutations).length === 0) {
         return;
     }
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Cannot safely remap PDF page metadata because the native page tool is unavailable');
-    }
     const workingCopyStat = await stat(input.workingCopyPath, { bigint: true });
     if (!workingCopyStat.isFile() || workingCopyStat.nlink !== 1n) {
         throw new Error('Page metadata remap requires an exclusively owned working-copy inode');
     }
-    // Chunks append in order; each takes its own modification time as it is written.
+    // Chunks apply in order; each takes its own modification time as it is written.
     for (const mutationChunk of splitPdfNativeMutationSetIntoBoundedChunks(mutations)) {
-        await runDesktopPageOpsWasm(
-            binaryPath,
+        await runDesktopEngine(
             {
-                kind: 'saveMutations',
-                inputPath: input.workingCopyPath,
-                outputPath: input.workingCopyPath,
-                mutations: toMetadataToolPayload(mutationChunk),
-                modifiedAt: createNativeModifiedAt(),
-                mode: 'in-place',
+                kind: 'pdf-operation',
+                options: {
+                    operation: 'saveMutationsReported',
+                    afterPage: 0,
+                    payload: {
+                        ...toMetadataToolPayload(mutationChunk),
+                        modifiedAt: createNativeModifiedAt(),
+                    },
+                },
             },
-            {
-                timeoutMs: PAGE_METADATA_REMAP_TIMEOUT_MS,
-                commandLabel: 'evb-pdf-page-ops(page-metadata-remap)',
-                signal: input.signal,
-                cancelGroup: input.cancelGroup,
-            },
+            [input.workingCopyPath],
+            { outputPath: input.workingCopyPath, signal: input.signal },
         );
     }
 }

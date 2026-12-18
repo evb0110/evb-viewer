@@ -14,9 +14,8 @@ import { lifecycle, openPdfFromChooser, settleActiveOpen } from './documentLifec
 import { showScanCleanupSurface } from './scanCleanupUiTestHelpers';
 
 const modelUrl = getOcrModelDownloadUrl('heb');
-const tesseract = 'evb-tesseract.wasm';
-const tesseractPath = browserWasmPath(tesseract);
-const compileWorker = 'browserToolPanelCompile.worker';
+const engineWasm = 'evb-engine.wasm';
+const engineWasmPath = browserWasmPath(engineWasm);
 const modelRequest = /tessdata_best|\.traineddata(?:[?#]|$)/u;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -30,9 +29,6 @@ interface ICdpPacket {
         targetInfo: { type: string; url: string };
         request?: { url: string };
         requestId?: string;
-        dataLength?: number;
-        encodedDataLength?: number;
-        args?: Array<{ value?: string }>;
     };
 }
 
@@ -87,9 +83,7 @@ async function traceTargets(profile: string) {
     const [port, endpoint] = await readDevToolsActivePort(profile);
     const socket = new WebSocket(`ws://127.0.0.1:${port}${endpoint}`);
     await once(socket, 'open');
-    const requests = new Map<string, { target: string; url: string; binaryBytes: number; wireBytes: number }>();
-    const compileCalls = new Map<string, string[]>();
-    const liveCompilers = new Set<string>();
+    const requests: { target: string; url: string }[] = [];
     const errors: string[] = [];
     const targets = new Map<string, string>();
     const pending = new Map<number, (error?: string) => void>();
@@ -114,43 +108,17 @@ async function traceTargets(profile: string) {
                 targetInfo: { type, url },
             } = packet.params;
             targets.set(sessionId, url || type);
-            const isCompilerWorker = type === 'worker' && url.includes(compileWorker);
             void (async () => {
                 try {
                     const setup: Promise<void>[] = [];
                     if (type === 'page' || type === 'service_worker' || type === 'worker') {
                         setup.push(send('Target.setAutoAttach', autoAttach, sessionId), send('Network.enable', {}, sessionId));
                     }
-                    if (isCompilerWorker) {
-                        liveCompilers.add(sessionId);
-                        compileCalls.set(sessionId, []);
-                        setup.push(
-                            send('Runtime.enable', {}, sessionId),
-                            send(
-                                'Runtime.evaluate',
-                                {
-                                    expression: `for (const name of ['compile','compileStreaming','instantiate','instantiateStreaming','Instance','Memory']) {
-                                WebAssembly[name] = new Proxy(WebAssembly[name], {
-                                    apply(target, receiver, args) {
-                                        console.info('pw12b-wasm', name);
-                                        return Reflect.apply(target, receiver, args);
-                                    },
-                                    construct(target, args, receiver) {
-                                        console.info('pw12b-wasm', name);
-                                        return Reflect.construct(target, args, receiver);
-                                    },
-                                });
-                            }`,
-                                },
-                                sessionId,
-                            ),
-                        );
-                    }
                     if (setup.length > 0) {
                         await Promise.all(setup);
                     }
                 } catch (error) {
-                    // A panel can terminate its speculative worker before CDP finishes attaching.
+                    // A short job can terminate its worker before CDP finishes attaching.
                     if (!(error instanceof Error && error.message.endsWith(': Session with given id not found.'))) {
                         errors.push(String(error));
                     }
@@ -159,32 +127,12 @@ async function traceTargets(profile: string) {
                 }
             })();
         }
-        const requestKey = `${packet.sessionId}:${packet.params?.requestId}`;
         if (packet.method === 'Network.requestWillBeSent' && packet.params?.request) {
-            requests.set(requestKey, {
-                target: targets.get(packet.sessionId ?? '') ?? '',
-                url: packet.params.request.url,
-                binaryBytes: 0,
-                wireBytes: 0,
-            });
-        }
-        // Count each chunk as received, including requests ended when a compiler is terminated.
-        if (packet.method === 'Network.dataReceived') {
-            const request = requests.get(requestKey);
-            if (request) {
-                request.binaryBytes += packet.params?.dataLength ?? 0;
-                request.wireBytes += packet.params?.encodedDataLength ?? 0;
-            }
-        }
-        if (packet.method === 'Runtime.consoleAPICalled' && packet.params?.args?.[0]?.value === 'pw12b-wasm') {
-            compileCalls.get(packet.sessionId ?? '')?.push(packet.params.args[1]!.value!);
-        }
-        if (packet.method === 'Target.detachedFromTarget' && packet.params) {
-            liveCompilers.delete(packet.params.sessionId);
+            requests.push({ target: targets.get(packet.sessionId ?? '') ?? '', url: packet.params.request.url });
         }
     });
     await send('Target.setAutoAttach', autoAttach);
-    return { requests: () => [...requests.values()], compileCalls, liveCompilers, errors, close: () => socket.close() };
+    return { requests: () => requests, errors, close: () => socket.close() };
 }
 
 async function fixtureServer(isolated: boolean, expect: ExpectStatic) {
@@ -218,62 +166,36 @@ async function fixtureServer(isolated: boolean, expect: ExpectStatic) {
     return { origin: `http://127.0.0.1:${address.port}`, requests, close: () => server.close() };
 }
 
-interface IModuleProbe {
-    compiled: Array<{ path: string; digest: string }>;
-    handedOff: Array<{ path: string; digest: string }>;
-    compilerCreated: number;
-    compilerTerminated: number;
-    compilerErrors: string[];
-}
-
+// Simulate an engine host where WebAssembly.Module cannot be cloned.
+// A cold worker must still compile the same checked binary and finish OCR.
 async function moduleProbe(page: Page, cold: boolean) {
     await page.addInitScript(
-        ({ cold, compileWorker, preloadType }) => {
-            const probe: IModuleProbe = { compiled: [], handedOff: [], compilerCreated: 0, compilerTerminated: 0, compilerErrors: [] };
-            Reflect.set(window, '__panelCompileProbe', probe);
+        ({ cold, preloadType }) => {
+            const received: { path: string; digest: string }[] = [];
+            Reflect.set(window, '__engineModules', received);
             window.Worker = class extends Worker {
-                private readonly workerUrl: string;
-
+                private readonly isEngine: boolean;
                 constructor(url: URL | string, options?: WorkerOptions) {
-                    const workerUrl = String(url);
-                    if (cold && workerUrl.includes(compileWorker)) {
-                        throw new DOMException('Cold control');
-                    }
                     super(url, options);
-                    this.workerUrl = workerUrl;
-                    if (workerUrl.includes(compileWorker)) {
-                        probe.compilerCreated += 1;
-                        this.addEventListener('message', ({ data }) => {
-                            if (data?.type === preloadType && data.module instanceof WebAssembly.Module) {
-                                probe.compiled.push({ path: data.path, digest: data.digest });
-                            }
-                        });
-                        this.addEventListener('error', (event) => {
-                            probe.compilerErrors.push(event.message || 'worker error');
-                        });
-                    }
+                    this.isEngine = options?.name === 'Document engine';
                 }
-
-                override terminate() {
-                    if (this.workerUrl.includes(compileWorker)) {
-                        probe.compilerTerminated += 1;
-                    }
-                    super.terminate();
-                }
-
                 override postMessage(data: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
-                    if (this.workerUrl.includes('browserOcrEngine.worker') && data && Reflect.get(data, 'type') === preloadType) {
-                        probe.handedOff.push({ path: Reflect.get(data, 'path'), digest: Reflect.get(data, 'digest') });
+                    if (this.isEngine && data && Reflect.get(data, 'type') === preloadType) {
+                        if (cold) {
+                            throw new DOMException('Module clone unavailable', 'DataCloneError');
+                        }
+                        received.push({ path: Reflect.get(data, 'path'), digest: Reflect.get(data, 'digest') });
                     }
                     Reflect.apply(super.postMessage, this, [data, transfer ?? []]);
                 }
             };
         },
-        { cold, compileWorker, preloadType: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE },
+        { cold, preloadType: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE },
     );
 }
 
-const readProbe = (page: Page): Promise<IModuleProbe> => page.evaluate(() => Reflect.get(window, '__panelCompileProbe'));
+const readModules = (page: Page): Promise<{ path: string; digest: string }[]> =>
+    page.evaluate(() => Reflect.get(window, '__engineModules'));
 const readInventory = (page: Page) =>
     page.evaluate(async () => {
         const keys = await caches.keys();
@@ -346,25 +268,9 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                 const inventory = await readInventory(page);
                 expect(inventory.filter((url) => modelRequest.test(url))).toEqual([]);
 
+                const priorModules = (await readModules(page)).length;
+                const priorRequests = trace.requests().length;
                 const ocr = await openOcr(page);
-                if (run === 'warm') {
-                    try {
-                        await expect
-                            .poll(async () => (await readProbe(page)).compiled.some(({ path }) => path.endsWith(tesseractPath)), {
-                                timeout: 10_000,
-                            })
-                            .toBe(true);
-                    } catch (error) {
-                        const probeState = await readProbe(page).catch(() => null);
-                        throw new Error(
-                            `No OCR module returned by the compiler. Probe: ${JSON.stringify(probeState)}. Requests: ${JSON.stringify(trace.requests().filter(({ target }) => target.includes(compileWorker)))}. CDP errors: ${JSON.stringify(trace.errors)}`,
-                            { cause: error },
-                        );
-                    }
-                    // CDP delivers the compile event separately from the module message in the page.
-                    await expect.poll(() => [...trace.compileCalls.values()]).toEqual([['compile']]);
-                }
-
                 if (run === 'unused') {
                     await ocr.getByRole('button', { name: 'Close', exact: true }).last().click();
                     await ocr.waitFor({ state: 'hidden' });
@@ -381,6 +287,13 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                     await page.getByRole('button', { name: 'Back', exact: true }).click();
                     await page.locator('.scan-cleanup-surface').waitFor({ state: 'hidden' });
                     expect(await readInventory(page)).toEqual(inventory);
+                    // The PDF open already compiled the shared document engine.
+                    expect(
+                        trace
+                            .requests()
+                            .slice(priorRequests)
+                            .filter(({ url }) => url.endsWith(engineWasmPath)),
+                    ).toEqual([]);
                     expect(trace.requests().filter(({ url }) => modelRequest.test(url))).toEqual([]);
                     expect(fixture.requests.filter((url) => modelRequest.test(url))).toEqual([]);
                 } else {
@@ -402,16 +315,18 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                             .map(({ url }) => url),
                     ).toEqual([modelUrl]);
                     expect(fixture.requests.filter((url) => modelRequest.test(url))).toEqual(['/__models/heb.traineddata']);
-                    const { handedOff } = await readProbe(page);
+                    const handedOff = (await readModules(page)).slice(priorModules);
+                    const engineRequests = trace
+                        .requests()
+                        .slice(priorRequests)
+                        .filter(({ url }) => url.endsWith(engineWasmPath));
                     if (run === 'warm') {
-                        const digest = sha256(await readFile(resolve('public/wasm', tesseract)));
-                        expect(handedOff).toEqual([{ path: new URL(tesseractPath, origin).href, digest }]);
-                        expect(
-                            trace
-                                .requests()
-                                .filter(({ url }) => url.endsWith(tesseractPath))
-                                .map(({ target }) => target),
-                        ).toEqual([expect.stringContaining(compileWorker)]);
+                        const digest = sha256(await readFile(resolve('public/wasm', engineWasm)));
+                        expect(handedOff.length).toBeGreaterThan(0);
+                        for (const message of handedOff) {
+                            expect(message).toEqual({ path: new URL(engineWasmPath, origin).href, digest });
+                        }
+                        expect(engineRequests).toEqual([]);
                         const search = page.getByRole('tab', { name: 'Search', exact: true });
                         if (!(await search.isVisible())) {
                             await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
@@ -423,26 +338,11 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                         await expect.poll(() => page.locator('.document-search-results').innerText()).toContain('1 result for “הַקְדְשָה”');
                     } else {
                         expect(handedOff).toEqual([]);
-                        expect(
-                            trace
-                                .requests()
-                                .filter(({ url }) => url.endsWith(tesseractPath))
-                                .map(({ target }) => target),
-                        ).toEqual([expect.stringContaining('browserOcrEngine.worker')]);
+                        expect(engineRequests.length).toBeGreaterThan(0);
+                        for (const { target } of engineRequests) {
+                            expect(target).toContain('engine.worker');
+                        }
                     }
-                }
-                await expect.poll(() => trace.liveCompilers.size).toBe(0);
-                for (const calls of trace.compileCalls.values()) {
-                    expect(calls).toEqual(calls.length ? ['compile'] : []);
-                }
-                const speculativeTransfers = trace
-                    .requests()
-                    .filter(({ target, url }) => target.includes(compileWorker) && new URL(url).pathname.endsWith('.wasm'));
-                expect(new Set(speculativeTransfers.map(({ url }) => url)).size).toBe(speculativeTransfers.length);
-                for (const { url, binaryBytes, wireBytes } of speculativeTransfers) {
-                    expect(url.startsWith(new URL('/wasm/', origin).href)).toBe(true);
-                    expect(binaryBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
-                    expect(wireBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
                 }
                 expect(trace.errors).toEqual([]);
             } finally {
@@ -457,16 +357,13 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
     }
 }
 
-// Run trials sequentially inside the Vitest worker: launching multiple persistent
-// Chromium contexts concurrently inside a 2-worker CI shard starves CDP worker
-// resumption against PANEL_PREWARM_WORKER_LIFETIME_MS.
-describe('browser tool panel compile prewarm', () => {
+describe('browser document engine reuse', () => {
     for (const mode of modes) {
         it.skipIf(mode.mv3 && !chrome128)(`opens and closes all panels with empty OCR CacheStorage in ${mode.name}`, ({ expect }) =>
             runTrial(mode, 'unused', expect),
         );
     }
-    it('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', ({ expect }) =>
+    it('downloads only the requested OCR model and falls back to local compilation when cloning fails', ({ expect }) =>
         runTrial(modes[0]!, 'cold', expect));
     it('uses the worker-produced module with its exact digest on a real OCR run', ({ expect }) => runTrial(modes[0]!, 'warm', expect));
 });

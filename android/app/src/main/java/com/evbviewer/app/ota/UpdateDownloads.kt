@@ -16,6 +16,9 @@ import androidx.webkit.WebViewCompat
 import com.evbviewer.app.BridgeAbi
 import com.evbviewer.app.BuildConfig
 import com.evbviewer.app.MainActivity
+import com.evbviewer.app.R
+import com.evbviewer.app.UPDATE_ROUTE
+import com.evbviewer.app.postAlert
 
 internal const val UPDATE_JOB = 7402
 private const val HANDOFF_GRACE_MS = 5_000L
@@ -122,7 +125,7 @@ internal object UpdateDownloads {
             publish(state.copy(phase = "error"))
             return false
         }
-        (activity as? MainActivity)?.offerUpdateNotifications()
+        (activity as? MainActivity)?.offerNotifications()
         return true
     }
 
@@ -137,13 +140,14 @@ internal object UpdateDownloads {
         publish(state.copy(phase = if (state.offer != null) "available" else "idle"))
     }
 
-    fun stop(signal: CancellationSignal, retry: Boolean): Boolean {
+    fun stop(context: Context, signal: CancellationSignal, retry: Boolean): Boolean {
         if (execution !== signal || publication?.claim() == false) return false
         signal.cancel()
         execution = null
         publication = null
         val state = current ?: return false
         publish(state.copy(phase = if (retry) "downloading" else "error", received = 0, total = 0))
+        if (!retry) context.postAlert(R.string.update_failed, UPDATE_ROUTE)
         return true
     }
 
@@ -224,6 +228,10 @@ internal object UpdateDownloads {
                     publication = null
                     finish()
                     publish(result)
+                    when (result.phase) {
+                        "downloaded" -> app.postAlert(R.string.update_ready, UPDATE_ROUTE)
+                        "error" -> app.postAlert(R.string.update_failed, UPDATE_ROUTE)
+                    }
                 }
             }, finishDelay)
         }

@@ -1,4 +1,4 @@
-import { writePageOpsWorkerHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
+import { writeDesktopEngineHoldHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -1277,22 +1277,14 @@ describe('Electron E2E - Annotation Lifecycle', () => {
         const held = join(scratch, 'held');
         const released = join(scratch, 'released');
         // Hold the successful reply from one real annotation parse.
-        const extraEnv = writePageOpsWorkerHook(
-            join(scratch, 'native-readback.cjs'),
-            `
-const emit = Worker.prototype.emit;
-Worker.prototype.emit = function(event, ...args) {
-    const [reply] = args;
-    if (event !== 'message' || reply?.kind !== 'parseAnnotations' || reply.ok !== true || !fs.existsSync(${JSON.stringify(armed)})) {
-        return emit.call(this, event, ...args);
-    }
-    fs.rmSync(${JSON.stringify(armed)});
-    fs.writeFileSync(${JSON.stringify(held)}, 'real parse completed');
-    waitForPath(this, ${JSON.stringify(released)}, true, () => emit.call(this, event, ...args));
-    return true;
-};
-`,
-        );
+        const extraEnv = writeDesktopEngineHoldHook(join(scratch, 'native-readback.cjs'), {
+            armedPath: armed,
+            heldPath: held,
+            releasedPath: released,
+            operations: ['parseAnnotationsToSink'],
+            consumeArmed: true,
+            onlyOnSuccess: true,
+        });
         const { page } = await sessionFixture.restart({ hard: true, extraEnv });
         const release = () => writeFileSync(released, 'release real annotation readback');
         onTestFinished(async () => {

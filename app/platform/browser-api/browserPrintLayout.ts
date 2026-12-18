@@ -1,13 +1,21 @@
 import { getBrowserHostPrinter } from '@app/platform/browser/externalDocuments';
 import type { TPdfViewMode, TPrintOrientation } from '@contracts/shared';
 import type { TDocumentRef } from '@contracts/documentRef';
-import type { IBrowserPageOpsWorkerResultMap } from '@contracts/browserPageOpsWorker';
+import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeatureSchemas';
+import { isAbortError } from '@contracts/isAbortError';
 import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {
+    blobToUint8Array,
+    getBrowserEngineErrorCode,
+    isBrowserQuotaExceededError,
+    runBrowserPdfOperation,
+} from '@app/platform/browser-api/browserPdfOperation';
 import { preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
+import { getErrorMessage } from '@app/utils/error';
+import * as v from 'valibot';
 
-type TPrintLayoutReport = Extract<IBrowserPageOpsWorkerResultMap['printLayoutFile'], { status: 'written' }>['report'];
+type TPrintLayoutReport = v.InferOutput<typeof PDF_PRINT_LAYOUT_REPORT_SCHEMA>;
 
 export interface IBrowserPrintLayoutOptions {
     /** 1-based source pages; none lays out every page. */
@@ -18,9 +26,10 @@ export interface IBrowserPrintLayoutOptions {
 }
 
 /**
- * Lays out `source` on print sheets into a new transient store document `fileName`. A worker runs operation 40
- * over `source` by range and writes the sheets straight into the document's store file; a store without files
- * takes the sheets from the worker's bounded memory instead. The caller removes the returned document.
+ * Lays out `source` on print sheets into a new transient store document `fileName`.
+ * `evb-engine` runs `printLayoutFile` over `source` by range and writes the sheets straight
+ * into `outputPath` when OPFS-backed, or returns an output Blob for memory-backed stores.
+ * The caller removes the returned document.
  */
 export async function writeBrowserPrintLayoutDocument(fileName: string, source: Blob, options: IBrowserPrintLayoutOptions) {
     const ref = await browserDocumentStore.createStoredDocument(fileName, new Uint8Array(), {
@@ -35,29 +44,40 @@ export async function writeBrowserPrintLayoutDocument(fileName: string, source: 
             ref,
             null,
             async (_empty, output) => {
-                const result = await runBrowserPageOpsWorkerRequest(
-                    'printLayoutFile',
-                    {
-                        source,
-                        pageNumbers: [...(options.pageNumbers ?? [])],
-                        viewMode: options.viewMode,
-                        orientation: options.orientation,
-                        output,
-                    },
-                    { dedicated: true, requireWorker: true, ...(options.signal ? { signal: options.signal } : {}) },
-                );
-                if (result.status === 'storage-full') {
-                    throw new DOMException("The browser's storage is full. Free space for this site and try again.", 'QuotaExceededError');
-                }
-                if (result.status === 'failed') {
-                    throw new PdfPageOpsCapabilityError(
-                        result.error.code === 'too-large' ? 'too-large' : 'native-failure',
-                        result.error.message,
-                        { operation: 'print layout' },
+                let result;
+                try {
+                    result = await runBrowserPdfOperation(
+                        {
+                            operation: 'printLayoutFile',
+                            pages: [...(options.pageNumbers ?? [])],
+                            payload: `${options.viewMode} ${options.orientation}`,
+                        },
+                        [source],
+                        {
+                            ...(options.signal ? { signal: options.signal } : {}),
+                            ...(output !== null ? { outputPath: output } : {}),
+                        },
                     );
+                } catch (error) {
+                    if (isAbortError(error) || isBrowserQuotaExceededError(error)) {
+                        throw error;
+                    }
+                    const code = getBrowserEngineErrorCode(error);
+                    throw new PdfPageOpsCapabilityError(code === 'too-large' ? 'too-large' : 'native-failure', getErrorMessage(error), {
+                        operation: 'print layout',
+                    });
                 }
-                laidOut = { pageCount: result.pageCount, report: result.report };
-                return result.data;
+                const report = v.parse(PDF_PRINT_LAYOUT_REPORT_SCHEMA, result.report.data, { abortEarly: true });
+                laidOut = { pageCount: result.report.pageCount, report };
+                if (output === null) {
+                    if (!result.output) {
+                        throw new PdfPageOpsCapabilityError('native-failure', 'Document engine returned no print layout output', {
+                            operation: 'print layout',
+                        });
+                    }
+                    return blobToUint8Array(result.output);
+                }
+                return undefined;
             },
             { imported: true },
         );
@@ -101,8 +121,8 @@ export type TPreparePdfForBrowserPrintRequest =
 /**
  * The PDF a browser print renders. Original size keeps `source` and adds its print appearances; a composed
  * print lays the selected pages out on sheets in a transient store document, released by the caller once
- * printed. Operation 40 reads single automatic sheets with no page list as the appearance pass, so a composed
- * print of single automatic sheets names its pages.
+ * printed. `printLayoutFile` reads single automatic sheets with no page list as the appearance pass, so a
+ * composed print of single automatic sheets names its pages.
  */
 export async function prepareBrowserPdfForPrint(request: TPreparePdfForBrowserPrintRequest): Promise<TPreparedBrowserPrintPdf> {
     if (request.mode === 'original-size') {

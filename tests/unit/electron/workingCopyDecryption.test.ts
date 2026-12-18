@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
-import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION } from '@contracts/pdfPageOpsWire.generated';
 
 const mocks = vi.hoisted(() => ({
     run: vi.fn(),
@@ -15,10 +14,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ app: { getPath: () => mocks.root } }));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: () => '/mock/evb-pdf-page-ops.wasm' }));
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({ runDesktopPageOpsWasm: mocks.run }));
-vi.mock('fs/promises', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('fs/promises')>();
+vi.mock('@electron/engine', () => ({ runDesktopEngine: mocks.run }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
     return {
         ...actual,
         writeFile: (...args: Parameters<typeof actual.writeFile>) => {
@@ -41,7 +39,20 @@ vi.mock('fs/promises', async (importOriginal) => {
 const { decryptWorkingCopyWithWriter, encodePdfPasswordBytes } = await import('@electron/file-access/workingCopyDecryption');
 const sourceBytes = '%PDF-1.7\n/Encrypt\n';
 const plainBytes = '%PDF-1.7\nplain\n';
-const rewritten = { outcome: 'rewritten', wasEncrypted: true, revision: 6 } as const;
+const rewritten = {
+    format: PDF_DECRYPT_OUTCOME_FORMAT,
+    schemaVersion: PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
+    outcome: 'rewritten',
+    wasEncrypted: true,
+    revision: 6,
+} as const;
+const opened = {
+    format: PDF_DECRYPT_OUTCOME_FORMAT,
+    schemaVersion: PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
+    outcome: 'opened',
+    wasEncrypted: false,
+    revision: null,
+} as const;
 
 describe('working-copy PDF decryption', () => {
     let sourcePath: string;
@@ -69,18 +80,23 @@ describe('working-copy PDF decryption', () => {
             vi.spyOn(fsPromises, 'writeFile'),
             vi.spyOn(fsPromises, 'appendFile'),
         ];
-        const posted = Promise.withResolvers<TDesktopPageOpsRequest<'decrypt'>>();
-        const reply = Promise.withResolvers<typeof rewritten>();
-        mocks.run.mockImplementation(async (_path: string, request: TDesktopPageOpsRequest<'decrypt'>) => {
-            posted.resolve(request);
-            return reply.promise;
-        });
+        const posted = Promise.withResolvers<{ outputPath: string; payload?: unknown }>();
+        const reply = Promise.withResolvers<{
+            output: string | null;
+            report: { pageCount: number; bytes: number; appended: boolean; data: unknown };
+        }>();
+        mocks.run.mockImplementation(
+            async (job: { options: { payload?: unknown } }, _inputs: readonly string[], options?: { outputPath?: string }) => {
+                posted.resolve({ outputPath: options!.outputPath!, payload: job.options.payload });
+                return reply.promise;
+            },
+        );
         const canaryBytes = encodePdfPasswordBytes(canary);
         const request = decryptWorkingCopyWithWriter(sourcePath, canaryBytes);
-        const { outputPath, passwordBytes } = await posted.promise;
+        const { outputPath, payload } = await posted.promise;
         const scratch = dirname(outputPath);
         try {
-            expect(passwordBytes).toEqual(new Uint8Array(expected));
+            expect(payload).toBe(canary);
             const entries = await readdir(scratch, { recursive: true, withFileTypes: true });
             expect(entries.length).toBeGreaterThan(0);
             for (const entry of entries) {
@@ -91,7 +107,7 @@ describe('working-copy PDF decryption', () => {
             }
             await fsPromises.writeFile(outputPath, plainBytes);
         } finally {
-            reply.resolve(rewritten);
+            reply.resolve({ output: outputPath, report: { pageCount: 1, bytes: plainBytes.length, appended: false, data: rewritten } });
         }
         await expect(request).resolves.toEqual({ outcome: 'decrypted', wasEncrypted: true, revision: 6 });
         canaryBytes.fill(0);
@@ -111,21 +127,22 @@ describe('working-copy PDF decryption', () => {
         }
         await expect(readFile(sourcePath, 'utf8')).resolves.toBe(plainBytes);
         await expect(stat(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
-        expect(passwordBytes?.every((byte) => byte === 0)).toBe(true);
+        expect(canaryBytes.every((byte) => byte === 0)).toBe(true);
     });
 
     it.each([
         { password: undefined, expected: undefined },
-        { password: '', expected: [] },
-        { password: 'λ雪', expected: [0xce, 0xbb, 0xe9, 0x9b, 0xaa] },
-        { password: 'a\0\r\nb\r', expected: [97, 0, 13, 10, 98, 13] },
-        { password: 'x'.repeat(4095), expected: Array<number>(4095).fill(120) },
-    ])('preserves the exact password bytes (case %#) and leaves a plain source intact', async ({ password, expected }) => {
+        { password: '', expected: '' },
+        { password: 'λ雪', expected: 'λ雪' },
+        { password: 'a\0\r\nb\r', expected: 'a\0\r\nb\r' },
+        { password: 'x'.repeat(4095), expected: 'x'.repeat(4095) },
+    ])('preserves the exact password string (case %#) and leaves a plain source intact', async ({ password, expected }) => {
         await writeFile(sourcePath, plainBytes);
         const bytes = password === undefined ? undefined : encodePdfPasswordBytes(password);
-        mocks.run.mockImplementation(async (_path: string, request: TDesktopPageOpsRequest<'decrypt'>) => {
-            expect(request.passwordBytes).toEqual(expected === undefined ? undefined : Uint8Array.from(expected));
-            return { outcome: 'opened', wasEncrypted: false, revision: null };
+        mocks.run.mockImplementation(async (job: { options: { operation: string; payload?: unknown } }) => {
+            expect(job.options.operation).toBe('decryptFile');
+            expect(job.options.payload).toBe(expected);
+            return { output: null, report: { pageCount: 1, bytes: 0, appended: false, data: opened } };
         });
         try {
             await expect(decryptWorkingCopyWithWriter(sourcePath, bytes)).resolves.toEqual({
@@ -168,42 +185,14 @@ describe('working-copy PDF decryption', () => {
     it('leaves the source intact when aborted during publication checks', async () => {
         const controller = new AbortController();
         const reason = new Error('cancel before replacement');
-        mocks.run.mockImplementation(async (_path: string, { outputPath }: TDesktopPageOpsRequest<'decrypt'>) => {
-            await writeFile(outputPath, plainBytes);
-            return rewritten;
+        mocks.run.mockImplementation(async (_job: unknown, _inputs: readonly string[], options?: { outputPath?: string }) => {
+            await writeFile(options!.outputPath!, plainBytes);
+            return { output: options!.outputPath!, report: { pageCount: 1, bytes: plainBytes.length, appended: false, data: rewritten } };
         });
         mocks.beforeOutputStat = () => controller.abort(reason);
 
         await expect(decryptWorkingCopyWithWriter(sourcePath, undefined, controller.signal)).rejects.toBe(reason);
         await expect(readFile(sourcePath, 'utf8')).resolves.toBe(sourceBytes);
         await expect(readdir(mocks.root)).resolves.toEqual(['working-copy.pdf']);
-    });
-
-    it.each([undefined, 'needs-password'])('quarantines scratch on unproven exit (native code %s)', async (code) => {
-        const exit = Promise.withResolvers<boolean>();
-        let scratch = '';
-        mocks.run.mockImplementation(
-            async (
-                _path: string,
-                { outputPath }: TDesktopPageOpsRequest<'decrypt'>,
-                options: { onTerminationProof: (proof: Promise<boolean>) => void },
-            ) => {
-                scratch = dirname(outputPath);
-                await writeFile(outputPath, 'partial');
-                options.onTerminationProof(exit.promise);
-                const error = Object.assign(new Error('cancelled'), { code });
-                markUnprovenNativeTermination(error, 'worker exit is unproven');
-                throw error;
-            },
-        );
-
-        try {
-            await expect(decryptWorkingCopyWithWriter(sourcePath)).rejects.toThrow('cancelled');
-            await expect(readFile(join(scratch, 'decrypted.pdf'), 'utf8')).resolves.toBe('partial');
-            await expect(readFile(sourcePath, 'utf8')).resolves.toBe(sourceBytes);
-        } finally {
-            exit.resolve(true);
-        }
-        await vi.waitFor(async () => expect(await readdir(mocks.root)).toEqual(['working-copy.pdf']));
     });
 });

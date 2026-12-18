@@ -15,7 +15,7 @@ import {
 } from '@tests/e2e/electron/helpers/viewerCore';
 import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runExternalQpdfJson } from '@tests/e2e/electron/helpers/externalQpdf';
 import { OVERSIZED_OUTLINE_NAVM_CHUNK, setDjvuNavmChunkInFile } from '@tests/e2e/electron/helpers/djvuFixtureWriter';
 
 const sourcePath = resolve('tests/fixtures/djvu/sources/bookmark-component-ids.djvu');
@@ -107,7 +107,6 @@ describe('DjVu converted bookmark destinations', () => {
             sessionName: () => `e2e-djvu-bookmark-destinations-${Date.now()}`,
             extraEnv: {
                 EVB_E2E_SAVE_DIALOG_PATH: outputPath,
-                EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
             },
         });
         await openDjvuInApp(session.page, sourcePath, 120_000);
@@ -159,13 +158,7 @@ describe('DjVu converted bookmark destinations', () => {
             },
         );
         await expect.poll(() => existsSync(outputPath), { timeout: 300_000 }).toBe(true);
-        const { stdout: outlineJson } = await runDesktopQpdfWasm(
-            { command: 'inspect', inspect: { kind: 'json', key: 'outlines', inputPath: outputPath } },
-            {
-                commandLabel: 'qpdf(e2e-djvu-outlines)',
-            },
-        );
-        const outline = JSON.parse(outlineJson) as {
+        const outline = await runExternalQpdfJson<{
             outlines: Array<{
                 action?: unknown;
                 dest?: unknown;
@@ -173,7 +166,9 @@ describe('DjVu converted bookmark destinations', () => {
                 kids: unknown[];
                 title: string;
             }>;
-        };
+        }>(outputPath, {
+            key: 'outlines',
+        });
         expect(
             outline.outlines.map((entry) => ({
                 hasDestination: entry.dest !== undefined || entry.action !== undefined,

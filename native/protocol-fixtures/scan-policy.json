@@ -1,0 +1,2715 @@
+[
+  {
+    "name": "planScanCleanupCombinePage",
+    "args": [
+      {
+        "sourcePageNumber": 1,
+        "path": "/cleaned.png",
+        "dpi": 360,
+        "resolvedOutputMode": "bw",
+        "metadata": {
+          "outputWidthPx": 1000,
+          "outputHeightPx": 600,
+          "canvasWidthPx": 1000,
+          "canvasHeightPx": 600,
+          "layoutClassification": "single-uncut-page",
+          "skewApplied": false,
+          "inputWidthPx": 1000,
+          "inputHeightPx": 600,
+          "placementOffsetXPx": 95,
+          "placementOffsetYPx": 45,
+          "forwardTransform": {
+            "matrix": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ]
+          },
+          "rotationDegrees": 0,
+          "intrinsicRasterWidthPx": 1000,
+          "intrinsicRasterHeightPx": 600,
+          "matchedCanvasContentWidthPx": 500,
+          "matchedCanvasContentHeightPx": 300,
+          "pdfImagePlacement": {
+            "xPoints": 19,
+            "yPoints": 51,
+            "widthPoints": 100,
+            "heightPoints": 60
+          }
+        },
+        "bilevelPath": "/cleaned.pbm"
+      },
+      null
+    ],
+    "result": {
+      "kind": "image",
+      "pageSize": [
+        200,
+        120
+      ],
+      "composite": "/cleaned.pbm",
+      "placement": [
+        19,
+        51,
+        100,
+        60
+      ]
+    }
+  },
+  {
+    "name": "planScanCleanupCombinePage",
+    "args": [
+      {
+        "sourcePageNumber": 1,
+        "path": "/cleaned.png",
+        "dpi": 360,
+        "resolvedOutputMode": "bw",
+        "metadata": {
+          "outputWidthPx": 1000,
+          "outputHeightPx": 600,
+          "canvasWidthPx": 800,
+          "canvasHeightPx": 480,
+          "layoutClassification": "single-uncut-page",
+          "skewApplied": false,
+          "inputWidthPx": 1000,
+          "inputHeightPx": 600,
+          "placementOffsetXPx": 95,
+          "placementOffsetYPx": 45,
+          "forwardTransform": {
+            "matrix": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ]
+          },
+          "rotationDegrees": 0,
+          "intrinsicRasterWidthPx": 1000,
+          "intrinsicRasterHeightPx": 600,
+          "matchedCanvasTargetWidthPoints": 160,
+          "matchedCanvasTargetHeightPoints": 96,
+          "matchedCanvasContentWidthPx": 500,
+          "matchedCanvasContentHeightPx": 300,
+          "pdfImagePlacement": {
+            "xPoints": 19,
+            "yPoints": 27,
+            "widthPoints": 100,
+            "heightPoints": 60
+          },
+          "layeredForegroundKind": "stencil",
+          "layeredBackgroundDpi": 180
+        },
+        "backgroundPath": "/plate.ppm",
+        "foregroundMaskPath": "/ink.pbm"
+      },
+      null
+    ],
+    "result": {
+      "kind": "layered-jpeg",
+      "pageSize": [
+        160,
+        96
+      ],
+      "quality": 85,
+      "background": "/plate.ppm",
+      "foregroundMask": "/ink.pbm",
+      "placement": [
+        19,
+        27,
+        100,
+        60
+      ]
+    }
+  },
+  {
+    "name": "planScanCleanupCombinePage",
+    "args": [
+      {
+        "sourcePageNumber": 1,
+        "path": "/cleaned.png",
+        "dpi": 360,
+        "resolvedOutputMode": "bw",
+        "metadata": {
+          "outputWidthPx": 1000,
+          "outputHeightPx": 600,
+          "canvasWidthPx": 800,
+          "canvasHeightPx": 480,
+          "layoutClassification": "single-uncut-page",
+          "skewApplied": false,
+          "inputWidthPx": 1000,
+          "inputHeightPx": 600,
+          "placementOffsetXPx": 95,
+          "placementOffsetYPx": 45,
+          "forwardTransform": {
+            "matrix": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                1,
+                0
+              ],
+              [
+                0,
+                0,
+                1
+              ]
+            ]
+          },
+          "rotationDegrees": 0,
+          "intrinsicRasterWidthPx": 1000,
+          "intrinsicRasterHeightPx": 600,
+          "matchedCanvasTargetWidthPoints": 160,
+          "matchedCanvasTargetHeightPoints": 96,
+          "matchedCanvasContentWidthPx": 500,
+          "matchedCanvasContentHeightPx": 300,
+          "pdfImagePlacement": {
+            "xPoints": 19,
+            "yPoints": 27,
+            "widthPoints": 100,
+            "heightPoints": 60
+          },
+          "layeredForegroundKind": "soft-alpha",
+          "layeredBackgroundDpi": 180,
+          "layeredForegroundDpi": 270
+        },
+        "backgroundPath": "/plate.ppm",
+        "foregroundAlphaPath": "/ink.pgm"
+      },
+      null
+    ],
+    "result": {
+      "kind": "soft-layered-jpeg",
+      "pageSize": [
+        160,
+        96
+      ],
+      "quality": 85,
+      "background": "/plate.ppm",
+      "foregroundAlpha": "/ink.pgm",
+      "placement": [
+        19,
+        27,
+        100,
+        60
+      ]
+    }
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 200,
+        "outputCarriesBinaryLayer": true,
+        "sourceRasterDetected": true
+      }
+    ],
+    "result": 200
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 300,
+        "outputCarriesBinaryLayer": true,
+        "sourceRasterDetected": true
+      }
+    ],
+    "result": 300
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 360,
+        "outputCarriesBinaryLayer": true,
+        "sourceRasterDetected": true
+      }
+    ],
+    "result": 360
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 200,
+        "outputCarriesBinaryLayer": true,
+        "sourceRasterDetected": false
+      }
+    ],
+    "result": 600
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 720,
+        "outputCarriesBinaryLayer": true,
+        "sourceRasterDetected": false
+      }
+    ],
+    "result": 720
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 200,
+        "outputCarriesBinaryLayer": false,
+        "sourceRasterDetected": false
+      }
+    ],
+    "result": 200
+  },
+  {
+    "name": "resolveScanCleanupDocumentGuardrail",
+    "args": [
+      {
+        "width": 9600,
+        "height": 4800
+      },
+      600,
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 1152,
+        "heightPoints": 1152,
+        "rotation": 90
+      }
+    ],
+    "result": {
+      "dpi": 72,
+      "width": 1152,
+      "height": 1152
+    }
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 600,
+        "outputCarriesBinaryLayer": true,
+        "sourceRasterDetected": true
+      }
+    ],
+    "result": 600
+  },
+  {
+    "name": "resolveScanCleanupPlannedDpi",
+    "args": [
+      {
+        "sourceDpi": 600,
+        "outputCarriesBinaryLayer": true,
+        "sourceRasterDetected": true,
+        "maxPixels": 60000000,
+        "guardrail": {
+          "dpi": 72,
+          "width": 1152,
+          "height": 1152
+        }
+      }
+    ],
+    "result": {
+      "sourceDpi": 600,
+      "requestedRenderDpi": 600,
+      "dpi": 484
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "observedLayout": "single-uncut-page",
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-single",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "spread",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "observedLayout": "single-uncut-page",
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "force-two-page",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "observedLayout": "two-page-spread",
+        "automaticSplit": {
+          "xNormalized": 0.485,
+          "rotationDegrees": 0
+        },
+        "sourceCleanupGeometry": {
+          "schemaVersion": 1,
+          "rotationDegrees": 0,
+          "gridWidthPx": 1600,
+          "gridHeightPx": 1250,
+          "verticalOwnership": [
+            {
+              "knots": "AAAAIIAg//+AIAAh"
+            }
+          ],
+          "leafBoundaries": {
+            "leftEndXNormalized": 0.48,
+            "rightStartXNormalized": 0.49,
+            "certification": "kept"
+          }
+        },
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "observedLayout": "two-page-spread",
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "observedLayout": "two-page-spread",
+        "automaticSplit": {
+          "xNormalized": 0.47,
+          "rotationDegrees": 0
+        },
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "automaticSplit": {
+        "xNormalized": 0.47,
+        "rotationDegrees": 0
+      },
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "observedLayout": "page-with-offcut",
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "observedLayout": "page-with-offcut",
+        "automaticSplit": {
+          "xNormalized": 0.08,
+          "rotationDegrees": 0
+        },
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "page-with-offcut",
+      "manualSplit": null,
+      "automaticSplit": {
+        "xNormalized": 0.08,
+        "rotationDegrees": 0
+      },
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "qualityPath": "raster",
+        "observedLayout": "two-page-spread",
+        "sourceCleanupGeometry": {
+          "schemaVersion": 1,
+          "rotationDegrees": 0,
+          "gridWidthPx": 1600,
+          "gridHeightPx": 1250,
+          "verticalOwnership": [
+            {
+              "knots": "AAAAIIAg//+AIAAh"
+            }
+          ],
+          "leafBoundaries": {
+            "leftEndXNormalized": 0.48,
+            "rightStartXNormalized": 0.51,
+            "certification": "kept"
+          }
+        },
+        "automaticSplit": {
+          "xNormalized": 0.5,
+          "rotationDegrees": 0
+        }
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "automaticSplit": {
+        "xNormalized": 0.5,
+        "rotationDegrees": 0
+      },
+      "manualContentBoxes": {},
+      "sourceCleanupGeometry": {
+        "schemaVersion": 1,
+        "rotationDegrees": 0,
+        "gridWidthPx": 1600,
+        "gridHeightPx": 1250,
+        "verticalOwnership": [
+          {
+            "knots": "AAAAIIAg//+AIAAh"
+          }
+        ],
+        "leafBoundaries": {
+          "leftEndXNormalized": 0.48,
+          "rightStartXNormalized": 0.51,
+          "certification": "kept"
+        }
+      },
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "qualityPath": "raster",
+        "observedLayout": "two-page-spread",
+        "sourceCleanupGeometry": {
+          "schemaVersion": 1,
+          "rotationDegrees": 0,
+          "gridWidthPx": 1600,
+          "gridHeightPx": 1250,
+          "verticalOwnership": [
+            {
+              "knots": "AAAAIIAg//+AIAAh"
+            }
+          ],
+          "leafBoundaries": {
+            "leftEndXNormalized": 0.48,
+            "rightStartXNormalized": 0.51,
+            "certification": "kept"
+          }
+        },
+        "automaticSplit": {
+          "xNormalized": 0.52,
+          "rotationDegrees": 0
+        }
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "automaticSplit": {
+        "xNormalized": 0.52,
+        "rotationDegrees": 0
+      },
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 90,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "qualityPath": "raster",
+        "observedLayout": "two-page-spread",
+        "sourceCleanupGeometry": {
+          "schemaVersion": 1,
+          "rotationDegrees": 0,
+          "gridWidthPx": 1600,
+          "gridHeightPx": 1250,
+          "verticalOwnership": [
+            {
+              "knots": "AAAAIIAg//+AIAAh"
+            }
+          ],
+          "leafBoundaries": {
+            "leftEndXNormalized": 0.48,
+            "rightStartXNormalized": 0.51,
+            "certification": "kept"
+          }
+        },
+        "automaticSplit": {
+          "xNormalized": 0.5,
+          "rotationDegrees": 0
+        }
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "automaticSplit": {
+        "xNormalized": 0.5,
+        "rotationDegrees": 0
+      },
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 90,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null,
+          "manualContentBoxes": {
+            "left": {
+              "xNormalized": 0.1,
+              "yNormalized": 0.1,
+              "widthNormalized": 0.35,
+              "heightNormalized": 0.8,
+              "rotationDegrees": 0
+            }
+          }
+        },
+        "dpi": 300,
+        "qualityPath": "raster",
+        "observedLayout": "two-page-spread",
+        "sourceCleanupGeometry": {
+          "schemaVersion": 1,
+          "rotationDegrees": 0,
+          "gridWidthPx": 1600,
+          "gridHeightPx": 1250,
+          "verticalOwnership": [
+            {
+              "knots": "AAAAIIAg//+AIAAh"
+            }
+          ],
+          "leafBoundaries": {
+            "leftEndXNormalized": 0.48,
+            "rightStartXNormalized": 0.51,
+            "certification": "kept"
+          }
+        },
+        "automaticSplit": {
+          "xNormalized": 0.5,
+          "rotationDegrees": 0
+        }
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "automaticSplit": {
+        "xNormalized": 0.5,
+        "rotationDegrees": 0
+      },
+      "manualContentBoxes": {
+        "left": {
+          "xNormalized": 0.1,
+          "yNormalized": 0.1,
+          "widthNormalized": 0.35,
+          "heightNormalized": 0.8,
+          "rotationDegrees": 0
+        }
+      },
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "auto",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null,
+          "outputModeOverride": "grayscale"
+        },
+        "dpi": 300,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": false,
+      "despeckleLevel": "off",
+      "outputMode": "grayscale",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 80000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "observedLayout": "two-page-spread",
+        "resolvedOutputMode": "grayscale",
+        "dpi": 152,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 152,
+      "sourceDpi": 152,
+      "requestedRenderDpi": 152,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "auto",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {},
+          "despeckleLevel": "aggressive"
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "spread",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "resolvedOutputMode": "grayscale",
+        "lockResolvedOutputMode": true,
+        "dpi": 300,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": false,
+      "despeckleLevel": "off",
+      "outputMode": "grayscale",
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 80000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {},
+          "despeckleLevel": "aggressive"
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "spread",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "resolvedOutputMode": "bw",
+        "lockResolvedOutputMode": true,
+        "dpi": 300,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "aggressive",
+      "outputMode": "bw",
+      "ocrMode": false,
+      "layout": "force-two-page",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "resolvedOutputMode": "bw",
+        "dpi": 180,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 180,
+      "sourceDpi": 180,
+      "requestedRenderDpi": 180,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null,
+          "outputModeOverride": "bw"
+        },
+        "resolvedOutputMode": "bw",
+        "dpi": 180,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 180,
+      "sourceDpi": 180,
+      "requestedRenderDpi": 180,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "explicitlyRequestedBw": true,
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "resolvedOutputMode": "bw",
+        "dpi": 180,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 180,
+      "sourceDpi": 180,
+      "requestedRenderDpi": 180,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": true,
+      "despeckleLevel": "normal",
+      "outputMode": "bw",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 160000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null,
+          "outputModeOverride": "grayscale"
+        },
+        "resolvedOutputMode": "grayscale",
+        "dpi": 180,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 180,
+      "sourceDpi": 180,
+      "requestedRenderDpi": 180,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": false,
+      "despeckleLevel": "off",
+      "outputMode": "grayscale",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 80000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "resolvedOutputMode": "grayscale",
+        "dpi": 180,
+        "qualityPath": "raster"
+      }
+    ],
+    "result": {
+      "dpi": 180,
+      "sourceDpi": 180,
+      "requestedRenderDpi": 180,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": true,
+      "despeckle": false,
+      "despeckleLevel": "off",
+      "outputMode": "grayscale",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 80000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "bw",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": true,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 1,
+            "topMm": 2,
+            "rightMm": 3,
+            "bottomMm": 4
+          },
+          "despeckle": true,
+          "readingOrder": "ltr",
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 300,
+        "qualityPath": "lossless",
+        "experimental": {
+          "autoDewarp": true
+        }
+      }
+    ],
+    "result": {
+      "dpi": 300,
+      "sourceDpi": 300,
+      "requestedRenderDpi": 300,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": false,
+      "despeckle": false,
+      "despeckleLevel": "off",
+      "outputMode": "color",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": true,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 1,
+        "topMm": 2,
+        "rightMm": 3,
+        "bottomMm": 4
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 80000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveScanCleanupRasterRenderLimits",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 612,
+        "heightPoints": 792,
+        "rotation": 0,
+        "mediaXPoints": 0,
+        "mediaYPoints": 0,
+        "mediaWidthPoints": 841.89,
+        "mediaHeightPoints": 633.89
+      },
+      150
+    ],
+    "result": {
+      "expectedWidthPx": 1275,
+      "expectedHeightPx": 1650,
+      "maxPixels": 45000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveScanCleanupAnalysisDpi",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 612,
+        "heightPoints": 792,
+        "rotation": 0,
+        "mediaXPoints": 0,
+        "mediaYPoints": 0,
+        "mediaWidthPoints": 841.89,
+        "mediaHeightPoints": 633.89
+      }
+    ],
+    "result": 150
+  },
+  {
+    "name": "resolveScanCleanupAnalysisDpi",
+    "args": [
+      null
+    ],
+    "result": 150
+  },
+  {
+    "name": "resolveScanCleanupRasterRenderLimits",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 2912,
+        "heightPoints": 4368,
+        "rotation": 0,
+        "mediaXPoints": 0,
+        "mediaYPoints": 0,
+        "mediaWidthPoints": 841.89,
+        "mediaHeightPoints": 633.89,
+        "dominantImageWidthPx": 2912,
+        "dominantImageHeightPx": 4368,
+        "dominantImageWidthPoints": 2912,
+        "dominantImageHeightPoints": 4368
+      },
+      72
+    ],
+    "result": {
+      "expectedWidthPx": 2912,
+      "expectedHeightPx": 4368,
+      "maxPixels": 45000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveScanCleanupAnalysisDpi",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 2912,
+        "heightPoints": 4368,
+        "rotation": 0,
+        "mediaXPoints": 0,
+        "mediaYPoints": 0,
+        "mediaWidthPoints": 841.89,
+        "mediaHeightPoints": 633.89,
+        "dominantImageWidthPx": 2912,
+        "dominantImageHeightPx": 4368,
+        "dominantImageWidthPoints": 2912,
+        "dominantImageHeightPoints": 4368
+      }
+    ],
+    "result": 72
+  },
+  {
+    "name": "resolveScanCleanupRasterRenderLimits",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 4000,
+        "heightPoints": 6000,
+        "rotation": 0,
+        "mediaXPoints": 0,
+        "mediaYPoints": 0,
+        "mediaWidthPoints": 841.89,
+        "mediaHeightPoints": 633.89,
+        "dominantImageWidthPx": 16667,
+        "dominantImageHeightPx": 25000,
+        "dominantImageWidthPoints": 4000,
+        "dominantImageHeightPoints": 6000
+      },
+      98
+    ],
+    "result": {
+      "expectedWidthPx": 5445,
+      "expectedHeightPx": 8167,
+      "maxPixels": 45000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveScanCleanupAnalysisDpi",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 4000,
+        "heightPoints": 6000,
+        "rotation": 0,
+        "mediaXPoints": 0,
+        "mediaYPoints": 0,
+        "mediaWidthPoints": 841.89,
+        "mediaHeightPoints": 633.89,
+        "dominantImageWidthPx": 16667,
+        "dominantImageHeightPx": 25000,
+        "dominantImageWidthPoints": 4000,
+        "dominantImageHeightPoints": 6000
+      }
+    ],
+    "result": 98
+  },
+  {
+    "name": "resolveScanCleanupRasterRenderLimits",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 4000,
+        "heightPoints": 6000,
+        "rotation": 0,
+        "mediaXPoints": 0,
+        "mediaYPoints": 0,
+        "mediaWidthPoints": 841.89,
+        "mediaHeightPoints": 633.89,
+        "dominantImageWidthPx": 16667,
+        "dominantImageHeightPx": 25000,
+        "dominantImageWidthPoints": 4000,
+        "dominantImageHeightPoints": 6000
+      },
+      99
+    ],
+    "result": {
+      "expectedWidthPx": 5500,
+      "expectedHeightPx": 8250,
+      "maxPixels": 45000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveScanCleanupDocumentGuardrail",
+    "args": [
+      {
+        "dpi": 360,
+        "width": 1200,
+        "height": 1680,
+        "hasBilevelLayer": true,
+        "backgroundDpi": 120
+      },
+      360,
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 240,
+        "heightPoints": 336,
+        "rotation": 0,
+        "sourceDpi": 360
+      }
+    ],
+    "result": {
+      "dpi": 72,
+      "width": 240,
+      "height": 336
+    }
+  },
+  {
+    "name": "resolveScanCleanupRequestedRenderDpi",
+    "args": [
+      {
+        "sourceDpi": 360,
+        "outputCarriesBinaryLayer": false,
+        "sourceRasterDetected": true
+      }
+    ],
+    "result": 360
+  },
+  {
+    "name": "resolveScanCleanupPlannedDpi",
+    "args": [
+      {
+        "sourceDpi": 360,
+        "outputCarriesBinaryLayer": false,
+        "sourceRasterDetected": true,
+        "maxPixels": 80000000,
+        "guardrail": {
+          "dpi": 72,
+          "width": 240,
+          "height": 336
+        }
+      }
+    ],
+    "result": {
+      "sourceDpi": 360,
+      "requestedRenderDpi": 360,
+      "dpi": 360
+    }
+  },
+  {
+    "name": "resolveScanCleanupRasterRenderLimits",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 240,
+        "heightPoints": 336,
+        "rotation": 0,
+        "sourceDpi": 360
+      },
+      150
+    ],
+    "result": {
+      "expectedWidthPx": 500,
+      "expectedHeightPx": 700,
+      "maxPixels": 45000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveScanCleanupAnalysisDpi",
+    "args": [
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 240,
+        "heightPoints": 336,
+        "rotation": 0,
+        "sourceDpi": 360
+      }
+    ],
+    "result": 150
+  },
+  {
+    "name": "resolveEffectiveScanCleanupOptions",
+    "args": [
+      {
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "readingOrder": "ltr",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": false,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 5,
+            "topMm": 5,
+            "rightMm": 5,
+            "bottomMm": 5
+          },
+          "despeckle": true,
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "pageOverride": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null
+        },
+        "dpi": 360,
+        "sourceDpi": 360,
+        "sourceHasBilevelLayer": true,
+        "sourceBackgroundDpi": 120,
+        "requestedRenderDpi": 360,
+        "resolvedOutputMode": "color",
+        "qualityPath": "raster",
+        "experimental": {
+          "autoDewarp": false
+        }
+      }
+    ],
+    "result": {
+      "dpi": 360,
+      "sourceDpi": 360,
+      "sourceHasBilevelLayer": true,
+      "sourceBackgroundDpi": 120,
+      "requestedRenderDpi": 360,
+      "binarization": "auto",
+      "thickness": 0,
+      "normalizeIllumination": false,
+      "despeckle": false,
+      "despeckleLevel": "off",
+      "outputMode": "color",
+      "ocrMode": false,
+      "layout": "auto",
+      "manualSplit": null,
+      "manualContentBoxes": {},
+      "manualZones": {
+        "picture": [],
+        "fill": []
+      },
+      "cropContent": true,
+      "matchPageSize": false,
+      "pageAlignment": "top-center",
+      "placementOverrides": {},
+      "margins": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "experimental": {
+        "autoDewarp": false
+      },
+      "rotationDegrees": 0,
+      "excluded": false,
+      "skipBlankPages": false,
+      "maxPixels": 80000000,
+      "maxDimensionPx": 40000
+    }
+  },
+  {
+    "name": "resolveCompactSourcePreservation",
+    "args": [
+      {
+        "sourcePdfPath": "/fixture/original.pdf",
+        "outputPdfPath": "/fixture/cleaned.pdf",
+        "options": {
+          "preserveOriginalQuality": false,
+          "layoutMode": "auto",
+          "outputMode": "auto",
+          "readingOrder": "ltr",
+          "thickness": 0,
+          "crop": true,
+          "matchPageSize": false,
+          "pageAlignment": "top-center",
+          "marginsMm": {
+            "leftMm": 5,
+            "topMm": 5,
+            "rightMm": 5,
+            "bottomMm": 5
+          },
+          "despeckle": true,
+          "skipBlankPages": false,
+          "pageOverrides": {}
+        },
+        "outputModeRecommendations": {
+          "1": "color"
+        },
+        "sourcePageMetadataByPage": {
+          "1": {
+            "pageNumber": 1,
+            "xPoints": 0,
+            "yPoints": 0,
+            "widthPoints": 240,
+            "heightPoints": 336,
+            "rotation": 0,
+            "sourceDpi": 360
+          }
+        }
+      },
+      1,
+      {
+        "layoutClassification": "single-uncut-page",
+        "cutterXPx": null,
+        "rotationDegrees": 0,
+        "excluded": false,
+        "blankOutputsSkipped": 0,
+        "outputCount": 1,
+        "canvasScope": "page"
+      },
+      {
+        "sourcePageNumber": 1,
+        "path": "/fixture/clean-1-0.png",
+        "dpi": 360,
+        "resolvedOutputMode": "color",
+        "metadata": {
+          "placementOffsetXPx": 0,
+          "placementOffsetYPx": 0,
+          "forwardTransform": null,
+          "rotationDegrees": 0,
+          "sourcePageIndex": 0,
+          "half": "full",
+          "sourceRegion": {
+            "xPx": 0,
+            "yPx": 0,
+            "widthPx": 1200,
+            "heightPx": 1680
+          },
+          "cropRect": {
+            "xPx": 0,
+            "yPx": 0,
+            "widthPx": 1200,
+            "heightPx": 1680
+          },
+          "inputWidthPx": 1200,
+          "inputHeightPx": 1680,
+          "outputWidthPx": 1200,
+          "outputHeightPx": 1680,
+          "canvasWidthPx": 1200,
+          "canvasHeightPx": 1680,
+          "renderDpi": 360,
+          "layoutClassification": "single-uncut-page",
+          "skewApplied": false,
+          "dewarpModel": null,
+          "outputMode": "color",
+          "contentBox": null,
+          "sourcePdfPlacement": {
+            "cropRect": {
+              "x": 0,
+              "y": 0,
+              "width": 240,
+              "height": 336
+            },
+            "contentTransform": {
+              "scale": 1,
+              "translateX": 0,
+              "translateY": 0
+            },
+            "sourceClipRect": {
+              "x": 0,
+              "y": 0,
+              "width": 240,
+              "height": 336
+            },
+            "contentScaled": true
+          },
+          "warnings": [],
+          "warningEvents": []
+        }
+      },
+      {
+        "pageNumber": 1,
+        "xPoints": 0,
+        "yPoints": 0,
+        "widthPoints": 240,
+        "heightPoints": 336,
+        "rotation": 0,
+        "sourceDpi": 360
+      },
+      {
+        "dpi": 360,
+        "width": 1200,
+        "height": 1680,
+        "hasBilevelLayer": true,
+        "backgroundDpi": 120
+      }
+    ],
+    "result": {
+      "reason": "auto-color-compact-layered-no-raster-change",
+      "sourcePageIndex": 0,
+      "rotationQuarterTurns": 0,
+      "cropRect": {
+        "x": 0,
+        "y": 0,
+        "width": 240,
+        "height": 336
+      },
+      "contentTransform": {
+        "scale": 1,
+        "translateX": 0,
+        "translateY": 0
+      },
+      "sourceClipRect": {
+        "x": 0,
+        "y": 0,
+        "width": 240,
+        "height": 336
+      }
+    }
+  },
+  {
+    "name": "planScanCleanupCombinePage",
+    "args": [
+      {
+        "sourcePageNumber": 1,
+        "path": "/fixture/clean-1-0.png",
+        "dpi": 360,
+        "resolvedOutputMode": "color",
+        "metadata": {
+          "placementOffsetXPx": 0,
+          "placementOffsetYPx": 0,
+          "forwardTransform": null,
+          "rotationDegrees": 0,
+          "sourcePageIndex": 0,
+          "half": "full",
+          "sourceRegion": {
+            "xPx": 0,
+            "yPx": 0,
+            "widthPx": 1200,
+            "heightPx": 1680
+          },
+          "cropRect": {
+            "xPx": 0,
+            "yPx": 0,
+            "widthPx": 1200,
+            "heightPx": 1680
+          },
+          "inputWidthPx": 1200,
+          "inputHeightPx": 1680,
+          "outputWidthPx": 1200,
+          "outputHeightPx": 1680,
+          "canvasWidthPx": 1200,
+          "canvasHeightPx": 1680,
+          "renderDpi": 360,
+          "layoutClassification": "single-uncut-page",
+          "skewApplied": false,
+          "dewarpModel": null,
+          "outputMode": "color",
+          "contentBox": null,
+          "sourcePdfPlacement": {
+            "cropRect": {
+              "x": 0,
+              "y": 0,
+              "width": 240,
+              "height": 336
+            },
+            "contentTransform": {
+              "scale": 1,
+              "translateX": 0,
+              "translateY": 0
+            },
+            "sourceClipRect": {
+              "x": 0,
+              "y": 0,
+              "width": 240,
+              "height": 336
+            },
+            "contentScaled": true
+          },
+          "warnings": [],
+          "warningEvents": []
+        },
+        "preservedSource": {
+          "reason": "auto-color-compact-layered-no-raster-change",
+          "sourcePageIndex": 0,
+          "rotationQuarterTurns": 0,
+          "cropRect": {
+            "x": 0,
+            "y": 0,
+            "width": 240,
+            "height": 336
+          },
+          "contentTransform": {
+            "scale": 1,
+            "translateX": 0,
+            "translateY": 0
+          },
+          "sourceClipRect": {
+            "x": 0,
+            "y": 0,
+            "width": 240,
+            "height": 336
+          }
+        }
+      },
+      null
+    ],
+    "result": {
+      "kind": "image-jpeg",
+      "pageSize": [
+        240,
+        336
+      ],
+      "quality": 87,
+      "composite": "/fixture/clean-1-0.png"
+    }
+  }
+]

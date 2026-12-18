@@ -31,7 +31,7 @@ import {
 } from '@tests/e2e/electron/helpers/viewerCore';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import { callWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { callWorkspaceCommand, waitForWorkspaceToolbarIdle } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf'), 'EvbOcrJourneySans');
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSerif-Regular.ttf'), 'EvbOcrJourneySerif');
@@ -842,6 +842,9 @@ describe('Electron E2E - OCR journey', () => {
         await waitForBookmarkRow(page, ACCEPTED_BOOKMARK);
 
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
+        // Save commits to disk before the viewer accepts the new revision.
+        // Document Undo stays disabled until that handoff finishes.
+        await waitForWorkspaceToolbarIdle(page);
         await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+Z' });
         await expect
             .poll(

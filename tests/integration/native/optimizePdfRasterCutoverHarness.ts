@@ -4,8 +4,8 @@ import { basename } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import type { IPdfOptimizeOptions, IPdfOptimizeProgress, TPdfOptimizePreset } from '@contracts/electronApiDocuments';
 import { requireRequestId } from '@contracts/shared';
+import { shutdownDesktopEngine } from '@electron/engine';
 import { optimizePdfToFile } from '@electron/features/documents/main/pdfOptimization';
-import { PDF_RASTER_HOST_ORIGIN } from '@electron/pdf/pdfRasterHost';
 import { initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
 import { configureMainJobBroker, mainJobBroker } from '@electron/resources/jobBroker';
 import { countWorkingJobLeases } from '@tests/helpers/countWorkingJobLeases';
@@ -17,8 +17,6 @@ interface IOptimizeCaseInput {
     outputPath: string;
     preset: Exclude<TPdfOptimizePreset, 'lossless'>;
     settings?: IPdfOptimizeOptions['settings'];
-    /** The append-extent pilot arm; unset follows `EVB_OPTIMIZE_APPEND_EXTENTS`. */
-    appendExtents?: 'off' | 'pilot' | 'simulate-clone-miss';
 }
 
 interface IHarnessInput {
@@ -31,7 +29,7 @@ interface IHarnessInput {
     };
 }
 
-interface IRecordedRasterWindow {
+interface IRecordedEngine {
     pid: number;
     startTime: string | null;
 }
@@ -45,18 +43,16 @@ interface IRunStats {
     outputExists: boolean;
     outputSize: number | null;
     durationMs: number;
-    rasterWindowsCreated: number;
+    enginesStarted: number;
     pdftoppmInvocations: number;
     exclusiveFromSiblingViewer: boolean;
-    allRasterRenderersExited: boolean;
+    allEnginesExited: boolean;
     brokerActiveAfter: number;
     progressPhases: string[];
 }
 
 declare global {
-    var __evbOptimizeHarnessOnNativeToolCommand:
-        | ((command: string, args: string[], options?: { commandLabel?: string }) => void)
-        | undefined;
+    var __evbObserveOptimizeChild: ((command: string, pid?: number) => void) | undefined;
 }
 
 if (process.platform === 'darwin') {
@@ -85,8 +81,6 @@ async function runHarness() {
     const input = JSON.parse(await readFile(inputPath, 'utf8')) as IHarnessInput;
     await mkdir(input.outputDir, { recursive: true });
 
-    // Keep an unrelated hidden sibling "viewer" window open on defaultSession throughout
-    // to prove Optimize's hidden raster renderer NEVER shares a renderer OS PID with the viewer.
     const siblingWindow = new BrowserWindow({
         show: false,
         focusable: false,
@@ -95,43 +89,24 @@ async function runHarness() {
     await siblingWindow.loadURL('data:text/html,<!doctype html><title>sibling-viewer</title>');
     const siblingPid = siblingWindow.webContents.getOSProcessId();
 
-    const activeCaseWindows: IRecordedRasterWindow[] = [];
+    const activeEngines: IRecordedEngine[] = [];
     let activeCasePdftoppmInvocations = 0;
-    globalThis.__evbOptimizeHarnessOnNativeToolCommand = (command, _args, options) => {
-        const binaryName = basename(command)
-            .toLowerCase()
-            .replace(/\.exe$/u, '');
-        if (binaryName === 'pdftoppm' || options?.commandLabel === 'pdftoppm(pdf-optimize)') {
+    globalThis.__evbObserveOptimizeChild = (command, pid) => {
+        const binaryName = basename(command).toLowerCase().replace(/\.exe$/u, '');
+        if (binaryName === 'pdftoppm') {
             activeCasePdftoppmInvocations += 1;
         }
+        if (binaryName === 'evb-engine' && pid) {
+            const entry: IRecordedEngine = { pid, startTime: null };
+            activeEngines.push(entry);
+            void readProcessStartTime(pid).then((startTime) => {
+                entry.startTime = startTime;
+            }).catch(() => undefined);
+        }
     };
-    const onWindowCreated = (_event: Electron.Event, win: BrowserWindow) => {
-        win.webContents.on('did-finish-load', () => {
-            try {
-                if (win.isDestroyed()) {
-                    return;
-                }
-                const url = win.webContents.getURL();
-                if (!url.startsWith(`${PDF_RASTER_HOST_ORIGIN}/`)) {
-                    return;
-                }
-                const pid = win.webContents.getOSProcessId();
-                const entry: IRecordedRasterWindow = { pid, startTime: null };
-                activeCaseWindows.push(entry);
-                void readProcessStartTime(pid)
-                    .then((startTime) => {
-                        entry.startTime = startTime;
-                    })
-                    .catch(() => undefined);
-            } catch {
-                // Window may already be destroyed.
-            }
-        });
-    };
-    app.on('browser-window-created', onWindowCreated);
 
     const runSingleOptimize = async (spec: IOptimizeCaseInput): Promise<IRunStats> => {
-        activeCaseWindows.length = 0;
+        activeEngines.length = 0;
         activeCasePdftoppmInvocations = 0;
         const phases: string[] = [];
         const onProgress = (progress: IPdfOptimizeProgress) => {
@@ -150,7 +125,6 @@ async function runHarness() {
             {
                 requestId: requireRequestId(`w05opt-candidate-${spec.id}`),
                 onProgress,
-                ...(spec.appendExtents ? { appendExtents: spec.appendExtents } : {}),
             },
         );
         const durationMs = Math.round(performance.now() - startedAt);
@@ -159,7 +133,7 @@ async function runHarness() {
 
         let allExited = true;
         let exclusive = true;
-        for (const entry of activeCaseWindows) {
+        for (const entry of activeEngines) {
             if (entry.pid === siblingPid) {
                 exclusive = false;
             }
@@ -178,10 +152,10 @@ async function runHarness() {
             outputExists,
             outputSize,
             durationMs,
-            rasterWindowsCreated: activeCaseWindows.length,
+            enginesStarted: activeEngines.length,
             pdftoppmInvocations: activeCasePdftoppmInvocations,
             exclusiveFromSiblingViewer: exclusive,
-            allRasterRenderersExited: allExited,
+            allEnginesExited: allExited,
             brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             progressPhases: phases,
         };
@@ -209,33 +183,18 @@ async function runHarness() {
                   cancelTriggered: boolean;
                   rejectedName: string | null;
                   outputExists: boolean;
-                  rasterWindowsCreated: number;
+                  enginesStarted: number;
                   pdftoppmInvocations: number;
-                  allRasterRenderersExited: boolean;
+                  allEnginesExited: boolean;
                   brokerActiveAfter: number;
               }
             | undefined;
         if (input.cancelCase) {
-            activeCaseWindows.length = 0;
+            activeEngines.length = 0;
             activeCasePdftoppmInvocations = 0;
             const cancelController = new AbortController();
             let cancelTriggered = false;
             let cancelRejectedName: string | null = null;
-            const cancelTriggerListener = (_event: Electron.Event, win: BrowserWindow) => {
-                win.webContents.on('did-finish-load', () => {
-                    try {
-                        if (!cancelTriggered && !win.isDestroyed() && win.webContents.getURL().startsWith(`${PDF_RASTER_HOST_ORIGIN}/`)) {
-                            cancelTriggered = true;
-                            setTimeout(() => {
-                                cancelController.abort(new DOMException('User canceled Optimize mid-raster', 'AbortError'));
-                            }, 40);
-                        }
-                    } catch {
-                        // Window may already be destroyed.
-                    }
-                });
-            };
-            app.on('browser-window-created', cancelTriggerListener);
             try {
                 await optimizePdfToFile(
                     input.cancelCase.inputPath,
@@ -244,15 +203,19 @@ async function runHarness() {
                     {
                         requestId: requireRequestId('w05opt-cancel'),
                         signal: cancelController.signal,
+                        onProgress({ phase, processed }) {
+                            if (phase === 'rendering' && processed > 0 && !cancelTriggered) {
+                                cancelTriggered = true;
+                                cancelController.abort(new DOMException('User canceled Optimize mid-raster', 'AbortError'));
+                            }
+                        },
                     },
                 );
             } catch (error) {
                 cancelRejectedName = error instanceof Error ? error.name : String(error);
-            } finally {
-                app.off('browser-window-created', cancelTriggerListener);
             }
             let cancelAllExited = true;
-            for (const entry of activeCaseWindows) {
+            for (const entry of activeEngines) {
                 if (await isRecordedProcessRunning(entry.pid, entry.startTime, OWN_PROFILE)) {
                     cancelAllExited = false;
                 }
@@ -261,9 +224,9 @@ async function runHarness() {
                 cancelTriggered,
                 rejectedName: cancelRejectedName,
                 outputExists: existsSync(input.cancelCase.outputPath),
-                rasterWindowsCreated: activeCaseWindows.length,
+                enginesStarted: activeEngines.length,
                 pdftoppmInvocations: activeCasePdftoppmInvocations,
-                allRasterRenderersExited: cancelAllExited,
+                allEnginesExited: cancelAllExited,
                 brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             };
         }
@@ -284,8 +247,8 @@ async function runHarness() {
             'utf8',
         );
     } finally {
-        globalThis.__evbOptimizeHarnessOnNativeToolCommand = undefined;
-        app.off('browser-window-created', onWindowCreated);
+        globalThis.__evbObserveOptimizeChild = undefined;
+        await shutdownDesktopEngine().catch(() => undefined);
         if (!siblingWindow.isDestroyed()) {
             siblingWindow.destroy();
         }

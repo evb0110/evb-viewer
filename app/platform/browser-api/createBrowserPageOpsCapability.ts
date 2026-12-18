@@ -1,3 +1,4 @@
+import type { FileOperation } from '@contracts/engine.generated';
 import type {
     IPageIdentityDelta,
     IPageOpsMutationOptions,
@@ -23,30 +24,45 @@ import { isNativeLegacyDocumentRef } from '@contracts/documentRef';
 import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { normalizeCropMargins } from '@contracts/shared';
-import { getPageGeometryFromPdfBytes } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import { BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import {
+    appendBrowserPdfMutationsToStoreFile,
+    blobToUint8Array,
+    getBrowserEngineErrorCode,
+    runBrowserPdfOperation,
+} from '@app/platform/browser-api/browserPdfOperation';
+import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
-import { appendPdfMutationsToStoreFile } from '@app/platform/browser/browserStorePort';
 import type { IPickedBrowserFile } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
 import type { IFilePickerAcceptType } from '@app/platform/browser-api/browserFileAccepts';
 import { ensurePdfExtension } from '@app/platform/browser-api/browserFileName';
-import {
-    BrowserPageOpsWorkerUnavailableError,
-    canUseBrowserPageOpsWorker,
-    runBrowserPageOpsWorkerRequest,
-} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import { browserScanCleanupRasterCache } from '@app/platform/browser-api/browserScanCleanupRasterCache';
 import type { IBrowserBatchOpenProgressOptions } from '@app/platform/browser-api/documentsMenuCapability';
 import type { ICombinedPdfDocument } from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import type { TPageStructureEdit } from '@app/platform/browser/pdfPageEngine';
-import { isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
-import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import {
+    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
+    isBrowserPageOpsWasmFailure,
+    type IBrowserPageOpsWasmFailure,
+    type IBrowserPageOpsWorkerRequestMap,
+} from '@contracts/browserPageOpsWorker';
+import { decodeBrowserPdfCatalog } from '@contracts/browserPdfCatalog';
+import { PAGE_GEOMETRY_SCHEMA } from '@contracts/decodePageGeometry';
+import { isAbortError } from '@contracts/isAbortError';
+import { normalizePdfNativeTextBoxAppearanceRequest, PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfMutations';
+import { isRecord } from '@contracts/runtimeGuards';
 import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
-import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
-import { findSerializableErrorEnvelope, SerializableError } from '@contracts/serializableError';
+import { SerializableError } from '@contracts/serializableError';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
+
+type TPageStructureEdit = IBrowserPageOpsWorkerRequestMap['pageStructure']['edit'];
+
+const PAGE_STRUCTURE_OP = {
+    delete: 'deletePages',
+    extract: 'extractPages',
+    reorder: 'reorderPages',
+    insert: 'insertPages',
+    merge: 'mergePages',
+} as const satisfies Record<TPageStructureEdit['kind'], FileOperation>;
 
 interface ISaveBytesResult {
     canceled: boolean;
@@ -86,7 +102,7 @@ interface ICreateBrowserPageOpsOptions {
         },
     ) => Promise<ISaveBytesResult>;
     writeBytesToHandle: (handle: FileSystemFileHandle, data: Uint8Array | Blob) => Promise<void>;
-    /** Commits the open's qpdf rewrite of a working copy's revision; whether it did. */
+    /** Commits the open's structural rewrite of a working copy's revision; whether it did. */
     repairWorkingCopy: (workingCopyPath: string, signal: AbortSignal) => Promise<boolean>;
 }
 
@@ -188,25 +204,28 @@ function beginPageOperationCommit(operation: IActivePageOperation) {
 }
 
 /**
- * Runs a page-structure edit in its own worker, which reads `sources` by range and writes the new file at the
- * store path `output`, or returns the bytes when `output` is null. A full store is the storage-full result.
+ * Runs a page-structure edit through `evb-engine`, writing the full new PDF directly to
+ * `output` (when OPFS-backed) or returning its bytes when `output` is null.
  */
 async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], output: string | null, signal?: AbortSignal) {
-    const result = await runBrowserPageOpsWorkerRequest(
-        'pageStructure',
-        { edit, sources, output },
+    const result = await runBrowserPdfOperation(
         {
-            dedicated: true,
+            operation: PAGE_STRUCTURE_OP[edit.kind],
+            ...(edit.kind === 'insert' ? { afterPage: edit.afterPage } : {}),
+            ...('pages' in edit ? { pages: edit.pages } : {}),
+        },
+        sources,
+        {
             ...(signal ? { signal } : {}),
+            ...(output !== null ? { outputPath: output } : {}),
         },
     );
-    if (result.status === 'storage-full') {
-        throw new DOMException("The browser's storage is full. Free space for this site and try again.", 'QuotaExceededError');
-    }
-    if (result.status === 'failed') {
-        throw new SerializableError(result.error);
-    }
-    return result;
+    const data = output === null && result.output ? await blobToUint8Array(result.output) : undefined;
+    return {
+        pageCount: result.report.pageCount,
+        length: result.report.bytes,
+        ...(data ? { data } : {}),
+    };
 }
 
 /**
@@ -311,7 +330,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 workingCopyPath,
                 controller: { signal },
             } = operation;
-            if (findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code !== 'corrupt-xref') {
+            if (getBrowserEngineErrorCode(error) !== 'corrupt-xref') {
                 throw error;
             }
             const refused = await browserDocumentStore.getDocumentRevision(workingCopyPath);
@@ -373,13 +392,6 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         }
     }
 
-    async function runDirectPdfOperation<T>(run: () => Promise<T>) {
-        await yieldToBrowser();
-        const result = await run();
-        await yieldToBrowser();
-        return result;
-    }
-
     /** Rewrites the working copy with `edit` over its bytes and `extraSources`; returns the new page count. */
     async function rewriteWorkingCopy(
         operation: IActivePageOperation,
@@ -399,7 +411,6 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 return result.data;
             },
         );
-        browserScanCleanupRasterCache.invalidateByRef(operation.workingCopyPath);
         await options.clearSearchCaches();
         return pageCount;
     }
@@ -463,17 +474,22 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         assertBrowserPageOpsSource(operation.workingCopyPath, operationName);
         return serializeWorkingCopyMutation(operation, mutationOptions, async (revision) => {
             const expectedToken = revision?.expectedDocumentRevisionToken;
-            let appended: Exclude<Awaited<ReturnType<typeof appendPdfMutationsToStoreFile>>, IBrowserPageOpsWasmFailure> | undefined;
+            let appended: Exclude<Awaited<ReturnType<typeof appendBrowserPdfMutationsToStoreFile>>, IBrowserPageOpsWasmFailure> | undefined;
             let failure: IBrowserPageOpsWasmFailure | undefined;
             const lease = await browserDocumentStore.stageAppend(
                 operation.workingCopyPath,
                 expectedToken,
                 async (file, base) => {
                     operation.controller.signal.throwIfAborted();
-                    const result = await appendPdfMutationsToStoreFile(file, base, {
-                        mutations,
-                        modifiedAt: createNativeModifiedAt(),
-                    });
+                    const result = await appendBrowserPdfMutationsToStoreFile(
+                        file,
+                        base,
+                        {
+                            mutations,
+                            modifiedAt: createNativeModifiedAt(),
+                        },
+                        operation.controller.signal,
+                    );
                     if (isBrowserPageOpsWasmFailure(result)) {
                         failure = result;
                         return null;
@@ -502,7 +518,6 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 await browserDocumentStore.discardAppend(operation.workingCopyPath, lease).catch(() => undefined);
                 throw error;
             }
-            browserScanCleanupRasterCache.invalidateByRef(operation.workingCopyPath);
             await options.clearSearchCaches();
             return {
                 success: true,
@@ -783,54 +798,59 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 committing,
             });
         },
-        async renderTextBoxAppearance(_workingCopyPath, request, options) {
-            const result = await runBrowserPageOpsWorkerRequest('textBoxAppearance', request, options);
-            if (isBrowserPageOpsWasmFailure(result)) {
-                throw new PdfPageOpsCapabilityError(
-                    result.error.code === 'too-large' ? 'too-large' : 'native-unavailable',
-                    result.error.message,
-                    { operation: 'text-box appearance' },
+        async renderTextBoxAppearance(_workingCopyPath, request, renderOptions) {
+            try {
+                const normalized = normalizePdfNativeTextBoxAppearanceRequest(request);
+                const { output, report } = await runBrowserPdfOperation(
+                    { operation: 'textBoxAppearance', payload: normalized },
+                    [],
+                    renderOptions?.signal ? { signal: renderOptions.signal } : undefined,
                 );
+                if (
+                    !output ||
+                    output.size === 0 ||
+                    output.size > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes ||
+                    !isRecord(report.data)
+                ) {
+                    throw new PdfPageOpsCapabilityError('native-unavailable', 'Document engine returned malformed text-box appearance', {
+                        operation: 'text-box appearance',
+                    });
+                }
+                const parsed = v.safeParse(
+                    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.textBoxAppearance,
+                    { ...report.data, data: await blobToUint8Array(output) },
+                    { abortEarly: true },
+                );
+                if (!parsed.success || isBrowserPageOpsWasmFailure(parsed.output)) {
+                    throw new PdfPageOpsCapabilityError('native-unavailable', 'Document engine returned malformed text-box appearance', {
+                        operation: 'text-box appearance',
+                    });
+                }
+                return parsed.output;
+            } catch (error) {
+                if (isAbortError(error) || error instanceof PdfPageOpsCapabilityError) {
+                    throw error;
+                }
+                const code = getBrowserEngineErrorCode(error);
+                throw new PdfPageOpsCapabilityError(code === 'too-large' ? 'too-large' : 'native-unavailable', getErrorMessage(error), {
+                    operation: 'text-box appearance',
+                });
             }
-            return result;
         },
         async getPageGeometry(workingCopyPath, pageNumber): Promise<IPageGeometry> {
             assertBrowserPageOpsSource(workingCopyPath, 'Reading page geometry');
             const source = await browserDocumentStore.readableBlob(workingCopyPath);
-            const requiresWorker = source.size > BROWSER_MAX_FULL_READ_BYTES;
-            if (canUseBrowserPageOpsWorker()) {
-                try {
-                    return await runBrowserPageOpsWorkerRequest(
-                        'getPageGeometry',
-                        {
-                            source,
-                            pageNumber,
-                        },
-                        {
-                            dedicated: true,
-                            requireWorker: requiresWorker,
-                        },
-                    );
-                } catch (error) {
-                    if (!(error instanceof BrowserPageOpsWorkerUnavailableError) || requiresWorker) {
-                        throw error;
-                    }
-                }
-            }
-            if (requiresWorker) {
-                throw new PdfPageOpsCapabilityError(
-                    'too-large',
-                    `Reading page geometry on a ${Math.round(source.size / (1024 * 1024))} MiB PDF requires a browser worker`,
-                    { operation: 'page geometry' },
-                );
-            }
-            return runDirectPdfOperation(() => getPageGeometryFromPdfBytes(source, pageNumber));
+            const { report } = await runBrowserPdfOperation({ operation: 'getPageGeometry', pages: [pageNumber] }, [source]);
+            return v.parse(PAGE_GEOMETRY_SCHEMA, report.data, { abortEarly: true });
         },
         async readOutline(workingCopyPath): Promise<IPdfBookmarkEntry[]> {
             assertBrowserPageOpsSource(workingCopyPath, 'Reading the outline');
-            const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', {
-                source: await browserDocumentStore.readableBlob(workingCopyPath),
-            });
+            const source = await browserDocumentStore.readableBlob(workingCopyPath);
+            const { report } = await runBrowserPdfOperation({ operation: 'readCatalog' }, [source]);
+            const catalog = decodeBrowserPdfCatalog(report.data);
+            if (!catalog) {
+                throw new Error('Document engine returned a malformed PDF catalog');
+            }
             return v.parse(v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA), readBrowserPdfCatalogPart(catalog, 'bookmarks'));
         },
     } satisfies TFeatureBrowserBindings<typeof PAGE_OPS_PLATFORM_FEATURE>;

@@ -25,7 +25,6 @@ const GRID_TOLERANCE_PX: GridPx = GridPx(1.0);
 /// The source page's view box in PDF user space, its display rotation, and the
 /// resolution of its raster, which is the grid margins are fitted on.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PdfPageGeometry {
     pub x_points: f64,
@@ -35,7 +34,6 @@ pub struct PdfPageGeometry {
     pub rotation: i64,
     pub source_dpi: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub user_unit: Option<f64>,
 }
 
@@ -49,7 +47,6 @@ impl PdfPageGeometry {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PdfRect {
     pub x: f64,
@@ -59,7 +56,6 @@ pub struct PdfRect {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentTransform {
     pub scale: f64,
@@ -69,7 +65,6 @@ pub struct ContentTransform {
 
 /// Where one lossless output lands on the preview's pixel canvas.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreviewPlacement {
     pub canvas_width_px: usize,
@@ -85,7 +80,6 @@ pub struct PreviewPlacement {
 /// The window `split-pages` cuts from the source page and the transform it
 /// applies first, plus the conditions the placement had to report.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LosslessPlacement {
     pub crop_rect: PdfRect,

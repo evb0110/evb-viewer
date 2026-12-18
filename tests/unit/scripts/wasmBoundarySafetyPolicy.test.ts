@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createNativeWasmThreadImports } from '@contracts/nativeWasmThreadHost';
-import { PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME } from '@contracts/pdfImageCombineHostAbi';
 import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
 import { describe, expect, it } from 'vitest';
 
@@ -81,21 +80,23 @@ describe('WASM boundary safety policy', () => {
         expect(undeployed, 'WASM_ARTIFACTS missing from REQUIRED_WEB_WASM_ASSETS').toEqual([]);
     });
 
-    it('matches threaded scan cleanup imports to the shared host shim', () => {
+    it('matches threaded engine imports to the shared host shim', () => {
         const imports = createNativeWasmThreadImports({
             memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
             spawnThread: () => -1,
             writeOutput: () => {},
-            onProgress: () => {},
         });
         const keys = Object.entries(imports).flatMap(([module, members]) => Object.keys(members).map((name) => `${module}.${name}`));
-        expect(declaredImportKeys('evb-scan-cleanup-threads.wasm')).toEqual(keys.sort());
-    });
-
-    it('matches PDF image combine imports to the host contract', () => {
-        expect(declaredImportKeys(PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME)).toEqual(
-            PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES.map((name) => `evb_host.${name}`).sort(),
-        );
+        const fileImports = [
+            'evb_host.evb_host_source_len',
+            'evb_host.evb_host_source_read',
+            'evb_host.evb_host_open',
+            'evb_host.evb_host_write',
+            'evb_host.evb_host_move',
+            'evb_host.evb_host_progress',
+        ];
+        expect(declaredImportKeys('evb-engine-threads.wasm')).toEqual([...keys, ...fileImports].sort());
+        expect(declaredImportKeys('evb-engine.wasm')).toEqual([...fileImports, 'env.evb_now_ms', 'evb_host.evb_host_random_fill'].sort());
     });
 
     it('declares the complete ABI of each first-party artifact and web asset', () => {

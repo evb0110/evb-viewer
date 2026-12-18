@@ -1,15 +1,11 @@
 /// <reference lib="webworker" />
 // The storage port's file system on the origin private file system. Sync access handles exist only in
 // dedicated workers, so this worker owns every handle of its window: one writer per file, which every engine
-// enforces across windows too. Handle modes are not used; Firefox and WebKit ignore them. A PDF edit that
-// appends a revision runs here too, on the handle the document already holds, and so does content hashing:
-// a witness reads its bytes here, so the window neither receives nor hashes them.
+// enforces across windows too. Content witnesses are computed on the open handle.
 import '@app/platform/legacyBrowserBuiltins';
 import { contentWitness, createContentHasher } from '@document-store/contentWitness';
 import type { IStoreFile, IStorePort } from '@document-store/storePort';
-import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
-import type { IOcrTextLayerAppendRequest, IPdfAppendRequest } from '@app/platform/browser/pdfPageEngine';
 
 declare const __EVB_ALLOW_OPFS_SWAP_PROBE__: boolean;
 
@@ -23,7 +19,6 @@ type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move' | 'copy'> &
         open(path: string): Promise<number>;
         witnessBlob(blob: Blob): Promise<string>;
         finishCombineScratch(path: string, output?: string, waitForRelease?: boolean): Promise<void>;
-        appendPdfMutations(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest): Promise<unknown>;
     };
 
 export interface IOpfsSerializedError {
@@ -41,10 +36,6 @@ const COPY_BYTES = 4 * 1024 * 1024;
 const root = navigator.storage.getDirectory();
 const handles = new Map<number, FileSystemSyncAccessHandle>();
 const openPaths = new Map<string, number>();
-// The append still writing to each open file. Every other request on that
-// file waits until it has stopped: a window that stopped waiting for a
-// canceled append then truncates, reads or closes a file nothing writes to.
-const appending = new Map<number, Promise<void>>();
 let nextFileId = 1;
 
 function split(path: string) {
@@ -72,13 +63,6 @@ function writeAll(handle: FileSystemSyncAccessHandle, bytes: Uint8Array, at: num
     const written = handle.write(bytes, { at });
     if (written !== bytes.byteLength) {
         throw new DOMException(`Stored ${written} of ${bytes.byteLength} bytes: the browser's storage is full`, 'QuotaExceededError');
-    }
-}
-
-/** Resolves once no append writes to file `id`. */
-async function quiescent(id: number) {
-    for (let running = appending.get(id); running !== undefined; running = appending.get(id)) {
-        await running;
     }
 }
 
@@ -120,11 +104,8 @@ async function writeNew(to: string, chunks: AsyncIterable<Uint8Array>, hasher?: 
 }
 
 async function* storeChunks(from: string, length?: number) {
-    // The core may copy a file it holds open, such as a forked document's current revision, once no append writes to it.
+    // The core may copy a file it holds open, such as a forked document's current revision.
     const openId = openPaths.get(from);
-    if (openId !== undefined) {
-        await quiescent(openId);
-    }
     const source = openId === undefined ? await openHandle(from, false) : file(openId);
     try {
         const physicalSize = source.getSize();
@@ -299,19 +280,6 @@ async function finishCombineScratch(path: string, output?: string, waitForReleas
     }
 }
 
-async function appendToFile(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest) {
-    const handle = file(id);
-    const { appendPdfMutations } = await import('@app/platform/browser/pdfPageEngine');
-    return appendPdfMutations(
-        {
-            read: (into, at) => handle.read(into, { at }),
-            write: (bytes, at) => writeAll(handle, bytes, at),
-        },
-        base,
-        request,
-    );
-}
-
 const operations = {
     async probe(): Promise<boolean> {
         const path = `probe-${crypto.randomUUID()}`;
@@ -353,11 +321,9 @@ const operations = {
         return id;
     },
     async size(id: number) {
-        await quiescent(id);
         return file(id).getSize();
     },
     async readAt(id: number, offset: number, length: number) {
-        await quiescent(id);
         const handle = file(id);
         const bytes = new Uint8Array(Math.max(0, Math.min(length, handle.getSize() - offset)));
         const read = handle.read(bytes, { at: offset });
@@ -365,7 +331,6 @@ const operations = {
     },
     /** The content witness of the first `length` bytes, read synchronously into one reused buffer. */
     async witness(id: number, length: number) {
-        await quiescent(id);
         const handle = file(id);
         let buffer = new Uint8Array();
         return contentWitness(length, (offset, size) => {
@@ -387,39 +352,15 @@ const operations = {
         return contentWitness(blob.size, async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()));
     },
     async writeAt(id: number, offset: number, bytes: Uint8Array) {
-        await quiescent(id);
         writeAll(file(id), bytes, offset);
     },
     async truncate(id: number, length: number) {
-        await quiescent(id);
         file(id).truncate(length);
     },
-    /**
-     * Appends the revisions `request` makes past the first `base` bytes, the
-     * PDF they edit. Until it has stopped writing, every other request on the
-     * file waits, so a reply to any later request proves this append is over.
-     */
-    appendPdfMutations(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest) {
-        // Chained behind the file's current append before anything awaits, so two appends never interleave.
-        const running = (appending.get(id) ?? Promise.resolve()).then(() => appendToFile(id, base, request));
-        const settled: Promise<void> = running.then(
-            () => undefined,
-            () => undefined,
-        );
-        appending.set(id, settled);
-        void settled.then(() => {
-            if (appending.get(id) === settled) {
-                appending.delete(id);
-            }
-        });
-        return running;
-    },
     async flush(id: number) {
-        await quiescent(id);
         file(id).flush();
     },
     async close(id: number) {
-        await quiescent(id);
         const handle = handles.get(id);
         if (!handle) {
             return;
@@ -483,8 +424,6 @@ function invokeOperation(request: TOpfsRequest): unknown {
             return operations.writeAt(...request.args);
         case 'truncate':
             return operations.truncate(...request.args);
-        case 'appendPdfMutations':
-            return operations.appendPdfMutations(...request.args);
         case 'flush':
             return operations.flush(...request.args);
         case 'close':
@@ -512,9 +451,6 @@ self.addEventListener('messageerror', () => {
 });
 
 self.addEventListener('message', (event: MessageEvent<TOpfsRequest>) => {
-    if (handlePrecompiledWasmModuleMessage(event.data)) {
-        return;
-    }
     const request = event.data;
     const { id } = request;
     void (async () => {

@@ -38,7 +38,7 @@ import { forgetBrowserDjvuComponentGroupForRef, releaseRestoredBrowserDjvuSource
 interface IComponentGroupSnapshot {
     indexDigest: string | null;
     files: readonly File[];
-    reader: IDjvuComponentFiles;
+    reader: ReturnType<typeof createComponentFiles>;
     versionToken: string;
     pinnedInMemory: boolean;
 }
@@ -59,7 +59,7 @@ interface IPendingOpeningLease {
 }
 
 export interface IBrowserDjvuComponentReaderLease {
-    componentFiles: IDjvuComponentFiles;
+    componentFiles: ReturnType<typeof createComponentFiles>;
     versionToken: string;
     release: () => void;
 }
@@ -148,23 +148,28 @@ function buildComponentLookup(files: readonly File[]) {
     return { deduped, filesByName, filesByBaseName };
 }
 
-function createComponentFiles(files: readonly File[]): IDjvuComponentFiles {
+function createComponentFiles(files: readonly File[]) {
     const { filesByName, filesByBaseName } = buildComponentLookup(files);
+    function getFile(name: string) {
+        if (hasDjvuComponentPathSeparator(name)) {
+            throw new SerializableError({
+                code: 'invalid-djvu',
+                message: `The DjVu index references a subdirectory component path (${name}) that cannot be decoded in the browser.`,
+            });
+        }
+        const file = filesByName.get(name) ?? filesByBaseName.get(name);
+        if (!file) {
+            throw new SerializableError({
+                code: 'djvu-components-required',
+                message: `The DjVu page file ${name} was not selected with its index.`,
+            });
+        }
+        return file;
+    }
     return {
-        async readComponent(name, length) {
-            if (hasDjvuComponentPathSeparator(name)) {
-                throw new SerializableError({
-                    code: 'invalid-djvu',
-                    message: `The DjVu index references a subdirectory component path (${name}) that cannot be decoded in the browser.`,
-                });
-            }
-            const file = filesByName.get(name) ?? filesByBaseName.get(name);
-            if (!file) {
-                throw new SerializableError({
-                    code: 'djvu-components-required',
-                    message: `The DjVu page file ${name} was not selected with its index.`,
-                });
-            }
+        getFile,
+        async readComponent(name: string, length?: number) {
+            const file = getFile(name);
             const part = length === undefined ? file : file.slice(0, length);
             return new Uint8Array(await part.arrayBuffer());
         },
@@ -628,6 +633,10 @@ export function createBrowserDjvuComponentSession(djvuPath: TDocumentRef) {
         componentFiles,
         async hydrate(indexBytes: Uint8Array, signal?: AbortSignal) {
             lease = await acquireBrowserDjvuComponentReader(djvuPath, indexBytes, signal);
+        },
+        engineInputs(directory: IDjvuComponentDirectory) {
+            const { getFile } = lease!.componentFiles;
+            return directory.names.map((id) => ({ id, file: getFile(id) }));
         },
         attachToWorker(worker: IDjvuWorker) {
             const activeLease = lease;

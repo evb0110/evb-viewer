@@ -13,10 +13,6 @@ run_catastrophe_oracle() {
 }
 
 prepare_export_oracles() {
-  node scripts/ensure-wasm-artifacts.mjs
-  if [ ! -f dist-electron/scan-cleanup-engine-worker.js ]; then
-    pnpm run build:electron
-  fi
   export TSX_TSCONFIG_PATH=tsconfig.scripts.json
 }
 
@@ -24,7 +20,8 @@ run_stroke_weight_oracle() {
   stroke_output="$output_root/stroke-weight"
   mkdir -p "$stroke_output"
   node --test scripts/diagnostics/stroke-weight-oracle/stroke-weight-oracle.test.mjs
-  node --import tsx scripts/diagnostics/run-scan-cleanup-stroke-calibration.ts "$stroke_output"
+  cargo run --manifest-path native/Cargo.toml --locked --profile oracle \
+    --package evb-scan-cleanup --example stroke-calibration -- "$stroke_output"
   stroke_render_dpi=$(node --input-type=module -e '
     import { readFileSync } from "node:fs";
     import { join } from "node:path";

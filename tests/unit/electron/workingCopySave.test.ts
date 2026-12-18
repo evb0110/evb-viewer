@@ -14,7 +14,7 @@ const loggerMock = vi.hoisted(() => ({
 
 const VALID_PDF: IPdfValidationResult = {
     isValid: true,
-    tool: 'qpdf',
+    tool: 'native',
     errors: [],
     warnings: [],
 };

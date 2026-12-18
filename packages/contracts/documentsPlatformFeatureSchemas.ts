@@ -470,7 +470,6 @@ const optimizeDiagnosticsSchema = v.object({
     losslessJpegStripped: nonNegativeSafeInteger,
     losslessBilevelReencoded: nonNegativeSafeInteger,
     thumbnailsStripped: nonNegativeSafeInteger,
-    linearizeRequested: v.boolean(),
     /** The first changed one-based pages, for choosing a preview page. */
     changedPageNumbers: v.pipe(v.array(positiveSafeInteger), v.maxLength(PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS)),
 });

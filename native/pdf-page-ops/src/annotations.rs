@@ -876,6 +876,21 @@ fn rewrite_text_note(
     dict.set("P", Object::Reference(page_id));
 }
 
+/// PDF 1.7 readers commonly cap a string at 65,535 bytes. A long paste
+/// can fit in PDFDocEncoding even when the UTF-16BE version would overflow.
+/// Keep the usual Unicode encoding for everything outside the shared subset.
+fn note_contents(text: &str) -> Object {
+    if text.len() > (65_535 - 2) / 2
+        && text
+            .bytes()
+            .all(|b| matches!(b, b' '..=b'~' | b'\t' | b'\r' | b'\n'))
+    {
+        Object::string_literal(text)
+    } else {
+        text_object(text)
+    }
+}
+
 /// Writes a note and its Popup in canonical form over any earlier ones on `page_id`.
 fn write_text_note_pair(
     document: &mut impl PdfObjectStore,
@@ -928,7 +943,7 @@ pub(crate) fn set_text_note_annotation_fields(
     dict.set("Name", Object::Name(b"Note".to_vec()));
     dict.set("F", Object::Integer(4));
     dict.set("Rect", rect_object(pdf_rect));
-    dict.set("Contents", text_object(&note.text));
+    dict.set("Contents", note_contents(&note.text));
     dict.set("T", text_object(note.author.as_deref().unwrap_or("")));
     dict.set("M", Object::string_literal(modified_at.as_bytes().to_vec()));
     if dict
@@ -1051,7 +1066,7 @@ pub(crate) fn set_popup_annotation_fields(
 ) {
     dict.set("Parent", Object::Reference(parent_ref));
     dict.set("Rect", rect_object(pdf_rect));
-    dict.set("Contents", text_object(&note.text));
+    dict.set("Contents", note_contents(&note.text));
     dict.set("M", Object::string_literal(modified_at.as_bytes().to_vec()));
     dict.set("T", text_object(note.author.as_deref().unwrap_or("")));
 }
@@ -1394,7 +1409,7 @@ pub(crate) fn set_annotation_object_contents(
 }
 
 pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
-    dict.set("Contents", text_object(text));
+    dict.set("Contents", note_contents(text));
     set_annotation_modified_at(dict, modified_at);
 }
 

@@ -1,0 +1,53 @@
+[package]
+name = "evb-engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+evb-scan-job = { version = "0.1.0", path = "../scan-job" }
+evb-djvu = { version = "0.1.0", path = "../evb-djvu", features = ["conversion"] }
+evb-ml = { version = "0.1.0", path = "../evb-ml" }
+evb-ocr = { version = "0.1.0", path = "../evb-ocr" }
+evb-ocr-policy = { version = "0.1.0", path = "../ocr-policy" }
+evb-pdf-page-ops = { version = "0.1.0", path = "../pdf-page-ops", features = ["optimization"] }
+evb-pdf-reader = { version = "0.1.4", git = "https://github.com/evb0110/evb-pdf-rs", rev = "6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f" }
+evb-pdf-tile = { version = "0.1.4", git = "https://github.com/evb0110/evb-pdf-rs", rev = "6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f" }
+evb-image-codecs = { version = "0.1.0", path = "../evb-image-codecs" }
+evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }
+jpeg-encoder = "0.7.1"
+png = "0.18"
+zip = { version = "4", default-features = false }
+
+evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
+evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false }
+evb-scan-cleanup = { version = "0.1.0", path = "../scan-cleanup" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = "0.11"
+unicode-normalization = "0.1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21.1", default-features = false }
+
+[dev-dependencies]
+ts-rs = "12.0.1"
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+rayon.workspace = true
+
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+evb-pdf-search = { version = "0.1.0", path = "../pdf-search", features = ["job"] }
+
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dev-dependencies]
+evb-pdf-search = { version = "0.1.0", path = "../pdf-search", features = ["bindings"] }

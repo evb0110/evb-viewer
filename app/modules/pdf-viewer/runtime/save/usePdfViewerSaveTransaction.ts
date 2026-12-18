@@ -25,7 +25,7 @@ import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApi
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { collectNativeTextBoxMutationsForSave } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
 import {
-    readPdfDocumentOriginalAnnotations,
+    readPdfTextBoxHistory,
     readPdfDocumentOriginalAnnotationSource,
 } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 
@@ -227,7 +227,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
             collectNativeTextBoxMutationsForSave(
                 capturedTarget.pdfDocument,
                 globalSerializationPlan,
-                capturedTarget.pdfDocument && readPdfDocumentOriginalAnnotations(capturedTarget.pdfDocument),
+                capturedTarget.pdfDocument && readPdfTextBoxHistory(capturedTarget.pdfDocument),
             ),
         );
         assertSaveTargetCurrent();

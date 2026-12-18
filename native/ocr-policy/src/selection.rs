@@ -1,0 +1,240 @@
+use super::*;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Visibility {
+    pub evb_ocr_layer: bool,
+    pub painted_text: bool,
+    pub hidden_text: bool,
+    pub uncertain: Option<String>,
+    pub unsupported: Option<String>,
+    pub image_coverage: f64,
+    pub bitonal_image_coverage: f64,
+}
+
+impl Visibility {
+    fn foreign(&self) -> bool {
+        !self.evb_ocr_layer && self.hidden_text && !self.painted_text && self.uncertain.is_none()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Policy {
+    MissingOnly,
+    ReplaceEvb,
+    ReplaceAll,
+}
+
+impl Policy {
+    fn name(self) -> &'static str {
+        match self {
+            Self::MissingOnly => "missing-only",
+            Self::ReplaceEvb => "replace-evb",
+            Self::ReplaceAll => "replace-all",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Classification {
+    NoText,
+    NativeText,
+    ForeignHiddenOcr,
+    EvbCurrentGeneration,
+}
+
+impl Classification {
+    pub fn should_ocr(self, policy: Policy) -> bool {
+        match self {
+            Self::NoText | Self::ForeignHiddenOcr => true,
+            Self::NativeText => false,
+            Self::EvbCurrentGeneration => policy != Policy::MissingOnly,
+        }
+    }
+}
+
+fn usable(text: &str, languages: &[String]) -> bool {
+    let letters = text.chars().any(letter);
+    if letters
+        && languages.iter().any(|s| Script::language(s).is_some())
+        && !text.chars().any(|c| Script::of(c).is_some())
+    {
+        return false;
+    }
+    let mut count = 0;
+    let mut short = 0;
+    let mut long = 0;
+    for token in text
+        .split(|c| !letter(c) && !number(c) && !mark(c))
+        .filter(|s| !s.is_empty())
+    {
+        let len = token.chars().filter(|&c| !mark(c)).count();
+        count += 1;
+        short += usize::from(len <= 1);
+        long += usize::from(len >= 3);
+    }
+    let digits = text.chars().any(number);
+    if !letters {
+        return digits;
+    }
+    short * 5 < count * 3
+        && !(count == 1 && digits)
+        && (long >= 2 || count == 1 || count == 2 && long > 0)
+}
+
+pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classification {
+    use Classification::*;
+    if v.evb_ocr_layer {
+        return if !v.hidden_text && usable(text, languages) {
+            EvbCurrentGeneration
+        } else {
+            ForeignHiddenOcr
+        };
+    }
+    let n: usize = text
+        .chars()
+        .filter(|&c| !c.is_whitespace() && c != '\u{feff}')
+        .map(char::len_utf16)
+        .sum();
+    if n == 0 {
+        return NoText;
+    }
+    if v.foreign() {
+        return ForeignHiddenOcr;
+    }
+    if v.painted_text
+        && !v.hidden_text
+        && v.uncertain.is_none()
+        && ((v.bitonal_image_coverage >= 0.15 && n <= 40) || (v.image_coverage >= 0.45 && n <= 300))
+    {
+        NoText
+    } else {
+        NativeText
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    pub page_number: u32,
+    pub languages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub painted_text_boxes: Vec<Rect>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionInput {
+    pub pages: Vec<Request>,
+    pub supersession_policy: Policy,
+    pub visibility: HashMap<u32, Visibility>,
+    pub texts: HashMap<u32, String>,
+    #[serde(default)]
+    pub text_boxes: HashMap<u32, Vec<Rect>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostic {
+    pub page_number: u32,
+    pub severity: &'static str,
+    pub code: &'static str,
+    pub message: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Selection {
+    pub pages: Vec<Request>,
+    pub warnings: Vec<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// A missing probe is distinct from successfully reading an empty string.
+pub fn select(mut input: SelectionInput) -> Selection {
+    let policy = input.supersession_policy;
+    let name = policy.name();
+    let mut out = Selection::default();
+    let mut spans: Vec<(u32, u32, &str, String)> = vec![];
+    for mut page in input.pages {
+        let n = page.page_number;
+        let default = Visibility::default();
+        let v = input.visibility.get(&n).unwrap_or(&default);
+        let mut schedule = false;
+        let mut info = false;
+        let unsupported =
+            |reason: &str| format!("its existing text cannot be replaced safely ({reason})");
+        let detail = if let Some(text) = input.texts.get(&n) {
+            let class = classify(text, v, &page.languages);
+            if !class.should_ocr(policy) {
+                info = true;
+                let label = match class {
+                    Classification::NativeText => "native-text",
+                    _ => "evb-current-generation",
+                };
+                format!("classified {label} under {name} policy")
+            } else if let Some(reason) = &v.unsupported {
+                unsupported(reason)
+            } else if v.painted_text {
+                let reason = match input.text_boxes.remove(&n) {
+                    None => "was unavailable",
+                    Some(b) if b.is_empty() && !text.trim().is_empty() => "returned no word boxes",
+                    Some(b) => {
+                        if !b.is_empty() {
+                            page.painted_text_boxes = b
+                        }
+                        out.pages.push(page);
+                        continue;
+                    }
+                };
+                format!("visible painted text could not be deduplicated safely (painted-text geometry probe {reason})")
+            } else {
+                out.pages.push(page);
+                continue;
+            }
+        } else {
+            let can = policy == Policy::ReplaceAll
+                || policy == Policy::ReplaceEvb && v.evb_ocr_layer
+                || v.foreign();
+            if let Some(reason) = v.unsupported.as_deref().filter(|_| can) {
+                unsupported(reason)
+            } else {
+                schedule = can && !v.painted_text && v.uncertain.is_none();
+                format!("existing-text probe was unavailable under {name} policy")
+            }
+        };
+        let action = if schedule {
+            out.pages.push(page);
+            "Scheduled"
+        } else {
+            out.diagnostics.push(Diagnostic {
+                page_number: n,
+                code: "OCR_EXISTING_TEXT_SKIPPED",
+                severity: if info { "info" } else { "warning" },
+                message: format!("Skipped page {n}: {detail}"),
+            });
+            "Skipped"
+        };
+        if !info {
+            if let Some((_, end, a, d)) = spans.last_mut() {
+                if end.checked_add(1) == Some(n) && *a == action && *d == detail {
+                    *end = n;
+                    continue;
+                }
+            }
+            spans.push((n, n, action, detail));
+        }
+    }
+    out.warnings = spans
+        .into_iter()
+        .map(|(a, b, action, d)| {
+            if a == b {
+                format!("{action} page {a}: {d}")
+            } else {
+                format!("{action} pages {a}-{b}: {d}")
+            }
+        })
+        .collect();
+    out
+}

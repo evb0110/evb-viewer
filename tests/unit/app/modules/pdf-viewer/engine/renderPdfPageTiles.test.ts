@@ -1,12 +1,19 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import * as v from 'valibot';
 import { PDFDocument, PDFName, PDFString, degrees, rgb } from 'pdf-lib';
-import { compileWasmBinary, createPdfEngineWorkerController, openDocument, type TPdfEngineWorkerToMainMessage } from 'evb-pdf-rs';
-import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest } from '@node-runtime/pdfPageOpsWasmRunner';
+import {
+    callWasmTool,
+    compileWasmBinary,
+    createPdfEngineWorkerController,
+    fillCheckedWasmCryptoRandom,
+    getCheckedWasmMemoryView,
+    instantiateWasmTool,
+    openDocument,
+    renderPdfPageTile,
+    type TPdfEngineWorkerToMainMessage,
+} from 'evb-pdf-rs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
     IPdfNativeAnnotationAppearance,
@@ -17,6 +24,8 @@ import type {
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import { openPdfEngineDocument } from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
 import { renderPdfPageTiles, type TPdfTileReader } from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
+import { readEngineEvent } from '@contracts/engine';
+import type { PdfOptions, Request as TEngineRequest } from '@contracts/engine.generated';
 import {
     PDF_PAGE_IMAGE_MAX_PIXELS,
     PDF_PAGE_IMAGE_REQUEST_SCHEMA,
@@ -1094,9 +1103,9 @@ describe('renderPdfPageTiles', () => {
         });
 
         it('renders real Rust pixels across OCG view/print policies, shifted CropBox/MediaBox, rotation/UserUnit, and opaque page vs transparent stamp', async () => {
-            const [readerWasm, pageOpsWasm, tileWasm] = await Promise.all([
+            const [readerWasm, engineWasm, tileWasm] = await Promise.all([
                 compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-reader.wasm'))),
-                compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-page-ops.wasm'))),
+                compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-engine.wasm'))),
                 compileWasmBinary(readFileSync(resolve(repoRoot, 'public/wasm/evb-pdf-tile.wasm'))),
             ]);
 
@@ -1363,35 +1372,138 @@ describe('renderPdfPageTiles', () => {
             }
 
             // Transparent stamp raster keeps exact SMask alpha (255 on pixel 0, 128 on pixel 1) while page paint stays opaque white.
-            const scratch = await mkdtemp(join(tmpdir(), 'r04-stamp-'));
-            const pageOpsRunner = createPdfPageOpsWasmRunner(pageOpsWasm);
-            try {
-                const inputPath = join(scratch, 'stamp.pdf');
-                await writeFile(inputPath, synthBytes);
-                const desktopDoc = await openPdfEngineDocument({
-                    controller: new AbortController(),
-                    read: async (query) => executeDesktopPageOpsRequest(pageOpsRunner, { kind: 'readViewerData', inputPath, query }),
-                    readTile: async (request) =>
-                        executeDesktopPageOpsRequest(
-                            pageOpsRunner,
-                            { kind: 'decodePageImage', inputPath, request },
-                            { tileWasmModule: tileWasm },
-                        ),
-                });
-                try {
-                    const stampPage = await desktopDoc.getPage(1);
-                    const stampImg = await stampPage.getStampImage(
-                        { num: stampImageRef.objectNumber, gen: stampImageRef.generationNumber },
-                        new AbortController().signal,
-                    );
-                    expect(stampImg).not.toBeNull();
-                    expect([stampImg!.width, stampImg!.height]).toEqual([2, 1]);
-                    expect([...stampImg!.pixels]).toEqual([255, 0, 0, 255, 0, 255, 0, 128]);
-                } finally {
-                    await desktopDoc.loadingTask.destroy();
+            const runSharedEnginePdfOp = (sourceBytes: Uint8Array, options: PdfOptions) => {
+                const handles = new Map<string, number>();
+                const files = new Map<number, Uint8Array[]>();
+                let nextHandle = 1;
+                const decoder = new TextDecoder();
+                let memory: WebAssembly.Memory | null = null;
+                const getMemory = () => {
+                    if (memory === null) {
+                        throw new Error('WASM memory is not initialized');
+                    }
+                    return memory;
+                };
+                const tool = instantiateWasmTool(
+                    engineWasm,
+                    { prefixes: ['evb_engine'], runExport: 'run' },
+                    {
+                        env: { evb_now_ms: () => performance.now() },
+                        evb_host: {
+                            evb_host_source_len: (index: number) =>
+                                index === 0 ? sourceBytes.byteLength : (files.get(index)?.reduce((n, c) => n + c.byteLength, 0) ?? -1),
+                            evb_host_source_read: (index: number, offset: number, pointer: number, len: number) => {
+                                if (index !== 0) {
+                                    return -1;
+                                }
+                                const byteLength = len >>> 0;
+                                getCheckedWasmMemoryView(getMemory(), pointer, byteLength, 'engine test read').set(
+                                    sourceBytes.subarray(offset, offset + byteLength),
+                                );
+                                return 0;
+                            },
+                            evb_host_open: (pointer: number, len: number, create: number) => {
+                                const path = decoder.decode(getCheckedWasmMemoryView(getMemory(), pointer, len >>> 0, 'open').slice());
+                                if (create === 0) {
+                                    return handles.get(path) ?? -1;
+                                }
+                                const handle = handles.get(path) ?? nextHandle++;
+                                handles.set(path, handle);
+                                files.set(handle, []);
+                                return handle;
+                            },
+                            evb_host_write: (index: number, pointer: number, len: number) => {
+                                const chunks = files.get(index);
+                                if (!chunks) {
+                                    return -1;
+                                }
+                                chunks.push(getCheckedWasmMemoryView(getMemory(), pointer, len >>> 0, 'write').slice());
+                                return 0;
+                            },
+                            evb_host_move: () => 0,
+                            evb_host_progress: () => undefined,
+                            evb_host_random_fill: (pointer: number, len: number) => fillCheckedWasmCryptoRandom(getMemory, pointer, len),
+                        },
+                    },
+                );
+                if (!tool) {
+                    throw new Error('Unable to instantiate evb-engine.wasm');
                 }
+                memory = tool.memory;
+                const request: TEngineRequest = {
+                    inputs: ['0'],
+                    scratch: 'r04-stamp',
+                    job: { kind: 'pdf-operation', options },
+                    cores: 1,
+                };
+                const result = callWasmTool(
+                    tool,
+                    { label: 'evb-engine', maxRequestBytes: 64 * 1024 * 1024, maxOutputBytes: 64 * 1024 * 1024 },
+                    new TextEncoder().encode(JSON.stringify(request)),
+                );
+                if (result.status !== 'succeeded') {
+                    throw new Error(result.error.message);
+                }
+                const event = readEngineEvent(decoder.decode(result.output));
+                if (event.type !== 'result' || event.result.kind !== 'pdf-operation') {
+                    throw new Error(`Unexpected evb-engine event: ${event.type}`);
+                }
+                let output: Uint8Array | null = null;
+                if (event.result.output !== null) {
+                    const handle = handles.get(event.result.output);
+                    const chunks = handle === undefined ? undefined : files.get(handle);
+                    if (chunks) {
+                        const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+                        output = new Uint8Array(total);
+                        let at = 0;
+                        for (const chunk of chunks) {
+                            output.set(chunk, at);
+                            at += chunk.byteLength;
+                        }
+                    }
+                }
+                return { data: event.result.report.data, output };
+            };
+            const stampDoc = await openPdfEngineDocument({
+                controller: new AbortController(),
+                read: async (query) =>
+                    v.parse(
+                        PDF_VIEWER_DATA_SCHEMA,
+                        runSharedEnginePdfOp(synthBytes, { operation: 'readViewerData', afterPage: 0, payload: query }).data,
+                    ),
+                readTile: async (request) => {
+                    const { output } = runSharedEnginePdfOp(synthBytes, {
+                        operation: 'readViewerSlice',
+                        pages: [request.pageNumber],
+                        afterPage: 0,
+                        payload: {
+                            intent: request.intent,
+                            box: request.box,
+                            layerPolicy: request.layerPolicy,
+                            layerIntent: request.layerIntent,
+                            hiddenAnnotationIds: request.hiddenAnnotationIds,
+                            annotationId: request.annotationId,
+                            stamp: request.stamp,
+                            edits: request.edits,
+                        },
+                    });
+                    if (!output) {
+                        throw new Error('Expected slice bytes for stamp render');
+                    }
+                    return { pixels: renderPdfPageTile(tileWasm, output, request) };
+                },
+            });
+            try {
+                const stampPage = await stampDoc.getPage(1);
+                const stampImg = await stampPage.getStampImage(
+                    { num: stampImageRef.objectNumber, gen: stampImageRef.generationNumber },
+                    new AbortController().signal,
+                );
+                expect(stampImg).not.toBeNull();
+                expect([stampImg!.width, stampImg!.height]).toEqual([2, 1]);
+                expect([...stampImg!.pixels]).toEqual([255, 0, 0, 255, 0, 255, 0, 128]);
             } finally {
-                await rm(scratch, { recursive: true, force: true });
+                await stampDoc.loadingTask.destroy();
             }
         });
     });

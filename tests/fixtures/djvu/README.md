@@ -5,8 +5,18 @@ focused browser export fixtures. Goldens are rendered and compared at the
 same physical page size (points derived from each page's own DPI), never at
 equal raw pixel dimensions.
 
-Run `node scripts/generate-djvu-fidelity-corpus.mjs` with DjVuLibre installed to
-recreate every source and golden. The generated images use geometric patterns
+Run `node scripts/ensure-wasm-artifacts.mjs` then
+`node scripts/generate-djvu-fidelity-corpus.mjs` to regenerate the corpus.
+The source generator needs the external DjVuLibre fixture encoders. The
+viewer’s Rust WASM decoder produces the seven scaled PPMs.
+
+`native-rgb.sha256` records the historical 3.5.30-r2 viewer baseline, one
+line per decodable page (fixture path, one-based page, width, height, SHA-256
+of top-down native RGB24). It includes both indirect siblings, their index
+and all 80 Eusebius pages. Keep this independent baseline when regenerating
+scaled output. The truncated file is expected to fail to open.
+
+The generated images use geometric patterns
 and a deterministic pseudo-photo gradient, so no third-party artwork or fonts
 enter the repository. `corpus-manifest.json` records SHA-256 hashes and CC0
 provenance. Missing-tool and ENOSPC behavior is simulated around the checked-in

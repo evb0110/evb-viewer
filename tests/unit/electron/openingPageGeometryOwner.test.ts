@@ -13,7 +13,7 @@ import {
 } from '@electron/file-access/documentStore';
 import { mainJobBroker } from '@electron/resources/jobBroker';
 import { readingViewSourceOf } from '@electron/recentReadingViews';
-import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import { engineError } from '@contracts/engine';
 import type * as TAppTempDir from '@electron/utils/appTempDir';
 import type * as TRecentReadingViews from '@electron/recentReadingViews';
 
@@ -32,10 +32,6 @@ vi.mock('electron', () => ({
 vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
     ...(await importOriginal<typeof TAppTempDir>()),
     getAppTempDir: () => mocks.appTempDir,
-}));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
-    resolveNativePageOpsPath: () => '/tools/evb-pdf-page-ops',
-    readNativePdfCatalogPart: vi.fn(),
 }));
 vi.mock('@electron/pdf/pdfPageSizes', () => ({
     readPdfNativePageGeometry: (...args: unknown[]) => mocks.readPdfNativePageGeometry(...args),
@@ -124,7 +120,7 @@ describe('single revision-bound opening geometry owner', () => {
         mocks.readPdfNativePageGeometry.mockResolvedValue(SAMPLE_PAGES);
         mocks.validatePdfFileForOpening.mockResolvedValue({
             isValid: true,
-            tool: 'qpdf',
+            tool: 'native',
             errors: [],
             warnings: [],
         });
@@ -168,7 +164,7 @@ describe('single revision-bound opening geometry owner', () => {
         expect(await adoptPreflightOpeningGeometry(entry, originalPath, 7)).toBe(true);
 
         const validation = await handleValidatePdfPath(context, entry.ref, { purpose: 'opening' });
-        expect(validation).toEqual({ isValid: true, tool: 'qpdf', errors: [], warnings: [] });
+        expect(validation).toEqual({ isValid: true, tool: 'native', errors: [], warnings: [] });
         expect(mocks.validatePdfFileForOpening).not.toHaveBeenCalled();
 
         const exact = await handlePdfNativePageSizes(context, entry.ref, {
@@ -211,7 +207,7 @@ describe('single revision-bound opening geometry owner', () => {
         pending.resolve(SAMPLE_PAGES);
 
         const [validation, sizes] = await Promise.all([validationPromise, sizesPromise]);
-        expect(validation).toEqual({ isValid: true, tool: 'qpdf', errors: [], warnings: [] });
+        expect(validation).toEqual({ isValid: true, tool: 'native', errors: [], warnings: [] });
         expect(sizes.pageCount).toBe(2);
         expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1);
         expect(mocks.validatePdfFileForOpening).not.toHaveBeenCalled();
@@ -299,16 +295,20 @@ describe('single revision-bound opening geometry owner', () => {
         const context = { senderId: 15 };
         const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 15 });
 
-        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new PdfPageOpsNativeError('no-pages', 'PDF has no pages'));
+        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(
+            engineError({ type: 'error', code: 'no-pages', message: 'PDF has no pages' }),
+        );
         await expect(handleValidatePdfPath(context, entry.ref, { purpose: 'opening' })).rejects.toMatchObject({
             code: 'no-pages',
         });
         expect(mocks.validatePdfFileForOpening).not.toHaveBeenCalled();
 
-        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new PdfPageOpsNativeError('corrupt-xref', 'Damaged xref'));
+        mocks.readPdfNativePageGeometry.mockRejectedValueOnce(
+            engineError({ type: 'error', code: 'corrupt-xref', message: 'Damaged xref' }),
+        );
         mocks.validatePdfFileForOpening.mockResolvedValueOnce({
             isValid: false,
-            tool: 'qpdf',
+            tool: 'native',
             errors: ['damaged xref'],
             warnings: [],
         });

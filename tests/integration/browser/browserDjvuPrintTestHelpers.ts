@@ -117,14 +117,16 @@ export async function installDjvuPrintProbe(page: Page) {
     // The worker reads the structured-cloned File synchronously. Stop it at
     // the first physical read after a sheet has been encoded. A canceled job
     // must terminate that worker even when it cannot process more messages.
-    await page.context().route(/\/browserPageOps\.worker[.-]/u, async (route) => {
+    await page.context().route(/\/engine\.worker[.-]/u, async (route) => {
         const response = await route.fetch();
         const instrument = `
             (() => {
                 let gate;
                 self.addEventListener('message', event => {
-                    gate = event.data.__printGate;
-                    delete event.data.__printGate;
+                    if (event.data && typeof event.data === 'object' && '__printGate' in event.data) {
+                        gate = event.data.__printGate;
+                        delete event.data.__printGate;
+                    }
                 }, true);
                 const read = FileReaderSync.prototype.readAsArrayBuffer;
                 FileReaderSync.prototype.readAsArrayBuffer = function (blob) {
@@ -270,12 +272,12 @@ export async function installDjvuPrintProbe(page: Page) {
         window.Worker = class extends NativeWorker {
             public constructor(url: string | URL, options?: WorkerOptions) {
                 super(url, options);
-                if (String(url).includes('browserPageOps.worker')) {
-                    const pending = new Set<number>();
+                if (String(url).includes('engine.worker') || options?.name === 'Document engine') {
+                    let inFlight = false;
                     const post = this.postMessage.bind(this) as (message: unknown, transfer?: Transferable[]) => void;
-                    this.postMessage = ((message: { id: number; payload?: { source?: Blob } }, transfer?: Transferable[]) => {
-                        const file = message.payload?.source;
-                        if (!file || !backing.has(file)) {
+                    this.postMessage = ((message: { inputs?: unknown[] } | null | undefined, transfer?: Transferable[]) => {
+                        const inputs = Array.isArray(message?.inputs) ? message.inputs : [];
+                        if (!inputs.some((file) => file instanceof Blob && backing.has(file))) {
                             post(message, transfer);
                             return;
                         }
@@ -283,7 +285,7 @@ export async function installDjvuPrintProbe(page: Page) {
                             workers.add(this);
                             trace.workerStarted += 1;
                         }
-                        pending.add(message.id);
+                        inFlight = true;
                         trace.pending += 1;
                         if (hold && trace.createdUrls.length > 0) {
                             hold = false;
@@ -292,7 +294,7 @@ export async function installDjvuPrintProbe(page: Page) {
                         post({ ...message, __printGate: gate }, transfer);
                     }) as Worker['postMessage'];
                     this.addEventListener('message', (event) => {
-                        if (typeof event.data.__printRange === 'number') {
+                        if (event.data && typeof event.data.__printRange === 'number') {
                             event.stopImmediatePropagation();
                             const size = event.data.__printRange;
                             trace.reads.push(size);
@@ -302,34 +304,43 @@ export async function installDjvuPrintProbe(page: Page) {
                             if (event.data.held) {
                                 trace.held = true;
                             }
-                        } else if (pending.delete(event.data.id)) {
+                        } else if (inFlight && event.data && (event.data.type === 'result' || event.data.type === 'error')) {
+                            inFlight = false;
                             trace.pending -= 1;
                         }
                     });
                     const terminate = this.terminate.bind(this);
                     this.terminate = () => {
                         terminate();
-                        if (workers.has(this)) {
+                        if (inFlight && workers.has(this)) {
+                            inFlight = false;
                             trace.workerTerminated += 1;
-                            trace.pending -= pending.size;
-                            pending.clear();
+                            trace.pending -= 1;
                         }
                     };
                 }
                 if (!String(url).includes('opfsStore.worker')) {
                     return;
                 }
-                const requests = new Map<number, { op: string; args: [string | number, ...unknown[]] }>();
+                const requests = new Map<number, { op: string; arg: string | number | undefined; copyInTarget: string | undefined }>();
                 const files = new Map<number, string>();
                 const writes = new Set<number>();
                 const post = this.postMessage.bind(this) as (message: unknown, transfer?: Transferable[]) => void;
-                this.postMessage = ((
-                    message: { id?: number; op?: string; args?: [string | number, ...unknown[]] },
-                    transfer?: Transferable[],
-                ) => {
-                    if (message.id !== undefined && message.op && message.args) {
-                        requests.set(message.id, { op: message.op, args: message.args });
-                        if (armed && message.op === 'read' && message.args[0] === trace.snapshot?.path) {
+                this.postMessage = ((message: { id?: number; op?: string; args?: unknown[] }, transfer?: Transferable[]) => {
+                    if (message.id !== undefined && message.op && Array.isArray(message.args)) {
+                        const [first, second] = message.args;
+                        const copyInTarget =
+                            message.op === 'copyIn' &&
+                            typeof second === 'string' &&
+                            (typeof first === 'string' || (first instanceof Blob && first.size > 0))
+                                ? second
+                                : undefined;
+                        requests.set(message.id, {
+                            op: message.op,
+                            arg: typeof first === 'string' || typeof first === 'number' ? first : undefined,
+                            copyInTarget,
+                        });
+                        if (armed && message.op === 'read' && first === trace.snapshot?.path) {
                             trace.fullReads += 1;
                         }
                     }
@@ -337,13 +348,17 @@ export async function installDjvuPrintProbe(page: Page) {
                 }) as Worker['postMessage'];
                 this.addEventListener(
                     'message',
-                    ({ data }: MessageEvent<{ id: number; ok?: boolean; result?: number; error?: unknown }>) => {
+                    ({ data }: MessageEvent<{ id: number; ok?: boolean; result?: unknown; error?: unknown }>) => {
                         const request = requests.get(data.id);
                         requests.delete(data.id);
                         if (!request || data.error) {
                             return;
                         }
-                        const [arg] = request.args;
+                        if (request.copyInTarget) {
+                            // `opfsStore.worker` `copyIn` streams into a new file, flushes, and closes its sync handle before replying.
+                            writtenAndClosed.add(request.copyInTarget);
+                        }
+                        const { arg } = request;
                         if (request.op === 'open' && typeof arg === 'string' && typeof data.result === 'number') {
                             files.set(data.result, arg);
                         }

@@ -10,7 +10,6 @@ import { withTypecheckNodeHeap } from './typecheckNodeEnv.mjs';
 /** @type {Record<string, string>} */
 export const TYPECHECK_EXEMPT_WORKSPACE_PACKAGES = {
     landing: 'Nuxt 4 solution-style workspace typechecked via vue-tsc in scripts/run-nuxt-typecheck.mjs.',
-    'packages/electron-worker-bundles': 'JavaScript-only worker bundle manifest package with checked-in type declarations.',
 };
 export const FULL_TYPECHECK_PROJECTS = [
     'electron/tsconfig.json',

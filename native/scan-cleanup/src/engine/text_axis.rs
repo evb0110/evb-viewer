@@ -6,7 +6,6 @@ const MIN_SUPPORTED_LINES: usize = 12;
 const MIN_UNEXCLUDED_INK_DENSITY: f64 = 0.002;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextAxisHint {
     pub sideways: bool,

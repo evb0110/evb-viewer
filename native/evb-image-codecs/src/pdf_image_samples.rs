@@ -8,7 +8,7 @@
 
 use std::io::Cursor;
 
-use hayro_jpeg2000::{DecodeSettings, DecoderContext, Image};
+use hayro_jpeg2000::{DecodeError, DecodeSettings, Image, ValidationError};
 use zune_jpeg::{
     zune_core::{colorspace::ColorSpace, options::DecoderOptions},
     JpegDecoder,
@@ -38,35 +38,6 @@ fn admit(width: u32, height: u32, components: u8, max_pixels: u64) -> Result<()>
         return Err("image has no components".into());
     }
     Ok(())
-}
-
-/// An 8-bit gray or three-component JPEG at full resolution, with the
-/// stream's default color transform, as libjpeg decodes it where it is linked.
-pub fn decode_dct(
-    bytes: &[u8],
-    width: u32,
-    height: u32,
-    components: u8,
-    max_pixels: u64,
-) -> Result<Option<DecodedSamples>> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if !matches!(components, 1 | 3) {
-            return Ok(None);
-        }
-        admit(width, height, components, max_pixels)?;
-        let data = c_decoders::decode_jpeg(bytes, width, height, components)?;
-        Ok(data.map(|data| DecodedSamples {
-            width,
-            height,
-            components,
-            bits_per_component: 8,
-            data,
-            matches_poppler: true,
-        }))
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    decode_dct_rust(bytes, width, height, components, max_pixels)
 }
 
 /// Returns the Adobe APP14 `ColorTransform` code if the JPEG header carries an
@@ -113,8 +84,8 @@ pub fn jpeg_adobe_app14_color_transform(bytes: &[u8]) -> Option<u8> {
     transform
 }
 
-/// [`decode_dct`] through zune-jpeg.
-pub fn decode_dct_rust(
+/// Decode a full-resolution gray or RGB JPEG with its default color transform.
+pub fn decode_dct(
     bytes: &[u8],
     width: u32,
     height: u32,
@@ -148,43 +119,30 @@ pub fn decode_dct_rust_with_color_transform(
         Cursor::new(bytes),
         base_options.jpeg_set_out_colorspace(default_out),
     );
-    let out_color_space = if components == 3 {
-        // JPEG libraries prefer JFIF when both markers are present. In a PDF
-        // an Adobe transform of zero must still return the raw components.
+    decoder
+        .decode_headers()
+        .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
+    let Some(info) = decoder.info() else {
+        return Ok(None);
+    };
+    // A requested output color space can hide a mismatched image dictionary.
+    if info.components != components || info.pixel_density != 8 || info.sof.is_lossless() {
+        return Ok(None);
+    }
+    if components == 3 {
+        // Adobe APP14 takes precedence over the PDF transform even with JFIF.
         let transform = jpeg_adobe_app14_color_transform(bytes)
             .map(i64::from)
             .or(color_transform);
-        match transform {
-            None => default_out,
-            Some(0) => {
-                decoder
-                    .decode_headers()
-                    .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
-                match decoder.input_colorspace() {
-                    // Matching output to input skips zune-jpeg's YCbCr -> RGB
-                    // conversion and yields the raw decoded components.
-                    Some(input @ (ColorSpace::YCbCr | ColorSpace::RGB)) => input,
-                    _ => return Ok(None),
-                }
+        match (transform, decoder.input_colorspace()) {
+            (None, _) | (Some(1), Some(ColorSpace::YCbCr)) => {}
+            // Matching output to input returns raw components.
+            (Some(0), Some(input @ (ColorSpace::YCbCr | ColorSpace::RGB))) => {
+                decoder.set_options(base_options.jpeg_set_out_colorspace(input));
             }
-            Some(1) => {
-                decoder
-                    .decode_headers()
-                    .map_err(|error| format!("JPEG image is not decodable: {error}"))?;
-                match decoder.input_colorspace() {
-                    Some(ColorSpace::YCbCr) => ColorSpace::RGB,
-                    // zune-jpeg cannot force YCbCr -> RGB when it classified
-                    // the stream as RGB (e.g. 'R','G','B' component IDs).
-                    _ => return Ok(None),
-                }
-            }
-            Some(_) => return Ok(None),
+            // zune-jpeg cannot force YCbCr -> RGB for RGB component IDs.
+            _ => return Ok(None),
         }
-    } else {
-        default_out
-    };
-    if out_color_space != default_out {
-        decoder.set_options(base_options.jpeg_set_out_colorspace(out_color_space));
     }
     let data = decoder
         .decode()
@@ -200,184 +158,16 @@ pub fn decode_dct_rust_with_color_transform(
         components,
         bits_per_component: 8,
         data,
-        matches_poppler: false,
+        // WASM default-transform scans are checked byte-for-byte against
+        // Poppler. Explicit PDF overrides and native SIMD remain unverified.
+        matches_poppler: cfg!(target_arch = "wasm32") && color_transform.is_none(),
     }))
 }
 
-/// The C decoders the browser engines link (`build.rs`): libjpeg-turbo
-/// through `src/jpeg_wasm/evb_jpeg.c` and OpenJPEG through
-/// `src/jpx_wasm/evb_jpx.c`. Both allocate through [`Allocator`]; a fatal
-/// libjpeg error traps, and the browser then discards the engine.
-#[cfg(target_arch = "wasm32")]
-mod c_decoders {
-    use std::alloc::{alloc, dealloc, realloc, Layout};
-
-    /// The callbacks each adapter allocates through. The libjpeg adapter
-    /// declares the first two fields only.
-    #[repr(C)]
-    struct Allocator {
-        allocate: extern "C" fn(usize) -> *mut u8,
-        release: extern "C" fn(*mut u8),
-        reallocate: extern "C" fn(*mut u8, usize) -> *mut u8,
-    }
-
-    const ALLOCATOR: Allocator = Allocator {
-        allocate,
-        release,
-        reallocate,
-    };
-
-    extern "C" {
-        fn evb_jpeg_decode(
-            allocator: *const Allocator,
-            input: *const u8,
-            length: usize,
-            width: u32,
-            height: u32,
-            components: u32,
-            pixels: *mut u8,
-        ) -> i32;
-        fn evb_jpx_decode(
-            allocator: *const Allocator,
-            input: *const u8,
-            length: usize,
-            width: u32,
-            height: u32,
-            components: u32,
-            pixels: *mut u8,
-        ) -> i32;
-    }
-
-    /// Each C block keeps its size in a 32-byte prefix, so `release` and
-    /// `reallocate` can rebuild its layout; blocks are 32-byte aligned, as
-    /// OpenJPEG's aligned allocations require.
-    const PREFIX: usize = 32;
-
-    fn layout(size: usize) -> Option<Layout> {
-        size.checked_add(PREFIX)
-            .and_then(|size| Layout::from_size_align(size, PREFIX).ok())
-    }
-
-    extern "C" fn allocate(size: usize) -> *mut u8 {
-        let Some(layout) = layout(size) else {
-            return std::ptr::null_mut();
-        };
-        // SAFETY: the layout has a nonzero size; the prefix holds the
-        // requested size and the caller receives the bytes after it.
-        unsafe {
-            let block = alloc(layout);
-            if block.is_null() {
-                return block;
-            }
-            block.cast::<usize>().write(size);
-            block.add(PREFIX)
-        }
-    }
-
-    extern "C" fn release(pointer: *mut u8) {
-        // SAFETY: `pointer` came from `allocate` or `reallocate`, which wrote
-        // its size into the prefix the layout below is rebuilt from.
-        unsafe {
-            let block = pointer.sub(PREFIX);
-            let size = block.cast::<usize>().read();
-            dealloc(block, layout(size).expect("allocated layout"));
-        }
-    }
-
-    /// A null `pointer` allocates; a failed growth leaves the block intact.
-    extern "C" fn reallocate(pointer: *mut u8, size: usize) -> *mut u8 {
-        if pointer.is_null() {
-            return allocate(size);
-        }
-        let Some(grown) = layout(size) else {
-            return std::ptr::null_mut();
-        };
-        // SAFETY: `pointer` came from `allocate` or `reallocate`; its prefix
-        // holds the size its current layout was built from.
-        unsafe {
-            let block = pointer.sub(PREFIX);
-            let current = layout(block.cast::<usize>().read()).expect("allocated layout");
-            let moved = realloc(block, current, grown.size());
-            if moved.is_null() {
-                return moved;
-            }
-            moved.cast::<usize>().write(size);
-            moved.add(PREFIX)
-        }
-    }
-
-    fn output(width: u32, height: u32, components: u8) -> crate::Result<Vec<u8>> {
-        let length = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|pixels| pixels.checked_mul(usize::from(components)))
-            .ok_or("image size overflows")?;
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(length)
-            .map_err(|_| "image exceeds available memory")?;
-        pixels.resize(length, 0);
-        Ok(pixels)
-    }
-
-    pub(super) fn decode_jpeg(
-        bytes: &[u8],
-        width: u32,
-        height: u32,
-        components: u8,
-    ) -> crate::Result<Option<Vec<u8>>> {
-        let mut pixels = output(width, height, components)?;
-        // SAFETY: the input and the output buffer outlive the call, the
-        // output holds width * height * components bytes, and the adapter
-        // allocates only through the allocator, releasing all it took.
-        let status = unsafe {
-            evb_jpeg_decode(
-                &ALLOCATOR,
-                bytes.as_ptr(),
-                bytes.len(),
-                width,
-                height,
-                u32::from(components),
-                pixels.as_mut_ptr(),
-            )
-        };
-        match status {
-            0 => Ok(Some(pixels)),
-            1 => Err("JPEG image does not match its image dictionary".into()),
-            _ => Ok(None),
-        }
-    }
-
-    pub(super) fn decode_jpx(
-        bytes: &[u8],
-        width: u32,
-        height: u32,
-        components: u8,
-    ) -> crate::Result<Option<Vec<u8>>> {
-        let mut pixels = output(width, height, components)?;
-        // SAFETY: as for `decode_jpeg`.
-        let status = unsafe {
-            evb_jpx_decode(
-                &ALLOCATOR,
-                bytes.as_ptr(),
-                bytes.len(),
-                width,
-                height,
-                u32::from(components),
-                pixels.as_mut_ptr(),
-            )
-        };
-        match status {
-            0 => Ok(Some(pixels)),
-            2 => Ok(None),
-            3 => Err("JPEG 2000 image does not match its image dictionary".into()),
-            _ => Err("JPEG 2000 image is not decodable".into()),
-        }
-    }
-}
-
-/// An 8-bit gray or RGB JPEG 2000 image without alpha, with `components`
-/// components. The browser engines decode it with OpenJPEG, as Poppler does,
-/// and other variants with hayro; native builds decode with hayro.
+/// A gray or RGB JPEG 2000 image with `components` color components (and optional
+/// trailing opacity channel), decoded in pure Rust via `hayro-jpeg2000` with
+/// Poppler/OpenJPEG 2.5.4 sample semantics (1/8/16-bit, signed 8-bit, raw sYCC,
+/// and exact 9/7 inverse wavelet rounding).
 pub fn decode_jpx(
     bytes: &[u8],
     width: u32,
@@ -389,42 +179,26 @@ pub fn decode_jpx(
         return Ok(None);
     }
     admit(width, height, components, max_pixels)?;
-    #[cfg(target_arch = "wasm32")]
-    if let Some(data) = c_decoders::decode_jpx(bytes, width, height, components)? {
-        return Ok(Some(DecodedSamples {
-            width,
-            height,
-            components,
-            bits_per_component: 8,
-            data,
-            matches_poppler: true,
-        }));
-    }
     let image = Image::new(bytes, &DecodeSettings::default())
         .map_err(|error| format!("JPEG 2000 image is not decodable: {error}"))?;
-    if image.has_alpha()
-        || image.original_bit_depth() != 8
-        || image.color_space().num_channels() != components
-    {
+    let Some(data) = image
+        .decode_poppler_8bit(width, height, components)
+        .map_err(|error| match error {
+            DecodeError::Validation(ValidationError::InvalidDimensions) => {
+                "JPEG 2000 image does not match its image dictionary".to_string()
+            }
+            other => format!("JPEG 2000 image is not decodable: {other}"),
+        })?
+    else {
         return Ok(None);
-    }
-    if (image.width(), image.height()) != (width, height) {
-        return Err("JPEG 2000 image does not match its image dictionary".into());
-    }
-    let mut context = DecoderContext::default();
-    let decoded = image
-        .decode(&mut context)
-        .map_err(|error| format!("JPEG 2000 image is not decodable: {error}"))?;
-    let data = decoded
-        .data_u8()
-        .map_err(|error| format!("JPEG 2000 image is not decodable: {error}"))?;
+    };
     Ok(Some(DecodedSamples {
         width,
         height,
         components,
         bits_per_component: 8,
         data,
-        matches_poppler: false,
+        matches_poppler: true,
     }))
 }
 
@@ -727,13 +501,16 @@ mod tests {
     }
 
     #[test]
-    fn decode_dct_rust_enforces_admission_budget_and_decodes_grayscale_and_overflow_mismatch() {
+    fn decode_dct_enforces_admission_budget_and_decodes_grayscale_and_overflow_mismatch() {
         let (gray_jpeg, color_space) =
             crate::jpeg::encode_pixels_as_jpeg(&[128u8; 24], 8, 3, 1, 95).unwrap();
         assert_eq!(color_space, "DeviceGray");
 
+        // A gray JPEG must not be expanded to satisfy an RGB dictionary.
+        assert_eq!(decode_dct(&gray_jpeg, 8, 3, 3, 24).unwrap(), None);
+
         // Exact pixel budget 24 succeeds for 8x3 grayscale.
-        let decoded = decode_dct_rust(&gray_jpeg, 8, 3, 1, 24).unwrap().unwrap();
+        let decoded = decode_dct(&gray_jpeg, 8, 3, 1, 24).unwrap().unwrap();
         assert_eq!(decoded.width, 8);
         assert_eq!(decoded.height, 3);
         assert_eq!(decoded.components, 1);
@@ -743,7 +520,7 @@ mod tests {
 
         // One pixel below budget and either axis zero fail at admission even on empty input.
         for (width, height, max_pixels) in [(8, 3, 23), (0, 3, 24), (8, 0, 24)] {
-            let err = decode_dct_rust(&[], width, height, 1, max_pixels).unwrap_err();
+            let err = decode_dct(&[], width, height, 1, max_pixels).unwrap_err();
             assert!(
                 err.to_string().contains("exceeds the decode budget"),
                 "{width}x{height} limit {max_pixels}: {err}"
@@ -751,7 +528,7 @@ mod tests {
         }
 
         // Declared 9x3 dictionary mismatches decoded 8x3 image.
-        let mismatch = decode_dct_rust(&gray_jpeg, 9, 3, 1, 100).unwrap_err();
+        let mismatch = decode_dct(&gray_jpeg, 9, 3, 1, 100).unwrap_err();
         assert!(
             mismatch
                 .to_string()
@@ -761,8 +538,7 @@ mod tests {
 
         // Dimension mismatch must short-circuit before multiplying u32::MAX * u32::MAX * 3.
         let rgb_jpeg = encode_solid_red_jpeg();
-        let overflow_mismatch =
-            decode_dct_rust(&rgb_jpeg, u32::MAX, u32::MAX, 3, u64::MAX).unwrap_err();
+        let overflow_mismatch = decode_dct(&rgb_jpeg, u32::MAX, u32::MAX, 3, u64::MAX).unwrap_err();
         assert!(
             overflow_mismatch
                 .to_string()
@@ -835,7 +611,7 @@ mod tests {
                 components: 1,
                 bits_per_component: 8,
                 data: vec![255],
-                matches_poppler: false,
+                matches_poppler: true,
             })
         );
         assert_eq!(
@@ -846,16 +622,35 @@ mod tests {
                 components: 3,
                 bits_per_component: 8,
                 data: vec![16, 32, 48],
-                matches_poppler: false,
+                matches_poppler: true,
+            })
+        );
+        // Trailing opacity channel is dropped to match Poppler's non-SMaskInData rendering.
+        assert_eq!(
+            decode_jpx(&gray_alpha8, 1, 1, 1, 16).unwrap(),
+            Some(DecodedSamples {
+                width: 1,
+                height: 1,
+                components: 1,
+                bits_per_component: 8,
+                data: vec![0x80],
+                matches_poppler: true,
             })
         );
 
         // Unsupported component count (2), channel mismatch (1-ch gray declared as 3-ch RGB),
-        // 12-bit precision, and alpha channel each yield Ok(None).
+        // and 12-bit precision each yield Ok(None).
         assert_eq!(decode_jpx(&gray8, 1, 1, 2, 16).unwrap(), None);
         assert_eq!(decode_jpx(&gray8, 1, 1, 3, 16).unwrap(), None);
         assert_eq!(decode_jpx(&gray12, 1, 1, 1, 16).unwrap(), None);
-        assert_eq!(decode_jpx(&gray_alpha8, 1, 1, 1, 16).unwrap(), None);
+
+        // Non-trailing alpha (channel 0 marked opacity, channel 1 color) must yield Ok(None).
+        let mut leading_alpha = gray_alpha8.clone();
+        let cdef_pos = leading_alpha.windows(4).position(|w| w == b"cdef").unwrap();
+        // Flip channel 0 to opacity (type=1, assoc=0) and channel 1 to color (type=0, assoc=1).
+        leading_alpha[cdef_pos + 6..cdef_pos + 18]
+            .copy_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        assert_eq!(decode_jpx(&leading_alpha, 1, 1, 1, 16).unwrap(), None);
 
         // Declared dimension mismatch returns a dictionary error.
         let mismatch = decode_jpx(&gray8, 2, 1, 1, 16).unwrap_err();
@@ -865,6 +660,9 @@ mod tests {
                 .contains("does not match its image dictionary"),
             "{mismatch}"
         );
+
+        // Corrupt payload returns a decode error.
+        assert!(decode_jpx(&gray8[..24], 1, 1, 1, 16).is_err());
     }
 
     #[test]

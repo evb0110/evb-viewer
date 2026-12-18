@@ -10,14 +10,14 @@ import type {
 
 /** A tool's threaded build (`wasm32-wasip1-threads`) and the threads each instance runs. */
 export interface INativeWasmThreadsDescriptor {
-    /** Public path of the threaded module, such as `/wasm/evb-scan-cleanup-threads.wasm`. */
+    /** Public path of the threaded module, such as `/wasm/evb-engine-threads.wasm`. */
     path: string;
     /** Host threads each instance starts; the instance keeps them for life. */
     count: number;
+    /** Report a trap to the page even while the calling worker is blocked on Rayon. */
+    faultPort?: () => MessagePort;
     /** The shared memory's maximum in 64 KiB pages. */
     maximumMemoryPages?: number;
-    /** Receives live sub-page stage progress relayed by the calling thread's poll loop. */
-    onProgress?: (stage: number, completed: number, total: number) => void;
 }
 
 /**
@@ -93,7 +93,7 @@ function withDeadline<T>(work: Promise<T>, deadline: Promise<never>) {
  * acknowledges startup.
  */
 export function createNativeWasmThreadedInstances(
-    descriptor: INativeWasmToolAbi & { label: string },
+    descriptor: INativeWasmToolAbi & { label: string; imports?: (getMemory: () => WebAssembly.Memory) => WebAssembly.Imports },
     threads: INativeWasmThreadsDescriptor,
 ) {
     const { prefix, label } = descriptor;
@@ -152,12 +152,17 @@ export function createNativeWasmThreadedInstances(
                 Promise.all(
                     workers.map((worker) => {
                         const ready = replyOf(worker, 'ready');
-                        worker.postMessage({
-                            type: 'load',
-                            module,
-                            memory,
-                            label,
-                        } satisfies INativeWasmThreadLoadMessage);
+                        const faultPort = threads.faultPort?.();
+                        worker.postMessage(
+                            {
+                                type: 'load',
+                                faultPort,
+                                module,
+                                memory,
+                                label,
+                            } satisfies INativeWasmThreadLoadMessage,
+                            faultPort ? [faultPort] : [],
+                        );
                         return ready;
                     }),
                 ),
@@ -167,12 +172,11 @@ export function createNativeWasmThreadedInstances(
             const started: Array<Promise<void>> = [];
             let faultPointer = 0;
             let lastThreadId = 0;
-            const instance = await WebAssembly.instantiate(
-                module,
-                createNativeWasmThreadImports({
+            const instance = await WebAssembly.instantiate(module, {
+                ...descriptor.imports?.(() => memory),
+                ...createNativeWasmThreadImports({
                     memory,
                     writeOutput,
-                    onProgress: threads.onProgress,
                     spawnThread: (startArg) => {
                         const worker = idle.shift();
                         if (!worker) {
@@ -189,7 +193,7 @@ export function createNativeWasmThreadedInstances(
                         return lastThreadId;
                     },
                 }),
-            );
+            });
             const admitted = admitNativeWasmTool(instance.exports, {
                 ...descriptor,
                 expectedMemory: memory,

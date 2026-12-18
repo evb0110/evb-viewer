@@ -1,53 +1,21 @@
-import { randomUUID } from 'node:crypto';
 import { createAbortError, isAbortError } from '@contracts/isAbortError';
-import { isErrnoException } from '@contracts/runtimeGuards';
-import {
-    PDF_RASTER_LIMIT_PRESETS,
-    type IPdfRasterBox,
-    type TPdfRasterFailureCode,
-    type TPdfRasterQuarterRotation,
-} from '@contracts/pdfRasterJob';
-import { mainJobBroker, type IJobResourceVector } from '@electron/resources/jobBroker';
+import { runDesktopEngine } from '@electron/engine';
 import { getAppTempDir } from '@electron/utils/appTempDir';
-import { readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
 import { createManagedScratchTempDir, removeManagedScratchTempDir } from '@electron/utils/managedScratchTemp';
 import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
-import { app, BrowserWindow } from 'electron';
+import { BrowserWindow } from 'electron';
 import type { WebContentsPrintOptions } from 'electron';
 import { copyFile, open, rename, rm, stat, unlink, writeFile } from 'fs/promises';
 import { basename, join, parse } from 'path';
 import { pathToFileURL } from 'url';
-import { sortBy } from 'es-toolkit/array';
 import { createLogger } from '@electron/utils/createLogger';
 import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 import { onWindowClosed } from '@electron/window/onWindowClosed';
 import { getErrorMessage } from '@electron/utils/error';
-import { createPdfDerivedView, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
-import {
-    estimatePdfRasterPageResources,
-    openPdfRasterJob,
-    PdfRasterHostError,
-    resolvePdfRasterOpenLimits,
-    type IPdfRasterJob,
-} from '@electron/pdf/pdfRasterHost';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { includesAsciiToken } from '@electron/utils/includesAsciiToken';
 import { openMacOsPdfPrintDialog } from '@electron/utils/openMacOsPdfPrintDialog';
 import { getPrintRuntimePlatform } from '@electron/utils/getPrintRuntimePlatform';
 import { runtimeConfig } from '@electron/runtimeConfig';
-import { runPdfImageCombineHostConvertImageInWorker } from '@electron/native-tools/pdfImageCombineHostClient';
-import { tryResolvePdfImageCombineHostWasmPath } from '@node-runtime/pdfImageCombineHostWasmRunner';
-import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-import { readPdfPageSizeChunks, type IPdfPageSize as IPdfSourcePageSize } from '@evb/scan-cleanup/core/pdfPageSizes';
-import {
-    isFinitePositivePdfBox,
-    isPdfRasterWithinLimits,
-    planPdfRasterRequest,
-    resolvePdfRasterDimensions,
-    resolvePopplerPageRenderPlan,
-    type IPopplerPageRenderPlan,
-} from '@pdf-core/popplerPageGeometry';
 
 const logger = createLogger('documents-print');
 // Low-end Windows machines can report the PDF plugin as loaded before it has painted.
@@ -63,53 +31,10 @@ const PRINT_WINDOW_WIDTH_PX = 1280;
 const PRINT_WINDOW_HEIGHT_PX = 1600;
 export const PRINT_DJVU_TEMP_PREFIX = 'print-djvu-';
 const MAX_PRINT_PDF_DATA_BYTES = 16 * 1024 * 1024;
-const PRINT_RASTER_DPI = 180;
-const PRINT_RASTER_JPEG_QUALITY = 90;
-const PRINT_RASTER_JPEG_WORKER_OVERHEAD_BYTES = 32 * 1024 * 1024;
-const PRINT_RASTER_MAX_PAGES = 100;
-const PRINT_RASTER_MAX_TOTAL_PIXELS = PDF_RASTER_LIMIT_PRESETS.printRasterFallback.maxJobTotalPixels;
-const PRINT_RASTER_RENDER_TIMEOUT_MS = 3 * 60 * 1000;
 const PRINT_RASTER_IMAGE_LOAD_TIMEOUT_MS = 30_000;
 const PDF_HEADER_SCAN_BYTES = 1024;
 const PDF_EOF_SCAN_BYTES = 1024 * 1024;
 const scheduledPrintTempCleanup = new Map<string, ReturnType<typeof setTimeout>>();
-
-const PRINT_PROBE_NON_FATAL_HOST_CODES: ReadonlySet<TPdfRasterFailureCode> = new Set([
-    'DIMENSION_MISMATCH',
-    'RANGE_LIMIT_EXCEEDED',
-    'RASTER_TOO_LARGE',
-    'DOCUMENT_OPEN_FAILED',
-    'RENDER_FAILED',
-    'PAGE_OUT_OF_RANGE',
-]);
-
-export type TPrintPdfRasterProbeReason = 'unprovable-user-unit' | 'unprovable-box';
-export type TPrintPdfRasterRefusalReason = 'raster-too-large';
-
-export type TPrintPdfRasterPagePlan =
-    | {
-          kind: 'render';
-          pageNumber: number;
-          plan: IPopplerPageRenderPlan;
-          box: IPdfRasterBox;
-          rotation: TPdfRasterQuarterRotation;
-          userUnit: number;
-          widthPx: number;
-          heightPx: number;
-          requiresRemoveCrop: boolean;
-      }
-    | {
-          kind: 'probe';
-          probeReason: TPrintPdfRasterProbeReason;
-          pageNumber: number;
-          plan: IPopplerPageRenderPlan;
-      }
-    | {
-          kind: 'refuse';
-          refusalReason: TPrintPdfRasterRefusalReason;
-          pageNumber: number;
-          plan: IPopplerPageRenderPlan;
-      };
 
 export interface IPrintPdfResult {
     success: boolean;
@@ -140,13 +65,6 @@ interface IPdfPluginReadyWait {
 interface IPrintCssPageSize {
     width: number;
     height: number;
-}
-
-interface IPdfPrintLayout {
-    pageCount: number;
-    pageSizes: IPrintCssPageSize[];
-    renderPlans: IPopplerPageRenderPlan[];
-    rasterPlans: TPrintPdfRasterPagePlan[];
 }
 
 interface IPrintImagePage {
@@ -281,554 +199,43 @@ function escapeHtml(value: string) {
     return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-/**
- * Resolves how a desktop print raster fallback page runs on the isolated
- * isolated PDF raster host (`intent: 'print'`, `annotations: 'enable'`)
- * under D26: direct render (optionally via a job-scoped D20 `remove-crop`
- * derived view for off-crop MediaBox pages), bounded `probePage` geometry probe
- * for unprovable UserUnit/box, or pre-handoff refusal when above the Print
- * preset limits (65,535 px edge / 64 MP).
- */
-export function planPrintPdfRasterPage(pageSize: IPdfSourcePageSize, dpi = PRINT_RASTER_DPI): TPrintPdfRasterPagePlan {
-    const plan = resolvePopplerPageRenderPlan(pageSize, dpi);
-    const request = planPdfRasterRequest(pageSize, dpi);
-    if (request.kind === 'probe') {
-        return { ...request, pageNumber: pageSize.pageNumber, plan };
-    }
-    if (!isPdfRasterWithinLimits(request.widthPx, request.heightPx, PDF_RASTER_LIMIT_PRESETS.printRasterFallback)) {
-        return { kind: 'refuse', refusalReason: 'raster-too-large', pageNumber: pageSize.pageNumber, plan };
-    }
-    return { ...request, pageNumber: pageSize.pageNumber, plan };
+function isTooLargeEngineError(error: unknown) {
+    return error instanceof Error && 'code' in error && error.code === 'too-large';
 }
 
-/**
- * Estimates the combined broker resources for a print raster host job while the
- * hidden PDF renderer and the host-I/O Wasm JPEG conversion worker overlap
- * in resident memory (D21 conservative raster host estimate + largest eligible
- * page's 3-channel RGB buffer + Wasm worker overhead).
- */
-export function estimatePrintRasterJobResources(
-    hostEligiblePages: ReadonlyArray<Pick<Extract<TPrintPdfRasterPagePlan, { kind: 'render' }>, 'widthPx' | 'heightPx'>>,
-): IJobResourceVector {
-    let maxPagePixels = 0;
-    let maxPageRgbBytes = 0;
-    for (const page of hostEligiblePages) {
-        const pagePixels = page.widthPx * page.heightPx;
-        if (Number.isFinite(pagePixels) && pagePixels > maxPagePixels) {
-            maxPagePixels = pagePixels;
-        }
-        const pageRgbBytes = pagePixels * 3;
-        if (Number.isFinite(pageRgbBytes) && pageRgbBytes > maxPageRgbBytes) {
-            maxPageRgbBytes = pageRgbBytes;
-        }
-    }
-    const rasterResources = estimatePdfRasterPageResources(resolvePdfRasterOpenLimits(PDF_RASTER_LIMIT_PRESETS.printRasterFallback), {
-        pagePixels: maxPagePixels,
-        hasTransparencyGroup: true,
-        inventoryComplete: false,
-        largestImagesDecodedBytes: [0, 0],
-    });
-    const estimatedResidentBytes = rasterResources.estimatedResidentBytes + maxPageRgbBytes + PRINT_RASTER_JPEG_WORKER_OVERHEAD_BYTES;
-    return {
-        ...rasterResources,
-        estimatedResidentBytes,
-    };
-}
-
-function isPrintProbeNonFatalHostError(error: unknown, signal?: AbortSignal): error is PdfRasterHostError {
-    if (signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
-        return false;
-    }
-    return error instanceof PdfRasterHostError && PRINT_PROBE_NON_FATAL_HOST_CODES.has(error.code);
-}
-
-function canUsePrintRasterHost() {
-    return typeof app?.isReady === 'function' && app.isReady() && tryResolvePdfImageCombineHostWasmPath() !== null;
-}
-
-async function readPdfPrintLayout(path: string, workDir: string, signal?: AbortSignal): Promise<IPdfPrintLayout> {
-    const pdfPageOpsBinary = resolveNativePageOpsPath();
-    if (!pdfPageOpsBinary) {
-        throw new Error('evb-pdf-page-ops is unavailable for printable PDF metadata');
-    }
-
-    let pageCount: number | null = null;
-    const pageSizes: IPrintCssPageSize[] = [];
-    const renderPlans: IPopplerPageRenderPlan[] = [];
-    const rasterPlans: TPrintPdfRasterPagePlan[] = [];
-    for await (const chunk of readPdfPageSizeChunks(path, {
-        pdfPageOpsBinary,
-        tempDir: workDir,
-        nativeMetadataOnly: true,
-        ...(signal ? { signal } : {}),
-        log: (level, message) => (level === 'error' ? logger.warn(message) : logger[level](message)),
-        runPageOps: runDesktopPageOpsWasm,
-    })) {
-        pageCount = chunk.pageCount;
-        if (pageCount > PRINT_RASTER_MAX_PAGES) {
-            return {
-                pageCount,
-                pageSizes: [],
-                renderPlans: [],
-                rasterPlans: [],
-            };
-        }
-        for (const page of chunk.pages) {
-            const rasterPlan = planPrintPdfRasterPage(page, PRINT_RASTER_DPI);
-            const plan = rasterPlan.plan;
-            pageSizes.push({
-                width: plan.widthPts,
-                height: plan.heightPts,
-            });
-            renderPlans.push(plan);
-            rasterPlans.push(rasterPlan);
-        }
-    }
-
-    if (pageCount === null || renderPlans.length !== pageCount) {
-        throw new Error('evb-pdf-page-ops did not return printable PDF metadata');
-    }
-
-    return {
-        pageCount,
-        pageSizes,
-        renderPlans,
-        rasterPlans,
-    };
-}
-
-async function unlinkStagedPrintPpm(ppmPath: string) {
-    try {
-        await unlink(ppmPath);
-    } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-            return;
-        }
-        throw error;
-    }
-}
-
-type TResolvedPrintRenderPage = Extract<TPrintPdfRasterPagePlan, { kind: 'render' }>;
-
-type TPrintRasterHostPassOutcome =
-    | { status: 'rendered'; pages: IPrintImagePage[] }
-    | { status: 'refused' }
-    | { status: 'resize'; resolvedPages: TResolvedPrintRenderPage[]; requiredResources: IJobResourceVector };
-
-function sumSafePrintTotalPixels(pages: ReadonlyArray<Pick<TResolvedPrintRenderPage, 'widthPx' | 'heightPx'>>): number | null {
-    let totalPixels = 0;
-    for (const page of pages) {
-        const pagePixels = page.widthPx * page.heightPx;
-        if (
-            !isPdfRasterWithinLimits(page.widthPx, page.heightPx, PDF_RASTER_LIMIT_PRESETS.printRasterFallback) ||
-            totalPixels > PRINT_RASTER_MAX_TOTAL_PIXELS - pagePixels
-        ) {
-            return null;
-        }
-        totalPixels += pagePixels;
-    }
-    return totalPixels;
-}
-
-async function runPrintRasterHostPass(input: {
-    pdfPath: string;
-    layout: IPdfPrintLayout;
-    plannedPages: readonly TPrintPdfRasterPagePlan[];
-    workDir: string;
-    expectedSourceWitness: IFileIdentity | null;
-    offCropPages: readonly number[];
-    leaseResources: IJobResourceVector;
-    brokerCapacityBytes: number;
-    signal?: AbortSignal;
-}): Promise<TPrintRasterHostPassOutcome> {
-    const ownerId = `print-raster:${randomUUID()}`;
-    return mainJobBroker.run(
-        {
-            ownerId,
-            kind: 'print-raster-host',
-            priority: 'user',
-            memoryAdmissionTimeoutMs: null,
-            resources: input.leaseResources,
-            ...(input.signal ? { signal: input.signal } : {}),
-        },
-        async (brokerRun): Promise<TPrintRasterHostPassOutcome> => {
-            let derivedView: IPdfDerivedView | null = null;
-            let hostJob: IPdfRasterJob | null = null;
-            let passOutcome: TPrintRasterHostPassOutcome = { status: 'refused' };
-            let innerFailure: unknown;
-            let hasInnerFailure = false;
-            let disposeError: unknown;
-            const renderedPages: IPrintImagePage[] = [];
-            const hostJobAbortController = input.signal ? new AbortController() : null;
-            let convertingStagedPpm = false;
-            const forwardInputAbortToHostJob = () => {
-                if (hostJobAbortController !== null && !convertingStagedPpm && !hostJobAbortController.signal.aborted) {
-                    hostJobAbortController.abort(input.signal?.reason ?? createAbortError('Print handoff canceled'));
-                }
-            };
-            if (input.signal?.aborted) {
-                forwardInputAbortToHostJob();
-            } else {
-                input.signal?.addEventListener('abort', forwardInputAbortToHostJob, { once: true });
-            }
-            const hostJobSignal = hostJobAbortController?.signal;
-            try {
-                if (input.offCropPages.length > 0) {
-                    derivedView = await createPdfDerivedView({
-                        kind: 'remove-crop',
-                        sourcePath: input.pdfPath,
-                        ...(input.expectedSourceWitness === null ? {} : { sourceWitness: input.expectedSourceWitness }),
-                        pages: input.offCropPages,
-                        scratchRoot: input.workDir,
-                        brokerRun,
-                        ownerId,
-                        priority: 'user',
-                        ...(input.signal ? { signal: input.signal } : {}),
-                    });
-                }
-
-                hostJob = await openPdfRasterJob({
-                    sourcePath: derivedView ? derivedView.path : input.pdfPath,
-                    ...(derivedView
-                        ? { derivedView }
-                        : input.expectedSourceWitness === null
-                          ? {}
-                          : { expectedSourceWitness: input.expectedSourceWitness }),
-                    limitPreset: 'printRasterFallback',
-                    maxJobTotalPixels: PRINT_RASTER_MAX_TOTAL_PIXELS,
-                    scratchRoot: input.workDir,
-                    brokerRun,
-                    ownerId,
-                    priority: 'user',
-                    ...(hostJobSignal ? { signal: hostJobSignal } : {}),
-                });
-
-                const resolvedPages: TResolvedPrintRenderPage[] = [];
-                let hadProbePages = false;
-                for (const planned of input.plannedPages) {
-                    throwIfPrintHandoffAborted(input.signal);
-                    if (planned.kind === 'refuse') {
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Print raster refused before handoff' });
-                        hostJob = null;
-                        return { status: 'refused' };
-                    }
-                    if (planned.kind === 'render') {
-                        resolvedPages.push(planned);
-                        continue;
-                    }
-                    hadProbePages = true;
-                    if (typeof hostJob.probePage !== 'function') {
-                        logger.warn('Refusing print raster before handoff: host does not support geometry probing', {
-                            pageNumber: planned.pageNumber,
-                            probeReason: planned.probeReason,
-                        });
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Print raster probe unsupported' });
-                        hostJob = null;
-                        return { status: 'refused' };
-                    }
-                    let probed;
-                    try {
-                        probed = await hostJob.probePage({
-                            page: planned.pageNumber,
-                            timeoutMs: PRINT_RASTER_RENDER_TIMEOUT_MS,
-                            ...(hostJobSignal ? { signal: hostJobSignal } : {}),
-                        });
-                    } catch (probeError) {
-                        if (!isPrintProbeNonFatalHostError(probeError, input.signal)) {
-                            throw probeError;
-                        }
-                        logger.warn('Refusing print raster before handoff: geometry probe failed', {
-                            pageNumber: planned.pageNumber,
-                            code: probeError.code,
-                            reason: probeError.message,
-                        });
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Print raster geometry probe failed' });
-                        hostJob = null;
-                        return { status: 'refused' };
-                    }
-                    const xPoints = probed.view[0];
-                    const yPoints = probed.view[1];
-                    const widthPoints = probed.view[2] - probed.view[0];
-                    const heightPoints = probed.view[3] - probed.view[1];
-                    if (
-                        !isFinitePositivePdfBox(xPoints, yPoints, widthPoints, heightPoints) ||
-                        !Number.isFinite(probed.userUnit) ||
-                        probed.userUnit <= 0
-                    ) {
-                        logger.warn('Refusing print raster before handoff: probed page geometry remains unprovable', {
-                            pageNumber: planned.pageNumber,
-                            probeReason: planned.probeReason,
-                        });
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Print raster geometry unprovable' });
-                        hostJob = null;
-                        return { status: 'refused' };
-                    }
-                    const probedDims = resolvePdfRasterDimensions(
-                        {
-                            widthPoints,
-                            heightPoints,
-                            rotation: probed.rotate,
-                            userUnit: probed.userUnit,
-                        },
-                        PRINT_RASTER_DPI,
-                    );
-                    if (!isPdfRasterWithinLimits(probedDims.widthPx, probedDims.heightPx, PDF_RASTER_LIMIT_PRESETS.printRasterFallback)) {
-                        logger.warn('Refusing print raster before handoff: probed page exceeds Print preset limits', {
-                            pageNumber: planned.pageNumber,
-                            widthPx: probedDims.widthPx,
-                            heightPx: probedDims.heightPx,
-                        });
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Print raster probed page too large' });
-                        hostJob = null;
-                        return { status: 'refused' };
-                    }
-                    const swaps = probed.rotate === 90 || probed.rotate === 270;
-                    const widthPts = (swaps ? heightPoints : widthPoints) * probed.userUnit;
-                    const heightPts = (swaps ? widthPoints : heightPoints) * probed.userUnit;
-                    const pageIndex = planned.pageNumber - 1;
-                    if (pageIndex >= 0 && pageIndex < input.layout.pageSizes.length) {
-                        input.layout.pageSizes[pageIndex] = { width: widthPts, height: heightPts };
-                    }
-                    resolvedPages.push({
-                        kind: 'render',
-                        pageNumber: planned.pageNumber,
-                        plan: {
-                            ...planned.plan,
-                            rotation: probed.rotate,
-                            userUnit: probed.userUnit,
-                            widthPts,
-                            heightPts,
-                            widthPx: probedDims.widthPx,
-                            heightPx: probedDims.heightPx,
-                        },
-                        box: { xPoints, yPoints, widthPoints, heightPoints },
-                        rotation: probed.rotate,
-                        userUnit: probed.userUnit,
-                        widthPx: probedDims.widthPx,
-                        heightPx: probedDims.heightPx,
-                        requiresRemoveCrop: false,
-                    });
-                }
-
-                if (hadProbePages) {
-                    if (sumSafePrintTotalPixels(resolvedPages) === null) {
-                        logger.warn('Refusing print raster before handoff: probed document exceeds 64 MP job total pixel limit');
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Print raster total pixels exceeded after probe' });
-                        hostJob = null;
-                        return { status: 'refused' };
-                    }
-                    const requiredResources = estimatePrintRasterJobResources(resolvedPages);
-                    if (requiredResources.estimatedResidentBytes > input.brokerCapacityBytes) {
-                        logger.warn('Refusing print raster before handoff: probed page exceeds broker memory capacity', {
-                            estimatedResidentBytes: requiredResources.estimatedResidentBytes,
-                            brokerCapacityBytes: input.brokerCapacityBytes,
-                        });
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Print raster memory capacity exceeded after probe' });
-                        hostJob = null;
-                        return { status: 'refused' };
-                    }
-                    if (requiredResources.estimatedResidentBytes > input.leaseResources.estimatedResidentBytes) {
-                        await hostJob.close({ keepStagedOutputs: false, reason: 'Resizing print raster broker lease after probe' });
-                        hostJob = null;
-                        return { status: 'resize', resolvedPages, requiredResources };
-                    }
-                }
-
-                let retainedJpegBytes = 0;
-                for (const entry of resolvedPages) {
-                    throwIfPrintHandoffAborted(input.signal);
-                    // Print intent with annotations enabled: honors PDF print/NoView/Hidden
-                    // annotation flags and print optional-content configuration.
-                    const rendered = await hostJob.renderPage({
-                        page: entry.pageNumber,
-                        box: entry.box,
-                        rotation: entry.rotation,
-                        userUnit: entry.userUnit,
-                        dpi: PRINT_RASTER_DPI,
-                        intent: 'print',
-                        annotations: 'enable',
-                        channels: 3,
-                        timeoutMs: PRINT_RASTER_RENDER_TIMEOUT_MS,
-                        retainedCallerPagesBytes: retainedJpegBytes,
-                        ...(hostJobSignal ? { signal: hostJobSignal } : {}),
-                    });
-                    const jpegPath = join(input.workDir, `raster-page-${String(entry.pageNumber).padStart(5, '0')}.jpg`);
-                    let convertedBytes = 0;
-                    let convertFailure: unknown;
-                    convertingStagedPpm = true;
-                    try {
-                        throwIfPrintHandoffAborted(input.signal);
-                        const converted = await runPdfImageCombineHostConvertImageInWorker({
-                            format: 'jpeg',
-                            inputPath: rendered.outputPath,
-                            outputPath: jpegPath,
-                            dpi: PRINT_RASTER_DPI,
-                            jpegQuality: PRINT_RASTER_JPEG_QUALITY,
-                            onTerminationProof: brokerRun.onTerminationProof,
-                            ...(input.signal ? { signal: input.signal } : {}),
-                        });
-                        convertedBytes = converted.bytesWritten;
-                    } catch (convertError) {
-                        convertFailure = convertError;
-                        if (getUnprovenNativeTerminationDetail(convertError) === undefined) {
-                            await rm(jpegPath, { force: true }).catch(() => undefined);
-                        }
-                        throw convertError;
-                    } finally {
-                        convertingStagedPpm = false;
-                        // Unlink the temporary P6 PPM immediately after JPEG encoding so at
-                        // most one uncompressed page is live on disk at any point. Only ENOENT
-                        // is ignored; other unlink failures propagate before starting the next page.
-                        if (getUnprovenNativeTerminationDetail(convertFailure) === undefined) {
-                            if (convertFailure !== undefined && (input.signal?.aborted || isAbortError(convertFailure))) {
-                                await unlink(rendered.outputPath).catch(() => undefined);
-                            } else {
-                                await unlinkStagedPrintPpm(rendered.outputPath);
-                            }
-                        }
-                    }
-                    retainedJpegBytes += convertedBytes;
-                    renderedPages.push({
-                        pageNumber: entry.pageNumber,
-                        path: jpegPath,
-                    });
-                }
-
-                // Prove K1 renderer OS exit and release the raster broker lease BEFORE print HTML assembly.
-                await hostJob.close({
-                    keepStagedOutputs: false,
-                    reason: 'Print raster pages rendered',
-                });
-                hostJob = null;
-                passOutcome = { status: 'rendered', pages: renderedPages };
-            } catch (innerError) {
-                innerFailure = innerError;
-                hasInnerFailure = true;
-                const keepStagedOutputs = getUnprovenNativeTerminationDetail(innerError) !== undefined;
-                let closeError: unknown;
-                if (hostJob !== null) {
-                    try {
-                        await hostJob.close({
-                            keepStagedOutputs,
-                            reason: getErrorMessage(innerError),
-                        });
-                    } catch (teardownError) {
-                        closeError = teardownError;
-                    }
-                    hostJob = null;
-                }
-                // K1: Unproven renderer termination takes precedence; never continue or delete scratch.
-                if (closeError !== undefined) {
-                    innerFailure = closeError;
-                }
-            } finally {
-                input.signal?.removeEventListener('abort', forwardInputAbortToHostJob);
-                if (derivedView !== null) {
-                    try {
-                        await derivedView.dispose();
-                    } catch (error) {
-                        disposeError = error;
-                    }
-                    derivedView = null;
-                }
-            }
-            if (disposeError !== undefined && (getUnprovenNativeTerminationDetail(disposeError) !== undefined || !hasInnerFailure)) {
-                throw disposeError;
-            }
-            if (hasInnerFailure) {
-                throw innerFailure;
-            }
-            return passOutcome;
-        },
-    );
-}
-
-async function renderPdfPrintImages(
-    pdfPath: string,
-    layout: IPdfPrintLayout,
+async function writeRenderedPrintJpegs(
+    streamPath: string,
+    files: ReadonlyArray<{ offset: number; length: number }>,
     workDir: string,
-    expectedSourceWitness: IFileIdentity | null,
     signal?: AbortSignal,
-): Promise<IPrintImagePage[] | null> {
-    if (!canUsePrintRasterHost()) {
-        return null;
-    }
-
-    const brokerCapacityBytes = mainJobBroker.getSnapshot().capacity.estimatedResidentBytes;
-    const knownRenderPages: TResolvedPrintRenderPage[] = [];
-    const offCropPages: number[] = [];
-    for (const planned of layout.rasterPlans) {
-        if (planned.kind === 'refuse') {
-            return null;
-        }
-        if (planned.kind === 'render') {
-            knownRenderPages.push(planned);
-            if (planned.requiresRemoveCrop) {
-                offCropPages.push(planned.pageNumber);
+): Promise<IPrintImagePage[]> {
+    const handle = await open(streamPath, 'r');
+    const pages: IPrintImagePage[] = [];
+    try {
+        for (let index = 0; index < files.length; index += 1) {
+            throwIfPrintHandoffAborted(signal);
+            const file = files[index]!;
+            const pageNumber = index + 1;
+            const buffer = Buffer.allocUnsafe(file.length);
+            let readTotal = 0;
+            while (readTotal < file.length) {
+                const { bytesRead } = await handle.read(buffer, readTotal, file.length - readTotal, file.offset + readTotal);
+                if (bytesRead === 0) {
+                    throw new Error(`Short read extracting printable page image ${pageNumber}`);
+                }
+                readTotal += bytesRead;
             }
+            const jpegPath = join(workDir, `raster-page-${String(pageNumber).padStart(5, '0')}.jpg`);
+            await writeFile(jpegPath, buffer);
+            pages.push({ pageNumber, path: jpegPath });
         }
+    } finally {
+        await handle.close();
     }
-
-    if (sumSafePrintTotalPixels(knownRenderPages) === null) {
-        return null;
-    }
-
-    const initialResources = estimatePrintRasterJobResources(knownRenderPages);
-    if (initialResources.estimatedResidentBytes > brokerCapacityBytes) {
-        logger.debug('Refusing print raster before handoff: estimated memory exceeds broker capacity', {
-            estimatedResidentBytes: initialResources.estimatedResidentBytes,
-            brokerCapacityBytes,
-        });
-        return null;
-    }
-
-    const firstPass = await runPrintRasterHostPass({
-        pdfPath,
-        layout,
-        plannedPages: layout.rasterPlans,
-        workDir,
-        expectedSourceWitness,
-        offCropPages,
-        leaseResources: initialResources,
-        brokerCapacityBytes,
-        ...(signal ? { signal } : {}),
-    });
-    if (firstPass.status === 'refused') {
-        return null;
-    }
-
-    const finalPass =
-        firstPass.status === 'resize'
-            ? await runPrintRasterHostPass({
-                  pdfPath,
-                  layout,
-                  plannedPages: firstPass.resolvedPages,
-                  workDir,
-                  expectedSourceWitness,
-                  offCropPages,
-                  leaseResources: firstPass.requiredResources,
-                  brokerCapacityBytes,
-                  ...(signal ? { signal } : {}),
-              })
-            : firstPass;
-    if (finalPass.status !== 'rendered') {
-        return null;
-    }
-
-    const sortedPages = sortBy(finalPass.pages, ['pageNumber']);
-    if (sortedPages.length !== layout.pageCount) {
-        throw new Error(`Expected ${layout.pageCount} printable page image(s), rendered ${sortedPages.length}`);
-    }
-    for (let index = 0; index < sortedPages.length; index += 1) {
-        if (sortedPages[index]?.pageNumber !== index + 1) {
-            throw new Error(`Expected printable page image ${index + 1}, got ${String(sortedPages[index]?.pageNumber)}`);
-        }
-    }
-
-    return sortedPages;
+    return pages;
 }
 
-function buildRasterPrintHtml(title: string, layout: IPdfPrintLayout, imagePages: IPrintImagePage[]) {
+function buildRasterPrintHtml(title: string, pageSizes: readonly IPrintCssPageSize[], imagePages: readonly IPrintImagePage[]) {
     const escapedTitle = escapeHtml(title);
     const pagesHtml = imagePages
         .map(
@@ -839,7 +246,7 @@ function buildRasterPrintHtml(title: string, layout: IPdfPrintLayout, imagePages
     `,
         )
         .join('');
-    const pageRules = layout.pageSizes
+    const pageRules = pageSizes
         .map(
             (pageSize, index) => `
         @page page-${index + 1} {
@@ -871,7 +278,7 @@ function buildRasterPrintHtml(title: string, layout: IPdfPrintLayout, imagePages
             page-break-after: always;
             background: #fff;
         }
-        ${layout.pageSizes
+        ${pageSizes
             .map(
                 (pageSize, index) => `
         .page-${index + 1} {
@@ -898,8 +305,23 @@ function buildRasterPrintHtml(title: string, layout: IPdfPrintLayout, imagePages
 </html>`;
 }
 
+async function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number, timeoutMessage: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+                timer.unref();
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function waitForRasterPrintSurfaceReady(printWindow: BrowserWindow) {
-    await waitForBoundedOperation(
+    await waitWithTimeout(
         printWindow.webContents.executeJavaScript(
             `
         (() => {
@@ -925,55 +347,74 @@ async function waitForRasterPrintSurfaceReady(printWindow: BrowserWindow) {
     `,
             true,
         ),
-        {
-            timeoutMs: PRINT_RASTER_IMAGE_LOAD_TIMEOUT_MS,
-            timeoutError: () => new Error('Timed out loading printable page images'),
-        },
+        PRINT_RASTER_IMAGE_LOAD_TIMEOUT_MS,
+        'Timed out loading printable page images',
     );
 }
 
 export async function createRasterPrintHtmlPath(path: string, documentTitle: string, signal?: AbortSignal) {
     const scratchRoot = getAppTempDir();
     const workDir = await createManagedScratchTempDir('pdfExport-', scratchRoot);
+    const streamPath = join(workDir, 'print-pages.bin');
     try {
         throwIfPrintHandoffAborted(signal);
-        const expectedSourceWitness = await readFileIdentity(path);
-        throwIfPrintHandoffAborted(signal);
-        const layout = await readPdfPrintLayout(path, workDir, signal);
-        if (layout.pageCount > PRINT_RASTER_MAX_PAGES) {
-            await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot);
-            return null;
-        }
-        const knownRenderPages: TResolvedPrintRenderPage[] = [];
-        for (const planned of layout.rasterPlans) {
-            if (planned.kind === 'refuse') {
+        let result;
+        try {
+            result = await runDesktopEngine(
+                {
+                    kind: 'image-export',
+                    options: {
+                        source: 'pdf',
+                        format: 'jpeg',
+                        desktop: true,
+                        print: true,
+                    },
+                },
+                [path],
+                {
+                    outputPath: streamPath,
+                    ...(signal ? { signal } : {}),
+                },
+            );
+        } catch (error) {
+            if (signal?.aborted) {
+                throw isAbortError(error) ? error : createAbortError('Print handoff canceled');
+            }
+            if (isTooLargeEngineError(error)) {
+                logger.debug('Refusing print raster before handoff: document exceeds print raster limits', {
+                    reason: getErrorMessage(error),
+                });
                 await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot);
                 return null;
             }
-            if (planned.kind === 'render') {
-                knownRenderPages.push(planned);
-            }
-        }
-        if (sumSafePrintTotalPixels(knownRenderPages) === null) {
-            await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot);
-            return null;
+            throw error;
         }
         throwIfPrintHandoffAborted(signal);
-        const imagePages = await renderPdfPrintImages(path, layout, workDir, expectedSourceWitness, signal);
-        if (imagePages === null) {
-            await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot);
-            return null;
+        const pageSizes = result.report.pageSizes;
+        if (result.output === null || !pageSizes || result.report.files.length === 0 || result.report.files.length !== pageSizes.length) {
+            throw new Error('Document engine did not return printable PDF page images');
         }
+        const imagePages = await writeRenderedPrintJpegs(result.output, result.report.files, workDir, signal);
+        await rm(result.output, { force: true });
         throwIfPrintHandoffAborted(signal);
         const htmlPath = join(workDir, 'print.html');
-        await writeFile(htmlPath, buildRasterPrintHtml(documentTitle, layout, imagePages), 'utf8');
+        await writeFile(
+            htmlPath,
+            buildRasterPrintHtml(
+                documentTitle,
+                pageSizes.map((size) => ({ width: size.widthPts, height: size.heightPts })),
+                imagePages,
+            ),
+            'utf8',
+        );
         return {
             htmlPath,
             workDir,
         };
     } catch (error) {
-        if (getUnprovenNativeTerminationDetail(error) === undefined) {
-            await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot).catch(() => undefined);
+        await removeManagedScratchTempDir(workDir, 'pdfExport-', scratchRoot).catch(() => undefined);
+        if (signal?.aborted && !isAbortError(error)) {
+            throw createAbortError('Print handoff canceled');
         }
         throw error;
     }

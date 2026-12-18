@@ -365,10 +365,6 @@ fn is_page_label_continuation(mutations: &NativeMutationsFile) -> bool {
 pub(crate) struct IndexedAppend {
     pub(crate) page_count: u32,
     pub(crate) identity_bindings: Vec<AnnotationIdentityBinding>,
-    #[cfg_attr(
-        not(all(target_family = "wasm", target_os = "unknown")),
-        allow(dead_code)
-    )]
     pub(crate) annotation_delete_effects: Option<AnnotationDeleteEffects>,
 }
 

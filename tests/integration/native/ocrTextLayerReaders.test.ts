@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,29 +6,41 @@ import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
 import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { decodePdfOcrTextVisibilityReport } from '@contracts/pdfOcrTextVisibility';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
-import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { ocrPageLayerText } from '@ocr-core/ocrPageLayer';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { areTimingBudgetsEnforced, reportTimingBudgetMiss } from '@tests/e2e/electron/helpers/timingBudget';
 
 const execFileAsync = promisify(execFile);
-let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
-beforeAll(() => {
-    uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
-});
+function checkWithExternalQpdf(filePath: string) {
+    const probe = spawnSync('qpdf', ['--version'], { stdio: 'ignore' });
+    if (probe.error !== undefined || probe.status !== 0) {
+        return;
+    }
+    const check = spawnSync('qpdf', ['--check', filePath], { encoding: 'utf8' });
+    expect(check.status, check.stderr + check.stdout).toBe(0);
+}
+
+function ocrPageLayerText(layer: IOcrStructuredPageLayer) {
+    return layer.blocks
+        .flatMap((block) =>
+            block.lines.map((line) =>
+                line.words
+                    .map((word) => (word.spaceAfter ? `${word.text} ` : word.text))
+                    .join('')
+                    .trimEnd(),
+            ),
+        )
+        .join('\n');
+}
 
 afterAll(async () => {
-    await shutdownPdfPageOpsWorkers();
-    uninstallPageOpsQpdfLane?.();
-    uninstallPageOpsQpdfLane = null;
+    await shutdownDesktopEngine();
 });
 
 interface IWordSpec {
@@ -187,25 +199,53 @@ async function createBlankPdf(
 }
 
 async function applyOcrLayers(
-    pageOps: string,
     workDir: string,
     prefix: string,
     inputPath: string,
     outputPath: string,
     pageEntries: readonly { pageNumber: number; layer: IOcrStructuredPageLayer }[],
 ) {
-    const pages = await Promise.all(
+    const layerPaths = await Promise.all(
         pageEntries.map(async ({ pageNumber, layer }, index) => {
             const source = join(workDir, `${prefix}-page-${pageNumber}-${index}.layer.json`);
             await writeFile(source, encodeOcrStructuredPageLayer(layer));
-            return { pageNumber, source };
+            return source;
         }),
     );
-    await runDesktopPageOpsWasm(
-        pageOps,
-        { kind: 'ocrTextLayer', inputPath, outputPath, instructions: { pages } },
-        { commandLabel: 'evb-pdf-page-ops(ocr-text-layer)' },
+    await runDesktopEngine(
+        {
+            kind: 'pdf-operation',
+            options: {
+                operation: 'ocrTextLayer',
+                afterPage: 1,
+                payload: {
+                    pages: pageEntries.map(({ pageNumber }, index) => ({
+                        pageNumber,
+                        source: index,
+                    })),
+                },
+            },
+        },
+        [inputPath, ...layerPaths],
+        { outputPath },
     );
+    checkWithExternalQpdf(outputPath);
+}
+
+async function readOcrTextVisibility(pdfPath: string, pageCount: number) {
+    const { report } = await runDesktopEngine(
+        {
+            kind: 'pdf-operation',
+            options: {
+                operation: 'ocrTextVisibility',
+                afterPage: 0,
+                pages: Array.from({ length: pageCount }, (_, index) => index + 1),
+                payload: 'with-evb-ocr-text',
+            },
+        },
+        [pdfPath],
+    );
+    return decodePdfOcrTextVisibilityReport(report.data);
 }
 
 async function readPageFontRefs(pdfPath: string, pageNumber: number) {
@@ -235,7 +275,7 @@ const PAGES: { layer: IOcrStructuredPageLayer; rotate?: number; cropOffset?: num
     { layer: lineLayer(['Cropped', 'page', 'text'], 'ltr'), cropOffset: 36 },
 ];
 
-describe('OCR text layers the page tool writes', () => {
+describe('OCR text layers the engine writes', () => {
     let tempRoot = '';
 
     afterEach(async () => {
@@ -245,42 +285,18 @@ describe('OCR text layers the page tool writes', () => {
         }
     });
 
-    afterAll(() => {
-        shutdownPdfPageOpsWorkers();
-    });
-
     it('read back word for word through PDF.js and the OCR layer reader, pointed right-to-left words whole', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-layer-readers-'));
-        const pageOps = resolveNativePageOpsPath();
-        expect(pageOps).not.toBeNull();
         // Each layer on a blank page of its raster's size at 300 DPI, as displayed.
-        const document = await PDFDocument.create();
-        for (const { layer, rotate = 0, cropOffset } of PAGES) {
-            const [width, height] = [(layer.rasterWidthPx * 72) / 300, (layer.rasterHeightPx * 72) / 300];
-            const [pageWidth, pageHeight] = rotate % 180 === 0 ? [width, height] : [height, width];
-            const offset = cropOffset ?? 0;
-            const page = document.addPage([pageWidth + offset * 2, pageHeight + offset * 2]);
-            if (cropOffset !== undefined) {
-                page.setCropBox(offset, offset, pageWidth, pageHeight);
-            }
-            if (rotate) {
-                page.node.set(PDFName.of('Rotate'), PDFNumber.of(rotate));
-            }
-        }
         const input = join(tempRoot, 'input.pdf');
         const output = join(tempRoot, 'output.pdf');
-        await writeFile(input, await document.save());
-        const pages = await Promise.all(
-            PAGES.map(async ({ layer }, index) => {
-                const source = join(tempRoot, `page-${index + 1}.layer.json`);
-                await writeFile(source, encodeOcrStructuredPageLayer(layer));
-                return { pageNumber: index + 1, source };
-            }),
-        );
-        await runDesktopPageOpsWasm(
-            pageOps!,
-            { kind: 'ocrTextLayer', inputPath: input, outputPath: output, instructions: { pages } },
-            { commandLabel: 'evb-pdf-page-ops(ocr-text-layer)' },
+        await createBlankPdf(input, PAGES);
+        await applyOcrLayers(
+            tempRoot,
+            'readers',
+            input,
+            output,
+            PAGES.map(({ layer }, index) => ({ pageNumber: index + 1, layer })),
         );
 
         const expected = PAGES.map(({ layer }) => ocrPageLayerText(layer));
@@ -288,24 +304,13 @@ describe('OCR text layers the page tool writes', () => {
         // glyphs of each word, the marks included, and nothing else.
         expect((await extractPdfDocumentText(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
 
-        const report = await runDesktopPageOpsWasm(
-            pageOps!,
-            {
-                kind: 'ocrTextVisibility',
-                inputPath: output,
-                pages: Array.from({ length: PAGES.length }, (_, index) => index + 1),
-                withEvbOcrText: true,
-            },
-            { commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)' },
-        );
+        const report = await readOcrTextVisibility(output, PAGES.length);
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expected);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText)).toBe(true);
     });
 
     it('extracts astral LTR, RTL, Phoenician, mixed BMP+astral, combining marks, and rotated pages through PDF.js, Poppler, and the native OCR reader', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-astral-readers-'));
-        const pageOps = resolveNativePageOpsPath();
-        expect(pageOps).not.toBeNull();
         const pdftotext = resolveExternalPdfOracle('pdftotext');
 
         const astralPages: { layer: IOcrStructuredPageLayer; rotate?: number }[] = [
@@ -348,7 +353,6 @@ describe('OCR text layers the page tool writes', () => {
         const output = join(tempRoot, 'astral-output.pdf');
         await createBlankPdf(input, astralPages);
         await applyOcrLayers(
-            pageOps!,
             tempRoot,
             'astral',
             input,
@@ -417,16 +421,7 @@ describe('OCR text layers the page tool writes', () => {
         expect([...pureAstralPageFonts.keys()]).toEqual(['EVBOcr_astral']);
 
         // Verify native ocr-text-visibility report strings and flags.
-        const report = await runDesktopPageOpsWasm(
-            pageOps!,
-            {
-                kind: 'ocrTextVisibility',
-                inputPath: output,
-                pages: Array.from({ length: astralPages.length }, (_, index) => index + 1),
-                withEvbOcrText: true,
-            },
-            { commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)' },
-        );
+        const report = await readOcrTextVisibility(output, astralPages.length);
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expected);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText && !page.hiddenText && page.uncertain === null)).toBe(true);
 
@@ -486,8 +481,6 @@ describe('OCR text layers the page tool writes', () => {
 
     it('merges mixed-height words of a flat upright line into one uniform PDF.js text item without standalone space overlaps', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-line-alignment-'));
-        const pageOps = resolveNativePageOpsPath();
-        expect(pageOps).not.toBeNull();
 
         // Realistic Russian book line at 300 DPI: mixed capitals, descenders,
         // x-height-only words, and a thin em-dash sliver separated by ~14 px gaps.
@@ -520,7 +513,7 @@ describe('OCR text layers the page tool writes', () => {
         const input = join(tempRoot, 'input.pdf');
         const output = join(tempRoot, 'output.pdf');
         await createBlankPdf(input, [{ layer: lineLayerFixture }]);
-        await applyOcrLayers(pageOps!, tempRoot, 'line-align', input, output, [{ pageNumber: 1, layer: lineLayerFixture }]);
+        await applyOcrLayers(tempRoot, 'line-align', input, output, [{ pageNumber: 1, layer: lineLayerFixture }]);
 
         const rawPages = await readPdfjsRawPageItems(output, [1]);
         const items = rawPages.get(1)!.items.filter((item) => item.str.length > 0);
@@ -536,8 +529,6 @@ describe('OCR text layers the page tool writes', () => {
 
     it('keeps tight italic gaps inline and steps sloped lines across PDF.js spans without vertical drift', async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ocr-tight-and-sloped-'));
-        const pageOps = resolveNativePageOpsPath();
-        expect(pageOps).not.toBeNull();
 
         // Page 1: flat italic line with a 2 px (0.48 pt) tight word gap.
         const tightItalicLayer: IOcrStructuredPageLayer = {
@@ -652,7 +643,7 @@ describe('OCR text layers the page tool writes', () => {
             { layer: slopedLayer },
             { layer: justifiedAndColumnsLayer },
         ]);
-        await applyOcrLayers(pageOps!, tempRoot, 'tight-sloped', input, output, [
+        await applyOcrLayers(tempRoot, 'tight-sloped', input, output, [
             { pageNumber: 1, layer: tightItalicLayer },
             { pageNumber: 2, layer: slopedLayer },
             { pageNumber: 3, layer: justifiedAndColumnsLayer },

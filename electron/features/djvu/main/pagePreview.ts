@@ -1,12 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IDjvuPagePreview, IDjvuPagePreviewOptions, IDjvuPageSize, IDjvuPageSourceInfo } from '@contracts/electronApiDjvu';
 import { createAbortError } from '@contracts/isAbortError';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
-import { getDjvuPageCount } from '@electron/features/djvu/main/metadata';
-import { convertDjvuPageToImage, withDjvuNativeResourceLease } from '@electron/features/djvu/main/ddjvuConversion';
+import { convertDjvuPageToImage } from '@electron/features/djvu/main/ddjvuConversion';
 import {
     clearDjvuPageSourceInfoCacheForTests,
     getCachedDjvuPageSizes,
@@ -14,17 +12,16 @@ import {
     readDjvuSourceRevision,
     storeDjvuPageSourceInfos,
 } from '@electron/features/djvu/main/djvuPageSourceInfoCache';
-import { DJVU_PREVIEW_MAX_PIXELS } from '@electron/features/djvu/main/djvuPreviewBudget';
-import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
+import { readDjvuPageSizes } from '@electron/features/djvu/main/djvuRead';
+import { getDjvuPageCount } from '@electron/features/djvu/main/metadata';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
-import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
-import { encodePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 
 const DJVU_PAGE_SIZE_TIMEOUT_MS = 30_000;
 const DJVU_PAGE_SIZE_WINDOW_PAGES = 1024;
 const DJVU_PREVIEW_SUBSAMPLE_MAX = 12;
-const DJVU_PREVIEW_MAX_NETPBM_BYTES = 192 * 1024 * 1024;
+const DJVU_PREVIEW_MAX_PIXELS = 45_000_000;
+const DJVU_PREVIEW_MAX_OUTPUT_BYTES = 192 * 1024 * 1024;
 
 export const DJVU_PAGE_SIZE_ARRAY_MAX_PAGES = 10_000;
 
@@ -91,22 +88,11 @@ interface IDjvuPreviewRenderPlan {
     targetWidthPx?: number;
 }
 
-interface IDjvuPagePreviewLifecycleBaseOptions {
+export interface IDjvuPagePreviewLifecycleOptions {
     cancelGroup?: string;
-    onTerminationProof?: TTerminationProofSink;
     pageNumbers?: readonly number[];
     signal?: AbortSignal;
 }
-
-type TDjvuPagePreviewLifecycleOptions =
-    | (IDjvuPagePreviewLifecycleBaseOptions & {
-          brokerRun: IJobBrokerRunContext;
-          memoryAdmissionTimeoutMs?: number | null;
-      })
-    | (IDjvuPagePreviewLifecycleBaseOptions & {
-          brokerRun?: undefined;
-          memoryAdmissionTimeoutMs: number | null;
-      });
 
 interface IDjvuPageSizeWindow {
     firstPage: number;
@@ -123,17 +109,12 @@ async function resolvePreviewRenderPlan(
     djvuPath: string,
     pageNumber: number,
     options: IDjvuPagePreviewOptions | undefined,
-    lifecycleOptions: TDjvuPagePreviewLifecycleOptions,
+    lifecycleOptions: IDjvuPagePreviewLifecycleOptions,
 ): Promise<IDjvuPreviewRenderPlan> {
     const requestedSubsample = normalizePreviewSubsample(options) ?? 1;
     const requestedTargetWidth = normalizePreviewTargetWidth(options);
     const requestedTargetHeight = normalizePreviewTargetHeight(options);
-    const pageSize = await getDjvuPageSizeForViewing(djvuPath, pageNumber, lifecycleOptions).catch((error: unknown) => {
-        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-            throw error;
-        }
-        return null;
-    });
+    const pageSize = await getDjvuPageSizeForViewing(djvuPath, pageNumber, lifecycleOptions).catch(() => null);
     const subsample = Math.max(requestedSubsample, getMinimumPreviewSubsample(pageSize));
     if (!pageSize || (requestedTargetWidth === undefined && requestedTargetHeight === undefined)) {
         return { subsample };
@@ -158,14 +139,14 @@ async function resolvePreviewRenderPlan(
     };
 }
 
-async function assertPreviewNetpbmReadSafe(ppmPath: string) {
-    const ppmStat = await stat(ppmPath);
-    if (!ppmStat.isFile()) {
-        throw new Error(`DjVu preview output is not a regular file: ${ppmPath}`);
+async function assertPreviewOutputReadSafe(outputPath: string) {
+    const outputStat = await stat(outputPath);
+    if (!outputStat.isFile()) {
+        throw new Error(`DjVu preview output is not a regular file: ${outputPath}`);
     }
-    if (ppmStat.size > DJVU_PREVIEW_MAX_NETPBM_BYTES) {
-        const maxMb = Math.floor(DJVU_PREVIEW_MAX_NETPBM_BYTES / (1024 * 1024));
-        throw new Error(`DjVu preview output exceeds safe read limit (${maxMb}MB): ${ppmPath}`);
+    if (outputStat.size > DJVU_PREVIEW_MAX_OUTPUT_BYTES) {
+        const maxMb = Math.floor(DJVU_PREVIEW_MAX_OUTPUT_BYTES / (1024 * 1024));
+        throw new Error(`DjVu preview output exceeds safe read limit (${maxMb}MB): ${outputPath}`);
     }
 }
 
@@ -202,82 +183,49 @@ function* iterateRequestedPageRanges(pageNumbers: readonly number[]) {
 export async function getDjvuPageSourceInfoForViewing(
     djvuPath: string,
     pageNumber: number,
-    options: TDjvuPagePreviewLifecycleOptions,
+    options: IDjvuPagePreviewLifecycleOptions = {},
 ): Promise<IDjvuPageSourceInfo> {
     throwIfAborted(options.signal);
     const sourceRevision = await readDjvuSourceRevision(djvuPath);
     throwIfAborted(options.signal);
     return getOrProbeDjvuPageSourceInfo(djvuPath, sourceRevision.revision, pageNumber, async (documentInfo) => {
-        const runProbe = async (onTerminationProof?: (proof: Promise<boolean>) => void) => {
-            let pageCount: number;
-            if (documentInfo) {
-                pageCount = documentInfo.pageCount;
-            } else {
-                pageCount = await getDjvuPageCount(djvuPath, {
-                    ...(options.signal ? { signal: options.signal } : {}),
-                    ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
-                    ...(onTerminationProof ? { onTerminationProof } : {}),
-                });
-            }
-            throwIfAborted(options.signal);
-            if (pageCount < 1) {
-                throw new Error('DjVu document has no pages');
-            }
-            const effectivePageNumber = Math.min(pageNumber, pageCount);
-            const pageSizes = await runDjvuEngine(
-                {
-                    type: 'getPageSizes',
-                    djvuPath,
-                    pageNumbers: [effectivePageNumber],
-                },
-                {
-                    ...(options.signal ? { signal: options.signal } : {}),
-                    ...(onTerminationProof ? { onTerminationProof } : {}),
-                    ...(options.brokerRun
-                        ? {
-                              brokerRun: options.brokerRun,
-                              ...(options.memoryAdmissionTimeoutMs === undefined
-                                  ? {}
-                                  : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-                          }
-                        : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-                    timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
-                },
-            );
-            throwIfAborted(options.signal);
-            const pageSize = pageSizes[0];
-            if (!pageSize) {
-                throw new Error(`DjVu page size probe returned no size for page ${effectivePageNumber}`);
-            }
-            return {
-                pageCount,
-                pageNumber: requirePageNumber(effectivePageNumber, pageCount),
-                pageSize,
-                sourceSize: sourceRevision.sourceSize,
-                sourceModifiedAt: sourceRevision.sourceModifiedAt,
-            };
-        };
-        if (options.brokerRun !== undefined || options.onTerminationProof !== undefined) {
-            return runProbe(options.onTerminationProof ?? options.brokerRun?.onTerminationProof);
+        const pageCount =
+            documentInfo?.pageCount ??
+            (await getDjvuPageCount(djvuPath, {
+                ...(options.signal ? { signal: options.signal } : {}),
+            }));
+        throwIfAborted(options.signal);
+        if (pageCount < 1) {
+            throw new Error('DjVu document has no pages');
         }
-        return withDjvuNativeResourceLease({
-            jobId: `djvu-page-source-info:${djvuPath}`,
-            kind: 'metadata',
+        const effectivePageNumber = Math.min(pageNumber, pageCount);
+        const pageSizes = await readDjvuPageSizes(djvuPath, [effectivePageNumber], {
             ...(options.signal ? { signal: options.signal } : {}),
-            memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
-            task: (onTerminationProof) => runProbe(onTerminationProof),
+            timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
         });
+        throwIfAborted(options.signal);
+        const pageSize = pageSizes[0];
+        if (!pageSize) {
+            throw new Error(`DjVu page size probe returned no size for page ${effectivePageNumber}`);
+        }
+        return {
+            pageCount,
+            pageNumber: requirePageNumber(effectivePageNumber, pageCount),
+            pageSize,
+            sourceSize: sourceRevision.sourceSize,
+            sourceModifiedAt: sourceRevision.sourceModifiedAt,
+        };
     });
 }
 
-export async function getDjvuPageSizeForViewing(djvuPath: string, pageNumber: number, options: TDjvuPagePreviewLifecycleOptions) {
+export async function getDjvuPageSizeForViewing(djvuPath: string, pageNumber: number, options: IDjvuPagePreviewLifecycleOptions = {}) {
     return (await getDjvuPageSourceInfoForViewing(djvuPath, pageNumber, options)).pageSize;
 }
 
 export async function getDjvuPageSizesForViewing(
     djvuPath: string,
     expectedPageCount: number,
-    options: TDjvuPagePreviewLifecycleOptions,
+    options: IDjvuPagePreviewLifecycleOptions = {},
 ): Promise<IDjvuPageSize[]> {
     if (expectedPageCount > DJVU_PAGE_SIZE_ARRAY_MAX_PAGES) {
         throw new DjvuPageSizeArrayLimitError(expectedPageCount);
@@ -289,25 +237,10 @@ export async function getDjvuPageSizesForViewing(
     if (cachedSizes) {
         return cachedSizes;
     }
-    const sizes = await runDjvuEngine(
-        {
-            type: 'getPageSizes',
-            djvuPath,
-        },
-        {
-            ...(options.signal ? { signal: options.signal } : {}),
-            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
-            ...(options.brokerRun
-                ? {
-                      brokerRun: options.brokerRun,
-                      ...(options.memoryAdmissionTimeoutMs === undefined
-                          ? {}
-                          : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-                  }
-                : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-            timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
-        },
-    );
+    const sizes = await readDjvuPageSizes(djvuPath, undefined, {
+        ...(options.signal ? { signal: options.signal } : {}),
+        timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
+    });
     throwIfAborted(options.signal);
     if (sizes.length !== expectedPageCount) {
         throw new Error(`DjVu page size probe returned ${sizes.length} page(s), expected ${expectedPageCount}`);
@@ -329,7 +262,7 @@ export async function getDjvuPageSizesForViewing(
 async function* getDjvuPageSizeWindowsForViewingInternal(
     djvuPath: string,
     expectedPageCount: number,
-    options: TDjvuPagePreviewLifecycleOptions,
+    options: IDjvuPagePreviewLifecycleOptions = {},
 ): AsyncGenerator<IDjvuPageSizeWindow> {
     if (!Number.isSafeInteger(expectedPageCount) || expectedPageCount < 1) {
         throw new Error('expectedPageCount must be a positive safe integer');
@@ -342,26 +275,10 @@ async function* getDjvuPageSizeWindowsForViewingInternal(
     const runWindow = async (firstPage: number, lastPage: number) => {
         throwIfAborted(options.signal);
         const pageNumbers = Array.from({ length: lastPage - firstPage + 1 }, (_, i) => firstPage + i);
-        const sizes = await runDjvuEngine(
-            {
-                type: 'getPageSizes',
-                djvuPath,
-                pageNumbers,
-            },
-            {
-                ...(options.signal ? { signal: options.signal } : {}),
-                ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
-                ...(options.brokerRun
-                    ? {
-                          brokerRun: options.brokerRun,
-                          ...(options.memoryAdmissionTimeoutMs === undefined
-                              ? {}
-                              : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-                      }
-                    : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
-                timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
-            },
-        );
+        const sizes = await readDjvuPageSizes(djvuPath, pageNumbers, {
+            ...(options.signal ? { signal: options.signal } : {}),
+            timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
+        });
         if (sizes.length !== pageNumbers.length) {
             throw new Error(
                 `DjVu page size probe returned ${sizes.length} page(s) for ${firstPage}-${lastPage}, expected ${pageNumbers.length}`,
@@ -391,7 +308,11 @@ async function* getDjvuPageSizeWindowsForViewingInternal(
     }
 }
 
-export function getDjvuPageSizeWindowsForViewing(djvuPath: string, expectedPageCount: number, options: TDjvuPagePreviewLifecycleOptions) {
+export function getDjvuPageSizeWindowsForViewing(
+    djvuPath: string,
+    expectedPageCount: number,
+    options: IDjvuPagePreviewLifecycleOptions = {},
+) {
     return getDjvuPageSizeWindowsForViewingInternal(djvuPath, expectedPageCount, options);
 }
 
@@ -403,7 +324,7 @@ export async function renderDjvuPagePreview(
     djvuPath: string,
     pageNumber: number,
     options: IDjvuPagePreviewOptions | undefined,
-    lifecycleOptions: TDjvuPagePreviewLifecycleOptions,
+    lifecycleOptions: IDjvuPagePreviewLifecycleOptions = {},
 ): Promise<IDjvuPagePreview> {
     if (!Number.isInteger(pageNumber) || pageNumber < 1) {
         throw new Error(`Invalid DjVu page number: ${pageNumber}`);
@@ -411,12 +332,12 @@ export async function renderDjvuPagePreview(
     const renderPlan = await resolvePreviewRenderPlan(djvuPath, pageNumber, options, lifecycleOptions);
 
     return usingManagedScratchScope('djvu-image-export-', getAppTempDir(), async (tempDir) => {
-        const ppmPath = join(tempDir, `page-${pageNumber}-${randomUUID()}.ppm`);
+        const pngPath = join(tempDir, `page-${pageNumber}-${randomUUID()}.png`);
 
         throwIfAborted(lifecycleOptions.signal);
         const processId = lifecycleOptions.cancelGroup ?? `djvu-preview-page-${pageNumber}-${randomUUID()}`;
-        const result = await convertDjvuPageToImage(djvuPath, ppmPath, pageNumber, processId, {
-            format: 'ppm',
+        const result = await convertDjvuPageToImage(djvuPath, pngPath, pageNumber, processId, {
+            format: 'png',
             ...(renderPlan.subsample > 1 ? { subsample: renderPlan.subsample } : {}),
             ...(renderPlan.targetWidthPx && renderPlan.targetHeightPx
                 ? {
@@ -424,38 +345,26 @@ export async function renderDjvuPagePreview(
                       targetWidthPx: renderPlan.targetWidthPx,
                   }
                 : {}),
-            ...(lifecycleOptions.brokerRun
-                ? {
-                      brokerRun: lifecycleOptions.brokerRun,
-                      ...(lifecycleOptions.memoryAdmissionTimeoutMs === undefined
-                          ? {}
-                          : { memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs }),
-                  }
-                : { memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs }),
             ...(lifecycleOptions.signal ? { signal: lifecycleOptions.signal } : {}),
-            ...(lifecycleOptions.onTerminationProof ? { onTerminationProof: lifecycleOptions.onTerminationProof } : {}),
         });
-        if (getUnprovenNativeTerminationDetail(result.cause) !== undefined) {
-            throw result.cause;
-        }
         throwIfAborted(lifecycleOptions.signal);
         if (!result.success) {
             throw new Error(result.error ?? `Failed to render DjVu page ${pageNumber}`);
         }
+        if (typeof result.width !== 'number' || typeof result.height !== 'number' || result.width < 1 || result.height < 1) {
+            throw new Error(`DjVu page ${pageNumber} preview returned invalid dimensions`);
+        }
 
-        await assertPreviewNetpbmReadSafe(ppmPath);
+        await assertPreviewOutputReadSafe(pngPath);
         throwIfAborted(lifecycleOptions.signal);
-        const { bytes, height, width } = await encodePngFromPpm(ppmPath, {
-            maxDimensionPx: DJVU_PREVIEW_MAX_PIXELS,
-            maxOutputBytes: DJVU_PREVIEW_MAX_NETPBM_BYTES,
-            maxPixels: DJVU_PREVIEW_MAX_PIXELS,
-            ...(lifecycleOptions.signal ? { signal: lifecycleOptions.signal } : {}),
-        });
+        const raw = await readFile(pngPath);
         throwIfAborted(lifecycleOptions.signal);
+        const bytes = new Uint8Array(raw.byteLength);
+        bytes.set(raw);
         return {
             bytes,
-            height,
-            width,
+            height: result.height,
+            width: result.width,
         };
     });
 }

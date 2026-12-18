@@ -1,15 +1,17 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow } from 'electron';
-import { PDF_RASTER_HOST_ORIGIN } from '@electron/pdf/pdfRasterHost';
+import { shutdownDesktopEngine } from '@electron/engine';
 import { initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
 import { configureMainJobBroker, mainJobBroker } from '@electron/resources/jobBroker';
-import { countWorkingJobLeases } from '@tests/helpers/countWorkingJobLeases';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createRasterPrintHtmlPath } from '@electron/utils/printHandoff';
 import { isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime } from '@electron/utils/processIdentity';
+import { countWorkingJobLeases } from '@tests/helpers/countWorkingJobLeases';
+
+const POPPLER_BINARIES = new Set(['pdftoppm', 'pdfinfo', 'pdftotext', 'pdfimages']);
 
 interface IPrintCaseInput {
     id: string;
@@ -28,9 +30,15 @@ interface IHarnessInput {
     };
 }
 
-interface IRecordedRasterWindow {
+interface IRecordedEngine {
     pid: number;
     startTime: string | null;
+    startTimeReady: Promise<void>;
+}
+
+interface IProgressEvent {
+    completed: number;
+    total: number;
 }
 
 interface IRunStats {
@@ -39,52 +47,20 @@ interface IRunStats {
     printedPdfSize: number | null;
     jpegFiles: string[];
     totalJpegBytes: number;
-    leftoverPpmCount: number;
-    observedRasterDownloads: number;
-    maxPriorPpmBetweenPages: number;
+    leftoverStageFiles: number;
+    leakedScratchDirCount: number;
+    progressEvents: IProgressEvent[];
     durationMs: number;
+    enginesStarted: number;
     rasterWindowsCreated: number;
     pdftoppmInvocations: number;
+    popplerInvocations: number;
     exclusiveFromSiblingViewer: boolean;
-    allRasterRenderersExited: boolean;
+    allEnginesExited: boolean;
     brokerActiveAfter: number;
 }
 
-function findExportWorkDirAncestor(filePath: string) {
-    let current = dirname(filePath);
-    for (let depth = 0; depth < 6; depth += 1) {
-        if (basename(current).startsWith('pdfExport-')) {
-            return current;
-        }
-        const parent = dirname(current);
-        if (parent === current) {
-            break;
-        }
-        current = parent;
-    }
-    return dirname(dirname(filePath));
-}
-
-function countPnmFilesRecursiveSync(dir: string, excludePath?: string): number {
-    let count = 0;
-    let entries;
-    try {
-        entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-        return 0;
-    }
-    for (const entry of entries) {
-        const fullPath = join(dir, entry.name);
-        if (entry.isDirectory()) {
-            count += countPnmFilesRecursiveSync(fullPath, excludePath);
-        } else if (fullPath !== excludePath && (entry.name.endsWith('.ppm') || entry.name.endsWith('.pgm'))) {
-            count += 1;
-        }
-    }
-    return count;
-}
-
-async function countPnmFilesRecursive(dir: string): Promise<number> {
+async function countLeftoverStageFilesRecursive(dir: string): Promise<number> {
     let count = 0;
     let entries;
     try {
@@ -95,21 +71,22 @@ async function countPnmFilesRecursive(dir: string): Promise<number> {
     for (const entry of entries) {
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory()) {
-            count += await countPnmFilesRecursive(fullPath);
-        } else if (entry.name.endsWith('.ppm') || entry.name.endsWith('.pgm')) {
+            count += await countLeftoverStageFilesRecursive(fullPath);
+        } else if (entry.name.endsWith('.ppm') || entry.name.endsWith('.pgm') || entry.name.endsWith('.bin')) {
             count += 1;
         }
     }
     return count;
 }
 
+async function listTrackedScratchDirs(): Promise<string[]> {
+    const entries = await readdir(getAppTempDir()).catch(() => [] as string[]);
+    return entries.filter((name) => name.startsWith('pdfExport-') || name.startsWith('engine-'));
+}
+
 declare global {
-    var __evbPrintHarnessOnNativeToolCommand:
-        | ((command: string, args: string[], options?: { commandLabel?: string }) => void)
-        | undefined;
-    var __evbPrintHarnessOnTileWritten:
-        | ((info: { jobId: string; seq: number; page: number; tileIndex: number; targetPath: string }) => void)
-        | undefined;
+    var __evbObservePrintChild: ((command: string, pid?: number) => void) | undefined;
+    var __evbPrintHarnessOnProgress: ((completed: number, total: number) => void) | undefined;
 }
 
 if (process.platform === 'darwin') {
@@ -172,7 +149,8 @@ async function runHarness() {
     await mkdir(input.outputDir, { recursive: true });
 
     // Keep an unrelated hidden sibling "viewer" window open on defaultSession throughout
-    // to prove the print raster renderer NEVER shares a renderer OS PID with the viewer.
+    // to prove the native evb-engine child NEVER shares an OS PID with the viewer
+    // and opens zero extra BrowserWindows during print rasterization.
     const siblingWindow = new BrowserWindow({
         show: false,
         focusable: false,
@@ -181,56 +159,65 @@ async function runHarness() {
     await siblingWindow.loadURL('data:text/html,<!doctype html><title>sibling-viewer</title>');
     const siblingPid = siblingWindow.webContents.getOSProcessId();
 
-    const activeCaseWindows: IRecordedRasterWindow[] = [];
-    const activeCaseObservedPageKeys = new Set<string>();
+    const activeEngines: IRecordedEngine[] = [];
     let activeCasePdftoppmInvocations = 0;
-    let activeCaseObservedDownloads = 0;
-    let activeCaseMaxPriorPpmBetweenPages = 0;
-    let cancelTileObserver: ((info: { jobId: string; seq: number; page: number; tileIndex: number; targetPath: string }) => void) | null =
-        null;
-    globalThis.__evbPrintHarnessOnNativeToolCommand = (command, _args, options) => {
+    let activeCasePopplerInvocations = 0;
+    let activeCaseWindowsCreated = 0;
+    let observingRasterWindows = false;
+    let activeCaseProgressEvents: IProgressEvent[] = [];
+    let cancelProgressObserver: ((completed: number, total: number) => void) | null = null;
+
+    globalThis.__evbObservePrintChild = (command, pid) => {
         const binaryName = basename(command)
             .toLowerCase()
             .replace(/\.exe$/u, '');
-        if (binaryName === 'pdftoppm' || options?.commandLabel === 'pdftoppm(print-raster)') {
+        if (binaryName === 'pdftoppm') {
             activeCasePdftoppmInvocations += 1;
         }
-    };
-    globalThis.__evbPrintHarnessOnTileWritten = (info) => {
-        const pageKey = `${info.jobId}:${info.seq}`;
-        if (!activeCaseObservedPageKeys.has(pageKey)) {
-            activeCaseObservedPageKeys.add(pageKey);
-            activeCaseObservedDownloads += 1;
-            const scanRoot = findExportWorkDirAncestor(info.targetPath);
-            const priorPpmCount = countPnmFilesRecursiveSync(scanRoot, info.targetPath);
-            activeCaseMaxPriorPpmBetweenPages = Math.max(activeCaseMaxPriorPpmBetweenPages, priorPpmCount);
+        if (POPPLER_BINARIES.has(binaryName)) {
+            activeCasePopplerInvocations += 1;
         }
-        cancelTileObserver?.(info);
+        if (binaryName === 'evb-engine' && pid) {
+            const entry: IRecordedEngine = {
+                pid,
+                startTime: null,
+                startTimeReady: Promise.resolve(),
+            };
+            entry.startTimeReady = readProcessStartTime(pid)
+                .then((startTime) => {
+                    entry.startTime = startTime;
+                })
+                .catch(() => undefined);
+            activeEngines.push(entry);
+        }
     };
-    const onWindowCreated = (_event: Electron.Event, win: BrowserWindow) => {
-        win.webContents.on('did-finish-load', () => {
-            try {
-                if (win.isDestroyed()) {
-                    return;
-                }
-                const url = win.webContents.getURL();
-                if (!url.startsWith(`${PDF_RASTER_HOST_ORIGIN}/`)) {
-                    return;
-                }
-                const pid = win.webContents.getOSProcessId();
-                const entry: IRecordedRasterWindow = { pid, startTime: null };
-                activeCaseWindows.push(entry);
-                void readProcessStartTime(pid)
-                    .then((startTime) => {
-                        entry.startTime = startTime;
-                    })
-                    .catch(() => undefined);
-            } catch {
-                // Window may already be destroyed.
-            }
-        });
+
+    globalThis.__evbPrintHarnessOnProgress = (completed, total) => {
+        activeCaseProgressEvents.push({ completed, total });
+        cancelProgressObserver?.(completed, total);
+    };
+
+    const onWindowCreated = () => {
+        if (observingRasterWindows) {
+            activeCaseWindowsCreated += 1;
+        }
     };
     app.on('browser-window-created', onWindowCreated);
+
+    const inspectEnginesAfterRun = async () => {
+        await Promise.all(activeEngines.map((entry) => entry.startTimeReady));
+        let allExited = true;
+        let exclusive = true;
+        for (const entry of activeEngines) {
+            if (entry.pid === siblingPid) {
+                exclusive = false;
+            }
+            if (await isRecordedProcessRunning(entry.pid, entry.startTime, OWN_PROFILE)) {
+                allExited = false;
+            }
+        }
+        return { allExited, exclusive };
+    };
 
     const runSinglePrintFallback = async (spec: {
         title: string;
@@ -238,23 +225,35 @@ async function runHarness() {
         printedPdfPath: string;
         jpegsDir: string;
     }): Promise<IRunStats> => {
-        activeCaseWindows.length = 0;
-        activeCaseObservedPageKeys.clear();
+        activeEngines.length = 0;
         activeCasePdftoppmInvocations = 0;
-        activeCaseObservedDownloads = 0;
-        activeCaseMaxPriorPpmBetweenPages = 0;
+        activeCasePopplerInvocations = 0;
+        activeCaseWindowsCreated = 0;
+        activeCaseProgressEvents = [];
+        const scratchBefore = new Set(await listTrackedScratchDirs());
         const startedAt = performance.now();
         let surface: Awaited<ReturnType<typeof createRasterPrintHtmlPath>> = null;
         try {
-            surface = await createRasterPrintHtmlPath(spec.inputPath, spec.title);
+            observingRasterWindows = true;
+            try {
+                surface = await createRasterPrintHtmlPath(spec.inputPath, spec.title);
+            } finally {
+                observingRasterWindows = false;
+            }
             const durationMs = Math.round(performance.now() - startedAt);
             const jpegFiles: string[] = [];
             let totalJpegBytes = 0;
-            let leftoverPpmCount = 0;
+            let leftoverStageFiles = 0;
+
+            const expectedWorkDirName = surface ? basename(surface.workDir) : null;
+            const scratchAfter = await listTrackedScratchDirs();
+            const leakedScratchDirCount = scratchAfter.filter(
+                (name) => !scratchBefore.has(name) && name !== expectedWorkDirName,
+            ).length;
 
             if (surface !== null) {
                 await mkdir(spec.jpegsDir, { recursive: true });
-                leftoverPpmCount = await countPnmFilesRecursive(surface.workDir);
+                leftoverStageFiles = await countLeftoverStageFilesRecursive(surface.workDir);
                 const entries = (await readdir(surface.workDir)).sort();
                 for (const name of entries) {
                     if (/\.(?:jpe?g)$/iu.test(name)) {
@@ -268,17 +267,7 @@ async function runHarness() {
                 await printHtmlFileToPdf(surface.htmlPath, spec.printedPdfPath);
             }
 
-            let allExited = true;
-            let exclusive = true;
-            for (const entry of activeCaseWindows) {
-                if (entry.pid === siblingPid) {
-                    exclusive = false;
-                }
-                if (await isRecordedProcessRunning(entry.pid, entry.startTime, OWN_PROFILE)) {
-                    allExited = false;
-                }
-            }
-
+            const { allExited, exclusive } = await inspectEnginesAfterRun();
             const printedPdfExists = existsSync(spec.printedPdfPath);
             const printedPdfSize = printedPdfExists ? (await stat(spec.printedPdfPath)).size : null;
 
@@ -288,14 +277,16 @@ async function runHarness() {
                 printedPdfSize,
                 jpegFiles,
                 totalJpegBytes,
-                leftoverPpmCount,
-                observedRasterDownloads: activeCaseObservedDownloads,
-                maxPriorPpmBetweenPages: activeCaseMaxPriorPpmBetweenPages,
+                leftoverStageFiles,
+                leakedScratchDirCount,
+                progressEvents: [...activeCaseProgressEvents],
                 durationMs,
-                rasterWindowsCreated: activeCaseWindows.length,
+                enginesStarted: activeEngines.length,
+                rasterWindowsCreated: activeCaseWindowsCreated,
                 pdftoppmInvocations: activeCasePdftoppmInvocations,
+                popplerInvocations: activeCasePopplerInvocations,
                 exclusiveFromSiblingViewer: exclusive,
-                allRasterRenderersExited: allExited,
+                allEnginesExited: allExited,
                 brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             };
         } finally {
@@ -324,53 +315,55 @@ async function runHarness() {
             });
         }
 
-        // Cancellation & K1 exit proof triggered deterministically on observed active page download!
-        const tempDirBeforeCancel = await readdir(getAppTempDir()).catch(() => [] as string[]);
-        const exportDirsBefore = new Set(tempDirBeforeCancel.filter((name) => name.startsWith('pdfExport-')));
+        // Cancellation & OS child exit proof triggered deterministically via evb-engine onProgress.
+        const scratchBeforeCancel = new Set(await listTrackedScratchDirs());
 
-        activeCaseWindows.length = 0;
-        activeCaseObservedPageKeys.clear();
+        activeEngines.length = 0;
         activeCasePdftoppmInvocations = 0;
-        activeCaseObservedDownloads = 0;
-        activeCaseMaxPriorPpmBetweenPages = 0;
+        activeCasePopplerInvocations = 0;
+        activeCaseWindowsCreated = 0;
+        activeCaseProgressEvents = [];
         const cancelController = new AbortController();
         let cancelTriggered = false;
         let cancelTriggerEvent: string | null = null;
-        let cancelObservedDownloads = 0;
+        let cancelObservedCompleted = 0;
+        let cancelObservedTotal = 0;
         let cancelRejectedName: string | null = null;
-        cancelTileObserver = () => {
-            cancelObservedDownloads += 1;
-            if (!cancelTriggered) {
+        cancelProgressObserver = (completed, total) => {
+            cancelObservedCompleted = Math.max(cancelObservedCompleted, completed);
+            cancelObservedTotal = Math.max(cancelObservedTotal, total);
+            if (completed > 0 && !cancelTriggered) {
                 cancelTriggered = true;
-                cancelTriggerEvent = 'tile-stream';
+                cancelTriggerEvent = 'onProgress';
                 cancelController.abort(new DOMException('User canceled print raster mid-stream', 'AbortError'));
             }
         };
+        observingRasterWindows = true;
         try {
             await createRasterPrintHtmlPath(input.cancelCase.inputPath, input.cancelCase.title, cancelController.signal);
         } catch (error) {
             cancelRejectedName = error instanceof Error ? error.name : String(error);
         } finally {
-            cancelTileObserver = null;
+            observingRasterWindows = false;
+            cancelProgressObserver = null;
         }
 
-        let cancelAllExited = true;
-        for (const entry of activeCaseWindows) {
-            if (await isRecordedProcessRunning(entry.pid, entry.startTime, OWN_PROFILE)) {
-                cancelAllExited = false;
-            }
-        }
-        const tempDirAfterCancel = await readdir(getAppTempDir()).catch(() => [] as string[]);
-        const leakedWorkDirs = tempDirAfterCancel.filter((name) => name.startsWith('pdfExport-') && !exportDirsBefore.has(name));
+        const { allExited: cancelAllExited, exclusive: cancelExclusive } = await inspectEnginesAfterRun();
+        const scratchAfterCancel = await listTrackedScratchDirs();
+        const leakedWorkDirs = scratchAfterCancel.filter((name) => !scratchBeforeCancel.has(name));
 
         const cancelResult = {
             cancelTriggered,
             cancelTriggerEvent,
-            cancelObservedDownloads,
+            cancelObservedCompleted,
+            cancelObservedTotal,
             rejectedName: cancelRejectedName,
-            rasterWindowsCreated: activeCaseWindows.length,
+            enginesStarted: activeEngines.length,
+            rasterWindowsCreated: activeCaseWindowsCreated,
             pdftoppmInvocations: activeCasePdftoppmInvocations,
-            allRasterRenderersExited: cancelAllExited,
+            popplerInvocations: activeCasePopplerInvocations,
+            exclusiveFromSiblingViewer: cancelExclusive,
+            allEnginesExited: cancelAllExited,
             brokerActiveAfter: countWorkingJobLeases(mainJobBroker.getSnapshot()),
             leakedWorkDirCount: leakedWorkDirs.length,
         };
@@ -391,9 +384,10 @@ async function runHarness() {
             'utf8',
         );
     } finally {
-        globalThis.__evbPrintHarnessOnNativeToolCommand = undefined;
-        globalThis.__evbPrintHarnessOnTileWritten = undefined;
+        globalThis.__evbObservePrintChild = undefined;
+        globalThis.__evbPrintHarnessOnProgress = undefined;
         app.off('browser-window-created', onWindowCreated);
+        await shutdownDesktopEngine().catch(() => undefined);
         if (!siblingWindow.isDestroyed()) {
             siblingWindow.destroy();
         }

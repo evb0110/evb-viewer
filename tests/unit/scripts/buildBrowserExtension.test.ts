@@ -43,16 +43,16 @@ describe('build-browser-extension', () => {
     it('packages only the current browser WASM cohort and omits legacy PDF.js assets', async () => {
         const sourceRoot = await createTemporaryRoot();
         const targetRoot = path.join(await createTemporaryRoot(), 'unpacked');
-        const currentQpdfKey = `wasm/by-content/${currentId}/evb-qpdf.wasm`;
+        const currentEngineKey = `wasm/by-content/${currentId}/evb-engine.wasm`;
         const currentTileKey = `wasm/by-content/${currentId}/evb-pdf-tile.wasm`;
-        const currentPageOpsKey = `wasm/by-content/${currentId}/evb-pdf-page-ops.wasm`;
-        const retainedKey = `wasm/by-content/${retainedId}/evb-qpdf.wasm`;
+        const currentReaderKey = `wasm/by-content/${currentId}/evb-pdf-reader.wasm`;
+        const retainedKey = `wasm/by-content/${retainedId}/evb-engine.wasm`;
         await writeTree(sourceRoot, {
-            [currentQpdfKey]: 'current qpdf',
+            [currentEngineKey]: 'current engine',
             [currentTileKey]: 'current pdf tile',
-            [currentPageOpsKey]: 'current pdf page ops',
-            [retainedKey]: 'older qpdf',
-            'wasm/evb-qpdf.wasm': 'canonical qpdf',
+            [currentReaderKey]: 'current pdf reader',
+            [retainedKey]: 'older engine',
+            'wasm/evb-engine.wasm': 'canonical engine',
             'index.html': '<!doctype html>',
             'robots.txt': 'excluded',
             'licenses/THIRD-PARTY-NOTICES.txt': 'PDFium and Adobe notices',
@@ -64,16 +64,16 @@ describe('build-browser-extension', () => {
             'pdfjs/web/viewer.mjs': 'export const viewer = true;',
         });
 
-        copyWorkspaceOutput(sourceRoot, targetRoot, new Set([currentQpdfKey, currentTileKey, currentPageOpsKey]));
+        copyWorkspaceOutput(sourceRoot, targetRoot, new Set([currentEngineKey, currentTileKey, currentReaderKey]));
         expect(await readdir(path.join(targetRoot, 'wasm'))).toEqual(['by-content']);
         expect(await readdir(path.join(targetRoot, 'wasm/by-content'))).toEqual([currentId]);
         expect((await readdir(path.join(targetRoot, 'wasm/by-content', currentId))).sort()).toEqual([
-            'evb-pdf-page-ops.wasm',
+            'evb-engine.wasm',
+            'evb-pdf-reader.wasm',
             'evb-pdf-tile.wasm',
-            'evb-qpdf.wasm',
         ]);
         expect(await readFile(path.join(targetRoot, currentTileKey), 'utf8')).toBe('current pdf tile');
-        expect(await readFile(path.join(targetRoot, currentPageOpsKey), 'utf8')).toBe('current pdf page ops');
+        expect(await readFile(path.join(targetRoot, currentReaderKey), 'utf8')).toBe('current pdf reader');
 
         expect(await readFile(path.join(targetRoot, 'licenses/THIRD-PARTY-NOTICES.txt'), 'utf8')).toBe('PDFium and Adobe notices');
         const packagedRootEntries = await readdir(targetRoot);
@@ -86,7 +86,7 @@ describe('build-browser-extension', () => {
         const root = await createTemporaryRoot();
         for (const [name, expectedAbiError] of [
             ['evb-pdf-tile.wasm', 'export "memory" kind expected memory, got absent'],
-            ['evb-pdf-page-ops.wasm', 'import "evb_host.evb_host_source_read" kind expected func, got absent'],
+            ['evb-pdf-reader.wasm', 'import "evb_host.evb_host_source_read" kind expected func, got absent'],
         ] as const) {
             const sourcePath = `public/wasm/${name}`;
             const bytes = await readFile(path.resolve(process.cwd(), sourcePath));

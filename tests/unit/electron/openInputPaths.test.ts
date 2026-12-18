@@ -87,9 +87,6 @@ vi.mock('@electron/features/scan-cleanup/public/generatedOutputs', () => ({
 vi.mock('@electron/file-access/keptOriginalNotices', () => ({
     findKeptOriginal: (...args: unknown[]) => mocks.findKeptOriginal(...args),
 }));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
-    resolveNativePageOpsPath: () => '/tools/evb-pdf-page-ops',
-}));
 vi.mock('@electron/utils/appTempDir', () => ({
     getAppTempDir: () => '/tmp',
 }));

@@ -1,10 +1,5 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
-#[cfg(any(test, feature = "wasm"))]
-mod codec_ops;
-#[cfg(any(test, feature = "wasm"))]
-mod wasm;
-
 use std::{
     borrow::Cow,
     io::{self, Cursor, Read, Write},
@@ -2154,6 +2149,13 @@ mod tests {
         ZlibDecoder::new(strip.as_slice())
             .read_to_end(&mut inflated)
             .unwrap();
-        assert_eq!(inflated.len(), rgba.len());
+        let row_bytes = width * 4;
+        assert_eq!(inflated.len(), row_bytes * height);
+        for row in inflated.chunks_exact_mut(row_bytes) {
+            for idx in 4..row_bytes {
+                row[idx] = row[idx].wrapping_add(row[idx - 4]);
+            }
+        }
+        assert_eq!(inflated, rgba);
     }
 }

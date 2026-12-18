@@ -16,7 +16,7 @@ import {
     type IDjvuWorker,
 } from '@app/platform/browser-api/browserDjvuWorkerClient';
 import { isAbortError } from '@contracts/isAbortError';
-import type { IDjvuTextRawZone } from '@djvu-core/djvuLibreTypes';
+import type { IDjvuTextRawZone } from '@djvu-core/djvuTypes';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry } from '@djvu-core/djvuSearchGeometry';
 import {
@@ -107,6 +107,7 @@ function digestDjvuBytes(bytes: Uint8Array): string {
 }
 
 interface IDjvuWorkerReadOptions {
+    onIndirectComponents?: (components: Array<{ id: string; file: File }>) => void;
     signal?: AbortSignal;
     /** Conversion and export run as `batch`; viewing stays `interactive`. */
     priority?: TBrowserHeavyWorkerPriority;
@@ -704,7 +705,10 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined, {
             priority: options.priority,
             ...(isBrowserRef
-                ? { desktopLease: null }
+                ? {
+                      desktopLease: null,
+                      reopen: () => ({ initBytes: layout.documentBytes.slice().buffer, hasComponents: layout.hasComponents }),
+                  }
                 : {
                       desktopLease: rendererHeavyWorkClient,
                       ...(options.onReclaimed ? { onReclaimed: options.onReclaimed } : {}),
@@ -724,6 +728,9 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
             ? await readValidatedDjvuComponentDirectory(openedWorker, isBrowserRef && layout.isIndirect)
             : null;
         reader.setDirectory(directory);
+        if (components && layout.isIndirect && directory) {
+            options.onIndirectComponents?.(components.engineInputs(directory));
+        }
         throwIfCanceled(options.signal);
         const pageTable = await readCachedDjvuPageTable(
             components ? components.versionKey(source.versionKey) : source.versionKey,

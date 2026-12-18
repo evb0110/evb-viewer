@@ -18,6 +18,7 @@ interface IMetadataSessionOptions {
     workingCopyPath: Ref<TDocumentRef | null>;
     documentRevisionToken?: Readonly<Ref<TDocumentRevisionToken | null>>;
     markDirty: () => void;
+    preservesSavedSource?: () => boolean;
     setWorkspaceCommandSink?: ((sink: IWorkspaceCommandSink | null) => void) | undefined;
 }
 
@@ -33,7 +34,10 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
         prepareReload: (() => ReturnType<typeof createPdfReloadWaiter>) | undefined;
         restoreCleanState: (() => void) | undefined;
     } | null = null;
-    const preservesSourceReload = () => preservedReload?.prepareReload !== undefined;
+    // A preserved path adoption reads the saved bytes into a new viewer.
+    // The editable metadata still belongs to this session. In particular,
+    // re-parsing a written bookmark adds PDF destination coordinates.
+    const preservesSourceReload = () => preservedReload?.prepareReload !== undefined || options.preservesSavedSource?.() === true;
     async function runWithPreservedMetadataReload<T>(
         operation: () => Promise<T>,
         prepareReload?: () => ReturnType<typeof createPdfReloadWaiter>,
@@ -154,9 +158,11 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
         onPageLabelsDirty: () => metadataHistory?.recordCurrentState(),
         onPageLabelsSaved: (written) =>
             metadataHistory?.markCurrentStateClean('pageLabelRanges', acknowledgeWorkingMetadata('pageLabelRanges', written)),
-        // The outline is re-read from new bytes, not from another view's copy of the same.
+        // Only a change outside this session's preserved edit needs a new outline.
         onDocumentBytesChanged: () => {
-            bookmarksResolved.value = false;
+            if (!preservesSourceReload()) {
+                bookmarksResolved.value = false;
+            }
         },
     });
     const { pageLabelRanges, pageLabelsDirty } = pageLabelState;

@@ -7,6 +7,11 @@ interface IPdfOriginalAnnotationSource {
     release: () => Promise<void>;
 }
 
+interface ITextBoxHistory {
+    readonly annotations: IPdfAnnotationParseResult;
+    source?: Promise<IPdfOriginalAnnotationSource>;
+}
+
 // An immutable Blob may outlive a working-copy save. Record its original
 // revision once, even when another view joins after the save.
 const loadedRevisions = new WeakMap<
@@ -14,17 +19,18 @@ const loadedRevisions = new WeakMap<
     {
         readonly revision: string | null;
         annotations: IPdfAnnotationParseResult | null;
-        originalSource?: Promise<IPdfOriginalAnnotationSource>;
+        history?: ITextBoxHistory;
     }
 >();
 
-export function recordPdfDocumentLoadedRevision(document: IPdfDocument, revision: string | null) {
+export function recordPdfDocumentLoadedRevision(document: IPdfDocument, revision: string | null, history?: ITextBoxHistory) {
     const raw = toRaw(document);
     // A later view cannot establish different bytes, including when the first load's revision was unknown.
     if (!loadedRevisions.has(raw)) {
         loadedRevisions.set(raw, {
             revision,
             annotations: null,
+            ...(history && { history }),
         });
     }
 }
@@ -52,30 +58,60 @@ export async function recordPdfDocumentOriginalAnnotations(
     const loaded = loadedRevisions.get(toRaw(document));
     if (loaded && loaded.revision === result.documentRevisionToken) {
         loaded.annotations ??= freezeParsedInput(structuredClone(result));
+        if (!loaded.history) {
+            const entities = loaded.annotations.entities.filter((entry) => entry.kind === 'text-box' && !entry.readOnly);
+            if (entities.length) {
+                loaded.history = { annotations: { ...loaded.annotations, entities, foreign: [] } };
+            }
+        }
+        const history = loaded.history;
         if (
-            !loaded.originalSource &&
+            history &&
+            history.annotations.documentRevisionToken === loaded.revision &&
+            !history.source &&
             preserveOriginalSource &&
-            loaded.annotations.entities.some((entry) => entry.kind === 'text-box' && !entry.readOnly && !entry.recoveryData)
+            history.annotations.entities.some((entry) => entry.kind === 'text-box' && !entry.recoveryData)
         ) {
-            const originalSource = preserveOriginalSource();
-            loaded.originalSource = originalSource;
-            void originalSource.catch(() => {
-                if (loaded.originalSource === originalSource) {
-                    delete loaded.originalSource;
+            const source = preserveOriginalSource();
+            history.source = source;
+            void source.catch(() => {
+                if (history.source === source) {
+                    delete history.source;
                 }
             });
         }
     }
-    await loaded?.originalSource;
+    await loaded?.history?.source;
 }
 
 export function readPdfDocumentOriginalAnnotations(document: IPdfDocument) {
     return loadedRevisions.get(toRaw(document))?.annotations ?? null;
 }
 
+/** Undo can restore an imported box after Save has replaced the reader and its current parse. */
+export function readPdfTextBoxHistory(document: IPdfDocument) {
+    return loadedRevisions.get(toRaw(document))?.history?.annotations ?? null;
+}
+
+/** Transfer ownership before the old reader retires. No page or reader state follows it. */
+export function takePdfTextBoxHistory(document: IPdfDocument) {
+    const loaded = loadedRevisions.get(toRaw(document));
+    const history = loaded?.history;
+    if (loaded) {
+        delete loaded.history;
+    }
+    return history;
+}
+
 /** The managed immutable source retained when an original graph exceeds inline recovery. */
 export function readPdfDocumentOriginalAnnotationSource(document: IPdfDocument) {
-    return loadedRevisions.get(toRaw(document))?.originalSource?.then((source) => source.ref) ?? Promise.resolve(null);
+    return loadedRevisions.get(toRaw(document))?.history?.source?.then((source) => source.ref) ?? Promise.resolve(null);
+}
+
+export async function releasePdfTextBoxHistory(history: ITextBoxHistory | undefined) {
+    // A rejected capture already releases its allocation at the source boundary.
+    const source = await history?.source?.catch(() => null);
+    await source?.release();
 }
 
 /** The document owner releases these immutable bytes after the last view releases the document. */
@@ -83,7 +119,5 @@ export async function releasePdfDocumentOriginalAnnotations(document: IPdfDocume
     const raw = toRaw(document);
     const loaded = loadedRevisions.get(raw);
     loadedRevisions.delete(raw);
-    // A rejected capture already releases its allocation at the source boundary.
-    const source = await loaded?.originalSource?.catch(() => null);
-    await source?.release();
+    await releasePdfTextBoxHistory(loaded?.history);
 }

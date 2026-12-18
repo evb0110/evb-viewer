@@ -26,7 +26,6 @@ const BOUNDARY_EPSILON: f64 = 1e-6;
 
 /// How the engine arrived at a certified automatic cut.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum CutterCertification {
     /// The proposed cut and its fold exclusion touch no protected support.
@@ -42,7 +41,6 @@ pub enum CutterCertification {
 /// The certified split's leaf boundaries, normalized on the upright sheet's
 /// width. The cut itself is the page's `automaticSplit`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CertifiedLeafBoundaries {
     pub left_end_x_normalized: f64,
@@ -53,14 +51,12 @@ pub struct CertifiedLeafBoundaries {
 /// One owned ribbon: base64 of packed little-endian u16 `(y, left, right)`
 /// knots in strictly increasing `y`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnershipRibbon {
     pub knots: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceCleanupGeometry {
     pub schema_version: u32,
@@ -70,7 +66,6 @@ pub struct SourceCleanupGeometry {
     pub grid_width_px: u32,
     pub grid_height_px: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub leaf_boundaries: Option<CertifiedLeafBoundaries>,
     /// Empty is a measured verdict: the page owns no vertical mark.
     pub vertical_ownership: Vec<OwnershipRibbon>,
@@ -85,6 +80,24 @@ pub(crate) struct Knot {
 }
 
 impl SourceCleanupGeometry {
+    /// Sheet rows run down from the top. PDF rectangles run up from the bottom.
+    /// A malformed ribbon cannot prove that preserving the source is safe.
+    pub fn retained_mark(&self, [x, y, w, h]: [f64; 4], [cx, cy, cw, ch]: [f64; 4]) -> bool {
+        self.vertical_ownership.iter().any(|ribbon| {
+            let Ok(knots) = decode_knots(&ribbon.knots) else {
+                return true;
+            };
+            knots.windows(2).any(|pair| {
+                let (upper, lower) = (pair[0], pair[1]);
+                let left = x + f64::from(upper.left.min(lower.left)) / UNIT * w;
+                let right = x + f64::from(upper.right.max(lower.right)) / UNIT * w;
+                let top = y + (1. - f64::from(upper.y) / UNIT) * h;
+                let bottom = y + (1. - f64::from(lower.y) / UNIT) * h;
+                left < cx + cw && right > cx && bottom < cy + ch && top > cy
+            })
+        })
+    }
+
     /// The trust-boundary check: schema, grid, bounds, ordering and the
     /// serialized cap. Everything downstream decodes without rechecking.
     pub fn validate(
@@ -340,6 +353,22 @@ mod tests {
             leaf_boundaries: None,
             vertical_ownership: ribbons,
         }
+    }
+
+    #[test]
+    fn compact_source_retains_only_marks_inside_the_pdf_clip() {
+        let geometry = record(vec![encode_ribbon(&[
+            knot(0, 0, 2000),
+            knot(16384, 3000, 4000),
+        ])]);
+        let page = [10., 20., 200., 100.];
+        assert!(geometry.retained_mark(page, [20., 96., 50., 20.]));
+        assert!(!geometry.retained_mark(page, [23., 20., 180., 100.]));
+        assert!(!geometry.retained_mark(page, [10., 20., 200., 70.]));
+        let malformed = record(vec![OwnershipRibbon {
+            knots: "abc".into(),
+        }]);
+        assert!(malformed.retained_mark(page, [10., 20., 200., 70.]));
     }
 
     #[test]

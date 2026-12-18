@@ -27,44 +27,11 @@ export function throwIfDjvuCanceled(signal?: AbortSignal) {
     }
 }
 
-export interface IDjvuPageMetrics {
-    width?: number;
-    height?: number;
-    dpi: number;
-}
-
 export interface IRenderedDjvuPage {
     bytes: Uint8Array;
     width: number;
     height: number;
     dpi: number;
-}
-
-export interface IRenderedDjvuPpmPage {
-    input: {
-        fileName: string;
-        data: Uint8Array;
-    };
-    pageSize: {
-        widthPoints: number;
-        heightPoints: number;
-    };
-}
-
-function positiveInteger(value: unknown) {
-    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : null;
-}
-
-function pointsFromPixels(pixels: number, dpi: number) {
-    return Math.max(1, (pixels / Math.max(1, dpi)) * 72);
-}
-
-function compactPhotoTargetSize(width: number, height: number, dpi: number, ppiCap: number) {
-    const scale = Math.max(1, dpi / ppiCap);
-    return {
-        height: Math.max(1, Math.round(height / scale)),
-        width: Math.max(1, Math.round(width / scale)),
-    };
 }
 
 async function requireDjvuPageSize(worker: IDjvuWorker, pageNumber: number, signal?: AbortSignal) {
@@ -79,7 +46,7 @@ async function requireDjvuPageSize(worker: IDjvuWorker, pageNumber: number, sign
 
 /**
  * Decodes one page as upright RGBA at full resolution (or a requested target
- * size when provided) using DjVuLibre WASM's native scaler.
+ * size when provided) using DjVu WASM's native scaler.
  */
 export async function decodeDjvuPageImageData(
     worker: IDjvuWorker,
@@ -163,7 +130,7 @@ export async function renderDjvuPage(
 /**
  * Renders a page for display at `targetWidth` (and optional `targetHeight`),
  * never larger than the native page, decoding directly at the target dimensions
- * in DjVuLibre WASM and releasing both the RGBA plane and 2D canvas before
+ * in DjVu WASM and releasing both the RGBA plane and 2D canvas before
  * returning the encoded PNG blob so callers never overlap raw and encoded copies.
  */
 export async function renderDjvuPagePreviewBlob(
@@ -212,7 +179,7 @@ export async function renderDjvuPagePreviewBlob(
 /**
  * Renders a page for display at `targetWidth` (and optional `targetHeight`),
  * never larger than the native page, decoding directly at the target dimensions
- * in DjVuLibre WASM.
+ * in DjVu WASM.
  */
 export async function renderDjvuPagePreviewPng(
     worker: IDjvuWorker,
@@ -228,53 +195,5 @@ export async function renderDjvuPagePreviewPng(
         bytes,
         width: preview.width,
         height: preview.height,
-    };
-}
-
-/**
- * Renders a page as the PPM of a compact photo page: upright, and reduced to
- * at most `ppiCap` pixels per inch directly inside DjVuLibre WASM.
- */
-export async function renderDjvuPageAsPpm(
-    worker: IDjvuWorker,
-    pageNumber: number,
-    pageSize: IDjvuPageMetrics,
-    ppiCap: number,
-    signal?: AbortSignal,
-): Promise<IRenderedDjvuPpmPage> {
-    throwIfDjvuCanceled(signal);
-    const tableSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1];
-    const nativeWidth = positiveInteger(pageSize.width) ?? tableSize?.width ?? 0;
-    const nativeHeight = positiveInteger(pageSize.height) ?? tableSize?.height ?? 0;
-    if (nativeWidth <= 0 || nativeHeight <= 0) {
-        throw new RangeError(`DjVu page ${pageNumber} is outside the document`);
-    }
-    const dpi = positiveInteger(pageSize.dpi) ?? tableSize?.dpi ?? ppiCap;
-    const targetSize = compactPhotoTargetSize(nativeWidth, nativeHeight, dpi, ppiCap);
-    const context = `DjVu page ${pageNumber} compact image`;
-    assertBrowserDjvuDecodableDimensions(targetSize.width, targetSize.height, context);
-    let rendered;
-    try {
-        rendered = await worker.renderPagePpm(pageNumber, {
-            mode: 'color',
-            targetWidth: targetSize.width,
-            targetHeight: targetSize.height,
-        });
-    } catch (error) {
-        throw toBrowserDjvuDecodeError(error, targetSize.width, targetSize.height, context);
-    }
-    throwIfDjvuCanceled(signal);
-    if (!rendered) {
-        throw new Error(`DjVu page ${pageNumber} produced no photo raster`);
-    }
-    return {
-        input: {
-            data: rendered.ppm,
-            fileName: `page-${String(pageNumber).padStart(5, '0')}.ppm`,
-        },
-        pageSize: {
-            widthPoints: pointsFromPixels(nativeWidth, dpi),
-            heightPoints: pointsFromPixels(nativeHeight, dpi),
-        },
     };
 }

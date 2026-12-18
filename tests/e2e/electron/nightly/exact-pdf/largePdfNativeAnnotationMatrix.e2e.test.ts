@@ -33,9 +33,8 @@ import {
     validateExactPdfFixtureIdentity,
 } from '@scripts/ci/stageExactPdfFixture';
 import type { Page } from 'puppeteer-core';
-import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
+import { runDesktopEngine } from '@electron/engine';
+import { readExternalQpdfObject } from '@tests/e2e/electron/helpers/externalQpdf';
 
 const MATRIX_TIMEOUT_MS = 15 * 60_000;
 const NATIVE_SAVE_TIMEOUT_MS = 120_000;
@@ -133,18 +132,10 @@ async function waitForCrashCheckpoint(sessionName: string, expectedPath: string)
 }
 
 async function readShapeIndex(_page: Page, documentPath: string) {
-    const pageOps = resolvePdfPageOpsWasmPath({ currentDir: process.cwd() });
-    if (!pageOps) {
-        throw new Error('evb-pdf-page-ops.wasm is required to read a PDF embedded shape index');
-    }
     const directory = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'evb-shape-index-'));
     const outputPath = join(directory, 'index.jsonl');
     try {
-        await runDesktopPageOpsWasm(
-            pageOps,
-            { kind: 'embeddedShapeIndex', inputPath: documentPath, outputPath },
-            { commandLabel: 'pdf-page-ops E2E embedded shape index' },
-        );
+        await runDesktopEngine({ kind: 'pdf-operation', options: { operation: 'embeddedShapeIndex' } }, [documentPath], { outputPath });
         const [, ...chunks] = readFileSync(outputPath, 'utf8')
             .split('\n')
             .filter((line) => line.trim().length > 0)
@@ -159,23 +150,9 @@ async function readShapeIndex(_page: Page, documentPath: string) {
 }
 
 async function readObject(documentPath: string, ref: IAnnotationRef) {
-    const { stdout } = await runDesktopQpdfWasm(
-        {
-            command: 'inspect',
-            inspect: {
-                kind: 'object',
-                inputPath: documentPath,
-                objectNumber: String(ref.objectNumber),
-                generation: String(ref.generationNumber),
-                stream: 'raw',
-            },
-        },
-        {
-            timeoutMs: 30_000,
-            commandLabel: 'qpdf(e2e-matrix-read-object)',
-        },
-    );
-    return stdout;
+    return readExternalQpdfObject(documentPath, ref, 'raw', {
+        timeoutMs: 30_000,
+    });
 }
 
 function diffAnnotationEntries(before: IPdfAnnotationIndexEntry[], after: IPdfAnnotationIndexEntry[]) {

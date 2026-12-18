@@ -19,9 +19,9 @@ describe('browser document lifecycle UI', () => {
     it('keeps the pinned Rust PDF engines and unsaved work when a deployment changes in an open tab', async () => {
         const evidenceDir = resolve(process.cwd(), '.devkit/browser-pdf-deployment');
         mkdirSync(evidenceDir, { recursive: true });
-        const reader = browserWasmPath('evb-pdf-page-ops.wasm');
+        const engine = browserWasmPath('evb-engine.wasm');
         const tile = browserWasmPath('evb-pdf-tile.wasm');
-        for (const path of [reader, tile]) {
+        for (const path of [engine, tile]) {
             expect(path).toMatch(/^\/wasm\/by-content\/[a-f0-9]{64}\//u);
         }
         const requests: Array<{
@@ -42,13 +42,13 @@ describe('browser document lifecycle UI', () => {
             // Old immutable cohorts remain available across deploys. Simulate a new
             // deployment replacing both mutable paths with incompatible bytes.
             await page.context().route(
-                ({ pathname }) => /^\/pdf(?:js)?\//u.test(pathname) || /\/evb-pdf-(?:page-ops|tile)\.wasm$/u.test(pathname),
+                ({ pathname }) => /^\/pdf(?:js)?\//u.test(pathname) || /\/evb-(?:engine|pdf-tile)\.wasm$/u.test(pathname),
                 async (route) => {
                     const path = new URL(route.request().url()).pathname;
                     requests.push({ path, afterDeployment: deployed });
                     if (/^\/pdf(?:js)?\//u.test(path)) {
                         await route.abort();
-                    } else if (deployed && path !== reader && path !== tile) {
+                    } else if (deployed && path !== engine && path !== tile) {
                         await route.fulfill({ contentType: 'application/wasm', body: 'new deployment' });
                     } else {
                         await route.continue();
@@ -121,9 +121,9 @@ describe('browser document lifecycle UI', () => {
             await expect.poll(() => active.locator('.text-layer').first().textContent()).toContain('After deployment');
             await active.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await settleActiveOpen(page);
-            expect(requests).toContainEqual({ path: reader, afterDeployment: false });
+            expect(requests).toContainEqual({ path: engine, afterDeployment: false });
             expect(requests).toContainEqual({ path: tile, afterDeployment: true });
-            expect(new Set(requests.map(({ path }) => path))).toEqual(new Set([reader, tile]));
+            expect(new Set(requests.map(({ path }) => path))).toEqual(new Set([engine, tile]));
             expect(await page.evaluate(() => Reflect.get(window, '__pdfDeploymentDocument'))).toBe(documentToken);
             await firstTab.click();
             await expect.poll(() => active.locator('.text-layer').first().textContent()).toContain('Before deployment');
@@ -142,7 +142,7 @@ describe('browser document lifecycle UI', () => {
             await page.context().close();
         }
 
-        // The renderer and page-ops worker must run without built-ins newer
+        // The renderer and document engine worker must run without built-ins newer
         // than Chrome 128 or than Firefox 115 ESR, the last Firefox for
         // Windows 7, 8 and 8.1. The app installs fallbacks for the latter.
         {
@@ -180,7 +180,7 @@ describe('browser document lifecycle UI', () => {
             const workerMissingApisPath = '/__evb-test-missing-builtins.mjs';
             try {
                 // Imports evaluate in order and before a module's own body, so
-                // the page-ops worker is replaced by a module that first imports
+                // the document engine worker is replaced by a module that first imports
                 // the removal, then the real worker. No top-level await delays
                 // the worker's message handlers.
                 await page.context().route(
@@ -189,13 +189,12 @@ describe('browser document lifecycle UI', () => {
                         route.fulfill({
                             status: 200,
                             contentType: 'text/javascript; charset=utf-8',
-                            body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected PDF page worker to run in a DedicatedWorkerGlobalScope'); }\n${missingApisScript}`,
+                            body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected document engine worker to run in a DedicatedWorkerGlobalScope'); }\n${missingApisScript}`,
                         }),
                 );
                 await page.context().route(
                     (url) =>
-                        /\/browserPageOps\.worker(?:-[\w-]+)?\.(?:ts|js|mjs)$/u.test(url.pathname) &&
-                        !url.searchParams.has(originalWorkerParam),
+                        /\/engine\.worker(?:-[\w-]+)?\.(?:ts|js|mjs)$/u.test(url.pathname) && !url.searchParams.has(originalWorkerParam),
                     async (route) => {
                         const workerUrl = new URL(route.request().url());
                         interceptedWorkers.push(workerUrl.pathname);

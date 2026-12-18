@@ -50,7 +50,7 @@ function statOrNull(path: string) {
  * modification time goes unseen: telling it apart takes reading the content. Facts of the earlier `file-v1` form,
  * size and time only, never equal these.
  */
-const metadataFact = (stats: BigIntStats) => `file-v2:${stats.size}:${stats.mtimeNs}:${stats.dev}:${stats.ino}`;
+export const metadataFact = (stats: BigIntStats) => `file-v2:${stats.size}:${stats.mtimeNs}:${stats.dev}:${stats.ino}`;
 
 /**
  * Whether two metadata facts differ in the file id alone. FAT32 under Windows numbers a file by where its directory

@@ -18,6 +18,7 @@ export interface INativeWasmThreadLoadMessage {
     module: WebAssembly.Module;
     memory: WebAssembly.Memory;
     label: string;
+    faultPort?: MessagePort | undefined;
 }
 
 export interface INativeWasmThreadStartMessage {
@@ -60,14 +61,24 @@ self.addEventListener('message', (event: MessageEvent<INativeWasmThreadLoadMessa
     try {
         // Instantiated before it reports started, so a thread that cannot
         // exist fails the engine's start instead of its first request.
-        const { exports } = new WebAssembly.Instance(
-            module,
-            createNativeWasmThreadImports({
+        const { exports } = new WebAssembly.Instance(module, {
+            // Only the job thread opens files. Rayon threads operate on shared memory.
+            evb_host: Object.fromEntries(
+                WebAssembly.Module.imports(module)
+                    .filter((entry) => entry.module === 'evb_host')
+                    .map(({ name }) => [
+                        name,
+                        () => {
+                            throw new Error(`Unexpected file access on CPU thread: ${name}`);
+                        },
+                    ]),
+            ),
+            ...createNativeWasmThreadImports({
                 memory,
                 spawnThread: () => -1,
                 writeOutput: createNativeWasmLineWriter((line) => console.warn(`${label}: ${line}`)),
             }),
-        );
+        });
         if (typeof exports.wasi_thread_start !== 'function') {
             throw new Error('The threaded module has no wasi_thread_start export');
         }
@@ -92,6 +103,7 @@ self.addEventListener('message', (event: MessageEvent<INativeWasmThreadLoadMessa
             type: 'fault',
             message: reason,
         } satisfies TNativeWasmThreadReply);
+        loaded.faultPort?.postMessage(reason);
         reportNativeWasmThreadFault(memory, message.faultPointer);
     }
 });

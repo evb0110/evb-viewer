@@ -1,31 +1,47 @@
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import {
-    clearBrowserProtectedSignedOriginal,
     getBrowserProtectedSignedOriginal,
     registerBrowserProtectedSignedOriginal,
-    type IBrowserProtectedSignedOriginal,
 } from '@app/platform/browser/browserSignedOriginalProtection';
 import { containsPdfEncryptMarker } from '@pdf-core';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import { isAbortError } from '@contracts/isAbortError';
 import { isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
-import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION } from '@contracts/pdfPageOpsWire.generated';
 import { MAX_DOCUMENT_ALLOCATION_BYTES } from '@contracts/electronApiDocuments';
-import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { getBrowserEngineErrorCode, runBrowserPdfOperation } from '@app/platform/browser-api/browserPdfOperation';
 import { buildBrowserByteLimitError } from '@app/platform/browser-api/browserPlatformHelpers';
 import {
     handleNormalizeBrowserAppendBaseError,
     normalizeBrowserPdfAppendBase,
     probeBrowserPdfSignedOrInconclusive,
-} from '@app/platform/browser-api/browserQpdfEngineClient';
-import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+} from '@app/platform/browser-api/browserPdfAppendBase';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
+import * as v from 'valibot';
 
-export { clearBrowserProtectedSignedOriginal, getBrowserProtectedSignedOriginal, type IBrowserProtectedSignedOriginal };
+export { getBrowserProtectedSignedOriginal };
 
 const ENCRYPT_MARKER_SCAN_CHUNK_BYTES = 256 * 1024;
 const ENCRYPT_MARKER_SCAN_OVERLAP_BYTES = 16;
+
+const DECRYPT_REPORT_SCHEMA = v.union([
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('opened'),
+        wasEncrypted: v.literal(false),
+        revision: v.null(),
+    }),
+    v.object({
+        format: v.literal(PDF_DECRYPT_OUTCOME_FORMAT),
+        schemaVersion: v.literal(PDF_DECRYPT_OUTCOME_SCHEMA_VERSION),
+        outcome: v.literal('rewritten'),
+        wasEncrypted: v.literal(true),
+        revision: v.nullable(v.pipe(v.number(), v.safeInteger())),
+    }),
+]);
 
 async function hasPdfEncryptMarkerInBlob(blob: Blob): Promise<boolean> {
     const size = blob.size;
@@ -46,7 +62,7 @@ async function hasPdfEncryptMarkerInBlob(blob: Blob): Promise<boolean> {
     return false;
 }
 
-function mapDecryptFailure(code: string, message: string) {
+function mapDecryptFailure(code: string | undefined, message: string) {
     if (code === 'needs-password') {
         return { outcome: 'needs-password', wasEncrypted: true } as const;
     }
@@ -65,7 +81,7 @@ function mapDecryptFailure(code: string, message: string) {
 }
 
 async function normalizeAppendBase(input: Blob, fileName: string) {
-    if (input.size === 0 || input.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
+    if (input.size === 0 || input.size > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
         return null;
     }
     try {
@@ -79,6 +95,21 @@ async function normalizeAppendBase(input: Blob, fileName: string) {
     }
 }
 
+async function runDecryptOperation(source: Blob, password?: string) {
+    const { output, report } = await runBrowserPdfOperation(
+        {
+            operation: 'decryptFile',
+            ...(password && password.length > 0 ? { payload: password } : {}),
+        },
+        [source],
+    );
+    const parsed = v.parse(DECRYPT_REPORT_SCHEMA, report.data, { abortEarly: true });
+    if (parsed.outcome === 'rewritten' && !output) {
+        throw Object.assign(new Error('Document engine returned malformed decrypt output'), { code: 'invalid-request' });
+    }
+    return { ...parsed, output };
+}
+
 /** Unlocks the working copy with `password` when encrypted and commits any rewrite. */
 export async function decryptBrowserWorkingCopy(workingPath: string, password?: string, open?: { fileName?: string }) {
     if (password !== undefined && !isPdfDecryptPassword(password)) {
@@ -90,33 +121,38 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
             ...(open.fileName === undefined ? {} : { fileName: open.fileName }),
         });
     }
-    const decrypt = (source: Blob) => runBrowserPageOpsWorkerRequest('decrypt', { source, password: password ?? '' }, { dedicated: true });
-    let res;
-    try {
-        res = await decrypt(initialBlob);
-    } catch (error) {
-        if (open !== undefined && password === undefined && !isAbortError(error)) {
-            BrowserLogger.warn('working-copy', 'The page-ops engine is unavailable; the PDF opens without append admission', {
-                error: getErrorMessage(error),
-            });
-            return { outcome: 'plain', wasEncrypted: false } as const;
-        }
-        throw error;
-    }
+
+    let res: Awaited<ReturnType<typeof runDecryptOperation>>;
     let normalized: Blob | null = null;
-    if (isBrowserPageOpsWasmFailure(res)) {
-        if ((res.error.code === 'io' || res.error.code === 'timeout') && open !== undefined && password === undefined) {
+    try {
+        res = await runDecryptOperation(initialBlob, password);
+    } catch (error) {
+        if (isAbortError(error)) {
+            throw error;
+        }
+        const code = getBrowserEngineErrorCode(error);
+        const message = getErrorMessage(error);
+        if (code === undefined) {
+            if (open !== undefined && password === undefined) {
+                BrowserLogger.warn('working-copy', 'The page-ops engine is unavailable; the PDF opens without append admission', {
+                    error: message,
+                });
+                return { outcome: 'plain', wasEncrypted: false } as const;
+            }
+            throw error;
+        }
+        if ((code === 'io' || code === 'timeout') && open !== undefined && password === undefined) {
             BrowserLogger.warn('working-copy', 'The page-ops engine is unavailable; the PDF opens without append admission', {
-                error: res.error.message,
+                error: message,
             });
             return { outcome: 'plain', wasEncrypted: false } as const;
         }
         if (
-            res.error.code === 'too-large' &&
+            code === 'too-large' &&
             open !== undefined &&
             password === undefined &&
             initialBlob.size <= MAX_DOCUMENT_ALLOCATION_BYTES &&
-            !res.error.message.toLowerCase().includes('encrypted pdf')
+            !message.toLowerCase().includes('encrypted pdf')
         ) {
             let maybeEncrypted = true;
             try {
@@ -128,28 +164,28 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
                 return { outcome: 'unsupported', wasEncrypted: true } as const;
             }
             BrowserLogger.warn('working-copy', 'The page-ops decrypt probe hit a structural limit; opening without append admission', {
-                error: res.error.message,
+                error: message,
             });
             return { outcome: 'plain', wasEncrypted: false } as const;
         }
-        if (res.error.code !== 'corrupt-xref' || open?.fileName === undefined) {
-            return mapDecryptFailure(res.error.code, res.error.message);
+        if (code !== 'corrupt-xref' || open?.fileName === undefined) {
+            return mapDecryptFailure(code, message);
         }
         normalized = await normalizeAppendBase(initialBlob, open.fileName);
         if (normalized === null) {
-            throw new Error(res.error.message);
+            throw new Error(message, { cause: error });
         }
-        res = await decrypt(normalized);
-        if (isBrowserPageOpsWasmFailure(res)) {
-            return mapDecryptFailure(res.error.code, res.error.message);
+        try {
+            res = await runDecryptOperation(normalized, password);
+        } catch (retryError) {
+            if (isAbortError(retryError)) {
+                throw retryError;
+            }
+            return mapDecryptFailure(getBrowserEngineErrorCode(retryError), getErrorMessage(retryError));
         }
     }
-    const unlocked =
-        res.outcome === 'rewritten'
-            ? new Blob([res.data.buffer instanceof ArrayBuffer ? (res.data as Uint8Array<ArrayBuffer>) : new Uint8Array(res.data)], {
-                  type: 'application/pdf',
-              })
-            : null;
+
+    const unlocked = res.outcome === 'rewritten' ? res.output : null;
     if (unlocked !== null) {
         normalized = open?.fileName === undefined ? null : await normalizeAppendBase(unlocked, open.fileName);
     } else if (normalized === null && open?.fileName !== undefined) {

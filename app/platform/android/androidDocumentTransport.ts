@@ -118,7 +118,7 @@ export async function sendDownloadsDocument(
 }
 
 export async function sendDocument(
-    purpose: 'save' | 'print' | 'share',
+    purpose: 'save' | 'print' | 'share' | 'engine' | 'ocr-model',
     name: string,
     mime: string,
     size: number,
@@ -159,6 +159,7 @@ export async function sendDocument(
             throw new Error('The document copy could not be verified');
         }
         receipt?.(file);
+        return id;
     } catch (error) {
         await evbShell.finishDocument({ id, abort: true }).catch(() => undefined);
         throw error;

@@ -65,7 +65,6 @@ const FOLD_SUPPORT_PIXEL_CONTRAST: f64 = 24.0;
 const FOLD_SUPPORT_MAX_ROW_HEIGHT_FRACTION: f64 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutClassification {
     SingleUncutPage,
@@ -74,7 +73,6 @@ pub enum LayoutClassification {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum OuterMarginSide {
     Left,
@@ -82,7 +80,6 @@ pub enum OuterMarginSide {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClusterDimensions {
     #[serde(rename = "widthPx")]
@@ -92,11 +89,9 @@ pub struct ClusterDimensions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentPrior {
     pub dominant_layout: LayoutClassification,
-    #[cfg_attr(test, ts(optional = nullable))]
     pub cutter_ratio_median: Option<f64>,
     pub cluster_dims: ClusterDimensions,
     pub agreement_strength: f64,
@@ -104,17 +99,14 @@ pub struct DocumentPrior {
     /// raster's effective-DPI pixels. These anchors let a spread share one
     /// threshold scale without making a noisy leaf's local estimate the
     /// document policy.
-    #[cfg_attr(test, ts(optional = nullable))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_width_median_px: Option<f64>,
-    #[cfg_attr(test, ts(optional = nullable))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_height_median_px: Option<f64>,
     /// Present only on a spread prior whose cohort passed the gate that lets
     /// it back a cut on a page whose own evidence abstained: enough accepted
     /// spread anchors, a dominant share of the informative votes and a stable
     /// band of cutters. The page still has to show a clean cut inside it.
-    #[cfg_attr(test, ts(optional = nullable))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cutter_corridor: Option<CutterCorridor>,
 }
@@ -122,7 +114,6 @@ pub struct DocumentPrior {
 /// Where a spread cohort's accepted cutters fall, as ratios of the oriented
 /// analysis width, and where this page's nearest anchors put it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CutterCorridor {
     pub low_ratio: f64,
@@ -153,7 +144,6 @@ impl CutterCorridor {
 /// What a page's layout rests on. A fallback is not proof: the detector
 /// looked for a spread, could not verify one, and kept the whole sheet.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutDecisionBasis {
     #[default]
@@ -164,7 +154,6 @@ pub enum LayoutDecisionBasis {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum CohortExpectedLayout {
     Single,
@@ -172,7 +161,6 @@ pub enum CohortExpectedLayout {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum CohortConflictReason {
     NoSafeCutter,
@@ -182,7 +170,6 @@ pub enum CohortConflictReason {
 
 /// One leaf of a sheet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum LeafSide {
     Left,
@@ -194,7 +181,6 @@ pub enum LeafSide {
 /// the sheet's width. Keeping the half anywhere else, such as the middle of an
 /// off-center sheet, could slice the content the cut was verified to clear.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeepHalfSuggestion {
     pub side: LeafSide,
@@ -204,14 +190,12 @@ pub struct KeepHalfSuggestion {
 /// A sheet that stayed whole although a strong cohort of same-geometry sheets
 /// says it is a spread, because no cut could be verified on its own pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CohortConflict {
     pub expected_classification: CohortExpectedLayout,
     pub support_count: usize,
     pub considered_count: usize,
     pub reason: CohortConflictReason,
-    #[cfg_attr(test, ts(optional))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_safe_cutter_ratio: Option<f64>,
 }
@@ -313,7 +297,6 @@ pub struct LayoutDecision {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum FoldBandUnmeasuredReason {
     NotApplicable,
@@ -324,7 +307,6 @@ pub enum FoldBandUnmeasuredReason {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     tag = "status",
     rename_all = "kebab-case",
@@ -422,7 +404,6 @@ impl FoldBand {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SplitDiagnostics {
     pub fold_band: FoldBand,

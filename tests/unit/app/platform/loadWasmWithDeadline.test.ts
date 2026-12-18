@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import {
@@ -9,8 +8,6 @@ import {
     PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
     readLoadedWasmDigest,
     readWasmModuleDigest,
-    retainSpeculativeWasmModule,
-    compileWasmWithDeadline,
     wasmMemoryHighWaterBytes,
     WASM_MEMORY_HIGH_WATER_HIGH_BYTES,
     WASM_MEMORY_HIGH_WATER_LOW_BYTES,
@@ -18,7 +15,6 @@ import {
 } from '@app/platform/browser/loadWasmWithDeadline';
 import { createWasmIdentityObserver } from '@app/platform/browser/wasmEngineIdentity';
 import { settleBrowserWorkerResult } from '@app/platform/browser-api/settleBrowserWorkerResult';
-import { FILE_REQUEST_HEADER } from '@contracts/browserPageOpsWasm.generated';
 import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
 
 const WASM_HEADER = Uint8Array.of(0, 97, 115, 109);
@@ -57,43 +53,6 @@ describe('loadWasmWithDeadline', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.unstubAllGlobals();
-    });
-
-    it('hands off a speculative module once with its digest through a real structured clone', async () => {
-        const path = 'https://viewer.test/wasm/warm.wasm?revision=1';
-        const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
-        const module = await WebAssembly.compile(bytes);
-        const digest = createHash('sha256').update(bytes).digest('hex');
-        const drop = vi.fn();
-        expect(retainSpeculativeWasmModule(path, { module, digest }, Date.now() + 10_000, drop)).toBeTypeOf('function');
-        const worker = { postMessage: vi.fn((data: unknown) => structuredClone(data)) };
-        postPrecompiledWasmModules(worker as unknown as Worker, [path]);
-        postPrecompiledWasmModules(worker as unknown as Worker, [path]);
-        expect(worker.postMessage).toHaveBeenCalledTimes(1);
-        expect(drop).toHaveBeenCalledTimes(1);
-        const message = worker.postMessage.mock.results[0]!.value;
-        expect(handlePrecompiledWasmModuleMessage(message)).toBe(true);
-        expect(await compileWasmWithDeadline(path)).toBe(message.module);
-        await expect(readLoadedWasmDigest(path)).resolves.toBe(digest);
-    });
-
-    it('discards a failed speculative clone and falls back to the cold fetch', async () => {
-        const path = 'https://viewer.test/wasm/fallback.wasm?revision=1';
-        const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
-        const module = await WebAssembly.compile(bytes);
-        const digest = createHash('sha256').update(bytes).digest('hex');
-        const drop = vi.fn();
-        retainSpeculativeWasmModule(path, { module, digest }, Date.now() + 10_000, drop);
-        const postMessage = vi.fn(() => {
-            throw new DOMException('Module clone failed', 'DataCloneError');
-        });
-        postPrecompiledWasmModules({ postMessage } as unknown as Worker, [path]);
-        expect(drop).toHaveBeenCalledTimes(1);
-        const fetch = stubFetch(new Response(bytes));
-        expect(await compileWasmWithDeadline(path)).not.toBe(module);
-        expect(fetch).toHaveBeenCalledTimes(1);
-        await expect(readLoadedWasmDigest(path)).resolves.toBe(digest);
-        expect(retainSpeculativeWasmModule(path, { module, digest }, Date.now() + 10_000, drop)).toBeNull();
     });
 
     it('names the bytes each path compiled by their SHA-256', async () => {
@@ -222,30 +181,6 @@ describe('loadWasmWithDeadline', () => {
         } finally {
             vi.restoreAllMocks();
         }
-    });
-
-    it('keeps a warm PageOps tool tied to its own module after a late preload and a failed waiter', async () => {
-        const bytes = await readFile('public/wasm/evb-pdf-page-ops.wasm');
-        const otherBytes = Uint8Array.of(...WASM_WITH_CUSTOM_SECTION);
-        const otherModule = await WebAssembly.compile(otherBytes);
-        const fetchMock = stubFetch(new Response(bytes, { headers: { 'content-type': 'application/wasm' } }));
-        const { loadPdfPageOpsWasm, PDF_PAGE_OPS_WASM_PATH } = await import('@app/platform/browser/pdfPageEngine');
-        const first = await loadPdfPageOpsWasm();
-        handlePrecompiledWasmModuleMessage({
-            type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
-            path: PDF_PAGE_OPS_WASM_PATH,
-            module: otherModule,
-            digest: sha256(otherBytes),
-        });
-        await expect(
-            loadPdfPageOpsWasm(async () => {
-                throw new Error('Waiter canceled');
-            }),
-        ).rejects.toThrow('Waiter canceled');
-        const observer = createWasmIdentityObserver(true);
-        expect(await loadPdfPageOpsWasm(observer.observe)).toBe(first);
-        expect(observer.finish({ status: 'written' })).toBe(sha256(bytes));
-        expect(fetchMock).toHaveBeenCalledOnce();
     });
 
     it('keeps a failed hash out of the ready cache and rejects a stamped request', async () => {
@@ -402,27 +337,6 @@ describe('WASM memory high-water release', () => {
             output: Uint8Array.of(0, 7),
         });
         expect(instances).toHaveLength(2);
-    });
-
-    it('lets the page engine verify an edit on the engine that wrote it after that engine passed the mark', async () => {
-        const GROW = 99;
-        const instances = stubInstances(() =>
-            memoryGrowingExports(
-                'evb_pdf_page_ops',
-                (memory, pointer) => new DataView(memory.buffer).getUint32(pointer + FILE_REQUEST_HEADER.operation, true) === GROW,
-            ),
-        );
-        const { loadPdfPageOpsWasm, runFileRequest } = await import('@app/platform/browser/pdfPageEngine');
-
-        const writer = await loadPdfPageOpsWasm();
-        expect(runFileRequest(writer, { operation: GROW, sourceCount: 0 })).toBeInstanceOf(Uint8Array);
-        // The written edit's verification still runs on its engine, which the thread no longer offers.
-        expect(runFileRequest(writer, { operation: 1, sourceCount: 0 })).toBeInstanceOf(Uint8Array);
-        const next = await loadPdfPageOpsWasm();
-        expect(next).not.toBe(writer);
-        expect(instances).toHaveLength(2);
-        runFileRequest(next, { operation: 1, sourceCount: 0 });
-        expect(await loadPdfPageOpsWasm()).toBe(next);
     });
 });
 

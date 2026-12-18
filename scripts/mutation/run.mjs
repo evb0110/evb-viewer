@@ -707,7 +707,6 @@ export function renderUnitCoreVitestConfig(testFile) {
         "            '#build': r('.nuxt'),",
         "            '@app': r('app'),",
         "            '@electron': r('electron'),",
-        "            '@electron-worker-bundles': r('packages/electron-worker-bundles'),",
         "            '@contracts': r('packages/contracts'),",
         "            '@document-store': r('packages/document-store'),",
         "            '@node-runtime': r('packages/node-runtime'),",

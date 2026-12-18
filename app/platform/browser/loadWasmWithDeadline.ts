@@ -79,7 +79,6 @@ export const exceedsWasmMemoryHighWater = (memory: WebAssembly.Memory) => memory
 interface IReadyWasmModule {
     module: WebAssembly.Module;
     digest: string;
-    speculative?: { expiresAt: number; drop: () => void };
 }
 
 const moduleDigests = new WeakMap<WebAssembly.Module, Promise<string>>();
@@ -96,35 +95,8 @@ export function registerPrecompiledWasmModule(path: string, module: WebAssembly.
     if (ready && !moduleDigests.has(module)) {
         moduleDigests.set(module, Promise.resolve(ready.digest));
         const key = wasmCacheKey(path);
-        readyModules.get(key)?.speculative?.drop();
         readyModules.set(key, ready);
     }
-}
-
-export function hasPrecompiledWasmModule(path: string) {
-    return readyModules.has(wasmCacheKey(path));
-}
-
-/** A speculative backing is held only until its lease ends or a worker claims it. */
-export function retainSpeculativeWasmModule(
-    path: string,
-    message: Pick<IPrecompiledWasmModuleMessage, 'module' | 'digest'>,
-    expiresAt: number,
-    onDrop: () => void,
-) {
-    const key = wasmCacheKey(path);
-    const ready = parsePrecompiledWasmModuleMessage({ type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, ...message });
-    if (!ready || readyModules.has(key) || sharedCompiledWasmPromises.has(key)) {
-        return null;
-    }
-    const drop = () => {
-        if (readyModules.get(key)?.speculative?.drop === drop) {
-            readyModules.delete(key);
-            onDrop();
-        }
-    };
-    readyModules.set(key, { ...ready, speculative: { expiresAt, drop } });
-    return drop;
 }
 
 /** Consumes preload control messages even when their payload is invalid. */
@@ -190,10 +162,6 @@ export function postPrecompiledWasmModules(worker: Worker, paths: readonly strin
         if (!ready || !isRealWasmModule(ready.module)) {
             continue;
         }
-        if (ready.speculative && ready.speculative.expiresAt <= Date.now()) {
-            ready.speculative.drop();
-            continue;
-        }
         try {
             worker.postMessage({
                 type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
@@ -203,8 +171,6 @@ export function postPrecompiledWasmModules(worker: Worker, paths: readonly strin
             } satisfies IPrecompiledWasmModuleMessage);
         } catch {
             // The worker can compile the binary itself if the clone fails.
-        } finally {
-            ready.speculative?.drop();
         }
     }
 }
@@ -232,9 +198,6 @@ function reportCompiledWasmModuleToParent(url: string, module: WebAssembly.Modul
 
 function readReadyModule(key: string) {
     const ready = readyModules.get(key);
-    if (ready?.speculative) {
-        return undefined;
-    }
     if (ready) {
         latestLoads.set(key, { digest: moduleDigests.get(ready.module)! });
     }
@@ -259,7 +222,6 @@ function observeLoad<TResult>(
             void digest.then(
                 (sha256) => {
                     if (isRealWasmModule(module) && latestLoads.get(key) === load) {
-                        readyModules.get(key)?.speculative?.drop();
                         readyModules.set(key, { module, digest: sha256 });
                         reportCompiledWasmModuleToParent(resolveWasmUrl(url), module, sha256);
                     }

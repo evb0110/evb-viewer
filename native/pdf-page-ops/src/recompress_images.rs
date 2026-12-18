@@ -146,12 +146,12 @@ impl ImageResult {
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RecompressSummary {
-    jpeg_recompressed: u32,
-    flate_converted: u32,
-    lossless_jpeg_stripped: u32,
-    lossless_bilevel_reencoded: u32,
-    thumbnails_stripped: u32,
+pub(crate) struct RecompressSummary {
+    pub(crate) jpeg_recompressed: u32,
+    pub(crate) flate_converted: u32,
+    pub(crate) lossless_jpeg_stripped: u32,
+    pub(crate) lossless_bilevel_reencoded: u32,
+    pub(crate) thumbnails_stripped: u32,
     not_smaller: u32,
     unsupported: u32,
 }
@@ -960,6 +960,7 @@ pub(crate) fn recompress_admits_image(document: &Document, dict: &Dictionary) ->
 
 /// The browser's `recompressImages`: the revision `write_recompress_images_path`
 /// appends, empty when no image got smaller, and the report it prints.
+#[cfg(test)]
 pub(crate) fn recompress_images_bytes(data: &[u8], instructions: &[u8]) -> Result<ReportedBytes> {
     let instructions = validate_recompress_images(parse_json_sidecar_bytes(
         instructions,
@@ -1028,6 +1029,10 @@ pub(crate) fn recompress_images_to_source<S: ByteSource>(
 pub(crate) struct PassReport {
     pub(crate) json: serde_json::Value,
     pub(crate) changed: bool,
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    pub(crate) changed_pages: Vec<u32>,
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    pub(crate) summary: RecompressSummary,
 }
 
 fn recompress_images_in(
@@ -1040,14 +1045,16 @@ fn recompress_images_in(
         structural,
         instructions,
         MAX_PIN_TRAVERSAL_NODES,
+        || Ok(()),
     )
 }
 
-fn recompress_images_with_pin_budget(
+pub(crate) fn recompress_images_with_pin_budget(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     instructions: &RecompressImagesFile,
     max_pin_nodes: usize,
+    check_cancel: impl Fn() -> Result<()>,
 ) -> Result<PassReport> {
     assert_plaintext_base(
         incremental.get_prev_documents(),
@@ -1065,6 +1072,7 @@ fn recompress_images_with_pin_budget(
     // needed_scale, default color space constraints, and annotation/resource
     // pins from skipped pages. Candidate eligibility is filtered below.
     for page_number in 1..=resolver.page_count() {
+        check_cancel()?;
         let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
         walk.walk_page(page_number, page_id)?;
     }
@@ -1090,6 +1098,7 @@ fn recompress_images_with_pin_budget(
     let mut summary = RecompressSummary::default();
     let mut installed_jbig2 = false;
     for (id, usage) in uses {
+        check_cancel()?;
         let result = if instructions.lossless_only {
             rewrite_image_losslessly(incremental, structural, id, instructions)?
         } else {
@@ -1111,6 +1120,7 @@ fn recompress_images_with_pin_budget(
     }
     if instructions.strip_thumbnails {
         for page_number in 1..=resolver.page_count() {
+            check_cancel()?;
             let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
             if !incremental
                 .previous_document
@@ -1177,6 +1187,10 @@ fn recompress_images_with_pin_budget(
             "summary": summary,
         }),
         changed,
+        #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+        changed_pages: pages.into_iter().collect(),
+        #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+        summary,
     })
 }
 
@@ -1582,6 +1596,7 @@ mod tests {
             Some(&source as StructuralSource),
             &instructions(r#"{"targetDpi": 72, "quality": 75, "maxByteRatio": 1}"#),
             3,
+            || Ok(()),
         )
         .unwrap();
         assert!(!report.changed);

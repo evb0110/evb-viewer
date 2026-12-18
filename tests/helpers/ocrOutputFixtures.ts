@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { createCanvas } from '@napi-rs/canvas';
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
+import type { IPageText } from '@electron/features/search/pageText';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 
 /**
@@ -63,8 +64,7 @@ export async function writeHybridScannedFolioFixturePdf(filePath: string) {
  * the native text kept, each scanned body recognized, and each painted folio
  * and footnote. Every count is 1 when OCR kept the painted text exactly once.
  */
-export async function readHybridScannedFolioWordCounts(pdfPath: string) {
-    const pages = await extractPdfDocumentText(pdfPath);
+export function countHybridScannedFolioWords(pages: readonly IPageText[]) {
     const countWord = (index: number, word: string) => (pages[index]?.text ?? '').toLocaleLowerCase().split(word).length - 1;
     return {
         counts: {
@@ -77,4 +77,16 @@ export async function readHybridScannedFolioWordCounts(pdfPath: string) {
         },
         pages,
     };
+}
+
+/**
+ * Reads an OCR result of {@link writeHybridScannedFolioFixturePdf} and counts
+ * the preserved native, scanned, folio, and footnote text on each page.
+ */
+export async function readHybridScannedFolioWordCounts(
+    pdfPath: string,
+    readPages: (path: string) => Promise<readonly IPageText[]> = extractPdfDocumentText,
+) {
+    const pages = await readPages(pdfPath);
+    return countHybridScannedFolioWords(pages);
 }

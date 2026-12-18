@@ -1,6 +1,5 @@
-import { stat } from 'fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { MAX_U32 } from '@contracts/browserPageOpsWasm.generated';
-import { PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES, PDF_PAGE_IMAGE_MAX_REPORT_BYTES } from '@contracts/desktopPdfPageOps';
 import type {
     IPdfNativePageGeometry,
     IPdfNativePageSizesExactOptions,
@@ -14,8 +13,19 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { createStaleRevisionError } from '@contracts/documentMutationErrors';
 import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
 import { getUnprovenNativeTerminationDetail, hasNativeErrorCode, type TNativeErrorCode } from '@contracts/nativeErrors';
-import { PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageImageResult } from '@contracts/pdfPageImage';
-import { PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_QUERY_SCHEMA, type TPdfViewerData } from '@contracts/pdfViewerData';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA } from '@contracts/pdfPageDisplayList';
+import {
+    PDF_PAGE_IMAGE_REPORT_SCHEMA,
+    PDF_PAGE_IMAGE_REQUEST_SCHEMA,
+    resolvePdfPageImageEffectiveDimensions,
+    type TPdfPageImageResult,
+} from '@contracts/pdfPageImage';
+import {
+    isMatchingPdfViewerDataResult,
+    PDF_VIEWER_DATA_SCHEMA,
+    PDF_VIEWER_QUERY_SCHEMA,
+    type TPdfViewerData,
+} from '@contracts/pdfViewerData';
 import { PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
@@ -36,9 +46,8 @@ import { sampleFilePath } from '@electron/file-access/originalPathSnapshot';
 import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
 import { getRecentFiles } from '@electron/recentFiles';
 import { readingViewSourceOf, readRecentReadingViewOf } from '@electron/recentReadingViews';
-import { NativeToolBuildMismatchError } from '@electron/native-tools/runNativeToolCommand';
 import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopEngine } from '@electron/engine';
 import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import { createLogger } from '@electron/utils/createLogger';
@@ -51,19 +60,13 @@ import {
     isWorkingCopyDocumentPath,
 } from '@electron/file-access/documentStore';
 import { requireEpochMs } from '@contracts/timestamps';
-import {
-    readNativePdfCatalogPart,
-    readNativePdfOpeningPageIndex,
-    resolveNativePageOpsPath,
-} from '@electron/features/page-ops/public/nativePageOpsPath';
+import { readNativePdfCatalogPart, readNativePdfOpeningPageIndex } from '@electron/features/page-ops/public';
 import * as v from 'valibot';
 
 export { readExactPageGeometry, registerNativePdfSenderCleanup };
 
 const logger = createLogger('native-pdf-metadata');
-const PAGE_DISPLAY_LIST_TIMEOUT_MS = 60 * 1_000;
-const PAGE_IMAGE_TIMEOUT_MS = 60 * 1_000;
-const VIEWER_DATA_TIMEOUT_MS = 60 * 1_000;
+const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
 
 const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
     'encrypted',
@@ -214,11 +217,10 @@ async function runRevisionFencedNativePageOpsRead<T>(
     filePath: unknown,
     expectedRevisionToken: TDocumentRevisionToken,
     config: {
-        missingBinaryMessage: string;
         group: string;
         navigation: string;
     },
-    readFromPhysicalPath: (binaryPath: string, physicalPath: string, signal: AbortSignal, cancelGroup: string) => Promise<T>,
+    readFromPhysicalPath: (physicalPath: string, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
     const resolvedPath = await resolvePdfPath(context, filePath);
     const originalBackedRead = resolveDocumentReadTransport(resolvedPath, context.senderId);
@@ -231,10 +233,6 @@ async function runRevisionFencedNativePageOpsRead<T>(
         });
     }
     await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken, context.senderId);
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error(config.missingBinaryMessage);
-    }
     return runNativePdfRead(
         context,
         resolvedPath,
@@ -242,9 +240,9 @@ async function runRevisionFencedNativePageOpsRead<T>(
             group: config.group,
             navigation: config.navigation,
         },
-        async (signal, cancelGroup) => {
+        async (signal) => {
             throwIfAborted(signal);
-            const read = (physicalPath: string) => readFromPhysicalPath(binaryPath, physicalPath, signal, cancelGroup);
+            const read = (physicalPath: string) => readFromPhysicalPath(physicalPath, signal);
             const result = await (originalBackedRead ? originalBackedRead.read(read) : read(resolvedPath));
             throwIfAborted(signal);
             await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken, context.senderId);
@@ -268,22 +266,24 @@ export async function handlePdfPageDisplayList(
         filePath,
         expectedRevisionToken,
         {
-            missingBinaryMessage: 'Native page operations are required to read PDF page display list',
             group: 'pdf-page-display-list',
             navigation: 'Renderer navigation canceled native PDF page display-list read',
         },
-        (binaryPath, physicalPath, signal, cancelGroup) =>
-            runDesktopPageOpsWasm(
-                binaryPath,
-                { kind: 'readPageDisplayList', inputPath: physicalPath, pageNumber },
+        async (physicalPath, signal) => {
+            const { report } = await runDesktopEngine(
                 {
-                    timeoutMs: PAGE_DISPLAY_LIST_TIMEOUT_MS,
-                    maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
-                    commandLabel: 'evb-pdf-page-ops(read-page-display-list)',
-                    signal,
-                    cancelGroup,
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'readPageDisplayList',
+                        pages: [pageNumber],
+                        afterPage: 0,
+                    },
                 },
-            ),
+                [physicalPath],
+                { signal },
+            );
+            return { commands: v.parse(PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA, report.data) };
+        },
     );
 }
 
@@ -305,22 +305,88 @@ export async function handlePdfPageImage(
         filePath,
         expectedRevisionToken,
         {
-            missingBinaryMessage: 'Native page operations are required to decode PDF page image',
             group: 'pdf-page-image',
             navigation: 'Renderer navigation canceled native PDF page image decode',
         },
-        (binaryPath, physicalPath, signal, cancelGroup) =>
-            runDesktopPageOpsWasm(
-                binaryPath,
-                { kind: 'decodePageImage', inputPath: physicalPath, request: parsedRequest.output },
+        async (physicalPath, signal) => {
+            const request = parsedRequest.output;
+            const { width: effectiveWidth, height: effectiveHeight } = resolvePdfPageImageEffectiveDimensions(request);
+            const expectedByteLength = effectiveWidth * effectiveHeight * 4;
+            if ('resource' in request) {
+                const maxPixels = request.width * request.height;
+                const { output, report } = await runDesktopEngine(
+                    {
+                        kind: 'pdf-operation',
+                        options: {
+                            operation: 'decodePageImageFile',
+                            afterPage: 0,
+                            payload: {
+                                pageNumber: request.pageNumber,
+                                resource: request.resource,
+                                maxPixels,
+                                ...(request.targetWidth === undefined ? {} : { targetWidth: request.targetWidth }),
+                                ...(request.targetHeight === undefined ? {} : { targetHeight: request.targetHeight }),
+                            },
+                        },
+                    },
+                    [physicalPath],
+                    { signal },
+                );
+                try {
+                    const imageReport = v.parse(PDF_PAGE_IMAGE_REPORT_SCHEMA, report.data);
+                    if (imageReport.status === 'unsupported') {
+                        return { pixels: null };
+                    }
+                    if (
+                        output === null ||
+                        imageReport.width !== effectiveWidth ||
+                        imageReport.height !== effectiveHeight ||
+                        imageReport.byteLength !== expectedByteLength
+                    ) {
+                        throw new Error('Native decode-page-image report did not match requested dimensions');
+                    }
+                    const raw = await readFile(output);
+                    if (raw.byteLength !== expectedByteLength) {
+                        throw new Error('Native decode-page-image output size did not match requested dimensions');
+                    }
+                    const pixels = new Uint8Array(raw.byteLength);
+                    pixels.set(raw);
+                    return { pixels };
+                } finally {
+                    if (output !== null) {
+                        await rm(output, { force: true }).catch(() => undefined);
+                    }
+                }
+            }
+            const { pageNumber, width, height, matrix, opaque, ...slice } = request;
+            const { output } = await runDesktopEngine(
                 {
-                    timeoutMs: PAGE_IMAGE_TIMEOUT_MS,
-                    maxResponseBytes: 'resource' in parsedRequest.output ? PDF_PAGE_IMAGE_MAX_REPORT_BYTES : PDF_VIEWER_SLICE_MAX_BYTES,
-                    commandLabel: 'evb-pdf-page-ops(decode-page-image)',
-                    signal,
-                    cancelGroup,
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'renderPageTile',
+                        pages: [pageNumber],
+                        payload: { width, height, matrix, opaque, slice },
+                    },
                 },
-            ),
+                [physicalPath],
+                { signal },
+            );
+            try {
+                if (output === null) {
+                    throw new Error('Native PDF tile produced no pixels');
+                }
+                throwIfAborted(signal);
+                const pixels = await readFile(output);
+                if (pixels.byteLength !== expectedByteLength) {
+                    throw new Error('PDF tile renderer returned unexpected pixel byte length');
+                }
+                return { pixels: new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength) };
+            } finally {
+                if (output !== null) {
+                    await rm(output, { force: true }).catch(() => undefined);
+                }
+            }
+        },
     );
 }
 
@@ -342,22 +408,28 @@ export async function handlePdfViewerData(
         filePath,
         expectedRevisionToken,
         {
-            missingBinaryMessage: 'Native page operations are required to read PDF viewer data',
             group: 'pdf-viewer-data',
             navigation: 'Renderer navigation canceled native PDF viewer data read',
         },
-        (binaryPath, physicalPath, signal, cancelGroup) =>
-            runDesktopPageOpsWasm(
-                binaryPath,
-                { kind: 'readViewerData', inputPath: physicalPath, query: parsedQuery.output },
+        async (physicalPath, signal) => {
+            const { report } = await runDesktopEngine(
                 {
-                    timeoutMs: VIEWER_DATA_TIMEOUT_MS,
-                    maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES,
-                    commandLabel: 'evb-pdf-page-ops(read-viewer-data)',
-                    signal,
-                    cancelGroup,
+                    kind: 'pdf-operation',
+                    options: {
+                        operation: 'readViewerData',
+                        afterPage: 0,
+                        payload: parsedQuery.output,
+                    },
                 },
-            ),
+                [physicalPath],
+                { signal },
+            );
+            const validated = v.parse(PDF_VIEWER_DATA_SCHEMA, report.data);
+            if (!isMatchingPdfViewerDataResult(parsedQuery.output, validated)) {
+                throw new Error(`Native read-viewer-data returned a mismatched response for ${parsedQuery.output.kind}`);
+            }
+            return validated;
+        },
     );
 }
 
@@ -390,10 +462,6 @@ export function parseNativePdfPageLabelRanges(pageLabels: readonly unknown[]): A
 export async function handlePdfPageLabelRanges(context: IDocumentsSenderIdContext, filePath: unknown): Promise<IPdfPageLabelRange[]> {
     const resolvedPath = await resolvePdfPath(context, filePath);
     const originalBackedRead = resolveDocumentReadTransport(resolvedPath, context.senderId);
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native page operations are required to read PDF page labels');
-    }
     return runNativePdfRead(
         context,
         resolvedPath,
@@ -404,7 +472,7 @@ export async function handlePdfPageLabelRanges(context: IDocumentsSenderIdContex
         async (signal, cancelGroup) => {
             const readCatalog = async (physicalPath: string) =>
                 parseNativePdfPageLabelRanges(
-                    await readNativePdfCatalogPart(binaryPath, physicalPath, 'pageLabels', {
+                    await readNativePdfCatalogPart(physicalPath, 'pageLabels', {
                         commandLabel: 'evb-pdf-page-ops(read-page-labels)',
                         signal,
                         cancelGroup,
@@ -418,10 +486,6 @@ export async function handlePdfPageLabelRanges(context: IDocumentsSenderIdContex
 export async function handlePdfOpeningPage(context: IDocumentsSenderIdContext, filePath: unknown): Promise<number | null> {
     const resolvedPath = await resolvePdfPath(context, filePath);
     const originalBackedRead = resolveDocumentReadTransport(resolvedPath, context.senderId);
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        throw new Error('Native page operations are required to read PDF opening page');
-    }
     return runNativePdfRead(
         context,
         resolvedPath,
@@ -431,7 +495,7 @@ export async function handlePdfOpeningPage(context: IDocumentsSenderIdContext, f
         },
         async (signal, cancelGroup) => {
             const readOpeningPage = async (physicalPath: string) => {
-                const index = await readNativePdfOpeningPageIndex(binaryPath, physicalPath, {
+                const index = await readNativePdfOpeningPageIndex(physicalPath, {
                     commandLabel: 'evb-pdf-page-ops(read-opening-page)',
                     signal,
                     cancelGroup,
@@ -506,7 +570,7 @@ function handleOpeningGeometryError(error: unknown, signal?: AbortSignal): null 
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
-    if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined || error instanceof NativeToolBuildMismatchError) {
+    if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
         throw error;
     }
     if (hasNativeErrorCode(error) && (error.code === 'encrypted' || error.code === 'needs-password')) {

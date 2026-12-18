@@ -14,15 +14,11 @@ const bucket = 'pw10c';
 const digest = (body: Buffer) => createHash('sha256').update(body).digest('hex');
 const asset = (key: string, body: Buffer<ArrayBuffer>) => ({ key, body, sha256: digest(body) });
 
-async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buffer<ArrayBuffer>, pageOps: Buffer<ArrayBuffer>) {
+async function browserBuild(name: string, binary: Buffer<ArrayBuffer>) {
     const cohorts = browserWasmCohorts((source) => {
         switch (source) {
-            case 'public/wasm/evb-qpdf.wasm':
+            case 'public/wasm/evb-engine.wasm':
                 return digest(binary);
-            case 'public/wasm/evb-qpdf.mjs':
-                return digest(glue);
-            case 'public/wasm/evb-pdf-page-ops.wasm':
-                return digest(pageOps);
             default:
                 return digest(Buffer.from(source));
         }
@@ -30,11 +26,9 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
     const engineKeys = new Set(cohorts.filter(({ mirror }) => mirror).flatMap(({ members }) => members.map(({ key }) => key)));
     const allMembers = cohorts.flatMap(({ members }) => members);
     const keyFor = (file: string) => allMembers.find(({ name }) => name === file)!.key;
-    const wasm = asset(keyFor('evb-qpdf.wasm'), binary);
-    const factory = asset(keyFor('evb-qpdf.mjs'), glue);
-    const pageEngine = asset(keyFor('evb-pdf-page-ops.wasm'), pageOps);
-    const threaded = keyFor('evb-scan-cleanup-threads.wasm');
-    const worker = `_nuxt/qpdf-${name}.js`;
+    const wasm = asset(keyFor('evb-engine.wasm'), binary);
+    const threaded = keyFor('evb-engine-threads.wasm');
+    const worker = `_nuxt/engine-${name}.js`;
 
     const bundle = async (contents: string) => {
         const result = await build({
@@ -57,13 +51,13 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
         return Buffer.from(result.outputFiles[0]!.contents);
     };
     const workerCode = await bundle(`
-        import './app/platform/browser-api/browserQpdfEngine.worker';
+        import './app/platform/browser-api/engine.worker';
         self.postMessage({isolated: self.crossOriginIsolated});
     `);
     const appCode = await bundle(`
         import {warmBrowserPdfOpenEngines} from './app/platform/browser-api/warmBrowserPdfOpenEngines';
         warmBrowserPdfOpenEngines();
-        window.startQpdf = () => new Worker('/${worker}', {type: 'module'});
+        window.startEngine = () => new Worker('/${worker}', {type: 'module'});
     `);
     return {
         assets: [
@@ -74,21 +68,18 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
             asset(`_nuxt/app-${name}.js`, appCode),
             asset(worker, workerCode),
             wasm,
-            factory,
-            pageEngine,
             asset(threaded, binary),
         ].filter(({ key }) => isPublishedToMirror(key, engineKeys)),
         wasm,
-        factory,
         threaded,
         worker,
     };
 }
 
-async function runQpdf(page: Page, pdf: Uint8Array) {
+async function runEngine(page: Page, pdf: Uint8Array) {
     return page.evaluate(
         async (input) => {
-            const worker = (window as Window & { startQpdf?: () => Worker }).startQpdf?.();
+            const worker = (window as Window & { startEngine?: () => Worker }).startEngine?.();
             if (!worker) {
                 throw new Error('The viewer fixture did not load.');
             }
@@ -99,11 +90,17 @@ async function runQpdf(page: Page, pdf: Uint8Array) {
                     worker.onmessage = ({ data }) => {
                         if ('isolated' in data) {
                             isolated = data.isolated;
-                        } else if (data.id === 1) {
+                        } else if (data.type === 'error') {
+                            reject(new Error(data.message));
+                        } else if (data.type === 'result') {
                             resolve({ isolated, reply: data });
                         }
                     };
-                    worker.postMessage({ id: 1, type: 'run', payload: { command: 'page-count', input: new Uint8Array(input) } });
+                    worker.postMessage({
+                        job: { kind: 'pdf-structure', options: { kind: 'page-count' } },
+                        inputs: [new Blob([new Uint8Array(input)])],
+                        scratch: '',
+                    });
                 });
             } finally {
                 worker.terminate();
@@ -113,22 +110,12 @@ async function runQpdf(page: Page, pdf: Uint8Array) {
     );
 }
 
-it('keeps both real qpdf workers usable across mirror rollover, failed updates and rollback', async () => {
-    const [binary, glue, pageOps] = await Promise.all([
-        readFile('public/wasm/evb-qpdf.wasm'),
-        readFile('public/wasm/evb-qpdf.mjs'),
-        readFile('public/wasm/evb-pdf-page-ops.wasm'),
-    ]);
-    const a = await browserBuild('A', binary, glue, pageOps);
+it('keeps both real engine workers usable across mirror rollover, failed updates and rollback', async () => {
+    const binary = await readFile('public/wasm/evb-engine.wasm');
+    const a = await browserBuild('A', binary);
     // A custom section changes the actual engine bytes without altering its instruction or import ABI.
-    const b = await browserBuild(
-        'B',
-        Buffer.concat([binary, Buffer.from([0, 2, 1, 66])]),
-        Buffer.concat([glue, Buffer.from('\n// cohort B\n')]),
-        pageOps,
-    );
+    const b = await browserBuild('B', Buffer.concat([binary, Buffer.from([0, 2, 1, 66])]));
     expect(a.wasm.key).not.toBe(b.wasm.key);
-    expect(a.factory.key).not.toBe(b.factory.key);
 
     const objects = new Map<string, { body: Buffer; headers: Record<string, string> }>();
     const writes: string[] = [];
@@ -162,7 +149,7 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
             response.writeHead(200).end();
             return;
         }
-        const object = objects.get(!storeRequest && key === corrupt ? a.factory.key : key);
+        const object = objects.get(!storeRequest && key === corrupt ? a.wasm.key : key);
         if (!object) {
             response.writeHead(404).end();
             return;
@@ -222,7 +209,7 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
         expect(await (await fetch(origin)).text()).toContain('<title>A</title>');
         objects.delete(b.wasm.key);
 
-        corrupt = b.factory.key;
+        corrupt = b.wasm.key;
         await expect(deploy(b)).rejects.toThrow(/differs in decoded bytes or headers/u);
         expect(await (await fetch(origin)).text()).toContain('<title>A</title>');
         corrupt = '';
@@ -239,26 +226,25 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
 
         const oldWorker = tabA.waitForRequest(`${origin}/${a.worker}`);
         const oldWasm = tabA.waitForRequest(`${origin}/${a.wasm.key}`);
-        const oldGlue = tabA.waitForRequest(`${origin}/${a.factory.key}`);
-        const result = { isolated: false, reply: { ok: true, data: { exitCode: 0, stdout: '1\n' } } };
-        expect(await runQpdf(tabA, input)).toMatchObject(result);
-        expect((await oldWasm).url()).toBe(warmed.url());
-        await Promise.all([oldWorker, oldGlue]);
-        expect(await runQpdf(tabB, input)).toMatchObject(result);
+        const result = { isolated: false, reply: { type: 'result', result: { report: { pageCount: 1, warnings: [] } } } };
+        expect(await runEngine(tabA, input)).toMatchObject(result);
+        expect((await oldWasm).url()).toBe(`${origin}/${a.wasm.key}`);
+        await oldWorker;
+        expect(await runEngine(tabB, input)).toMatchObject(result);
 
         // The rollback verifies each dependency before writing the saved shell.
-        const oldObject = objects.get(a.factory.key)!;
-        objects.set(a.factory.key, objects.get(b.factory.key)!);
+        const oldObject = objects.get(a.wasm.key)!;
+        objects.set(a.wasm.key, objects.get(b.wasm.key)!);
         await expect(publisher.rollback(receipt)).rejects.toThrow(/differs in decoded bytes or headers/u);
         expect(await (await fetch(origin)).text()).toContain('<title>B</title>');
-        objects.set(a.factory.key, oldObject);
+        objects.set(a.wasm.key, oldObject);
         writes.length = 0;
         await publisher.rollback(receipt);
         expect(writes).toEqual(['index.html']);
         const restored = await fetch(origin);
         expect(restored.headers.get('cache-control')).toBe('no-cache, max-age=0, must-revalidate');
         expect(await restored.text()).toContain('<title>A</title>');
-        expect(await runQpdf(tabB, input)).toMatchObject(result);
+        expect(await runEngine(tabB, input)).toMatchObject(result);
     } finally {
         await closeChromiumBrowser(browser);
         await new Promise<void>((resolve) => server.close(() => resolve()));

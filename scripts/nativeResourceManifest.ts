@@ -15,10 +15,10 @@ export type TNativeResourceArch = (typeof NATIVE_RESOURCE_ARCHES)[number];
 export type TNativeResourcePlatformArch = `${TNativeResourcePlatform}-${TNativeResourceArch}`;
 type TNativeResourcePathType = 'directory' | 'file';
 
-export const NATIVE_TOOL_RESOURCE_FAMILY_IDS = ['pdf-print-dialog', 'windows-job-launcher'] as const;
+export const NATIVE_TOOL_RESOURCE_FAMILY_IDS = ['pdf-print-dialog', 'windows-job-launcher', 'evb-engine'] as const;
 
 export type TNativeToolResourceFamilyId = (typeof NATIVE_TOOL_RESOURCE_FAMILY_IDS)[number];
-type TGeneratedNativeToolResourceFamilyId = Extract<TNativeToolResourceFamilyId, 'windows-job-launcher'>;
+type TGeneratedNativeToolResourceFamilyId = Exclude<TNativeToolResourceFamilyId, 'pdf-print-dialog'>;
 
 export interface INativeResourceTarget {
     arch: TNativeResourceArch;
@@ -73,11 +73,18 @@ export const NATIVE_RESOURCE_PLATFORM_ARCHES = [
 const NATIVE_TOOLS = [
     {
         crateName: 'windows-job-launcher',
+        binaryName: 'evb-windows-job-launcher',
         label: 'Windows native process Job Object launcher',
     },
+    {
+        crateName: 'evb-engine',
+        binaryName: 'evb-engine',
+        label: 'Document engine',
+    },
 ] as const satisfies ReadonlyArray<{
-    crateName: TGeneratedNativeToolResourceFamilyId;
-    label: string;
+    readonly binaryName: string;
+    readonly crateName: TGeneratedNativeToolResourceFamilyId;
+    readonly label: string;
 }>;
 
 function packagedBinary(id: string, platforms?: readonly TNativeResourcePlatform[]): IPackagedNativeResourceEntry {
@@ -101,7 +108,7 @@ export const NATIVE_TOOL_RESOURCE_FAMILIES: readonly INativeToolResourceFamily[]
     ...NATIVE_TOOLS.map((tool) => ({
         id: tool.crateName,
         label: tool.label,
-        packagedEntries: [packagedBinary(`evb-${tool.crateName}`)],
+        packagedEntries: [packagedBinary(tool.binaryName)],
         sourceRootSegments: ['.tmp', tool.crateName],
         stagedRootSegments: [tool.crateName],
     })),
@@ -133,7 +140,7 @@ export const GLOBAL_PACKAGED_RESOURCES: readonly IGlobalPackagedResource[] = [
 ] as const;
 
 export const GENERATED_NATIVE_TOOL_RESOURCES = NATIVE_TOOLS.map((tool) => ({
-    binaryName: `evb-${tool.crateName}`,
+    binaryName: tool.binaryName,
     crateName: tool.crateName,
     familyId: tool.crateName,
     stagingName: tool.crateName,

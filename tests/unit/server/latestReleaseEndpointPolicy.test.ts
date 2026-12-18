@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import {
+    DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL,
+    DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
+} from '@contracts/updateMirrorDefaults.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // H3 query and cookie helpers are stubbed for this in-process endpoint fixture.
@@ -211,6 +215,44 @@ describe('latest release endpoint policy', () => {
         channel = 'nightly';
         active = newerTag;
         expect((await handler(eventStub)).release.tag).toBe(newerTag);
+    });
+
+    it('reads the Nightly pointer and checksums through the mirror’s signed object redirects', async () => {
+        const base = DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL;
+        const storage = 'https://mss-backend.storage.yandexcloud.net/evb-viewer/nightly/';
+        const pointer = storage + 'channels/nightly.json?signature=pointer';
+        const checksum = storage + 'releases/' + activeTag + '/SHA256SUMS?signature=checksum';
+        const probe = vi.fn(async (url: string, options: RequestInit) => {
+            if (options.method === 'HEAD') {
+                return new Response(null);
+            }
+            if (url === DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL || url === base + '/' + activeTag + '/SHA256SUMS') {
+                return Response.redirect(url === DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL ? pointer : checksum, 307);
+            }
+            return url === pointer ? Response.json(pointerFor(activeTag)) : new Response(checksumFixture(activeTag));
+        });
+        vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+        vi.stubGlobal('fetch', probe);
+        vi.stubGlobal('$fetch', async () => nightlyRelease(activeTag));
+        const handler = await channelHandler({ releaseNightlyMirrorBaseUrl: base });
+        const response = await handler(eventStub);
+        expect(response.release.tag).toBe(activeTag);
+        expect(response.assets[0]?.mirrorDownloadUrl).toContain(base + '/' + activeTag + '/');
+        for (const target of [pointer, checksum]) {
+            expect(probe).toHaveBeenCalledWith(target, expect.objectContaining({ cache: 'no-store', redirect: 'error' }));
+        }
+    });
+
+    it.each([
+        'https://other.example/evb-viewer/nightly/channels/nightly.json?signature=x',
+        'https://mss-backend.storage.yandexcloud.net/evb-viewer/channels/stable.json?signature=x',
+    ])('rejects a Nightly mirror redirect outside the requested object at %s', async (location) => {
+        const probe = vi.fn(async () => Response.redirect(location, 307));
+        vi.stubGlobal('getQuery', () => ({ channel: 'nightly' }));
+        vi.stubGlobal('fetch', probe);
+        const handler = await channelHandler({ releaseNightlyMirrorBaseUrl: DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL });
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        expect(probe).toHaveBeenCalledTimes(1);
     });
 
     it('does not surface a published prerelease when no Nightly has activated', async () => {

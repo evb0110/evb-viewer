@@ -160,7 +160,7 @@ export const usePdfTextLayerRenderer = (deps: {
             signal?.addEventListener('abort', onAbort, { once: true });
         });
     }
-    const { clearHighlights, highlightPage } = usePdfSearchHighlight();
+    const { clearHighlights, highlightPage } = usePdfSearchHighlight({ onCurrentMatchPainted });
     const { renderPageWordBoxes, clearWordBoxes, clearOcrDebugBoxes, renderOcrDebugBoxes } = usePdfWordBoxes();
     const { getOcrTextContent, hasPageOcrData, peekPageOcrData } = useOcrTextContent();
 
@@ -172,6 +172,7 @@ export const usePdfTextLayerRenderer = (deps: {
         refreshVersion: 0,
     };
     let hasDirtyHighlights = false;
+    let paintedCurrentPage: TPageIndex | null = null;
 
     function isSearchHighlightActive(
         searchMatches: Map<number, IPdfPageMatches> | null | undefined,
@@ -421,6 +422,9 @@ export const usePdfTextLayerRenderer = (deps: {
             geometrySource.rotation ?? 0,
             viewport,
         );
+        if (currentMatchValue?.pageIndex === pageIndex && container.querySelector('.pdf-word-box--current')) {
+            onCurrentMatchPainted(container, currentMatchValue);
+        }
     }
 
     function hasPageMatchWordBoxes(pageMatchData: IPdfPageMatches | null) {
@@ -527,6 +531,24 @@ export const usePdfTextLayerRenderer = (deps: {
         pageHighlightState.signatureByPage.delete(pageNumber);
         clearTextLayerIndexCache(textLayerDiv);
         return true;
+    }
+
+    // Only the page that actually painted the last current mark needs to
+    // relinquish it. Do this before the next frame can show both marks.
+    function onCurrentMatchPainted(element: HTMLElement, match: IPdfSearchMatch) {
+        const active = toValue(deps.currentSearchMatch);
+        if (!active || active.pageIndex !== match.pageIndex || paintedCurrentPage === active.pageIndex) {
+            return;
+        }
+        const previous = paintedCurrentPage;
+        paintedCurrentPage = active.pageIndex;
+        if (previous === null) {
+            return;
+        }
+        const container = resolveViewportContainer(element)?.querySelector<HTMLElement>(`.page_container[data-page="${previous + 1}"]`);
+        if (container) {
+            refreshSearchHighlightsForPage(container, previous + 1, toValue(deps.searchPageMatches).get(previous) ?? null, active, true);
+        }
     }
 
     function refreshSearchHighlightsForPage(
@@ -712,6 +734,7 @@ export const usePdfTextLayerRenderer = (deps: {
 
                 if (!searchActive && !isSearchHighlightActive(toValue(deps.searchPageMatches), toValue(deps.currentSearchMatch))) {
                     hasDirtyHighlights = false;
+                    paintedCurrentPage = null;
                     pageHighlightState.signatureByPage.clear();
                 }
             };

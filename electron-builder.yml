@@ -5,37 +5,14 @@ extends: ./.tmp/generated-electron-builder-resources.yml
 
 # Keep the built Nuxt renderer as static assets. Electron backend behavior lives
 # in main/preload plus typed IPC; packaged apps do not ship or spawn Nitro.
-# Main, preload, and all workers are fully esbuild-bundled
-# (scripts/build-electron.mjs).
-# Worker entry files that require direct filesystem paths are unpacked, together
-# with the package.json that pins dist-electron/*.js to ESM semantics.
+# Main and preload are self-contained bundles.
 asar: true
 asarUnpack:
   - dist-electron/package.json
-  - dist-electron/desktop-engine-host.js
-  - dist-electron/djvu-engine-worker.js
-  - dist-electron/pdf-search-worker.js
-  - dist-electron/pdf-text-worker.js
-  - dist-electron/pdf-page-ops-worker.js
-  - dist-electron/pdf-image-combine-staged-host-worker.js
-  - dist-electron/pdf-image-combine-prepare-worker.js
-  - dist-electron/ocr-engine-host.js
-  - dist-electron/ocr-engine-worker.js
-  - dist-electron/scan-cleanup-engine-worker.js
-  - dist-electron/scan-cleanup-engine-threads-controller.js
-  - dist-electron/scan-cleanup-engine-thread-worker.js
-  # The OCR, DjVuLibre, PDF search, scan-cleanup (single and threaded), PDF image-combine host, PDF page-ops, and qpdf WASM engines that worker threads read by path.
-  - nuxt-output/public/wasm/evb-tesseract.*
-  - nuxt-output/public/wasm/evb-tesseract-threads.*
-  - nuxt-output/public/wasm/evb-djvulibre.*
-  - nuxt-output/public/wasm/evb-pdf-search.wasm
-  - nuxt-output/public/wasm/evb-pdf-page-ops.wasm
+  - nuxt-output/public/wasm/evb-pdf-reader.wasm
   - nuxt-output/public/wasm/evb-pdf-tile.wasm
-  - nuxt-output/public/wasm/evb-qpdf.*
-  - nuxt-output/public/wasm/evb-scan-cleanup.wasm
-  - nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm
-  - nuxt-output/public/wasm/evb-raster-io.wasm
-  - resources/wasm/evb-pdf-image-combine-host.wasm
+  - nuxt-output/public/wasm/evb-pdf-search.wasm
+  - nuxt-output/public/wasm/evb-djvu.wasm
   # External Pi CLI loads EVB's MCP bridge extension directly from the filesystem.
   - scripts/evb-pi-mcp-extension.mjs
 npmRebuild: false
@@ -50,7 +27,6 @@ directories:
 files:
   - dist-electron/
   - nuxt-output/public/
-  - resources/wasm/evb-pdf-image-combine-host.wasm
   - package.json
   - scripts/evb-mcp-proxy.mjs
   - scripts/evb-pi-mcp-extension.mjs
@@ -65,14 +41,11 @@ files:
   # desktop and web always load verified canonical binaries under wasm/.
   - "!nuxt-output/public/_nuxt/evb-pdf-tile.*.wasm"
   - "!nuxt-output/public/_nuxt/evb-pdf-reader.*.wasm"
-  # Desktop packages its copy of the file-backed image combiner from resources/wasm.
-  - "!nuxt-output/public/wasm/evb-pdf-image-combine-host.wasm"
+  # The native executable handles document jobs on desktop.
+  - "!nuxt-output/public/wasm/evb-engine*.wasm"
   # Web-only content-addressed WASM copies. Desktop protocol resolves
   # /wasm/by-content/<cohort>/<file> to the identical canonical files under wasm/.
   - "!nuxt-output/public/wasm/by-content/**"
-  # Desktop OCR uses the unpacked canonical single and threaded engines (excluding revisioned web aliases).
-  - "!nuxt-output/public/wasm/evb-tesseract-5.*.mjs"
-  - "!nuxt-output/public/wasm/evb-tesseract-5.*.wasm"
   - '!nuxt-output/public/pdf/**'
   # Web-only marketing/SEO surface — unreachable from the desktop shell.
   - "!nuxt-output/public/evb-viewer-seo.png"

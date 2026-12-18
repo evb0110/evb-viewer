@@ -19,8 +19,8 @@ if (consumeTransfer) {
     assertTransferredWasmOutput(root, nuxtPublic);
 }
 
-// Unlike the web mirror, the APK must carry every engine, including threaded
-// scan cleanup. Only the current cohorts are served; never ship canonical copies.
+// Keep the current browser cohorts for interactive work. Gradle packages
+// the JNI engine separately, outside the web assets and OTA payload.
 const keys = assertBrowserWasmMap(root).flatMap(({ members }) => members.map(({ key }) => key));
 rmSync(publicDir, { recursive: true, force: true });
 copyWorkspaceOutput(nuxtPublic, publicDir, new Set(keys));

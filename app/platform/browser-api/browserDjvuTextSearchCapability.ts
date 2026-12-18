@@ -1,6 +1,6 @@
 import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
 import { createDjvuWorkerFromPath, searchDjvuWorkerText } from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import { assertBrowserDjvuSource } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { assertBrowserDjvuSource } from '@app/platform/browser-api/browserDjvuConversion';
 
 type TBrowserDjvuTextSearchCapability = Pick<IDjvuCapability, 'searchText' | 'cancelTextSearch' | 'onTextSearchProgress'>;
 

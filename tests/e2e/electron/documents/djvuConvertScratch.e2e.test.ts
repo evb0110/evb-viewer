@@ -63,7 +63,6 @@ describe('DjVu conversion scratch', () => {
         TEMP: tempRoot,
         EVB_APP_STATE_DIR: tempRoot,
         EVB_E2E_SAVE_DIALOG_PATH: join(tempRoot, 'converted.pdf'),
-        EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
     });
     beforeAll(() => {
         mkdirSync(cancelRoot, { recursive: true });
@@ -84,7 +83,7 @@ describe('DjVu conversion scratch', () => {
         });
     });
 
-    // Issue 987: DjVuLibre on Windows cannot read a source path of 260 or more characters.
+    // Issue 987: DjVu on Windows cannot read a source path of 260 or more characters.
     it('opens, converts and saves a DjVu whose path is longer than 260 characters', async () => {
         const longSourcePath = join(
             longPathRoot,

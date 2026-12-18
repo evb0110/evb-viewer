@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
-import { PDF_VIEWER_DATA_MAX_JSON_BYTES, type TPdfViewerData, type TPdfViewerQuery } from '@contracts/pdfViewerData';
+import type { TPdfViewerData, TPdfViewerQuery } from '@contracts/pdfViewerData';
 import {
     commitDocumentMutation,
     getWorkingCopyRevision,
@@ -17,11 +17,10 @@ import type * as TAppTempDir from '@electron/utils/appTempDir';
 
 const mocks = vi.hoisted(() => ({
     appTempDir: '',
-    binaryPath: '/tools/evb-pdf-page-ops.wasm' as string | null,
     resolveExistingReadablePdfPath: vi.fn(),
     resolveOriginalBackedReadTransport: vi.fn(),
     actualReadTransport: null as unknown as (...args: unknown[]) => unknown,
-    runDesktopPageOpsWasm: vi.fn(),
+    runDesktopEngine: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -34,11 +33,6 @@ vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
     getAppTempDir: () => mocks.appTempDir,
 }));
 
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
-    resolveNativePageOpsPath: () => mocks.binaryPath,
-    readNativePdfCatalogPart: vi.fn(),
-}));
-
 vi.mock('@electron/features/documents/main/documentFilePathResolution', () => ({
     resolveExistingReadablePdfPath: mocks.resolveExistingReadablePdfPath,
 }));
@@ -49,8 +43,8 @@ vi.mock('@electron/features/documents/main/documentFileReadHandlers', async (imp
     return { ...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args) };
 });
 
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
-    runDesktopPageOpsWasm: mocks.runDesktopPageOpsWasm,
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: mocks.runDesktopEngine,
 }));
 
 const SAMPLE_QUERY: TPdfViewerQuery = {
@@ -93,7 +87,6 @@ describe('handlePdfViewerData', () => {
         vi.clearAllMocks();
         directory = await mkdtemp(join(tmpdir(), 'evb-viewer-data-handler-'));
         mocks.appTempDir = directory;
-        mocks.binaryPath = '/tools/evb-pdf-page-ops.wasm';
         await setDocumentStoreRootForTests(join(directory, 'store'));
         originalPath = join(directory, 'original.pdf');
         await writeFile(originalPath, '%PDF-1.7\n%%EOF\n');
@@ -109,22 +102,19 @@ describe('handlePdfViewerData', () => {
         const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const revision = await getWorkingCopyRevision(entry.ref, 7);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
-        mocks.runDesktopPageOpsWasm.mockResolvedValueOnce(SAMPLE_PAGE_DATA).mockResolvedValueOnce({ kind: 'unsupported' });
+        mocks.runDesktopEngine
+            .mockResolvedValueOnce({ output: null, report: { pageCount: 1, bytes: 0, appended: false, data: SAMPLE_PAGE_DATA } })
+            .mockResolvedValueOnce({ output: null, report: { pageCount: 1, bytes: 0, appended: false, data: { kind: 'unsupported' } } });
 
         const first = await handlePdfViewerData({ senderId: 7 }, entry.ref, {
             expectedDocumentRevisionToken: revision.token,
             query: SAMPLE_QUERY,
         });
         expect(first).toEqual(SAMPLE_PAGE_DATA);
-        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledWith(
-            '/tools/evb-pdf-page-ops.wasm',
-            { kind: 'readViewerData', inputPath: originalPath, query: SAMPLE_QUERY },
-            expect.objectContaining({
-                maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES,
-                commandLabel: 'evb-pdf-page-ops(read-viewer-data)',
-                signal: expect.any(AbortSignal),
-                cancelGroup: expect.stringMatching(/^pdf-viewer-data:/u),
-            }),
+        expect(mocks.runDesktopEngine).toHaveBeenCalledWith(
+            { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: SAMPLE_QUERY } },
+            [originalPath],
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
         );
 
         const second = await handlePdfViewerData({ senderId: 7 }, entry.ref, {
@@ -167,7 +157,7 @@ describe('handlePdfViewerData', () => {
         }
 
         expect(mocks.resolveExistingReadablePdfPath).not.toHaveBeenCalled();
-        expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
+        expect(mocks.runDesktopEngine).not.toHaveBeenCalled();
     });
 
     it('fences stale revisions both before and during an in-flight read', async () => {
@@ -182,14 +172,14 @@ describe('handlePdfViewerData', () => {
                 query: SAMPLE_QUERY,
             }),
         ).rejects.toMatchObject({ code: 'STALE_REVISION' });
-        expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
+        expect(mocks.runDesktopEngine).not.toHaveBeenCalled();
 
         const started = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
-        mocks.runDesktopPageOpsWasm.mockImplementationOnce(async () => {
+        mocks.runDesktopEngine.mockImplementationOnce(async () => {
             started.resolve();
             await release.promise;
-            return SAMPLE_PAGE_DATA;
+            return { output: null, report: { pageCount: 1, bytes: 0, appended: false, data: SAMPLE_PAGE_DATA } };
         });
 
         const pending = handlePdfViewerData({ senderId: 7 }, entry.ref, {
@@ -220,7 +210,7 @@ describe('handlePdfViewerData', () => {
                 query: SAMPLE_QUERY,
             }),
         ).rejects.toMatchObject({ code: 'SOURCE_BACKING_CHANGED' });
-        expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
+        expect(mocks.runDesktopEngine).not.toHaveBeenCalled();
     });
 
     it('cancels an in-flight read on sender navigation or destruction and rejects immediately for a destroyed sender', async () => {
@@ -230,8 +220,8 @@ describe('handlePdfViewerData', () => {
 
         const sender = createMockSender(7);
         const started = Promise.withResolvers<AbortSignal>();
-        mocks.runDesktopPageOpsWasm.mockImplementationOnce(
-            (_binary: string, _req: unknown, options: { signal: AbortSignal }) =>
+        mocks.runDesktopEngine.mockImplementationOnce(
+            (_job: unknown, _inputs: readonly string[], options: { signal: AbortSignal }) =>
                 new Promise((_resolve, reject) => {
                     started.resolve(options.signal);
                     options.signal.addEventListener(
@@ -255,26 +245,12 @@ describe('handlePdfViewerData', () => {
         expect(isAbortError(error)).toBe(true);
 
         sender.destroy();
-        mocks.runDesktopPageOpsWasm.mockClear();
+        mocks.runDesktopEngine.mockClear();
         const destroyedError = await handlePdfViewerData({ senderId: 7, sender: sender as unknown as Electron.WebContents }, entry.ref, {
             expectedDocumentRevisionToken: revision.token,
             query: SAMPLE_QUERY,
         }).catch((caught: unknown) => caught);
         expect(isAbortError(destroyedError)).toBe(true);
-        expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
-    });
-
-    it('fails clearly when the native PageOps binary is unavailable', async () => {
-        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
-        const revision = await getWorkingCopyRevision(entry.ref, 7);
-        mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
-        mocks.binaryPath = null;
-
-        await expect(
-            handlePdfViewerData({ senderId: 7 }, entry.ref, {
-                expectedDocumentRevisionToken: revision.token,
-                query: SAMPLE_QUERY,
-            }),
-        ).rejects.toThrow('Native page operations are required');
+        expect(mocks.runDesktopEngine).not.toHaveBeenCalled();
     });
 });

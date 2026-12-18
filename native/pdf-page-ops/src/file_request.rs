@@ -1,18 +1,13 @@
-//! Positional execution shared by the WASM host and in-process file callers.
+//! PDF edits and reads over immutable inputs and a private, readable stage.
 use super::*;
-use crate::wasm_abi::*;
-use std::{
-    cell::{Cell, RefCell},
-    io,
-    rc::Rc,
-};
+use std::{cell::Cell, io};
 use FileOperation::*;
 
-const MAX_CACHED_VISIBILITY_SESSIONS: usize = 4;
-
 /// Operations that take positionally readable sources and an optional sink.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 pub enum FileOperation {
+    TextBoxAppearance,
     SaveMutations,
     SaveMutationsReported,
     OcrTextLayer,
@@ -35,9 +30,10 @@ pub enum FileOperation {
     DecodePageImageFile,
     ReadViewerData,
     ReadViewerSlice,
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    RenderPageTile,
     ExtractMrcDecodedFile,
     GetPageGeometry,
-    ParseAnnotations,
     ReadCatalog,
     Conformance,
     OcrTextVisibility,
@@ -47,7 +43,6 @@ pub enum FileOperation {
     ClassifyPageImages,
     InspectPdfOptimize,
     Sha256SourceFile,
-    VerifyWritten,
     DeletePages,
     ExtractPages,
     ReorderPages,
@@ -55,57 +50,7 @@ pub enum FileOperation {
     MergePages,
 }
 
-impl TryFrom<u32> for FileOperation {
-    type Error = Box<dyn Error>;
-
-    fn try_from(operation: u32) -> Result<Self> {
-        Ok(match operation {
-            OP_SAVE_MUTATIONS => Self::SaveMutations,
-            OP_SAVE_MUTATIONS_REPORTED => Self::SaveMutationsReported,
-            OP_OCR_TEXT_LAYER => Self::OcrTextLayer,
-            OP_PARSE_ANNOTATIONS_TO_SINK => Self::ParseAnnotationsToSink,
-            OP_ANNOTATION_NAME_INDEX => Self::AnnotationNameIndex,
-            OP_READ_PAGE_SIZES_SIDECAR => Self::ReadPageSizesSidecar,
-            OP_DECRYPT_FILE => Self::DecryptFile,
-            OP_RECOMPRESS_IMAGES_FILE => Self::RecompressImagesFile,
-            OP_REPLACE_PAGE_IMAGES_FILE => Self::ReplacePageImagesFile,
-            OP_SPLIT_PAGES_FILE => Self::SplitPagesFile,
-            OP_OVERLAY_TEXT_FILE => Self::OverlayTextFile,
-            OP_PRINT_LAYOUT_FILE => Self::PrintLayoutFile,
-            OP_EMBEDDED_SHAPE_INDEX => Self::EmbeddedShapeIndex,
-            OP_CROP_FILE => Self::CropFile,
-            OP_REMOVE_CROP_FILE => Self::RemoveCropFile,
-            OP_REPAIR_PAGE_TREE_FILE => Self::RepairPageTreeFile,
-            OP_EXTRACT_MRC_LAYER_FILE => Self::ExtractMrcLayerFile,
-            OP_READ_PAGE_DISPLAY_LIST => Self::ReadPageDisplayList,
-            OP_DECODE_PAGE_IMAGE_FILE => Self::DecodePageImageFile,
-            OP_READ_VIEWER_DATA => Self::ReadViewerData,
-            OP_READ_VIEWER_SLICE => Self::ReadViewerSlice,
-            OP_RENDER_SCAN_CLEANUP_RASTER_FILE => Self::RenderScanCleanupRasterFile,
-            OP_EXTRACT_MRC_DECODED_FILE => Self::ExtractMrcDecodedFile,
-            OP_GET_PAGE_GEOMETRY => Self::GetPageGeometry,
-            OP_PARSE_ANNOTATIONS => Self::ParseAnnotations,
-            OP_READ_CATALOG => Self::ReadCatalog,
-            OP_CONFORMANCE => Self::Conformance,
-            OP_OCR_TEXT_VISIBILITY => Self::OcrTextVisibility,
-            OP_READ_PAGE_SIZES => Self::ReadPageSizes,
-            OP_APPEND_ADMISSION => Self::AppendAdmission,
-            OP_INSPECT_SCAN_CLEANUP_PDF_FILE => Self::InspectScanCleanupPdfFile,
-            OP_CLASSIFY_PAGE_IMAGES => Self::ClassifyPageImages,
-            OP_INSPECT_PDF_OPTIMIZE => Self::InspectPdfOptimize,
-            OP_SHA256_SOURCE_FILE => Self::Sha256SourceFile,
-            OP_VERIFY_WRITTEN => Self::VerifyWritten,
-            OP_DELETE_PAGES => Self::DeletePages,
-            OP_EXTRACT_PAGES => Self::ExtractPages,
-            OP_REORDER_PAGES => Self::ReorderPages,
-            OP_INSERT_PAGES => Self::InsertPages,
-            OP_MERGE_PAGES => Self::MergePages,
-            _ => return Err(format!("Page operation {operation} takes no file framing").into()),
-        })
-    }
-}
-
-/// A file-backed operation, decoded from the ABI or supplied by a Rust caller.
+/// A file-backed operation supplied by a Rust caller.
 /// The payload is the operation's existing wire payload (for example JSON
 /// instructions or password bytes). Page numbers are one-based.
 pub struct FileRequest<'a> {
@@ -117,15 +62,10 @@ pub struct FileRequest<'a> {
 }
 
 /// Positional file I/O for the shared file request executor. Sources remain
-/// readable for the duration of a session, including page-copy verification.
+/// readable for the duration of a request, including page-copy verification.
 pub trait FileRequestIo: Clone {
     fn source_len(&self, source: u32) -> io::Result<u64>;
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
-
-    /// Copy a range if the host can do it directly. Other hosts can let the
-    /// reader stream the range through the supplied writer.
-    fn source_copy(&self, source: u32, offset: u64, len: u64, at: u64) -> io::Result<bool>;
-
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()>;
     fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
 }
@@ -133,8 +73,6 @@ pub trait FileRequestIo: Clone {
 struct HostSource<H> {
     index: u32,
     host: H,
-    sink_len: Rc<Cell<u64>>,
-    copy_to_host_sink: bool,
 }
 
 impl<H: FileRequestIo> ByteSource for HostSource<H> {
@@ -143,12 +81,6 @@ impl<H: FileRequestIo> ByteSource for HostSource<H> {
     }
 
     fn copy_range(&self, mut offset: u64, mut len: u64, output: &mut impl Write) -> io::Result<()> {
-        output.flush()?;
-        let at = self.sink_len.get();
-        if self.copy_to_host_sink && self.host.source_copy(self.index, offset, len, at)? {
-            self.sink_len.set(at + len);
-            return Ok(());
-        }
         let mut buffer = vec![0; len.min(1 << 20) as usize];
         while len > 0 {
             let count = len.min(buffer.len() as u64) as usize;
@@ -189,28 +121,17 @@ impl<H: FileRequestIo> ByteSource for HostSink<'_, H> {
     }
 }
 
-type PendingVerification<H> = (Vec<SourcePdf<HostSource<H>>>, PageSubset);
-
-/// Owns request state for one host, including bounded read sessions and an
-/// optional page edit awaiting verification after the host copies its ranges.
+/// Executes typed file-backed PDF operations against one host.
 pub struct FileRequestRunner<H> {
     host: H,
-    sink_len: Rc<Cell<u64>>,
-    written: RefCell<Option<PendingVerification<H>>>,
-    visibility_sessions: RefCell<Vec<(u32, OcrTextVisibilitySession<HostSource<H>>)>>,
-    scan_cleanup_sessions: RefCell<Vec<(u32, ScanCleanupSourceSession<HostSource<H>>)>>,
-    viewer_sessions: RefCell<Vec<(u32, ViewerSourceSession<HostSource<H>>)>>,
+    sink_len: Cell<u64>,
 }
 
 impl<H: FileRequestIo> FileRequestRunner<H> {
     pub fn new(host: H) -> Self {
         Self {
             host,
-            sink_len: Rc::new(Cell::new(0)),
-            written: RefCell::new(None),
-            visibility_sessions: RefCell::new(Vec::new()),
-            scan_cleanup_sessions: RefCell::new(Vec::new()),
-            viewer_sessions: RefCell::new(Vec::new()),
+            sink_len: Cell::new(0),
         }
     }
 
@@ -218,8 +139,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         HostSource {
             index,
             host: self.host.clone(),
-            sink_len: Rc::clone(&self.sink_len),
-            copy_to_host_sink: true,
         }
     }
 
@@ -234,7 +153,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         self.host.source_len(index).map_err(io_domain_error)
     }
 
-    pub fn execute(&self, request: FileRequest<'_>) -> Result<Vec<u8>> {
+    pub fn execute(&self, request: FileRequest<'_>) -> Result<FileReport> {
         let FileRequest {
             operation,
             source_count,
@@ -242,11 +161,22 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             pages,
             payload: tail,
         } = request;
-        let written = self.written.take();
-        if operation != VerifyWritten {
-            self.sink_len.set(0);
-        }
+        self.sink_len.set(0);
         match operation {
+            TextBoxAppearance => {
+                if source_count != 0 || !pages.is_empty() {
+                    return Err("Text box appearance takes only its JSON request".into());
+                }
+                let request = parse_text_box_appearance_request(tail)?;
+                let result = build_text_box_appearance_pdf(request)?;
+                self.sink()
+                    .write_all(&result.data)
+                    .map_err(io_domain_error)?;
+                return Ok(FileReport {
+                    page_count: 1,
+                    data: serde_json::to_vec(&result.metadata)?,
+                });
+            }
             SaveMutations => return self.save_mutations(after_page, tail, source_count, false),
             SaveMutationsReported => {
                 return self.save_mutations(after_page, tail, source_count, true)
@@ -282,16 +212,84 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
             ExtractMrcLayerFile => return self.extract_mrc_layer_file(pages, tail, source_count),
             RenderScanCleanupRasterFile => {
-                return self.render_scan_cleanup_raster_file(after_page, pages, tail, source_count)
+                return self.render_scan_cleanup_raster_file(pages, tail, source_count)
             }
-            DecodePageImageFile => {
-                return self.decode_page_image_file(after_page, pages, tail, source_count)
+            #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+            RenderPageTile => {
+                use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_TILE_PIXELS};
+
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Tile<'a> {
+                    width: u32,
+                    height: u32,
+                    opaque: bool,
+                    matrix: [f64; 6],
+                    #[serde(borrow)]
+                    slice: &'a serde_json::value::RawValue,
+                }
+                let [page] = pages else {
+                    return Err("A tile needs one page".into());
+                };
+                if source_count != 1 || *page == 0 {
+                    return Err("A tile needs a single PDF and a one-based page".into());
+                }
+                let tile: Tile<'_> = serde_json::from_slice(tail)?;
+                // Match PDF_PAGE_IMAGE_REQUEST_SCHEMA. The public viewer region can
+                // span more pixels than the rasterizer allows in a single tile.
+                let (width, height) = (tile.width, tile.height);
+                if width == 0 || height == 0 {
+                    return Err("Empty PDF viewer tile".into());
+                }
+                if width.max(height) > 32_768 || width * height > 16_777_216 {
+                    return Err(domain_error(
+                        NativeErrorCode::TooLarge,
+                        "PDF viewer tile exceeds the page image limit",
+                    ));
+                }
+                let mut session =
+                    ViewerSourceSession::request(self.source(0), self.source_len(0)?)?;
+                let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                    &mut session,
+                    *page,
+                    tile.slice.get().as_bytes(),
+                    0,
+                )?;
+                let background = if tile.opaque {
+                    TileBackground::OpaqueWhite
+                } else {
+                    TileBackground::Transparent
+                };
+                let mut page = SinglePageSlice::open(slice)?;
+                // Stream whole rows to the sink. With the viewer bounds above,
+                // two half-height strips plus a two-row overlap fit the tile cap.
+                const GUTTER: u32 = 2;
+                let rows = if width * height <= MAX_TILE_PIXELS {
+                    height
+                } else {
+                    height.div_ceil(2)
+                };
+                let stride = width as usize * 4;
+                for y in (0..height).step_by(rows as usize) {
+                    let top = y.saturating_sub(GUTTER);
+                    let end = (y + rows).min(height);
+                    let bottom = (end + GUTTER).min(height);
+                    let mut matrix = tile.matrix;
+                    matrix[5] -= f64::from(top);
+                    let pixels = page.render_tile(width, bottom - top, background, matrix)?;
+                    self.sink()
+                        .write_all(
+                            &pixels[(y - top) as usize * stride..(end - top) as usize * stride],
+                        )
+                        .map_err(io_domain_error)?;
+                }
+                return Ok(written_response(1));
             }
+            DecodePageImageFile => return self.decode_page_image_file(pages, tail, source_count),
             ExtractMrcDecodedFile => {
-                return self.extract_mrc_decoded_file(after_page, pages, tail, source_count)
+                return self.extract_mrc_decoded_file(pages, tail, source_count)
             }
             GetPageGeometry
-            | ParseAnnotations
             | ReadCatalog
             | Conformance
             | OcrTextVisibility
@@ -306,16 +304,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | Sha256SourceFile => {
                 return self.read_source(operation, after_page, pages, tail, source_count)
             }
-            _ if !tail.is_empty() => return Err("Invalid page-op WASM file request length".into()),
+            _ if !tail.is_empty() => return Err("Unexpected PDF operation payload".into()),
             _ => {}
         }
         let edit = match operation {
-            VerifyWritten => {
-                let (sources, subset) =
-                    written.ok_or("No page-structure output awaits verification")?;
-                subset.verify(&sources, &self.sink(), self.sink_len.get())?;
-                return Ok(written_response(subset.page_count, self.sink_len.get()));
-            }
             DeletePages => PageStructureEdit::Delete(pages),
             ExtractPages => PageStructureEdit::Extract(pages),
             ReorderPages => PageStructureEdit::Reorder(pages),
@@ -332,12 +324,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             .write(&sources, io::BufWriter::with_capacity(1 << 20, self.sink()))?
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
-        let response = written_response(subset.page_count, self.sink_len.get());
-        self.written.replace(Some((sources, subset)));
-        Ok(response)
+        subset.verify(&sources, &self.sink(), self.sink_len.get())?;
+        Ok(written_response(subset.page_count))
     }
 
-    /// Reads source 0, the one source a read takes (or closes a cached visibility session).
+    /// Reads source 0, the one source a read takes.
     fn read_source(
         &self,
         operation: FileOperation,
@@ -345,42 +336,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
-        if operation == OcrTextVisibility
-            && after_page != 0
-            && source_count == 0
-            && pages.is_empty()
-            && tail == b"close"
-        {
-            with_sessions(&self.visibility_sessions, |sessions| {
-                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
-            });
-            return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
-        }
-        if operation == InspectScanCleanupPdfFile
-            && after_page != 0
-            && source_count == 0
-            && pages.is_empty()
-            && tail == b"close"
-        {
-            with_sessions(&self.scan_cleanup_sessions, |sessions| {
-                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
-            });
-            return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
-        }
-        // Viewer reads name their host session in `after_page`: zero reads
-        // statelessly, and `close` with no source ends the session.
-        if operation == ReadViewerData
-            && after_page != 0
-            && source_count == 0
-            && pages.is_empty()
-            && tail == b"close"
-        {
-            with_sessions(&self.viewer_sessions, |sessions| {
-                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
-            });
-            return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
-        }
+    ) -> Result<FileReport> {
         let valid_shape = source_count == 1
             && match operation {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
@@ -397,64 +353,43 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         match operation {
-            // The slice is the reply, never a host file. Stream bodies must pass
-            // through the same bounded writer as their dictionaries and xref.
-            // Reserve the 8-byte BYTES_HEADER in the bounded writer so the slice
-            // is framed in place without a second full-sized WASM allocation.
-            ReadViewerSlice => finish_framed_bytes(
-                RESPONSE_VIEWER_SLICE,
-                self.with_viewer_session(after_page, len, |session| {
-                    pdf_source::viewer::evb_read_viewer_slice_with_prefix(
-                        session,
-                        pages[0],
-                        tail,
-                        BYTES_HEADER.bytes,
-                    )
-                })?,
-            ),
-            ReadViewerData => encode_bytes(
-                RESPONSE_JSON,
-                self.with_viewer_session(after_page, len, |session| {
-                    pdf_source::viewer::evb_read_viewer_data(session, tail)
-                })?,
-            ),
-            ReadPageDisplayList => encode_bytes(
-                RESPONSE_JSON,
-                self.with_viewer_session(after_page, len, |session| {
-                    pdf_source::viewer::evb_read_page_display_list(session, pages[0])
-                })?,
-            ),
-            GetPageGeometry => encode_bytes(
-                RESPONSE_JSON,
-                serde_json::to_vec(&get_page_geometry_from_source(
-                    self.source(0),
-                    len,
+            ReadViewerSlice => {
+                let mut session = ViewerSourceSession::request(self.source(0), len)?;
+                let bytes = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                    &mut session,
                     pages[0],
-                )?)?,
-            ),
-            ReadPageSizes => encode_bytes(
-                RESPONSE_JSON,
-                read_page_geometry_table(self.source(0), len)?,
-            ),
+                    tail,
+                    0,
+                )?;
+                self.sink().write_all(&bytes).map_err(io_domain_error)?;
+                Ok(written_response(1))
+            }
+            ReadViewerData => {
+                let mut session = ViewerSourceSession::request(self.source(0), len)?;
+                FileReport::json(pdf_source::viewer::evb_read_viewer_data(
+                    &mut session,
+                    tail,
+                )?)
+            }
+            ReadPageDisplayList => {
+                let mut session = ViewerSourceSession::request(self.source(0), len)?;
+                FileReport::json(pdf_source::viewer::evb_read_page_display_list(
+                    &mut session,
+                    pages[0],
+                )?)
+            }
+            GetPageGeometry => FileReport::json(serde_json::to_vec(
+                &get_page_geometry_from_source(self.source(0), len, pages[0])?,
+            )?),
+            ReadPageSizes => FileReport::json(read_page_geometry_table(self.source(0), len)?),
             AppendAdmission => {
                 let admission = if after_page == 0 {
                     append_admission_of_source(self.source(0), len)?
                 } else {
                     append_admission_of_source_desktop(self.source(0), len)?
                 };
-                encode_bytes(
-                    RESPONSE_JSON,
-                    serde_json::to_vec(&append_admission_json(admission))?,
-                )
+                FileReport::json(serde_json::to_vec(&append_admission_json(admission))?)
             }
-            ParseAnnotations => encode_bytes(
-                RESPONSE_ANNOTATION_PARSE,
-                annotation_parse_from_source(
-                    self.source(0),
-                    len,
-                    PAGE_OP_WASM_MAX_BUFFER_BYTES - BYTES_HEADER.bytes,
-                )?,
-            ),
             ReadCatalog => {
                 let source =
                     &SourcePdf::open_for_catalog_with_open_action(self.source(0), len)?.document;
@@ -467,7 +402,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     outline::names::resolve_bookmark_source_targets(source, &mut bookmarks.items)?;
                     serde_json::json!({ "bookmarks": bookmarks.items })
                 };
-                encode_bytes(RESPONSE_JSON, serde_json::to_vec(&catalog)?)
+                FileReport::json(serde_json::to_vec(&catalog)?)
             }
             Conformance => {
                 const CONFORMANCE_FLAG_STRICT: u32 = 1 << 0;
@@ -497,7 +432,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         strict,
                     )?)?
                 };
-                encode_bytes(RESPONSE_JSON, payload)
+                FileReport::json(payload)
             }
             InspectScanCleanupPdfFile => {
                 let page_range = if tail.is_empty() {
@@ -525,89 +460,45 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     }
                     Some(spec)
                 };
-                let run_with_session = |session: &mut ScanCleanupSourceSession<HostSource<H>>| {
-                    if let Some((first_page, last_page)) = page_range {
-                        inspect_scan_cleanup_pdf_range_session(session, first_page, last_page)
-                    } else {
-                        inspect_scan_cleanup_pdf_session(session, pages)
-                    }
-                };
-                let report = if after_page == 0 {
-                    if let Some((first_page, last_page)) = page_range {
-                        let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
-                        inspect_scan_cleanup_pdf_range_session(&mut session, first_page, last_page)?
-                    } else {
-                        inspect_scan_cleanup_pdf_source(self.source(0), len, pages)?
-                    }
+                let report = if let Some((first_page, last_page)) = page_range {
+                    let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
+                    inspect_scan_cleanup_pdf_range_session(&mut session, first_page, last_page)?
                 } else {
-                    let cached = with_sessions(&self.scan_cleanup_sessions, |sessions| {
-                        let mut sessions = sessions.borrow_mut();
-                        sessions
-                            .iter()
-                            .position(|(id, _)| *id == after_page)
-                            .map(|index| sessions.remove(index).1)
-                    });
-                    let mut session = match cached {
-                        Some(session) if session.source_len() == len => session,
-                        _ => ScanCleanupSourceSession::open(self.source(0), len)?,
-                    };
-                    let report = run_with_session(&mut session)?;
-                    with_sessions(&self.scan_cleanup_sessions, |sessions| {
-                        let mut sessions = sessions.borrow_mut();
-                        sessions.retain(|(id, _)| *id != after_page);
-                        if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
-                            sessions.remove(0);
-                        }
-                        sessions.push((after_page, session));
-                    });
-                    report
+                    inspect_scan_cleanup_pdf_source(self.source(0), len, pages)?
                 };
-                encode_bytes(RESPONSE_JSON, report)
+                FileReport::json(report)
             }
             ClassifyPageImages => {
                 if after_page != 0 {
                     return Err("classify-page-images takes no flags".into());
                 }
-                encode_bytes(
-                    RESPONSE_JSON,
-                    classify_page_images_from_source(self.source(0), len, pages)?,
-                )
+                FileReport::json(classify_page_images_from_source(
+                    self.source(0),
+                    len,
+                    pages,
+                )?)
             }
             InspectPdfOptimize => {
                 if after_page != 0 {
                     return Err("inspect-pdf-optimize takes no flags".into());
                 }
-                encode_bytes(
-                    RESPONSE_JSON,
-                    inspect_pdf_optimize_from_source(self.source(0), len)?,
-                )
+                FileReport::json(inspect_pdf_optimize_from_source(self.source(0), len)?)
             }
             Sha256SourceFile => {
                 if after_page != 0 {
                     return Err("sha256-source-file takes no flags".into());
                 }
                 let sha256 = sha256_source_hex(&self.source(0), len).map_err(io_domain_error)?;
-                encode_bytes(
-                    RESPONSE_JSON,
-                    serde_json::to_vec(
-                        &serde_json::json!({ "sha256": sha256, "byteLength": len }),
-                    )?,
-                )
+                FileReport::json(serde_json::to_vec(
+                    &serde_json::json!({ "sha256": sha256, "byteLength": len }),
+                )?)
             }
-            _ => {
-                let report = with_sessions(&self.visibility_sessions, |sessions| {
-                    crate::ocr_layer::visibility::dispatch_ocr_text_visibility_with_cache(
-                        self.source(0),
-                        len,
-                        after_page,
-                        pages,
-                        tail,
-                        sessions,
-                        MAX_CACHED_VISIBILITY_SESSIONS,
-                    )
-                })?;
-                encode_bytes(RESPONSE_JSON, report)
-            }
+            _ => FileReport::json(crate::ocr_layer::visibility::dispatch_ocr_text_visibility(
+                self.source(0),
+                len,
+                pages,
+                tail,
+            )?),
         }
     }
 
@@ -616,7 +507,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 {
             return Err("Annotation parse takes one source".into());
         }
@@ -635,7 +526,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             page_slice,
             |bytes| self.sink().write_all(bytes).map_err(io_domain_error),
         )?;
-        Ok(written_response(page_count, self.sink_len.get()))
+        Ok(written_response(page_count))
     }
 
     fn annotation_name_index_to_sink(
@@ -643,7 +534,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() || !tail.is_empty() {
             return Err("Annotation name index takes one source and no other input".into());
         }
@@ -652,7 +543,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let page_count = write_annotation_name_index_to_sink(self.source(0), len, |bytes| {
             self.sink().write_all(bytes).map_err(io_domain_error)
         })?;
-        Ok(written_response(page_count, self.sink_len.get()))
+        Ok(written_response(page_count))
     }
 
     fn read_page_sizes_sidecar_to_sink(
@@ -661,7 +552,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() || !tail.is_empty() {
             return Err("Page sizes sidecar takes one source and no other input".into());
         }
@@ -671,18 +562,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             write_page_sizes_sidecar_to_sink(self.source(0), len, metadata_only, |bytes| {
                 self.sink().write_all(bytes).map_err(io_domain_error)
             })?;
-        Ok(written_response(page_count, self.sink_len.get()))
+        Ok(written_response(page_count))
     }
 
-    fn decrypt_file(&self, pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    fn decrypt_file(&self, pages: &[u32], tail: &[u8], source_count: u32) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() {
             return Err("Decrypt takes one source and optional password bytes".into());
         }
-        if tail.len() > MAX_WASM_PASSWORD_BYTES {
-            return Err(format!(
-                "Page-op WASM password exceeds the {MAX_WASM_PASSWORD_BYTES}-byte ceiling"
-            )
-            .into());
+        if tail.len() > MAX_PASSWORD_BYTES {
+            return Err(
+                format!("PDF password exceeds the {MAX_PASSWORD_BYTES}-byte ceiling").into(),
+            );
         }
         let password = if tail.is_empty() {
             None
@@ -701,7 +591,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         writer
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
-        encode_bytes(RESPONSE_JSON, serde_json::to_vec(&report)?)
+        FileReport::json(serde_json::to_vec(&report)?)
     }
 
     fn recompress_images_file(
@@ -709,7 +599,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() {
             return Err("recompress-images takes one source and JSON instructions".into());
         }
@@ -719,8 +609,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             recompress_images_to_source(self.source(0), len, tail, |revision| {
                 self.append_to_source_file(len, revision)
             })?;
-        let mut response = written_response(page_count, self.sink_len.get());
-        response.extend(report);
+        let mut response = written_response(page_count);
+        response.data.extend(report);
         Ok(response)
     }
 
@@ -729,7 +619,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count < 1 || !pages.is_empty() {
             return Err("replace-page-images takes a source and JSON instructions".into());
         }
@@ -765,12 +655,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             },
             |revision| self.append_to_source_file(len, revision),
         )?;
-        let mut response = written_response(page_count, self.sink_len.get());
-        response.extend(report);
+        let mut response = written_response(page_count);
+        response.data.extend(report);
         Ok(response)
     }
 
-    fn split_pages_file(&self, pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    fn split_pages_file(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() {
             return Err("split-pages takes one source and JSON instructions".into());
         }
@@ -784,12 +679,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         writer
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
-        let mut response = written_response(page_count, self.sink_len.get());
-        response.extend(report);
+        let mut response = written_response(page_count);
+        response.data.extend(report);
         Ok(response)
     }
 
-    fn overlay_text_file(&self, pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    fn overlay_text_file(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
         if source_count != 2 || !pages.is_empty() {
             return Err(
                 "overlay-text takes target and original sources plus JSON instructions".into(),
@@ -812,8 +712,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         writer
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
-        let mut response = written_response(page_count, self.sink_len.get());
-        response.extend(report);
+        let mut response = written_response(page_count);
+        response.data.extend(report);
         Ok(response)
     }
 
@@ -822,7 +722,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() || !tail.is_empty() {
             return Err("Embedded shape index takes one source and no other input".into());
         }
@@ -831,7 +731,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let page_count = write_embedded_shape_index_to_sink(self.source(0), len, |bytes| {
             self.sink().write_all(bytes).map_err(io_domain_error)
         })?;
-        Ok(written_response(page_count, self.sink_len.get()))
+        Ok(written_response(page_count))
     }
 
     fn crop_file(
@@ -840,7 +740,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || pages.is_empty() {
             return Err("crop takes one source and at least one page".into());
         }
@@ -856,10 +756,15 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let page_count = crop_pages_to_source(self.source(0), len, pages, margins, |revision| {
             self.append_to_source_file(len, revision)
         })?;
-        Ok(written_response(page_count, self.sink_len.get()))
+        Ok(written_response(page_count))
     }
 
-    fn remove_crop_file(&self, pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    fn remove_crop_file(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
         if source_count != 1 || pages.is_empty() || !tail.is_empty() {
             return Err("remove-crop takes one source and at least one page".into());
         }
@@ -868,7 +773,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             remove_crop_from_pages_to_source(self.source(0), len, pages, |revision| {
                 self.append_to_source_file(len, revision)
             })?;
-        Ok(written_response(page_count, self.sink_len.get()))
+        Ok(written_response(page_count))
     }
 
     fn repair_page_tree_file(
@@ -876,7 +781,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() || !tail.is_empty() {
             return Err("repair-page-tree takes one source and no other input".into());
         }
@@ -884,79 +789,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let page_count = repair_page_tree_to_source(self.source(0), len, |revision| {
             self.append_to_source_file(len, revision)
         })?;
-        Ok(written_response(page_count, self.sink_len.get()))
-    }
-
-    /// Runs a viewer read through host session `session_id`'s parsed source
-    /// state, or through a fresh one when the ID is zero. A failed read drops
-    /// the session. The host closes a session when its file changes; at most
-    /// `MAX_CACHED_VISIBILITY_SESSIONS` stay open, oldest evicted first.
-    fn with_viewer_session<T>(
-        &self,
-        session_id: u32,
-        len: u64,
-        read: impl FnOnce(&mut ViewerSourceSession<HostSource<H>>) -> Result<T>,
-    ) -> Result<T> {
-        // Viewer replies are built in memory; no read copies into the sink.
-        let mut input = self.source(0);
-        input.copy_to_host_sink = false;
-        if session_id == 0 {
-            return read(&mut ViewerSourceSession::request(input, len)?);
-        }
-        let cached = with_sessions(&self.viewer_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            sessions
-                .iter()
-                .position(|(id, _)| *id == session_id)
-                .map(|index| sessions.remove(index).1)
-        });
-        let mut session = match cached {
-            Some(session) if session.source_len() == len => session,
-            _ => ViewerSourceSession::persistent(input, len)?,
-        };
-        let result = read(&mut session)?;
-        session.finish_request();
-        with_sessions(&self.viewer_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
-                sessions.remove(0);
-            }
-            sessions.push((session_id, session));
-        });
-        Ok(result)
-    }
-
-    fn with_scan_cleanup_session<T>(
-        &self,
-        session_id: u32,
-        len: u64,
-        work: impl FnOnce(&mut ScanCleanupSourceSession<HostSource<H>>) -> Result<T>,
-    ) -> Result<T> {
-        if session_id == 0 {
-            let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
-            return work(&mut session);
-        }
-        let cached = with_sessions(&self.scan_cleanup_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            sessions
-                .iter()
-                .position(|(id, _)| *id == session_id)
-                .map(|index| sessions.remove(index).1)
-        });
-        let mut session = match cached {
-            Some(session) if session.source_len() == len => session,
-            _ => ScanCleanupSourceSession::open(self.source(0), len)?,
-        };
-        let result = work(&mut session)?;
-        with_sessions(&self.scan_cleanup_sessions, |sessions| {
-            let mut sessions = sessions.borrow_mut();
-            sessions.retain(|(id, _)| *id != session_id);
-            if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
-                sessions.remove(0);
-            }
-            sessions.push((session_id, session));
-        });
-        Ok(result)
+        Ok(written_response(page_count))
     }
 
     fn extract_mrc_layer_file(
@@ -964,7 +797,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() || tail.is_empty() {
             return Err(domain_error(
                 NativeErrorCode::InvalidRequest,
@@ -978,18 +811,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             ExtractMrcLayerOutcome::Extracted(_) => 1,
             ExtractMrcLayerOutcome::Unsupported { .. } => 0,
         };
-        let mut response = written_response(written_pages, self.sink_len.get());
-        response.extend(serde_json::to_vec(&outcome)?);
+        let mut response = written_response(written_pages);
+        response.data.extend(serde_json::to_vec(&outcome)?);
         Ok(response)
     }
 
     fn render_scan_cleanup_raster_file(
         &self,
-        after_page: u32,
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() || tail.is_empty() {
             return Err(domain_error(
                 NativeErrorCode::InvalidRequest,
@@ -998,25 +830,23 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let report = self.with_scan_cleanup_session(after_page, len, |session| {
-            render_scan_cleanup_raster_session(session, tail, &mut self.sink())
-        })?;
+        let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
+        let report = render_scan_cleanup_raster_session(&mut session, tail, &mut self.sink())?;
         let written_pages = match &report {
             RenderScanCleanupRasterFileReport::Rendered { .. } => 1,
             RenderScanCleanupRasterFileReport::Unsupported { .. } => 0,
         };
-        let mut response = written_response(written_pages, self.sink_len.get());
-        response.extend(serde_json::to_vec(&report)?);
+        let mut response = written_response(written_pages);
+        response.data.extend(serde_json::to_vec(&report)?);
         Ok(response)
     }
 
     fn extract_mrc_decoded_file(
         &self,
-        after_page: u32,
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count != 1 || !pages.is_empty() || tail.is_empty() {
             return Err(domain_error(
                 NativeErrorCode::InvalidRequest,
@@ -1025,26 +855,24 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let outcome = self.with_scan_cleanup_session(after_page, len, |session| {
-            extract_mrc_decoded_session(session, tail, &mut self.sink())
-        })?;
+        let mut session = ScanCleanupSourceSession::open(self.source(0), len)?;
+        let outcome = extract_mrc_decoded_session(&mut session, tail, &mut self.sink())?;
         let written_pages = match &outcome {
             ExtractMrcDecodedOutcome::Extracted(_) => 1,
             ExtractMrcDecodedOutcome::Unsupported { .. }
             | ExtractMrcDecodedOutcome::Failed { .. } => 0,
         };
-        let mut response = written_response(written_pages, self.sink_len.get());
-        response.extend(serde_json::to_vec(&outcome)?);
+        let mut response = written_response(written_pages);
+        response.data.extend(serde_json::to_vec(&outcome)?);
         Ok(response)
     }
 
     fn decode_page_image_file(
         &self,
-        after_page: u32,
         pages: &[u32],
         tail: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         use crate::viewer_resources::images::DecodePageImageReport;
 
         if source_count != 1 || !pages.is_empty() || tail.is_empty() {
@@ -1055,25 +883,30 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let report = self.with_viewer_session(after_page, len, |session| {
-            pdf_source::viewer::evb_decode_page_image(session, tail, &mut self.sink())
-        })?;
+        let mut session = ViewerSourceSession::request(self.source(0), len)?;
+        let report =
+            pdf_source::viewer::evb_decode_page_image(&mut session, tail, &mut self.sink())?;
         let written_pages = match &report {
             DecodePageImageReport::Decoded { .. } => 1,
             DecodePageImageReport::Unsupported { .. } => 0,
         };
-        let mut response = written_response(written_pages, self.sink_len.get());
-        response.extend(serde_json::to_vec(&report)?);
+        let mut response = written_response(written_pages);
+        response.data.extend(serde_json::to_vec(&report)?);
         Ok(response)
     }
 
-    fn print_layout_file(&self, pages: &[u32], tail: &[u8], source_count: u32) -> Result<Vec<u8>> {
+    fn print_layout_file(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
         if source_count != 1 {
             return Err("print-layout takes one source".into());
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let (pages_out, wrote, report) = print_layout::print_layout_to_source(
+        let (pages_out, _wrote, report) = print_layout::print_layout_to_source(
             self.source(0),
             len,
             pages,
@@ -1081,8 +914,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             |revision| self.append_to_source_file(len, revision),
             self.sink(),
         )?;
-        let mut response = written_response(pages_out, if wrote { self.sink_len.get() } else { 0 });
-        response.extend(report);
+        let mut response = written_response(pages_out);
+        response.data.extend(report);
         Ok(response)
     }
 
@@ -1095,7 +928,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         after_page: u32,
         payload: &[u8],
         source_count: u32,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<FileReport> {
         if source_count < 2 {
             return Err("An OCR text layer reads its document and at least one page layer".into());
         }
@@ -1130,7 +963,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 self.append_to_source_file(len, revision)
             })?
         };
-        Ok(written_response(page_count, self.sink_len.get()))
+        Ok(written_response(page_count))
     }
 
     /// Writes `revision` after the `len` bytes of source 0's file and returns what
@@ -1169,8 +1002,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         payload: &[u8],
         source_count: u32,
         include_delete_effects: bool,
-    ) -> Result<Vec<u8>> {
-        let (mut mutations, modified_at) = crate::wasm::parse_wasm_mutation_payload(payload)?;
+    ) -> Result<FileReport> {
+        let (mut mutations, modified_at) = parse_mutation_payload(payload)?;
         let has_appearance_source = if include_delete_effects {
             after_page != 0
         } else {
@@ -1210,14 +1043,16 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             &modified_at,
             |revision| self.append_to_source_file(len, revision),
         )?;
-        let mut response = written_response(append.page_count, self.sink_len.get());
+        let mut response = written_response(append.page_count);
         if include_delete_effects {
-            response.extend(serialize_native_save_report(
+            response.data.extend(serialize_native_save_report(
                 &append.identity_bindings,
                 append.annotation_delete_effects.as_ref(),
             )?);
         } else {
-            response.extend(serde_json::to_vec(&append.identity_bindings)?);
+            response
+                .data
+                .extend(serde_json::to_vec(&append.identity_bindings)?);
         }
         Ok(response)
     }
@@ -1232,19 +1067,27 @@ struct CropMarginsPayload {
     right: f64,
 }
 
-fn with_sessions<T, R>(sessions: &RefCell<T>, f: impl FnOnce(&RefCell<T>) -> R) -> R {
-    f(sessions)
+#[derive(Debug, PartialEq, Eq)]
+pub struct FileReport {
+    pub page_count: u32,
+    /// Operation-specific JSON. Large binary outputs always use the sink.
+    pub data: Vec<u8>,
 }
 
-fn written_response(page_count: u32, len: u64) -> Vec<u8> {
-    let mut output = vec![0; WRITTEN_HEADER.bytes];
-    output[WRITTEN_HEADER.kind..WRITTEN_HEADER.kind + U32_BYTES]
-        .copy_from_slice(&RESPONSE_WRITTEN.to_le_bytes());
-    output[WRITTEN_HEADER.page_count..WRITTEN_HEADER.page_count + U32_BYTES]
-        .copy_from_slice(&page_count.to_le_bytes());
-    output[WRITTEN_HEADER.length..WRITTEN_HEADER.length + F64_BYTES]
-        .copy_from_slice(&(len as f64).to_le_bytes());
-    output
+impl FileReport {
+    fn json(data: Vec<u8>) -> Result<Self> {
+        Ok(Self {
+            page_count: 0,
+            data,
+        })
+    }
+}
+
+fn written_response(page_count: u32) -> FileReport {
+    FileReport {
+        page_count,
+        data: Vec::new(),
+    }
 }
 
 #[cfg(test)]

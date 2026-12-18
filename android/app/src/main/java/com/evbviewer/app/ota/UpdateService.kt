@@ -16,7 +16,8 @@ import android.os.CancellationSignal
 import android.os.PersistableBundle
 import android.os.PowerManager
 import androidx.annotation.RequiresApi
-import com.evbviewer.app.MainActivity
+import com.evbviewer.app.UPDATE_ROUTE
+import com.evbviewer.app.openRoute
 import com.evbviewer.app.R
 
 private const val CHANNEL = "evb-updates"
@@ -28,8 +29,7 @@ private fun Context.notification(request: DownloadRequest, percent: Int): Notifi
             NotificationChannel(CHANNEL, getString(R.string.update_channel), NotificationManager.IMPORTANCE_LOW)
         )
     }
-    val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
-        .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), PendingIntent.FLAG_IMMUTABLE)
+    val open = openRoute(UPDATE_ROUTE)
     val cancel = PendingIntent.getBroadcast(this, 0, Intent(this, CancelUpdate::class.java)
         .setIdentifier(request.id), PendingIntent.FLAG_IMMUTABLE)
     return Notification.Builder(this, CHANNEL)
@@ -78,7 +78,7 @@ class UpdateJob : JobService() {
         // Interrupt sockets bound to the old network. The same serial worker
         // revalidates the target and resumes the hash-bound partial, never
         // opening a second connection while the old transfer is still running.
-        if (UpdateDownloads.stop(previous, retry = true) && !start(params)) jobFinished(params, false)
+        if (UpdateDownloads.stop(this, previous, retry = true) && !start(params)) jobFinished(params, false)
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
@@ -88,7 +88,7 @@ class UpdateJob : JobService() {
         val retry = params.stopReason != JobParameters.STOP_REASON_CANCELLED_BY_APP &&
             params.stopReason != JobParameters.STOP_REASON_USER &&
             params.stopReason != JobParameters.STOP_REASON_TIMEOUT
-        return UpdateDownloads.stop(running, retry) && retry
+        return UpdateDownloads.stop(this, running, retry) && retry
     }
 }
 
@@ -126,7 +126,7 @@ class UpdateService : Service() {
     }
 
     override fun onDestroy() {
-        signal?.let { UpdateDownloads.stop(it, retry = false) }
+        signal?.let { UpdateDownloads.stop(this, it, retry = false) }
         wakeLock?.let { if (it.isHeld) it.release() }
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

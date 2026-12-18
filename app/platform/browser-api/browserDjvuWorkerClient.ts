@@ -4,15 +4,12 @@ import type {
     IDjvuDocInfo,
     IDjvuOutlineRawItem,
     IDjvuPageInfo,
-    IDjvuPageLayerSummary,
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
-} from '@djvu-core/djvuLibreTypes';
+} from '@djvu-core/djvuTypes';
 import type { TBrowserDjvuWorkerRequest, TBrowserDjvuWorkerResponse } from '@app/platform/browser-api/browserDjvuEngine.worker';
-import type { IBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 import { getErrorMessage } from '@app/utils/error';
-import { BROWSER_RASTER_IO_WASM_PATH } from '@app/platform/browser-api/browserRasterIoWasm';
 import { postPrecompiledWasmModules, registerPrecompiledWasmModule, resolveWasmUrl } from '@app/platform/browser/loadWasmWithDeadline';
 import { isPrecompiledWasmModuleMessage, parsePrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
 import { readWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
@@ -31,14 +28,15 @@ export type {
     IDjvuDocInfo,
     IDjvuOutlineRawItem,
     IDjvuPageInfo,
-    IDjvuPageLayerSummary,
     IDjvuPageTextRaw,
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
-} from '@djvu-core/djvuLibreTypes';
+} from '@djvu-core/djvuTypes';
 
-/** Reads a component the DjVuLibre worker asked for by name, as a standalone `AT&T` file. */
+/** Reads a component the DjVu worker asked for by name, as a standalone `AT&T` file. */
 export type TDjvuComponentReader = (name: string) => Promise<Uint8Array>;
+
+type TWorkerCommand<T = TBrowserDjvuWorkerRequest> = T extends unknown ? Omit<T, 'id'> : never;
 
 export interface IDjvuWorker {
     readonly worker?: Worker | undefined;
@@ -46,7 +44,6 @@ export interface IDjvuWorker {
     getComponentDirectory(): Promise<IDjvuComponentDirectory | null>;
     getDocInfo(): Promise<IDjvuDocInfo>;
     getPageInfo(pageNumber: number): Promise<IDjvuPageInfo>;
-    getPageLayerSummary(pageNumber: number, defaultForegroundSubsample?: number): Promise<IDjvuPageLayerSummary>;
     renderPage(pageNumber: number, options?: IDjvuRenderPageOptions): Promise<IDjvuRenderedPage>;
     renderPageJpeg(
         pageNumber: number,
@@ -57,22 +54,6 @@ export interface IDjvuWorker {
         bytes: Uint8Array;
         width: number;
         height: number;
-    } | null>;
-    /** Full-resolution PNG encoded in the worker, or `null` when the caller must encode through Canvas. */
-    renderPagePng(pageNumber: number): Promise<IBrowserDjvuPagePng | null>;
-    renderMaskPbm(pageNumber: number): Promise<Uint8Array | null>;
-    renderBackgroundRgb(pageNumber: number): Promise<{
-        width: number;
-        height: number;
-        rgb: Uint8Array;
-    } | null>;
-    renderPagePpm(
-        pageNumber: number,
-        options?: Omit<IDjvuRenderPageOptions, 'pixelFormat'>,
-    ): Promise<{
-        width: number;
-        height: number;
-        ppm: Uint8Array;
     } | null>;
     getOutline(): Promise<IDjvuOutlineRawItem[]>;
     getPageNumberByUrl(url: string): Promise<number | null>;
@@ -103,6 +84,8 @@ export interface IBrowserDjvuWorkerOptions {
     admission?: BrowserHeavyWorkerAdmission;
     /** Desktop window lease client for retained-decoder residency and pressure reclaim; pass `null` for browser-only refs. */
     desktopLease?: RendererHeavyWorkClient | null;
+    /** Reopen a parked browser decoder from the same immutable source snapshot. */
+    reopen?: () => { initBytes: ArrayBuffer; hasComponents: boolean };
     /** Invoked after global memory pressure terminates this idle desktop worker so its owner can reopen lazily. */
     onReclaimed?: (() => void) | undefined;
 }
@@ -120,11 +103,11 @@ export function isDjvuWorkerReclaimedError(error: unknown): boolean {
 }
 
 /**
- * Creates a DjVuLibre WASM Web Worker client. Each command is admitted by the
+ * Creates a DjVu WASM Web Worker client. Each command is admitted by the
  * shared heavy-worker owner in the order it was issued, before it is posted;
  * between commands the lane parks with the most its engine's memory reached,
  * so an open document holds no slot while it is only viewed. An open
- * document's lane is never ended by memory pressure: its owner closes it.
+ * document stays pinned unless its source supports reopening the same revision.
  * On desktop Electron, worker creation and precompiled module handoff wait
  * until the window broker lease is admitted, and retained idle decoders report
  * residency to the window lease client so global pressure can evict them.
@@ -150,7 +133,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
     const lane = new BrowserWorkerLaneMemory({
         category: 'djvu',
         ...(options.admission ? { admission: options.admission } : {}),
-        ...(desktopLeased ? { reclaim: () => reclaimWorker() } : {}),
+        ...(desktopLeased || options.reopen ? { reclaim: () => reclaimWorker() } : {}),
     });
     const lifetime = new AbortController();
     // The open command sets the estimate from the document's initial bytes.
@@ -172,14 +155,9 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
     };
 
     const handleWorkerMessage = (event: MessageEvent<TBrowserDjvuWorkerResponse>) => {
-        // Keep the PNG encoder a worker compiled, so the next export's worker
-        // starts with it instead of fetching and compiling it again.
         const precompiled = parsePrecompiledWasmModuleMessage(event.data);
         if (precompiled !== null) {
-            if (
-                precompiled.path === resolveWasmUrl(browserWasmPath('evb-djvulibre.wasm')) ||
-                precompiled.path === resolveWasmUrl(BROWSER_RASTER_IO_WASM_PATH)
-            ) {
+            if (precompiled.path === resolveWasmUrl(browserWasmPath('evb-djvu.wasm'))) {
                 registerPrecompiledWasmModule(precompiled.path, precompiled.module, precompiled.digest);
             }
             return;
@@ -196,14 +174,22 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
             return;
         }
         pending.delete(response.id);
-        // Parked before the result settles, so the next command's turn finds the slot free.
         lane.observe(readWasmLinearMemorySample(Reflect.get(response, 'memory'), 'djvu'));
-        lane.park();
         if (response.ok) {
             entry.resolve(response.data);
         } else {
             entry.reject(createWorkerError(response.error, response.errorName));
         }
+    };
+
+    const stopWorker = () => {
+        if (componentChannel) {
+            componentChannel.port1.onmessage = null;
+            componentChannel.port1.close();
+            componentChannel = null;
+        }
+        worker?.terminate();
+        worker = null;
     };
 
     const shutdown = (error: unknown) => {
@@ -215,13 +201,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
             error instanceof Error || (typeof DOMException !== 'undefined' && error instanceof DOMException)
                 ? (error as Error)
                 : terminatedError();
-        if (componentChannel) {
-            componentChannel.port1.onmessage = null;
-            componentChannel.port1.close();
-            componentChannel = null;
-        }
-        worker?.terminate();
-        worker = null;
+        stopWorker();
         lifetime.abort(error);
         // Unregister retained decoder before releasing the lane so an active
         // desktop hold immediately reports retainDjvuDecoder: false.
@@ -234,6 +214,11 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
 
     const reclaimWorker = () => {
         if (terminated) {
+            return;
+        }
+        if (!desktopLeased && options.reopen) {
+            stopWorker();
+            lane.terminate();
             return;
         }
         shutdown(reclaimedError());
@@ -250,9 +235,11 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
         const created = new Worker(new URL('./browserDjvuEngine.worker.ts', import.meta.url), { type: 'module' });
         created.addEventListener('message', handleWorkerMessage);
         created.addEventListener('error', (event: ErrorEvent) => {
-            shutdown(new Error(event.message || 'DjVuLibre WASM worker crashed'));
+            if (worker === created) {
+                shutdown(new Error(event.message || 'DjVu WASM worker crashed'));
+            }
         });
-        postPrecompiledWasmModules(created, [browserWasmPath('evb-djvulibre.wasm')]);
+        postPrecompiledWasmModules(created, [browserWasmPath('evb-djvu.wasm')]);
         worker = created;
         if (isDesktopLeased() && unregisterRetainedDecoder === null) {
             unregisterRetainedDecoder = resolvedDesktopLease!.registerRetainedDjvuDecoder({
@@ -268,11 +255,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
         ensureWorkerStarted();
     }
 
-    const post = <T>(
-        activeWorker: Worker,
-        payload: Omit<TBrowserDjvuWorkerRequest, 'id'> | TBrowserDjvuWorkerRequest,
-        transfer: Transferable[],
-    ): Promise<T> => {
+    const post = <T>(activeWorker: Worker, payload: TWorkerCommand, transfer: Transferable[]): Promise<T> => {
         if (terminated) {
             return Promise.reject(getTerminationError());
         }
@@ -297,11 +280,54 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
         });
     };
 
-    const call = <T>(
-        payload: Omit<TBrowserDjvuWorkerRequest, 'id'> | TBrowserDjvuWorkerRequest,
-        transfer: Transferable[] = [],
-        preloadWasmPaths?: readonly string[],
-    ): Promise<T> => {
+    const openWorker = <T>(activeWorker: Worker, initBytes: ArrayBuffer, hasComponents: boolean) => {
+        const transfer: Transferable[] = [initBytes];
+        if (hasComponents && readComponent) {
+            const channel = new MessageChannel();
+            componentChannel = channel;
+            channel.port1.onmessage = (
+                event: MessageEvent<{
+                    id: number;
+                    name: string;
+                }>,
+            ) => {
+                const { id, name } = event.data;
+                void Promise.resolve()
+                    .then(() => readComponent(name))
+                    .then(
+                        (bytes) => {
+                            if (terminated || componentChannel !== channel) {
+                                return;
+                            }
+                            // Always transfer a fresh copy so transferring never detaches a cached/shared buffer.
+                            const buffer = bytes.slice().buffer;
+                            channel.port1.postMessage(
+                                {
+                                    id,
+                                    ok: true,
+                                    buffer,
+                                },
+                                [buffer],
+                            );
+                        },
+                        (error: unknown) => {
+                            if (terminated || componentChannel !== channel) {
+                                return;
+                            }
+                            channel.port1.postMessage({
+                                id,
+                                ok: false,
+                                error: getErrorMessage(error),
+                            });
+                        },
+                    );
+            };
+            transfer.push(channel.port2);
+        }
+        return post<T>(activeWorker, { type: 'open', initBytes, hasComponents }, transfer);
+    };
+
+    const call = <T>(payload: TWorkerCommand): Promise<T> => {
         if (terminated) {
             return Promise.reject(getTerminationError());
         }
@@ -320,17 +346,26 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 await admitting;
             }
             try {
+                const resume = worker === null && payload.type !== 'open' ? options.reopen?.() : undefined;
                 const activeWorker = ensureWorkerStarted();
-                if (preloadWasmPaths !== undefined && preloadWasmPaths.length > 0) {
-                    postPrecompiledWasmModules(activeWorker, preloadWasmPaths);
+                if (resume) {
+                    // Reopen and the original request share one admission. Other
+                    // work cannot evict this worker between the two messages.
+                    await openWorker(activeWorker, resume.initBytes, resume.hasComponents);
                 }
-                return await post<T>(activeWorker, payload, transfer);
+                if (payload.type === 'open') {
+                    return await openWorker<T>(activeWorker, payload.initBytes, payload.hasComponents);
+                }
+                return await post<T>(activeWorker, payload, []);
             } finally {
-                // A reply parked the lane; a command that never posted parks it again.
+                // Release only after the complete command, including any reopen.
                 lane.settle(!terminated && worker !== null);
             }
         });
-        admissionTurn = turn.catch(() => undefined);
+        admissionTurn = turn.then(
+            () => undefined,
+            () => undefined,
+        );
         return turn;
     };
 
@@ -347,57 +382,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 throw getTerminationError();
             }
             estimateBytes = BROWSER_PARKED_LANE_FLOOR_BYTES + initBytes.byteLength;
-            const transfer: Transferable[] = [initBytes];
-            if (hasComponents && readComponent) {
-                const channel = new MessageChannel();
-                componentChannel = channel;
-                channel.port1.onmessage = (
-                    event: MessageEvent<{
-                        id: number;
-                        name: string;
-                    }>,
-                ) => {
-                    const { id, name } = event.data;
-                    void Promise.resolve()
-                        .then(() => readComponent(name))
-                        .then(
-                            (bytes) => {
-                                if (terminated || componentChannel !== channel) {
-                                    return;
-                                }
-                                // Always transfer a fresh copy so transferring never detaches a cached/shared buffer.
-                                const buffer = bytes.slice().buffer;
-                                channel.port1.postMessage(
-                                    {
-                                        id,
-                                        ok: true,
-                                        buffer,
-                                    },
-                                    [buffer],
-                                );
-                            },
-                            (error: unknown) => {
-                                if (terminated || componentChannel !== channel) {
-                                    return;
-                                }
-                                channel.port1.postMessage({
-                                    id,
-                                    ok: false,
-                                    error: getErrorMessage(error),
-                                });
-                            },
-                        );
-                };
-                transfer.push(channel.port2);
-            }
-            await call<null>(
-                {
-                    type: 'open',
-                    initBytes,
-                    hasComponents,
-                },
-                transfer,
-            );
+            await call<null>({ type: 'open', initBytes, hasComponents });
         },
         getComponentDirectory: () => call<IDjvuComponentDirectory | null>({ type: 'getComponentDirectory' }),
         getDocInfo: () => call<IDjvuDocInfo>({ type: 'getDocInfo' }),
@@ -405,12 +390,6 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
             call<IDjvuPageInfo>({
                 type: 'getPageInfo',
                 pageNumber,
-            }),
-        getPageLayerSummary: (pageNumber: number, defaultForegroundSubsample?: number) =>
-            call<IDjvuPageLayerSummary>({
-                type: 'getPageLayerSummary',
-                pageNumber,
-                ...(defaultForegroundSubsample === undefined ? {} : { defaultForegroundSubsample }),
             }),
         renderPage: (pageNumber: number, options?: IDjvuRenderPageOptions) =>
             call<IDjvuRenderedPage>({
@@ -425,39 +404,6 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 targetWidth,
                 targetHeight,
                 quality,
-            }),
-        renderPagePng: (pageNumber: number) =>
-            call<IBrowserDjvuPagePng | null>(
-                {
-                    type: 'renderPagePng',
-                    pageNumber,
-                },
-                [],
-                [BROWSER_RASTER_IO_WASM_PATH],
-            ),
-        renderMaskPbm: (pageNumber: number) =>
-            call<Uint8Array | null>({
-                type: 'renderMaskPbm',
-                pageNumber,
-            }),
-        renderBackgroundRgb: (pageNumber: number) =>
-            call<{
-                width: number;
-                height: number;
-                rgb: Uint8Array;
-            } | null>({
-                type: 'renderBackgroundRgb',
-                pageNumber,
-            }),
-        renderPagePpm: (pageNumber: number, options?: Omit<IDjvuRenderPageOptions, 'pixelFormat'>) =>
-            call<{
-                width: number;
-                height: number;
-                ppm: Uint8Array;
-            } | null>({
-                type: 'renderPagePpm',
-                pageNumber,
-                ...(options ? { options } : {}),
             }),
         getOutline: () => call<IDjvuOutlineRawItem[]>({ type: 'getOutline' }),
         getPageNumberByUrl: (url: string) =>

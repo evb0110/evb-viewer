@@ -13,8 +13,7 @@ import { createFileSystemFileHandle, MemoryStorage } from '@tests/unit/app/platf
 
 const state = vi.hoisted(() => ({
     store: null as BrowserDocumentStore | null,
-    worker: vi.fn(),
-    canUseWorker: vi.fn(() => true),
+    engine: vi.fn(),
 }));
 vi.mock('@app/platform/browserDocumentStore', async (original) => ({
     ...(await original<typeof TBrowserDocumentStore>()),
@@ -25,10 +24,8 @@ vi.mock('@app/platform/browserDocumentStore', async (original) => ({
         return state.store;
     },
 }));
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (original) => ({
-    ...(await original<typeof import('@app/platform/browser-api/browserPageOpsWorkerClient')>()),
-    canUseBrowserPageOpsWorker: () => state.canUseWorker(),
-    runBrowserPageOpsWorkerRequest: (...args: unknown[]) => state.worker(...args),
+vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
+    runBrowserEngine: (...args: unknown[]) => state.engine(...args),
 }));
 
 afterEach(() => {
@@ -50,15 +47,18 @@ it.each([false, true])('browser recovery keeps the source and rolls back a refus
     });
     onTestFinished(() => store.release(ref));
     const before = await store.getDocumentRevision(ref);
-    state.worker.mockImplementation(async (_type: string, request: { sources: Blob[] }) => {
-        const bytes = new Uint8Array(await request.sources[0]!.arrayBuffer());
+    state.engine.mockImplementation(async (_job: unknown, inputs: readonly Blob[]) => {
+        const bytes = new Uint8Array(await inputs[0]!.arrayBuffer());
         if (new TextDecoder().decode(bytes).includes('99 0 obj') || refuseRetry) {
-            return { status: 'failed', error: { code: 'corrupt-xref', message: 'PDF object 7 0 is not at its xref offset' } };
+            throw Object.assign(new Error('PDF object 7 0 is not at its xref offset'), { code: 'corrupt-xref' });
         }
         const pdf = await PDFDocument.load(bytes);
         pdf.removePage(0);
         const data = await pdf.save();
-        return { status: 'written', pageCount: 1, length: data.byteLength, data };
+        return {
+            output: new Blob([data as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }),
+            report: { pageCount: 1, bytes: data.byteLength, appended: false, data: null },
+        };
     });
     const repairWorkingCopy = vi.fn(async () => {
         await store.write(ref, healthy, { expectedDocumentRevisionToken: (await store.getDocumentRevision(ref)).token });
@@ -89,7 +89,7 @@ it.each([false, true])('browser recovery keeps the source and rolls back a refus
         await expect(pending).resolves.toMatchObject({ success: true, pageCount: 1 });
         expect((await PDFDocument.load(await store.read(ref))).getPageCount()).toBe(1);
     }
-    expect(state.worker).toHaveBeenCalledTimes(2);
+    expect(state.engine).toHaveBeenCalledTimes(2);
     expect(repairWorkingCopy).toHaveBeenCalledTimes(1);
     expect(original).toEqual(new Uint8Array(await readFile(resolve(fixtures, 'object-identity.pdf'))));
 });

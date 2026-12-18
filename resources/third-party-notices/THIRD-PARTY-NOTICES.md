@@ -1,21 +1,25 @@
 # Third-Party Notices
 
-EVB Viewer bundles the following third-party tools as platform
+EVB Viewer bundles the following third-party components and platform
 resources. Each component remains under its own license; the full license
 texts are included in the `licenses/` directory alongside this file.
 
-## PDF tile rasterizer (Hayro 0.10.0)
+## PDF reader and tile rasterizer (`evb-pdf-rs` v0.1.4 / Hayro 0.10.0)
 
-- Upstream: https://github.com/LaurenzV/hayro (`hayro` 0.10.0, `hayro-interpret` 0.10.0,
+- Upstream: https://github.com/evb0110/evb-pdf-rs (`v0.1.4`, commit
+  `6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f`, MIT) and
+  https://github.com/LaurenzV/hayro (`hayro` 0.10.0, `hayro-interpret` 0.10.0,
   `hayro-syntax` 0.10.0, `hayro-font` 0.6.0, `hayro-cmap` 0.1.2,
   `hayro-jpeg2000` 0.6.0, `hayro-jbig2` 0.5.0, `hayro-ccitt` 0.6.0,
   `hayro-postscript` 0.2.0)
 - License: Apache License 2.0 or MIT (`licenses/Apache-2.0.txt`,
   `licenses/Hayro-and-Rust-PDF-Crates.txt`)
-- Bundled as: `evb-pdf-tile.wasm` in the application archive, consumed from
-  `evb0110/evb-pdf-rs` (`v0.1.3`, commit `61e4c72312df3b658bb684c1bd3842b1edc64998`)
-  with Hayro features `embed-fonts` and `embed-cmaps`.
-- Embedded third-party assets compiled into `evb-pdf-tile.wasm`:
+- Bundled as: `evb-pdf-reader.wasm` and `evb-pdf-tile.wasm` in the application
+  archive (and statically linked via the `evb-pdf-reader` and `evb-pdf-tile`
+  crates into `evb-engine`), built with Hayro features `embed-fonts` and
+  `embed-cmaps`.
+- Embedded third-party assets compiled into `evb-pdf-tile.wasm`,
+  `evb-pdf-reader.wasm`, and `evb-engine`:
   - **PDFium / Foxit Standard 14 Type 1 fonts** (`hayro-font` 0.6.0 `embed-fonts`:
     `FoxitSans*.pfb`, `FoxitFixed*.pfb`, `FoxitSerif*.pfb`, `FoxitSymbol.pfb`,
     `FoxitDingbats.pfb`): Copyright 2014 PDFium Authors. Original code copyright
@@ -25,14 +29,15 @@ texts are included in the `licenses/` directory alongside this file.
     `assets/cmaps.brotli`, generated from Adobe `cmap-resources` via
     https://github.com/LaurenzV/cmap-resources/tree/hayro): Copyright 1990-2023
     Adobe. Licensed under BSD-3-Clause (`licenses/Adobe-CMap-BSD-3-Clause.txt`).
-  - **ICC color profiles** (`hayro-interpret` 0.10.0 and `hayro-jpeg2000` 0.6.0 /
-    0.3.5: `CGATS001Compat-v2-micro.icc` and `ProPhoto-v2-micro.icc` from
+  - **ICC color profiles** (`hayro-interpret` 0.10.0 and `hayro-jpeg2000` 0.6.0:
+    `CGATS001Compat-v2-micro.icc` and `ProPhoto-v2-micro.icc` from
     https://github.com/saucecontrol/Compact-ICC-Profiles, and `LAB.icc` generated
     with LCMS2): CC0 1.0 Universal (`licenses/CC0-1.0.txt`).
-- Key statically linked transitive Rust crates in `evb-pdf-tile.wasm`:
+- Key statically linked transitive Rust crates in `evb-pdf-rs` `v0.1.4`
+  (`evb-pdf-tile.wasm`, `evb-pdf-reader.wasm`) and `evb-engine`:
   - [zune-jpeg 0.5.16-rc4 and zune-core 0.5.4](https://github.com/etemesi254/zune-image/tree/8fa2e50c31750f50768bd2eb919f4b7fc0c9e745),
-    also used in the PDF tools. Copyright (c) zune-image developers.
-    MIT license (`licenses/Hayro-and-Rust-PDF-Crates.txt`).
+    used by Hayro, `evb-image-codecs`, and `evb-engine`. Copyright (c) zune-image
+    developers. MIT license (`licenses/Hayro-and-Rust-PDF-Crates.txt`).
   - `brotli` 8.0.4 (with `brotli-decompressor` 5.0.3, `alloc-no-stdlib` 2.0.4,
     `alloc-stdlib` 0.2.4): BSD-3-Clause AND MIT (`licenses/Brotli-BSD-3-Clause-MIT.txt`).
   - `yoke` 0.8.4, `yoke-derive` 0.8.4, `zerofrom` 0.1.8, `zerofrom-derive` 0.1.8
@@ -40,29 +45,55 @@ texts are included in the `licenses/` directory alongside this file.
   - `vello_cpu` 0.4.0, `vello_common` 0.4.0, `glifo` 0.5.0, `kurbo` 0.13.1,
     `polycool` 0.4.0, `peniko` 0.6.1, `color` 0.3.3, `fearless_simd` 1.3.0,
     `fearless_simd_macros` 0.1.0, `linebender_resource_handle` 0.1.1 (Apache-2.0 OR MIT);
-    `moxcms` 0.8.2, `pic-scale` 0.7.16, `pxfm` 0.2.1 (BSD-3-Clause OR Apache-2.0);
-    `ab_glyph_rasterizer` 0.1.10 (Apache-2.0); `phf` 0.13.1 crates (MIT);
-    `foldhash` 0.2.0 and `zlib-rs` 0.6.9 (Zlib); `font-types` 0.12.7, `read-fonts` 0.46.0 & 0.47.0,
-    `skrifa` 0.49.0 & 0.50.0, `euclid` 0.22.14, `guillotiere` 0.7.0,
-    `siphasher` 1.0.5, `arrayvec` 0.7.9, `num-traits` 0.2.19, `fastrand` 2.5.0,
-    `stable_deref_trait` 1.2.1 (MIT OR Apache-2.0). Copyright and permission
-    notices: `licenses/Hayro-and-Rust-PDF-Crates.txt` and `licenses/Apache-2.0.txt`.
+    `moxcms` 0.8.2, `pic-scale` 0.7.16 & 0.7.17, `pxfm` 0.2.1 & 0.2.2 (BSD-3-Clause OR Apache-2.0);
+    `ab_glyph_rasterizer` 0.1.10 (Apache-2.0); `phf` 0.13.1 crates and `synstructure` 0.14.0 (MIT);
+    `foldhash` 0.2.0 and `zlib-rs` 0.6.8 & 0.6.9 (Zlib); `font-types` 0.12.7,
+    `read-fonts` 0.46.0 & 0.47.0, `skrifa` 0.49.0 & 0.50.0, `euclid` 0.22.14,
+    `guillotiere` 0.7.0, `siphasher` 1.0.5, `arrayvec` 0.7.9, `num-traits` 0.2.19,
+    `fastrand` 2.5.0, `stable_deref_trait` 1.2.1, `autocfg` 1.5.1 (MIT OR Apache-2.0).
+    Copyright and permission notices: `licenses/Hayro-and-Rust-PDF-Crates.txt` and
+    `licenses/Apache-2.0.txt`.
 
-## Standard fallback fonts and Rust PDF crates (page tool engine)
+## Shared Rust document engine (`evb-engine`)
 
-- Both Rust renderers use the same 14 PDFium / Foxit fonts supplied by
-  `hayro-font` 0.6.0. Copyright 2014 PDFium Authors, original code copyright
-  2014 Foxit Software Inc. See `licenses/Foxit-PDFium-BSD-3-Clause.txt`.
-- The page tool uses multi-character mappings from the Adobe Glyph List 2.0
+EVB Viewer ships a pure-Rust document engine (native desktop `evb-engine`,
+Android `libevb_engine.so`, and browser `evb-engine.wasm` /
+`evb-engine-threads.wasm`) linking `native/pdf-page-ops` and the Rust document
+crates; no C or C++ PDF, OCR, DjVu, or image libraries ship.
+
+- Uses the same 14 PDFium / Foxit fonts supplied by `hayro-font` 0.6.0.
+  Copyright 2014 PDFium Authors, original code copyright 2014 Foxit Software
+  Inc. See `licenses/Foxit-PDFium-BSD-3-Clause.txt`.
+- Uses multi-character mappings from the Adobe Glyph List 2.0
   (https://github.com/adobe-type-tools/agl-aglfn), copyright 2002-2019 Adobe.
   See `licenses/Adobe-Glyph-List.txt` for the BSD-3-Clause license.
-- Both engines embed the Adobe CMap resources described above via
-  `hayro-cmap` 0.1.2. The page tool engine uses them for CJK text extraction.
-- `evb-pdf-page-ops.wasm` also statically links `subsetter` 0.2.6 (MIT OR
-  Apache-2.0; upstream `NOTICE` acknowledges MIT-licensed code adapted from
-  `ttf-parser` and `fonttools`, reproduced in `licenses/Hayro-and-Rust-PDF-Crates.txt`),
-  `hayro-jpeg2000` 0.3.5 (Apache-2.0 OR MIT, with CC0-1.0 ICC profiles),
-  `unicode-linebreak` 0.1.5 (Apache-2.0), and `yoke` / `zerofrom` (Unicode-3.0).
+- Embeds the predefined Adobe CMap resources described above via
+  `hayro-cmap` 0.1.2 for CJK search and text extraction. See
+  `licenses/Adobe-CMap-BSD-3-Clause.txt`.
+- Embeds Tesseract 5.5.3's unmodified glyphless PDF font (`pdf.ttf`,
+  Apache-2.0, Copyright 2020 Google Inc., SHA-256
+  `c7845420925a23d88ed830a63957b8af85a66a8daf8d9fc90e843673b2ef1a59`) together
+  with its 210-byte `CIDToGIDMap` stream for searchable OCR PDF text layers.
+  See `licenses/Apache-2.0.txt`.
+- Statically links:
+  - `subsetter` 0.2.6 (MIT OR Apache-2.0; upstream `NOTICE` attributes
+    MIT-licensed code adapted from `ttf-parser` and `fonttools`, reproduced in
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`).
+  - `hayro-jpeg2000` 0.6.0 (Apache-2.0 OR MIT, Copyright (c) The Hayro Authors,
+    https://github.com/LaurenzV/hayro, with CC0-1.0 ICC profiles), locally
+    patched at `native/hayro-jpeg2000` for Poppler/OpenJPEG 2.5.4 9/7 rounding
+    parity, raw-component Poppler decoding, 64-bit SWAR branchless MQ decoding,
+    and WASM SIMD128 acceleration (`licenses/Apache-2.0.txt`,
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`, `licenses/CC0-1.0.txt`).
+  - `zune-jpeg` 0.5.16-rc4 / `zune-core` 0.5.4 (MIT,
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`).
+  - `jpeg-encoder` 0.7.1 (`https://github.com/vstroebel/jpeg-encoder`,
+    (MIT OR Apache-2.0) AND IJG; Copyright (c) 2021 Volker Ströbel; IJG-derived
+    FDCT portions governed by the IJG terms in `licenses/IJG-libjpeg.txt`).
+    This software is based in part on the work of the Independent JPEG Group.
+  - `unicode-linebreak` 0.1.5 (Apache-2.0), `zlib-rs` 0.6.8 & 0.6.9 (Zlib,
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`), and ICU4X `yoke` / `zerofrom`
+    crates (Unicode-3.0, `licenses/Unicode-3.0.txt`).
 
 ## PDF page layer CSS and font tables (adapted from Mozilla PDF.js)
 
@@ -73,65 +104,61 @@ texts are included in the `licenses/` directory alongside this file.
   Mozilla Foundation. EVB Viewer modified these layer styles for its
   independent Rust/DOM viewer and does not ship the PDF.js worker or runtime
   asset trees.
-- The Rust page engine in `evb-pdf-page-ops.wasm` also uses adapted standard
-  font metrics, encodings and glyph mappings (Copyright 2012 Mozilla
-  Foundation) and standard font aliases (Copyright 2015 Mozilla Foundation)
-  from Mozilla PDF.js under the same Apache License 2.0.
+- `evb-pdf-reader` (shipped in `evb-pdf-reader.wasm` and linked into
+  `evb-engine`) also uses adapted standard font metrics, encodings and glyph
+  mappings (Copyright 2012 Mozilla Foundation) and standard font aliases
+  (Copyright 2015 Mozilla Foundation) from Mozilla PDF.js under the same
+  Apache License 2.0.
 
-## Tesseract OCR
+## OCR engine (`tesseroxide` 0.1.0 / Tesseract 5.5.3 / Leptonica 1.87.0)
 
-- Upstream: https://github.com/tesseract-ocr/tesseract and https://github.com/DanBloomberg/leptonica
-- License: Apache License 2.0 (`licenses/Apache-2.0.txt`); Leptonica (`licenses/Leptonica.txt`)
-- Bundled as: `evb-tesseract.wasm` and `evb-tesseract.mjs` in the application archive, Tesseract 5.5.3 and Leptonica 1.82.0 compiled to WebAssembly with Emscripten (`licenses/Emscripten.txt`), statically including zlib (`licenses/zlib.txt`) and Tesseract's glyphless PDF font.
-- Tesseract 5.5.3's glyphless PDF font (`pdf.ttf`, Apache License 2.0) is also compiled unmodified into the page tool engine `evb-pdf-page-ops.wasm`, which embeds it, with the `CIDToGIDMap` stream Tesseract's PDF renderer writes, in the searchable text layers OCR saves into PDFs.
+- Upstream: https://github.com/cafercangundogdu/tesseroxide/tree/73fcacee1ab95792df9aa6c8bf56deaa6177908f
+  (`tesseroxide` 0.1.0, crates.io archive SHA-256
+  `293c925d4c49f485b8457e3440c280a1e192fecdc155cc5fb8c38392a2e446e3`,
+  Copyright 2026 The tesseroxide Authors), derived from
+  https://github.com/tesseract-ocr/tesseract and
+  https://github.com/DanBloomberg/leptonica.
+- Bundled as: pure-Rust OCR recognizer (`native/evb-ocr` and
+  `native/evb-ocr-inference`) compiled into `evb-engine` (desktop `evb-engine`,
+  Android `libevb_engine.so`, and browser `evb-engine.wasm` /
+  `evb-engine-threads.wasm`). EVB keeps the model reader, page layout analysis,
+  LSTM inference, and result modules (omitting upstream CLI, image file codecs,
+  output renderers, Python bindings, fixtures, and thread pool) and adds
+  float32 weight reading, configurable word-spacing thresholds, consistent
+  `libc++` layout ordering, and WASM SIMD128 kernels.
+- License and retained upstream notices:
+  - **tesseroxide 0.1.0 & Tesseract OCR 5.5.3** (with 5.5.3 to 5.5.4 changes):
+    Apache License 2.0 (`licenses/Apache-2.0.txt`,
+    `licenses/tesseroxide-NOTICE.txt`).
+  - **Leptonica 1.87.0**: BSD-2-Clause; Copyright (C) 2001-2020 Leptonica;
+    Copyright (C) 2017 Milner Technologies, Inc. (`licenses/Leptonica.txt`).
+  - **C++ standard library sorting algorithms** (`cxxsort.rs`, `page/sort.rs`):
+    LLVM `libc++` and Microsoft STL (Apache-2.0 WITH LLVM-exception;
+    Copyright (c) Microsoft Corporation) and HP/SGI STL 3.x (Copyright (c) 1994
+    Hewlett-Packard Company; Copyright (c) 1996, 1997 Silicon Graphics Computer
+    Systems, Inc.). Full retained notices: `licenses/tesseroxide-NOTICE.txt`.
 
-## Tesseract language models (tessdata_best)
+## OCR language models (`tessdata_best`)
 
 - Upstream: https://github.com/tesseract-ocr/tessdata_best
-- Modified: LSTM weights stored as float32; distributed from https://github.com/evb0110/evb-ocr-models
+- Modified: float32 re-encodings of the pinned upstream `tessdata_best` models
+  and EVB's Syriac model, hosted at https://github.com/evb0110/evb-ocr-models
+  (commit `2fa989c591b7ea28b54d956878ab3a995a319912`).
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
-- Bundled as: `tesseract/tessdata/*.traineddata`.
+- Bundled as: default languages (`eng`, `rus`) under `tesseract/tessdata/` in
+  packaged desktop builds; additional languages download on demand (browser and
+  Android download all verified models on demand).
 
-## qpdf
+## djvu-rs 0.46.0
 
-- Upstream: https://github.com/qpdf/qpdf
-- License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
-- Bundled as: `evb-qpdf.wasm` and `evb-qpdf.mjs` in the application archive.
-
-## DjVuLibre
-
-- Upstream: https://djvu.sourceforge.net/
-- License: GNU General Public License, version 2 or later
-  (`licenses/GPL-2.0.txt`)
-- Bundled as: `evb-djvulibre.wasm` and `evb-djvulibre.mjs` in the application
-  archive, DjVuLibre 3.5.30 compiled to WebAssembly with Emscripten
-  (`licenses/Emscripten.txt`), statically including Emscripten's Independent
-  JPEG Group libjpeg port (`licenses/IJG-libjpeg.txt`). Built with the
-  single-threaded Emscripten patch
-  `scripts/patches/djvulibre-3.5.30-emscripten-nothreads.patch` by
-  `scripts/build-djvulibre-wasm.sh`.
-- This software is based in part on the work of the Independent JPEG Group.
-
-## libjpeg-turbo 3.1.2 (browser page tool engine)
-
-- Upstream: https://libjpeg-turbo.org/
-- License: IJG and Modified (3-clause) BSD licenses
-  (`licenses/libjpeg-turbo-3.1.2.txt`, `licenses/libjpeg-turbo-3.1.2-README.ijg.txt`)
-- Bundled as: its 8-bit decompressor, statically linked into the page tool
-  WebAssembly engine `evb-pdf-page-ops.wasm`, unmodified.
-- This software is based in part on the work of the Independent JPEG Group.
-
-## OpenJPEG 2.5.4 and wasi-libc (browser page tool engine)
-
-- Upstream: https://www.openjpeg.org/, https://github.com/WebAssembly/wasi-libc
-- License: BSD 2-Clause (`licenses/OpenJPEG-2.5.4.txt`); wasi-libc under
-  MIT (`licenses/wasi-libc.txt`), its musl parts under MIT
-  (`licenses/musl.txt`).
-- Bundled as: OpenJPEG's decoder and the wasi-libc members `strcmp`, `atoi`,
-  `lrintf`, `qsort` and `fmaf`, statically linked into the page tool
-  WebAssembly engine `evb-pdf-page-ops.wasm`. OpenJPEG carries one change, the
-  patch `native/pdf-image-combine/src/jpx_wasm/openjpeg-2.5.4-dwt-fma.patch`
-  in the EVB Viewer repository.
+The application bundles `djvu-rs` 0.46.0 and its BZZ, IFF, IW44, and JB2 codecs
+in `evb-djvu.wasm` and `evb-engine`. The local `djvu-iw44` 0.46.0 patch at
+`native/evb-djvu/vendor/djvu-iw44` (upstream commit
+`c8e86c93214f9f10093c2c696945cfef0c9e500d`) adjusts the grayscale plane
+admission check for large grayscale images.
+Upstream: https://github.com/matyushkin/djvu-rs
+MIT license, Copyright (c) 2026 Lev Matyushkin.
+See `licenses/djvu-rs-MIT.txt`.
 
 ## Microsoft Visual C++ runtime (Windows)
 
@@ -139,26 +166,29 @@ texts are included in the `licenses/` directory alongside this file.
 - License: Microsoft Visual C++ Redistributable terms; redistributed
   unmodified as permitted for application-local deployment.
 - Bundled as: `msvcp140*.dll`, `vcruntime140*.dll`, and `concrt140.dll` beside
-  each Windows native tool that imports them.
+  each Windows native executable (`evb-engine.exe`,
+  `evb-windows-job-launcher.exe`) that imports them.
 
-## DejaVu Sans 2.37
+## Annotation and UI fonts
 
-- Upstream: https://github.com/dejavu-fonts/dejavu-fonts
-- License: Bitstream Vera font license and DejaVu public-domain changes.
-  The complete notice is in `licenses/DejaVu.txt`.
-- Bundled as: the annotation editor font and font bytes in the native PDF writer.
+The annotation editor and native PDF writer embed unchanged font programs from
+`public/fonts/annotation/`:
 
-## Source availability
+- **DejaVu Sans 2.37**
+  (https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37):
+  Bitstream Vera font license and DejaVu public-domain changes. The complete
+  notice is in `licenses/DejaVu.txt` (and `public/fonts/annotation/LICENSE.txt`);
+  source receipt in `DejaVu-source.txt`.
+- **Noto Sans Hebrew Regular 3.001** (Copyright 2022 The Noto Project Authors):
+  SIL Open Font License 1.1 (`public/fonts/annotation/NotoSansHebrew-OFL.txt`
+  and `public/fonts/annotation/NotoSansHebrew-NOTICE.txt`).
+- **Noto Sans Syriac Regular** (Copyright 2018 Google Inc.): SIL Open Font
+  License 1.1 (`public/fonts/annotation/NotoSansSyriac-OFL.txt` and
+  `public/fonts/annotation/NotoSansSyriac-NOTICE.txt`).
 
-DjVuLibre is distributed under the GNU GPL (GPL-2.0-or-later). EVB Viewer
-builds the DjVuLibre WebAssembly engine with the patch and build script in the
-EVB Viewer repository (`scripts/build-djvulibre-wasm.sh` and
-`scripts/patches/djvulibre-3.5.30-emscripten-nothreads.patch`). Its complete
-corresponding source code is available from the upstream project page listed
-above.
-
-Requests about the exact source of any bundled GPL-covered build can be filed
-at https://github.com/evb0110/evb-viewer.
+The UI also bundles Noto Sans variable WOFF2 webfonts under
+`public/fonts/noto-sans/` (SIL Open Font License 1.1,
+`public/fonts/noto-sans/OFL.txt`).
 
 ## T3 Code provider handling and chat UI
 

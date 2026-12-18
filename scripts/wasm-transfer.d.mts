@@ -41,7 +41,6 @@ export interface IRestoreTransferOptions {
     archive: string;
     destination: string;
     expected: IExpectedTransfer;
-    desktop?: boolean;
     verify?: (file: string, workflow: string) => ITransferAttestation[];
 }
 

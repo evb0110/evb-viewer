@@ -286,8 +286,9 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
     },
     scanCleanup: {
         getSupport: DIRECT,
-        getPreviewPageFacts: long('scan-cleanup:preview:page-facts'),
-        readPreviewSourcePlane: long('scan-cleanup:preview:source-plane'),
+        preview: long('scan-cleanup:preview'),
+        cancelPreview: 'scan-cleanup:preview:cancel',
+        onPreviewRaw: { event: 'scan-cleanup:preview:raw' },
         resolvePlacementAnchorCalibration: 'scan-cleanup:placement-anchor-calibration',
         detectAll: 'scan-cleanup:detect-all',
         cancelDetection: 'scan-cleanup:detect-all:cancel',

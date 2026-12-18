@@ -18,16 +18,9 @@ const PARITY_PAGES = [
     // Page 2 is the 300 dpi page of this mixed-density document.
     { fixture: 'mixed-dpi.djvu', page: 2 },
 ];
-const PNG_FILTER_UP = 2;
-// Chromium encodes a Canvas as 8-bit RGBA PNG even when every pixel is opaque.
-const CANVAS_PNG_COLOR_TYPE = 6;
-
 let server: Server;
 let origin = '';
 let temporaryDirectory = '';
-let rasterIoAvailable = true;
-let rasterIoRequests = 0;
-
 interface IExportedPng {
     actionMs: number;
     bytesBase64: string;
@@ -56,20 +49,15 @@ beforeAll(async () => {
         });
     await Promise.all([
         bundle('tests/integration/browser/browserDjvuPngExportAcceptanceEntry.ts', 'entry.js'),
+        bundle('app/platform/browser-api/engine.worker.ts', 'engine.js'),
         bundle('app/platform/browser-api/browserDjvuEngine.worker.ts', 'djvu-worker.js'),
     ]);
     const files = new Map<string, { path: string; type: string }>([
+        ['/engine.worker.ts', { path: join(temporaryDirectory, 'engine.js'), type: 'text/javascript' }],
         ['/entry.js', { path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript' }],
         ['/browserDjvuEngine.worker.ts', { path: join(temporaryDirectory, 'djvu-worker.js'), type: 'text/javascript' }],
-        [browserWasmPath('evb-djvulibre.mjs'), { path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs'), type: 'text/javascript' }],
-        [
-            browserWasmPath('evb-djvulibre.wasm'),
-            { path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm'), type: 'application/wasm' },
-        ],
-        [
-            browserWasmPath('evb-raster-io.wasm'),
-            { path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm' },
-        ],
+        [browserWasmPath('evb-djvu.wasm'), { path: resolve(process.cwd(), 'public/wasm/evb-djvu.wasm'), type: 'application/wasm' }],
+        [browserWasmPath('evb-engine.wasm'), { path: resolve(process.cwd(), 'public/wasm/evb-engine.wasm'), type: 'application/wasm' }],
         ...PARITY_PAGES.map(
             ({ fixture }) => [`/fixtures/${fixture}`, { path: join(FIXTURES, fixture), type: 'application/octet-stream' }] as const,
         ),
@@ -81,14 +69,6 @@ beforeAll(async () => {
             response.writeHead(200, { 'content-type': 'text/html' });
             response.end('<!doctype html><title>Browser DjVu PNG export acceptance</title><script type="module" src="/entry.js"></script>');
             return;
-        }
-        if (pathname === browserWasmPath('evb-raster-io.wasm')) {
-            rasterIoRequests += 1;
-            if (!rasterIoAvailable) {
-                response.writeHead(404, { 'cache-control': 'no-store' });
-                response.end();
-                return;
-            }
         }
         void readFile(file.path).then((body) => {
             // Uncached, so each export's worker fetches and compiles its WASM again.
@@ -133,21 +113,6 @@ function readReference(page: Page, fixture: string, pageNumber: number) {
         ([path, number]) => Reflect.get(globalThis, '__evbReadDjvuReferencePixels')(path, number),
         [`/fixtures/${fixture}`, pageNumber],
     );
-}
-
-async function exportWithRasterIo(page: Page, fixture: string, pageNumber: number, available: boolean) {
-    rasterIoAvailable = available;
-    const requestsBefore = rasterIoRequests;
-    try {
-        const exported = await exportPng(page, fixture, pageNumber);
-        return {
-            actionMs: exported.actionMs,
-            bytes: Buffer.from(exported.bytesBase64, 'base64'),
-            rasterIoRequests: rasterIoRequests - requestsBefore,
-        };
-    } finally {
-        rasterIoAvailable = true;
-    }
 }
 
 /** Walks the PNG chunk list and inflates the image data, independent of EVB code. */
@@ -202,16 +167,6 @@ function decodedRgb(bytes: Buffer) {
     return { width: decoded.width, height: decoded.height, rgb, alpha };
 }
 
-function countDifferingPixels(left: Buffer, right: Buffer) {
-    let differing = 0;
-    for (let offset = 0; offset < left.length; offset += 3) {
-        if (left[offset] !== right[offset] || left[offset + 1] !== right[offset + 1] || left[offset + 2] !== right[offset + 2]) {
-            differing += 1;
-        }
-    }
-    return differing;
-}
-
 async function sha256(bytes: Buffer) {
     const { createHash } = await import('node:crypto');
     return createHash('sha256').update(bytes).digest('hex');
@@ -221,66 +176,29 @@ function pixelsPerMetre(dpi: number) {
     return Math.max(1, Math.round(dpi / 0.0254));
 }
 
-/**
- * The main thread keeps the encoder a DjVu worker compiled and hands it to the
- * next one, so each lane runs in its own page: the Canvas page never has it.
- */
-interface ILanePages {
-    wasm: Page;
-    canvas: Page;
-}
-
-async function openLanePages(browser: Awaited<ReturnType<typeof connectOrLaunchChromium>>): Promise<ILanePages> {
-    return {
-        wasm: await openHarness(browser),
-        canvas: await openHarness(browser),
-    };
-}
-
-async function expectRasterIoMatchesCanvas(pages: ILanePages, fixture: string, pageNumber: number) {
-    const reference = await readReference(pages.wasm, fixture, pageNumber);
-    const wasm = await exportWithRasterIo(pages.wasm, fixture, pageNumber, true);
-    const canvas = await exportWithRasterIo(pages.canvas, fixture, pageNumber, false);
-    const label = `${fixture} page ${pageNumber}`;
-
-    // DjVuLibre renders opaque pages, so dropping alpha loses nothing.
-    expect(reference.nonOpaquePixels, label).toBe(0);
-    const wasmStructure = readPngStructure(wasm.bytes);
-    const canvasStructure = readPngStructure(canvas.bytes);
-    // The raster I/O encoder writes RGB with the Up filter on every row; the
-    // fallback is the browser's own Canvas PNG.
-    expect(wasmStructure.colorType, label).toBe(2);
-    expect([...wasmStructure.filters], label).toEqual([PNG_FILTER_UP]);
-    expect(canvas.rasterIoRequests, label).toBeGreaterThan(0);
-    expect(canvasStructure.colorType, label).toBe(CANVAS_PNG_COLOR_TYPE);
-    expect(canvas.bytes.equals(wasm.bytes), label).toBe(false);
-
-    const wasmPixels = decodedRgb(wasm.bytes);
-    const canvasPixels = decodedRgb(canvas.bytes);
-    expect([wasmPixels.width, wasmPixels.height], label).toEqual([reference.width, reference.height]);
-    expect([canvasPixels.width, canvasPixels.height], label).toEqual([reference.width, reference.height]);
-    expect(canvasPixels.alpha?.every((value) => value === 255) ?? true, label).toBe(true);
-    expect(countDifferingPixels(wasmPixels.rgb, canvasPixels.rgb), label).toBe(0);
-    expect(await sha256(wasmPixels.rgb), label).toBe(reference.rgbSha256);
-
-    for (const structure of [wasmStructure, canvasStructure]) {
-        expect(
-            structure.types.filter((type) => type === 'pHYs'),
-            label,
-        ).toHaveLength(1);
-        expect(structure.types.indexOf('pHYs'), label).toBeLessThan(structure.types.indexOf('IDAT'));
-        expect(structure.physical, label).toEqual({ x: pixelsPerMetre(reference.dpi), y: pixelsPerMetre(reference.dpi), unit: 1 });
-    }
-    return { reference, wasm, canvas };
-}
-
-describe('browser DjVu PNG export through raster I/O WASM in Chromium', () => {
-    it('writes the same RGB pixels and density as Canvas PNG on real DjVu pages', async () => {
+describe('browser DjVu PNG export in Chromium', () => {
+    it('preserves the viewer RGB pixels and density on real DjVu pages', async () => {
         const browser = await connectOrLaunchChromium();
         try {
-            const pages = await openLanePages(browser);
+            const page = await openHarness(browser);
             for (const { fixture, page: pageNumber } of PARITY_PAGES) {
-                await expectRasterIoMatchesCanvas(pages, fixture, pageNumber);
+                const reference = await readReference(page, fixture, pageNumber);
+                const result = await exportPng(page, fixture, pageNumber);
+                const bytes = Buffer.from(result.bytesBase64, 'base64');
+                const label = `${fixture} page ${pageNumber}`;
+                const structure = readPngStructure(bytes);
+                const pixels = decodedRgb(bytes);
+                expect(reference.nonOpaquePixels, label).toBe(0);
+                expect(structure.colorType, label).toBe(2);
+                expect([...structure.filters], label).toEqual([2]);
+                expect([pixels.width, pixels.height], label).toEqual([reference.width, reference.height]);
+                expect(await sha256(pixels.rgb), label).toBe(reference.rgbSha256);
+                expect(
+                    structure.types.filter((type) => type === 'pHYs'),
+                    label,
+                ).toHaveLength(1);
+                expect(structure.types.indexOf('pHYs'), label).toBeLessThan(structure.types.indexOf('IDAT'));
+                expect(structure.physical, label).toEqual({ x: pixelsPerMetre(reference.dpi), y: pixelsPerMetre(reference.dpi), unit: 1 });
             }
         } finally {
             await closeChromiumBrowser(browser);

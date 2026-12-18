@@ -225,6 +225,10 @@ fn per_output_placement_overrides_the_document_default() {
         options.placement_for(PageHalf::Right),
         PageAlignment::BottomRight
     );
+    assert_eq!(
+        serde_json::to_value(&options).unwrap()["placementOverrides"],
+        serde_json::json!({"right": "bottom-right"})
+    );
 }
 
 #[test]

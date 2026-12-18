@@ -422,17 +422,18 @@ export function validateWordLossReport(report, name, pages, baseline) {
     }
 }
 
+const defaultTsxTsconfigPath = join(projectRoot, 'tsconfig.scripts.json');
+
 function conversionArgs(source, output, pages) {
     return [
         '--import',
         'tsx',
-        'scripts/scan-cleanup-convert.ts',
+        'scripts/scan.ts',
         '--source',
         source,
         '--out',
         output,
         ...(pages === undefined ? [] : ['--pages', pages.join(',')]),
-        '--parity',
     ];
 }
 
@@ -443,7 +444,12 @@ async function runCliConversion({ entry, env, name, outputRoot, pages }) {
     }
     const output = join(outputRoot, `${name}.cleaned.pdf`);
     await mkdir(outputRoot, { recursive: true });
-    await runChecked(process.execPath, conversionArgs(source, output, pages), { env });
+    await runChecked(process.execPath, conversionArgs(source, output, pages), {
+        env: {
+            ...env,
+            TSX_TSCONFIG_PATH: env.TSX_TSCONFIG_PATH ?? defaultTsxTsconfigPath,
+        },
+    });
     return {
         cleaned: output,
         source,

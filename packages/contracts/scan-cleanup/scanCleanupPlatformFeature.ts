@@ -3,19 +3,12 @@ import type { TRequestId } from '@contracts/shared';
 import { parseDocumentRef } from '@contracts/documentRef';
 import {
     SCAN_CLEANUP_DETECTION_ARGS_SCHEMA,
+    SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA,
+    SCAN_CLEANUP_PREVIEW_CANCEL_REQUEST_SCHEMA,
     SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA,
     SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_ARGS_SCHEMA,
     SCAN_CLEANUP_START_ARGS_SCHEMA,
 } from '@contracts/scan-cleanup/ipcRequestCodecs';
-import {
-    SCAN_CLEANUP_PREVIEW_PAGE_FACTS_ARGS_SCHEMA,
-    SCAN_CLEANUP_READ_PREVIEW_SOURCE_PLANE_ARGS_SCHEMA,
-    type IScanCleanupPreviewPageFactsRequest,
-    type IScanCleanupPreviewPageInputOptions,
-    type TScanCleanupPreviewPageFactsResult,
-    type TScanCleanupReadPreviewSourcePlaneRequest,
-    type TScanCleanupReadPreviewSourcePlaneResult,
-} from '@contracts/scan-cleanup/previewPageInput';
 import type {
     IScanCleanupPlacementAnchorCalibration,
     IScanCleanupPreviewCancelRequest,
@@ -42,11 +35,6 @@ import {
     type IScanCleanupSettingsResult,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
 
-const OMITTED_BROWSER_METHOD = {
-    unsupported: 'omitted',
-    reason: 'requires-native-backend',
-} as const;
-
 const booleanResult = v.boolean();
 const documentRef = v.pipe(
     v.string(),
@@ -64,16 +52,12 @@ const nonNegativeInteger = v.message(
 // Settings request decoders retain legacy key normalization and file repair semantics.
 const settingsReadArgs = v.strictTuple([v.pipe(v.unknown(), v.transform(decodeScanCleanupSettingsReadRequest))]);
 const settingsUpdateArgs = v.strictTuple([v.pipe(v.unknown(), v.transform(decodeScanCleanupSettingsUpdateRequest))]);
-const previewPageFactsArgs = SCAN_CLEANUP_PREVIEW_PAGE_FACTS_ARGS_SCHEMA;
-const readPreviewSourcePlaneArgs = SCAN_CLEANUP_READ_PREVIEW_SOURCE_PLANE_ARGS_SCHEMA;
 const detectionArgs = SCAN_CLEANUP_DETECTION_ARGS_SCHEMA;
 const startArgs = SCAN_CLEANUP_START_ARGS_SCHEMA;
 const placementAnchorCalibrationArgs = SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_ARGS_SCHEMA;
 const ownedJobArgs = SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA;
 // Main is the trusted side of the bridge: what it returns or emits is typed, not decoded again.
 const trusted = <T>() => v.custom<T>(() => true);
-const previewPageFactsResult = trusted<TScanCleanupPreviewPageFactsResult>();
-const readPreviewSourcePlaneResult = trusted<TScanCleanupReadPreviewSourcePlaneResult>();
 const detectionStartResult = trusted<TScanCleanupDetectionStartResult>();
 const startResult = trusted<TScanCleanupStartResult>();
 const placementAnchorCalibrationResult = trusted<IScanCleanupPlacementAnchorCalibration>();
@@ -109,50 +93,18 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
             browser: { method: 'getSupport' },
             lazy: 'direct',
         },
-        getPreviewPageFacts: {
-            kind: 'async',
-            ipc: {
-                args: previewPageFactsArgs,
-                result: previewPageFactsResult,
-            },
-            client: {
-                mapArgs: (request: IScanCleanupPreviewPageFactsRequest, _options?: IScanCleanupPreviewPageInputOptions) =>
-                    [request] as [IScanCleanupPreviewPageFactsRequest],
-            },
-            main: {
-                method: 'getPreviewPageFacts',
-                context: 'sender',
-            },
-            optionalWhenImplemented: true,
-            required: {
-                browser: false,
-                electron: true,
-            },
-            browser: OMITTED_BROWSER_METHOD,
-            lazy: 'forwarded',
-        },
-        readPreviewSourcePlane: {
-            kind: 'async',
-            ipc: {
-                args: readPreviewSourcePlaneArgs,
-                result: readPreviewSourcePlaneResult,
-            },
-            client: {
-                mapArgs: (request: TScanCleanupReadPreviewSourcePlaneRequest, _options?: IScanCleanupPreviewPageInputOptions) =>
-                    [request] as [TScanCleanupReadPreviewSourcePlaneRequest],
-            },
-            main: {
-                method: 'readPreviewSourcePlane',
-                context: 'sender',
-            },
-            optionalWhenImplemented: true,
-            required: {
-                browser: false,
-                electron: true,
-            },
-            browser: OMITTED_BROWSER_METHOD,
-            lazy: 'forwarded',
-        },
+        preview: method({
+            name: 'preview',
+            args: v.strictTuple([SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA]),
+            result: trusted<TScanCleanupPreviewWireResult>(),
+            main: 'preview',
+        }),
+        cancelPreview: method({
+            name: 'cancelPreview',
+            args: v.strictTuple([SCAN_CLEANUP_PREVIEW_CANCEL_REQUEST_SCHEMA]),
+            result: booleanResult,
+            main: 'cancelPreview',
+        }),
         resolvePlacementAnchorCalibration: method({
             name: 'resolvePlacementAnchorCalibration',
             args: placementAnchorCalibrationArgs,
@@ -271,6 +223,12 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         }),
     },
     events: {
+        onPreviewRaw: {
+            kind: 'event',
+            payload: trusted<IScanCleanupRawPreviewEvent>(),
+            browser: { method: 'onPreviewRaw' },
+            lazy: 'forwarded',
+        },
         onJobState: {
             kind: 'event',
             payload: jobEvent,

@@ -195,8 +195,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Try downloading attested browser-wasm from CI
-        id: ci_wasm
+      - name: Restore the native engine and test codec built by CI for this commit
+        id: engine
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -204,21 +204,17 @@ jobs:
         run: |
           set -euo pipefail
           run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&status=completed&per_page=10" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)"
-          if [ -n "$run_id" ]; then
-            has_artifact="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
-              --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
-            if [ -n "$has_artifact" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
-              && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
-              printf 'downloaded=true\nrun_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty')"
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GH_REPO" --name electron-e2e-build --dir "$RUNNER_TEMP/ci-engine"; then
+            tar -xf "$RUNNER_TEMP/ci-engine/electron-e2e-build.tar" .tmp/evb-engine native/target/test-fast/examples/fixture-codec
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No green desktop CI artifact found for ${GITHUB_SHA}"
+            printf '### Nightly OCR Quality Subset (Report-Only)\n\n- Status: **skipped** (no desktop build for %s)\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           fi
-          rm -rf "$RUNNER_TEMP/ci-wasm"
-          printf 'downloaded=false\n' >> "$GITHUB_OUTPUT"
 
       - name: Setup CI environment
-        if: steps.ci_wasm.outputs.downloaded == 'true'
+        if: steps.engine.outputs.restored == 'true'
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -227,51 +223,8 @@ jobs:
           ubuntu-package-group: pdf-poppler
           wasm: 'false'
 
-      - name: Verify and restore browser WASM from CI
-        id: restore_wasm
-        if: steps.ci_wasm.outputs.downloaded == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PRODUCER_RUN_ID: ${{ steps.ci_wasm.outputs.run_id }}
-        run: |
-          set -euo pipefail
-          if GITHUB_RUN_ID="$PRODUCER_RUN_ID" EVB_WASM_PRODUCER_ATTEMPT="" \
-            node scripts/run-wasm-transfer.mjs restore browser "$RUNNER_TEMP/ci-wasm/browser-wasm.tar"; then
-            rm -rf "$RUNNER_TEMP/ci-wasm"
-            echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
-            echo "restored=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Attested browser-wasm restore failed; skipping report-only OCR subset to stay within the 2 min budget"
-            rm -rf "$RUNNER_TEMP/ci-wasm"
-            echo "restored=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Note skipped OCR subset when CI WASM artifact is unavailable
-        if: steps.ci_wasm.outputs.downloaded != 'true'
-        run: |
-          echo "::warning::No green CI browser-wasm artifact found for ${GITHUB_SHA}; skipping report-only OCR subset to stay within the 2 min budget"
-          # shellcheck disable=SC2016
-          printf '### Nightly OCR Quality Subset (Report-Only)\n\n- Status: **skipped** (no green CI `browser-wasm` artifact for `%s`)\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Stage scan-cleanup worker bundle
-        if: steps.restore_wasm.outputs.restored == 'true'
-        run: |
-          node --input-type=module -e "
-            import {mkdir} from 'node:fs/promises';
-            import {build} from 'esbuild';
-            import {WORKER_BUNDLES_BY_ID} from './packages/electron-worker-bundles/electronWorkerBundles.js';
-            import {readDesktopWasmManifest} from './scripts/desktopWasmManifest.mjs';
-            import {workerBundleBuildOptions} from './scripts/lib/electron-worker-build.mjs';
-            await mkdir('dist-electron', {recursive: true});
-            const desktopWasmManifest = readDesktopWasmManifest(process.cwd(), {allowMissing: true});
-            await build({
-              ...workerBundleBuildOptions(WORKER_BUNDLES_BY_ID['scan-cleanup-engine'], 'dist-electron'),
-              define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmManifest)},
-            });
-          "
-
       - name: Run nightly OCR quality subset (report-only)
-        if: steps.restore_wasm.outputs.restored == 'true'
+        if: steps.engine.outputs.restored == 'true'
         timeout-minutes: 2
         continue-on-error: true
         env:
@@ -305,7 +258,7 @@ jobs:
           exit "$rc"
 
       - name: Upload nightly OCR quality report
-        if: ${{ always() && steps.restore_wasm.outputs.restored == 'true' }}
+        if: ${{ always() && steps.engine.outputs.restored == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: nightly-ocr-quality-subset
@@ -653,8 +606,10 @@ jobs:
         id: macos_native_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .tmp/windows-job-launcher
-          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/djvu-iw44/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             electron-native-v2-${{ runner.os }}-${{ runner.arch }}-
 
@@ -674,7 +629,7 @@ jobs:
           set -euo pipefail
           if [ "$E2E_DOWNLOADED" = 'true' ]; then
             tar -xf "$RUNNER_TEMP/ci-e2e-build/electron-e2e-build.tar" \
-              nuxt-output/public dist-electron public/wasm resources/wasm \
+              nuxt-output/public dist-electron public/wasm \
               .tmp/wasm-build-ids.json app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json
             rm -rf "$RUNNER_TEMP/ci-e2e-build"
             if [ "$PDF_PRINT_DIALOG_HIT" != 'true' ] || [ ! -x ".tmp/pdf-print-dialog/darwin-arm64/bin/pdf-print-dialog" ]; then
@@ -689,7 +644,9 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' && steps.macos_native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .tmp/windows-job-launcher
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
           key: ${{ steps.macos_native_cache.outputs.cache-primary-key }}
 
       - name: Save macOS pdf-print-dialog Swift binary on main
@@ -711,11 +668,14 @@ jobs:
           fi >> "$GITHUB_OUTPUT"
 
       # Keep the same build inputs as the CI Electron archive, including the generated map and macOS print helper.
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
+
       - name: Pack build
         run: >-
-          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
-          .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/pdf-print-dialog
-          app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json
+          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm
+          .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/evb-engine .tmp/pdf-print-dialog
+          app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json native/target/test-fast/examples/fixture-codec
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -1180,7 +1140,7 @@ jobs:
           grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$receipt"
           grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$receipt"
           node scripts/android/assertAndroidBundle.mjs "$CI_KEYSTORE/ci-signed.apk"
-          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk"
+          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk" --debug
 
       - name: Upload debug Android APK for the nightly AOSP smoke
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

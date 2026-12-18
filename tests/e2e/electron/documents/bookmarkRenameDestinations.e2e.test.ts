@@ -22,7 +22,7 @@ import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPag
 import { waitForViewportQuiet } from '@tests/e2e/electron/helpers/viewportPageObservation';
 import type { Page } from 'puppeteer-core';
 import { callWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
-import { readNativePdfCatalogPart, resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { readNativePdfCatalogPart } from '@electron/features/page-ops/public';
 
 describe('Electron E2E - bookmark destination round trip', () => {
     const sessions = createElectronE2ESessionFixture({ sessionName: () => `e2e-bookmark-rename-${Date.now()}` });
@@ -71,12 +71,8 @@ describe('Electron E2E - bookmark destination round trip', () => {
                         (entry.data?.channel === 'pdf:pageLabels:read' || entry.data?.channel === 'page-ops:read-outline'),
                 ),
         ).toEqual([]);
-        const nativePath = resolveNativePageOpsPath();
-        if (!nativePath) {
-            throw new Error('Native catalog reader is unavailable');
-        }
         const readPart = (part: 'bookmarks' | 'pageLabels') =>
-            readNativePdfCatalogPart(nativePath, fixture, part, { commandLabel: 'E2E catalog read' });
+            readNativePdfCatalogPart(fixture, part, { commandLabel: 'E2E catalog read' });
         expect(await readPart('pageLabels')).toMatchObject([
             {
                 pageIndex: 0,

@@ -1,0 +1,874 @@
+use evb_engine::ocr::{
+    run, OcrCheckpoint, OcrCheckpointWord, OcrDiagnostic, OcrDiagnosticCode, OcrDiagnosticSeverity,
+    OcrOptions, OcrOutcome, OcrPageRange, OcrPageRequest, OcrPageSelection, OcrPreprocessingMode,
+    OcrQualityProfile, OcrSupersessionPolicy,
+};
+use evb_native_support::job::Host;
+use evb_ocr_policy::layer::{Layer, LayerBlock, LayerLine, LayerWord};
+use evb_ocr_policy::Direction;
+use evb_pdf_page_ops::ocr_job::OcrPdfSession;
+use sha2::{Digest, Sha256};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt::Write as _,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+
+struct MemoryHost {
+    inputs: Vec<Vec<u8>>,
+    scratch: RefCell<HashMap<String, Vec<u8>>>,
+    progress_log: RefCell<Vec<(u32, u32)>>,
+    workers: usize,
+    cancelled: AtomicBool,
+}
+
+impl MemoryHost {
+    fn new(inputs: Vec<Vec<u8>>, workers: usize) -> Self {
+        Self {
+            inputs,
+            scratch: RefCell::new(HashMap::new()),
+            progress_log: RefCell::new(Vec::new()),
+            workers,
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    fn output(&self) -> Option<Vec<u8>> {
+        self.scratch.borrow().get("output").cloned()
+    }
+
+    fn scratch_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        self.scratch.borrow().get(name).cloned()
+    }
+
+    fn set_scratch(&self, name: &str, bytes: Vec<u8>) {
+        self.scratch.borrow_mut().insert(name.to_owned(), bytes);
+    }
+}
+
+struct MapWriter<'a> {
+    host: &'a MemoryHost,
+    name: String,
+    buf: Vec<u8>,
+}
+
+impl Write for MapWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.host
+            .scratch
+            .borrow_mut()
+            .insert(self.name.clone(), self.buf.clone());
+        Ok(())
+    }
+}
+
+impl Drop for MapWriter<'_> {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+impl Host for MemoryHost {
+    fn input_len(&self, index: usize) -> io::Result<u64> {
+        self.inputs
+            .get(index)
+            .map(|b| b.len() as u64)
+            .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+    }
+
+    fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let data = self
+            .inputs
+            .get(index)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let start = usize::try_from(offset).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let end = start
+            .checked_add(buffer.len())
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        buffer.copy_from_slice(&data[start..end]);
+        Ok(())
+    }
+
+    fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+        Ok(Box::new(MapWriter {
+            host: self,
+            name: name.to_owned(),
+            buf: Vec::new(),
+        }))
+    }
+
+    fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.scratch.borrow().get(name).cloned())
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        let mut map = self.scratch.borrow_mut();
+        let data = map
+            .remove(from)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        map.insert(to.to_owned(), data);
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        self.scratch.borrow_mut().remove(name);
+        Ok(())
+    }
+
+    fn progress(&self, completed: u32, total: u32) -> io::Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        self.progress_log.borrow_mut().push((completed, total));
+        Ok(())
+    }
+
+    fn workers(&self) -> usize {
+        self.workers
+    }
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read_fixture(rel: &str) -> Vec<u8> {
+    fs::read(repo_root().join(rel)).unwrap_or_else(|e| panic!("read fixture {rel}: {e}"))
+}
+
+fn read_model(code: &str) -> Option<Vec<u8>> {
+    let path = repo_root().join(format!("resources/tesseract/tessdata/{code}.traineddata"));
+    fs::read(path).ok()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(out, "{byte:02x}").unwrap();
+    }
+    out
+}
+
+fn sample_layer(text: &str) -> Layer {
+    Layer {
+        raster_width_px: 1000.0,
+        raster_height_px: 1400.0,
+        rendered_width_px: None,
+        rendered_height_px: None,
+        preprocess_inverse: None,
+        blocks: vec![LayerBlock {
+            role: Some("body".into()),
+            heading_level: None,
+            table_cell: None,
+            lines: vec![LayerLine {
+                bbox: [100.0, 120.0, 480.0, 160.0],
+                direction: Direction::Ltr,
+                baseline: None,
+                text_angle: None,
+                paragraph_break: None,
+                words: vec![LayerWord {
+                    text: text.to_owned(),
+                    bbox: [100.0, 120.0, 480.0, 160.0],
+                    direction: Direction::Ltr,
+                    space_after: false,
+                }],
+            }],
+        }],
+    }
+}
+
+#[test]
+fn ocr_protocol_roundtrip() {
+    let json = serde_json::json!({
+        "pages": { "kind": "all", "pageCount": 3, "languages": ["eng"] },
+        "models": [],
+        "selectOnly": true,
+        "qualityProfile": "poor-scan",
+        "preprocessingMode": "clean",
+        "supersessionPolicy": "replace-evb"
+    });
+    let parsed: OcrOptions = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed.select_only, Some(true));
+    assert_eq!(parsed.quality_profile, Some(OcrQualityProfile::PoorScan));
+    assert_eq!(parsed.preprocessing_mode, Some(OcrPreprocessingMode::Clean));
+    assert_eq!(
+        parsed.supersession_policy,
+        Some(OcrSupersessionPolicy::ReplaceEvb)
+    );
+
+    // Unknown fields must be rejected.
+    let bad = serde_json::json!({
+        "pages": { "kind": "all", "languages": ["eng"] },
+        "models": [],
+        "unknownField": true
+    });
+    assert!(serde_json::from_value::<OcrOptions>(bad).is_err());
+
+    // Sample checkpoint fixture parses cleanly against OcrCheckpoint.
+    let sample_checkpoint: OcrCheckpoint = serde_json::from_str(include_str!(
+        "../../protocol-fixtures/ocr-checkpoint-sample.json"
+    ))
+    .unwrap();
+    assert_eq!(sample_checkpoint.version, 1);
+    assert_eq!(sample_checkpoint.page_number, 1);
+    assert!(sample_checkpoint.layer.is_some());
+    assert!(!sample_checkpoint.words.is_empty());
+}
+
+#[test]
+fn ocr_validation_refusals() {
+    let pdf = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
+    let host = MemoryHost::new(vec![pdf], 1);
+
+    // replace-all without acknowledgement
+    let err = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::ReplaceAll),
+            replace_all_acknowledged: None,
+            select_only: Some(true),
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("replaceAllAcknowledged"), "{err}");
+
+    // renderDpi out of bounds
+    let err = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: Some(50),
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: Some(true),
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("renderDpi"), "{err}");
+
+    // page out of range
+    let err = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::Range {
+                first_page: 1,
+                last_page: 5,
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: Some(true),
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("outside the document"), "{err}");
+
+    // duplicate page in Pages
+    let err = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::Pages {
+                pages: vec![
+                    OcrPageRequest {
+                        page_number: 1,
+                        languages: vec!["eng".into()],
+                    },
+                    OcrPageRequest {
+                        page_number: 1,
+                        languages: vec!["eng".into()],
+                    },
+                ],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: Some(true),
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("more than once"), "{err}");
+
+    // missing model input resource
+    let err = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["eng".into()],
+            },
+            models: vec!["eng".into()],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("Missing input resource"), "{err}");
+}
+
+#[test]
+fn ocr_select_only_native_vs_scan() {
+    // Native text PDF: all pages kept under missing-only, no models needed.
+    let native_pdf = read_fixture("tests/fixtures/electron/generated-text.pdf");
+    let native_host = MemoryHost::new(vec![native_pdf], 1);
+    let report = run(
+        &native_host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
+    assert!(report.needed_models.is_empty());
+    assert!(report.optional_models.is_empty());
+    assert!(native_host.output().is_none());
+    assert!(report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == OcrDiagnosticCode::ExistingTextSkipped));
+
+    // Scanned PDF with Greek ("ell"): preflight includes sublanguage "grc".
+    let scan_pdf = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
+    let scan_host = MemoryHost::new(vec![scan_pdf.clone()], 1);
+    let greek = run(
+        &scan_host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["ell".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(greek.outcome, OcrOutcome::Selected);
+    assert_eq!(greek.needed_models, vec!["ell", "grc"]);
+    assert!(greek.optional_models.is_empty());
+    assert!(scan_host.output().is_none());
+
+    // Scanned PDF with Latin ("lat"): preflight reports early-print optional models.
+    let latin = run(
+        &scan_host,
+        &OcrOptions {
+            pages: OcrPageSelection::Ranges {
+                ranges: vec![OcrPageRange {
+                    first_page: 1,
+                    last_page: 1,
+                }],
+                languages: vec!["lat".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(latin.outcome, OcrOutcome::Selected);
+    assert_eq!(latin.needed_models, vec!["lat"]);
+    assert_eq!(
+        latin.optional_models,
+        vec!["ita_old", "fra", "lat_dictionary"]
+    );
+    assert!(scan_host.output().is_none());
+}
+
+#[test]
+fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
+    let scan_pdf = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
+    let host = MemoryHost::new(vec![scan_pdf], 1);
+
+    let checkpoint = OcrCheckpoint {
+        version: 1,
+        page_number: 1,
+        layer: Some(sample_layer("CheckpointTextWitness")),
+        text: "CheckpointTextWitness".into(),
+        words: vec![OcrCheckpointWord {
+            text: "CheckpointTextWitness".into(),
+            bbox: [100.0, 120.0, 480.0, 160.0],
+            confidence: 96.0,
+        }],
+        mean_confidence: Some(96.0),
+        diagnostics: vec![],
+    };
+    host.set_scratch("page-1.json", serde_json::to_vec(&checkpoint).unwrap());
+
+    let report = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(report.outcome, OcrOutcome::Written);
+    assert_eq!(report.recognized_pages, 1);
+    let written_pdf = host.output().expect("written output PDF");
+    assert_eq!(
+        report.result_sha256.as_deref(),
+        Some(sha256_hex(&written_pdf).as_str())
+    );
+
+    // Verify the written PDF contains the searchable EVB OCR text layer.
+    let verify_host = MemoryHost::new(vec![written_pdf], 1);
+    let mut session = OcrPdfSession::open(&verify_host).unwrap();
+    let texts = session.probe_page_texts(&[1]).unwrap();
+    assert!(
+        texts
+            .get(&1)
+            .is_some_and(|t| t.contains("CheckpointTextWitness")),
+        "extracted texts: {texts:?}"
+    );
+    let vis = session.inspect_text_visibility(&[1]).unwrap();
+    assert_eq!(vis.len(), 1);
+    assert!(vis[0].evb_ocr_layer);
+
+    // Re-running under missing-only skips the freshly written EVB layer cleanly.
+    let rerun = run(
+        &verify_host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(rerun.outcome, OcrOutcome::NoPagesToProcess);
+    assert!(verify_host.output().is_none());
+}
+
+#[test]
+fn ocr_empty_replacement_guard_and_page_failure_isolation() {
+    // Empty recognition checkpoint yields NoTextRecognized with no output written.
+    let scan_1 = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
+    let empty_host = MemoryHost::new(vec![scan_1], 1);
+    let empty_cp = OcrCheckpoint {
+        version: 1,
+        page_number: 1,
+        layer: None,
+        text: String::new(),
+        words: vec![],
+        mean_confidence: None,
+        diagnostics: vec![OcrDiagnostic {
+            code: OcrDiagnosticCode::NoTextRecognized,
+            severity: OcrDiagnosticSeverity::Warning,
+            message: "No text was recognized on the page; it keeps its existing text layer".into(),
+            page_number: Some(1),
+        }],
+    };
+    empty_host.set_scratch("page-1.json", serde_json::to_vec(&empty_cp).unwrap());
+    let empty_report = run(
+        &empty_host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(1),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(empty_report.outcome, OcrOutcome::NoTextRecognized);
+    assert!(empty_report.errors.is_empty());
+    assert!(empty_host.output().is_none());
+
+    // Page failure isolation: page 1 succeeds via checkpoint while page 2 fails (missing model).
+    let scan_2 = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
+    let iso_host = MemoryHost::new(vec![scan_2], 1);
+    let p1_cp = OcrCheckpoint {
+        version: 1,
+        page_number: 1,
+        layer: Some(sample_layer("IsolatedPageOne")),
+        text: "IsolatedPageOne".into(),
+        words: vec![OcrCheckpointWord {
+            text: "IsolatedPageOne".into(),
+            bbox: [100.0, 120.0, 480.0, 160.0],
+            confidence: 92.0,
+        }],
+        mean_confidence: Some(92.0),
+        diagnostics: vec![],
+    };
+    iso_host.set_scratch("page-1.json", serde_json::to_vec(&p1_cp).unwrap());
+    let iso_report = run(
+        &iso_host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(2),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: Some(150),
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(iso_report.outcome, OcrOutcome::Written);
+    assert_eq!(iso_report.recognized_pages, 1);
+    let progress = iso_host.progress_log.borrow();
+    assert_eq!(progress.first(), Some(&(0, 2)));
+    assert!(progress.contains(&(1, 2)));
+    assert_eq!(progress.last(), Some(&(2, 2)));
+    assert!(progress
+        .iter()
+        .all(|&(done, total)| total == 2 && done <= total));
+    assert!(
+        iso_report.errors.iter().any(|e| e.starts_with("Page 2:")),
+        "expected isolated page 2 error, got: {:?}",
+        iso_report.errors
+    );
+    assert!(iso_host.output().is_some());
+    // Failed page 2 must NOT be checkpointed so a rerun retries it.
+    assert!(iso_host.scratch_bytes("page-2.json").is_none());
+}
+
+#[test]
+fn ocr_real_smoke_and_multilingual_scan_samples() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!(
+            "skipping real-model OCR test: resources/tesseract/tessdata/eng.traineddata missing"
+        );
+        return;
+    };
+
+    // 1. Packaged English smoke fixture with polarity-only preprocessing + D7 resume.
+    let smoke_pdf = read_fixture("tests/fixtures/release/packaged-core-ocr-smoke.pdf");
+    let smoke_host = MemoryHost::new(vec![smoke_pdf, eng], 1);
+    let opts = OcrOptions {
+        pages: OcrPageSelection::All {
+            page_count: None,
+            languages: vec!["eng".into()],
+        },
+        models: vec!["eng".into()],
+        render_dpi: None,
+        quality_profile: Some(OcrQualityProfile::Balanced),
+        preprocessing_mode: Some(OcrPreprocessingMode::Off),
+        page_segmentation_mode: None,
+        supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+        replace_all_acknowledged: None,
+        select_only: None,
+    };
+
+    let t0 = Instant::now();
+    let report = run(&smoke_host, &opts).unwrap();
+    let first_ms = t0.elapsed().as_millis();
+    assert_eq!(report.outcome, OcrOutcome::Written, "report: {report:?}");
+    assert_eq!(report.recognized_pages, report.page_count);
+    let written = smoke_host.output().expect("smoke output PDF");
+    assert_eq!(
+        report.result_sha256.as_deref(),
+        Some(sha256_hex(&written).as_str())
+    );
+
+    let cp_bytes = smoke_host
+        .scratch_bytes("page-1.json")
+        .expect("page-1.json checkpoint");
+    let cp: OcrCheckpoint = serde_json::from_slice(&cp_bytes).unwrap();
+    assert!(!cp.text.trim().is_empty(), "checkpoint text empty");
+    assert!(!cp.words.is_empty(), "checkpoint words empty");
+    assert!(
+        cp.mean_confidence.unwrap_or(0.0) > 60.0,
+        "low conf: {:?}",
+        cp.mean_confidence
+    );
+
+    // Confirm written searchable PDF has extractable text via evb-pdf-reader.
+    let verify_host = MemoryHost::new(vec![written.clone()], 1);
+    let mut session = OcrPdfSession::open(&verify_host).unwrap();
+    let extracted = session.probe_page_texts(&[1]).unwrap();
+    let page1_text = extracted.get(&1).map(String::as_str).unwrap_or("");
+    assert!(
+        page1_text.split_whitespace().count() >= 3,
+        "unexpected extracted text: {page1_text:?}"
+    );
+
+    // D7 resume in the same scratch reuses page-1.json without re-recognizing
+    // (proven by passing empty models: no recognizer can run on resume).
+    let resume_host = MemoryHost::new(vec![smoke_host.inputs[0].clone()], 1);
+    resume_host.set_scratch("page-1.json", cp_bytes);
+    let t_resume = Instant::now();
+    let resumed = run(
+        &resume_host,
+        &OcrOptions {
+            models: vec![],
+            ..opts.clone()
+        },
+    )
+    .unwrap();
+    let resume_ms = t_resume.elapsed().as_millis();
+    assert_eq!(resumed.outcome, OcrOutcome::Written);
+    let resumed_pdf = resume_host.output().expect("resumed output PDF");
+    assert_eq!(
+        resumed.result_sha256.as_deref(),
+        Some(sha256_hex(&resumed_pdf).as_str())
+    );
+    let resumed_verify = MemoryHost::new(vec![resumed_pdf], 1);
+    let mut resumed_session = OcrPdfSession::open(&resumed_verify).unwrap();
+    let resumed_text = resumed_session
+        .probe_page_texts(&[1])
+        .unwrap()
+        .remove(&1)
+        .unwrap_or_default();
+    assert_eq!(resumed_text, page1_text);
+    eprintln!(
+        "[perf] packaged-core-ocr-smoke (eng, polarity-only): full={first_ms}ms, d7-resume={resume_ms}ms, words={}, mean_conf={:.1}",
+        cp.words.len(),
+        cp.mean_confidence.unwrap_or(0.0)
+    );
+
+    // 1b. Clean preprocessing mode on the same smoke fixture.
+    let clean_host = MemoryHost::new(
+        vec![smoke_host.inputs[0].clone(), smoke_host.inputs[1].clone()],
+        1,
+    );
+    let t_clean = Instant::now();
+    let clean_report = run(
+        &clean_host,
+        &OcrOptions {
+            preprocessing_mode: Some(OcrPreprocessingMode::Clean),
+            quality_profile: Some(OcrQualityProfile::PoorScan),
+            ..opts
+        },
+    )
+    .unwrap();
+    let clean_ms = t_clean.elapsed().as_millis();
+    assert_eq!(
+        clean_report.outcome,
+        OcrOutcome::Written,
+        "clean: {clean_report:?}"
+    );
+    let clean_cp: OcrCheckpoint =
+        serde_json::from_slice(&clean_host.scratch_bytes("page-1.json").unwrap()).unwrap();
+    eprintln!(
+        "[perf] packaged-core-ocr-smoke (eng, poor-scan+clean): {clean_ms}ms, words={}, mean_conf={:.1}",
+        clean_cp.words.len(),
+        clean_cp.mean_confidence.unwrap_or(0.0)
+    );
+
+    // 2. Real 2-page scanned multilingual book (German + Arabic, 2 workers) if models present.
+    if let (Some(deu), Some(ara)) = (read_model("deu"), read_model("ara")) {
+        let scan2 = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
+        let scan_host = MemoryHost::new(vec![scan2, deu, ara], 2);
+        let t_scan = Instant::now();
+        let scan_report = run(
+            &scan_host,
+            &OcrOptions {
+                pages: OcrPageSelection::All {
+                    page_count: Some(2),
+                    languages: vec!["deu".into(), "ara".into()],
+                },
+                models: vec!["deu".into(), "ara".into()],
+                render_dpi: None,
+                quality_profile: Some(OcrQualityProfile::Balanced),
+                preprocessing_mode: Some(OcrPreprocessingMode::Off),
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: None,
+            },
+        )
+        .unwrap();
+        let scan_ms = t_scan.elapsed().as_millis();
+        assert_eq!(
+            scan_report.outcome,
+            OcrOutcome::Written,
+            "report: {scan_report:?}"
+        );
+        assert_eq!(scan_report.recognized_pages, 2);
+        let out_pdf = scan_host.output().expect("reckendorf output PDF");
+        let check_host = MemoryHost::new(vec![out_pdf], 1);
+        let mut check_session = OcrPdfSession::open(&check_host).unwrap();
+        let texts = check_session.probe_page_texts(&[1, 2]).unwrap();
+        assert!(texts.get(&1).is_some_and(|t| t.chars().count() > 50));
+        assert!(texts.get(&2).is_some_and(|t| t.chars().count() > 50));
+        eprintln!(
+            "[perf] reckendorf-1895-scan-2-pages (deu+ara, 2 workers): {scan_ms}ms, p1_chars={}, p2_chars={}",
+            texts[&1].chars().count(),
+            texts[&2].chars().count()
+        );
+    }
+
+    // 3. Real early-print Latin breviary sample (triggers ita_old + fra + lat_dictionary).
+    if let (Some(lat), Some(ita_old), Some(fra), Some(lat_dict)) = (
+        read_model("lat"),
+        read_model("ita_old"),
+        read_model("fra"),
+        read_model("lat_dictionary"),
+    ) {
+        use evb_pdf_image_combine::{
+            write_pdf, FramePolicy, ImageCompression, ImageProcessing, ImageSpec, InputSource,
+            PageSpec, PdfBuildOptions,
+        };
+        let jpg = read_fixture("tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg");
+        let early_pdf = write_pdf(
+            Vec::new(),
+            [PageSpec::Image {
+                page_size: None,
+                placement: None,
+                rotation_degrees: 0,
+                frames: FramePolicy::ExactlyOne,
+                image: ImageSpec {
+                    source: InputSource::Bytes {
+                        file_name: "breviary.jpg",
+                        data: &jpg,
+                    },
+                    compression: ImageCompression::Auto,
+                    processing: ImageProcessing::None,
+                    size_guardrail: None,
+                },
+            }],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )
+        .unwrap();
+        let early_host = MemoryHost::new(vec![early_pdf, lat, ita_old, fra, lat_dict], 1);
+        let t_early = Instant::now();
+        let early_report = run(
+            &early_host,
+            &OcrOptions {
+                pages: OcrPageSelection::All {
+                    page_count: Some(1),
+                    languages: vec!["lat".into()],
+                },
+                models: vec![
+                    "lat".into(),
+                    "ita_old".into(),
+                    "fra".into(),
+                    "lat_dictionary".into(),
+                ],
+                render_dpi: Some(300),
+                quality_profile: Some(OcrQualityProfile::Balanced),
+                preprocessing_mode: Some(OcrPreprocessingMode::Off),
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: None,
+            },
+        )
+        .unwrap();
+        let early_ms = t_early.elapsed().as_millis();
+        assert_eq!(
+            early_report.outcome,
+            OcrOutcome::Written,
+            "early: {early_report:?}"
+        );
+        assert!(
+            !early_report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == OcrDiagnosticCode::EarlyPrintUnavailable),
+            "early-print unexpectedly fell back: {:?}",
+            early_report.diagnostics
+        );
+        let early_cp: OcrCheckpoint =
+            serde_json::from_slice(&early_host.scratch_bytes("page-1.json").unwrap()).unwrap();
+        assert!(
+            early_cp.text.contains("ſ")
+                || early_cp.text.contains("æ")
+                || early_cp.text.contains("œ")
+                || early_cp.text.contains("f")
+                || early_cp.text.contains("s"),
+            "early-print text unexpected: {:?}",
+            &early_cp.text
+        );
+        eprintln!(
+            "[perf] breviary-1677-rubrics (lat early-print): {early_ms}ms, words={}, mean_conf={:.1}, sample={:?}",
+            early_cp.words.len(),
+            early_cp.mean_confidence.unwrap_or(0.0),
+            early_cp.text.chars().take(120).collect::<String>()
+        );
+    }
+}

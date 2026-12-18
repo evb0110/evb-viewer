@@ -26,6 +26,10 @@ runs:
               if [[ "$WITH_EMULATOR" == true ]]; then
                 packages+=("emulator" "system-images;android-35;default;x86_64")
                 echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+              else
+                packages+=("ndk;27.1.12297006")
+                (cd native && rustup target add aarch64-linux-android x86_64-linux-android &&
+                  cargo install cargo-ndk --version 4.1.2 --locked)
               fi
               for attempt in 1 2 3; do
                 if sdkmanager --install "${packages[@]}"; then

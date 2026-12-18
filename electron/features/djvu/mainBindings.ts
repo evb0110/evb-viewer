@@ -1,8 +1,6 @@
 import type { IpcMainInvokeEvent } from 'electron';
 import type { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
 import type { TFeatureMainBindings } from '@contracts/platformFeature';
-import { createLogger } from '@electron/utils/createLogger';
-import { pruneStaleDjvuArtifactJobs } from '@electron/features/djvu/main/djvuArtifactManifest';
 import { getDjvuOutputJobState, subscribeDjvuProgress } from '@electron/features/djvu/main/pdfExport';
 import {
     handleDjvuCancelOperation,
@@ -22,8 +20,6 @@ import {
     handleDjvuStartConvertToPdfOperation,
     handleDjvuStartOpenForViewingOperation,
 } from '@electron/features/djvu/main/djvuOperations';
-
-const logger = createLogger('djvu-main-bindings');
 
 const djvuMainBindings = {
     startOpenForViewing: handleDjvuStartOpenForViewingOperation,
@@ -47,8 +43,5 @@ const djvuMainBindings = {
 } satisfies TFeatureMainBindings<typeof DJVU_PLATFORM_FEATURE, IpcMainInvokeEvent>;
 
 export default function prepareDjvuMainBindings() {
-    void pruneStaleDjvuArtifactJobs().catch((error: unknown) => {
-        logger.warn('DjVu artifact job cleanup failed', { error: String(error) });
-    });
     return djvuMainBindings;
 }

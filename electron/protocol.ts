@@ -175,7 +175,7 @@ async function readStaticEntryKind(entryPath: string): Promise<TStaticEntryKindR
     }
 }
 
-const BY_CONTENT_WASM_PATH_PATTERN = /^wasm\/by-content\/[a-f0-9]{64}\/(evb-[a-z0-9-]+\.(?:wasm|mjs))$/u;
+const BY_CONTENT_WASM_PATH_PATTERN = /^wasm\/by-content\/[a-f0-9]{64}\/(evb-[a-z0-9-]+\.wasm)$/u;
 
 function rewritePackagedAliasPath(normalizedPosixPath: string): string {
     // Desktop excludes duplicate content-addressed browser WASM cohorts from

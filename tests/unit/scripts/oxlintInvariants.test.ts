@@ -76,7 +76,7 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
         },
         {
             code: 'new WebAssembly.Instance(module);',
-            filename: 'packages/node-runtime/pdfPageOpsWasmRunner.ts',
+            filename: 'packages/wasm-runtime/nativeWasmTool.ts',
         },
         {
             code: 'new WebAssembly.Module(bytes);',
@@ -827,7 +827,7 @@ tester.run('worker-legacy-browser-builtins', rules['worker-legacy-browser-builti
 
 tester.run('no-shell-identity-branching', rules['no-shell-identity-branching']!, {
     valid: [
-        { code: 'if (__EVB_ANDROID_SHELL__) {}', filename: 'app/utils/platform.ts' },
+        { code: 'if (__EVB_ANDROID_SHELL__) {}', filename: 'app/platform/androidShell.ts' },
         { code: "import {registerPlugin} from '@capacitor/core';", filename: 'app/platform/android/bridge.ts' },
         { code: '/Android/u.test(navigator.userAgent);', filename: 'app/utils/browserEngine.ts' },
         { code: 'platform.updates?.check();', filename: 'app/pages/document.ts' },

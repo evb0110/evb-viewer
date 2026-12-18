@@ -10,7 +10,6 @@ import {
 } from '@app/platform/browser-api/rangePdfProtocol';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
-import { PDF_PAGE_OPS_WASM_PATH } from '@app/platform/browser/pdfPageEngine';
 import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
@@ -24,6 +23,7 @@ import {
 } from '@contracts/pdfViewerData';
 import * as v from 'valibot';
 
+const PDF_READER_WASM_PATH = browserWasmPath('evb-pdf-reader.wasm');
 const PDF_TILE_WASM_PATH = browserWasmPath('evb-pdf-tile.wasm');
 
 function hasControlCharacter(value: string): boolean {
@@ -102,7 +102,7 @@ function resolveValidatedWorkerUrl(workerUrl: string | undefined): URL | null {
 
 /**
  * Opens a range-backed PDF document in a dedicated module Worker using WebAssembly JSPI
- * (`WebAssembly.Suspending` / `WebAssembly.promising`) over `evb-pdf-page-ops.wasm` (op 54/55)
+ * (`WebAssembly.Suspending` / `WebAssembly.promising`) over `evb-pdf-reader.wasm` (D9)
  * and `evb-pdf-tile.wasm`. Never reads the whole file or blocks the renderer UI thread.
  */
 export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions): Promise<IPdfDocument> {
@@ -500,7 +500,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
     }
 
     try {
-        postPrecompiledWasmModules(worker, [PDF_PAGE_OPS_WASM_PATH, PDF_TILE_WASM_PATH]);
+        postPrecompiledWasmModules(worker, [PDF_READER_WASM_PATH, PDF_TILE_WASM_PATH]);
         postToWorker({
             type: 'init',
             length: options.length,

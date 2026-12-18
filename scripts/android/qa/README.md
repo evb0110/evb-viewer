@@ -90,7 +90,7 @@ or the Android installer. No release certificate or production key is needed.
 The historical app must request the app-specific installation permission in
 Android Settings. The helper checks the EVB Activity, current focused system
 screen and exact labelled control before consenting. It then requires the
-system's Update confirmation for each replacement. The fixture versions are historical .605 (ABI 5) → candidate .606 (ABI 6) →
+system's Update confirmation for each replacement. The fixture versions are historical .605 (ABI 5) → candidate .606 (ABI 8) →
 .607 Nightly → .607 Stable. These are synthetic candidate version numbers;
 they do not describe the shipped .606 app or imply a public Nightly exists.
 The app's data and preference must survive. A missing confirmation or failed
@@ -102,7 +102,7 @@ the existing Android Build, not a separate job. Confirm that the Android Build
 was selected and the consent step passed for this PR; a docs-only run is not
 proof. The fixture verifies the tested merge SHA, uses a fresh hosted API 36
 AVD, and requires all four APKs and both
-runners to contain DEX and no JNI libraries. Its result is required for this
+runners to contain DEX. The three candidate APKs must contain only the x86_64 engine. The historical APK and both runners remain DEX-only. Its result is required for this
 opt-in run, not reused from another PR. This checks Android package replacement
 on x86_64, not ARM64, a physical device, the official production signature, or
 a live feed. Do not distribute any of these fixture packages.

@@ -1,9 +1,7 @@
+import * as v from 'valibot';
+import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeatureSchemas';
 import type { IPdfPathPrintOptions, IPdfPrintLayoutReport } from '@contracts/electronApiDocuments';
-import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
-
-const PDF_PRINT_LAYOUT_TIMEOUT_MS = 10 * 60_000;
-const PDF_PRINT_LAYOUT_MAX_REPORT_BYTES = 64 * 1024;
+import { runDesktopEngine } from '@electron/engine';
 
 const EMPTY_PRINT_LAYOUT_REPORT: IPdfPrintLayoutReport = {
     omittedAnnotationCount: 0,
@@ -22,29 +20,19 @@ export async function buildPrintablePdfPath(options: {
     signal?: AbortSignal;
     cancelGroup?: string;
 }): Promise<IPdfPrintLayoutReport> {
-    const binaryPath = resolveNativePageOpsPath();
-    if (!binaryPath) {
-        if (options.printOptions.viewMode === 'single' && options.printOptions.orientation === 'auto') {
-            return EMPTY_PRINT_LAYOUT_REPORT;
-        }
-        throw new Error('Native print layout is unavailable');
-    }
-    const { report } = await runDesktopPageOpsWasm(
-        binaryPath,
+    const { report } = await runDesktopEngine(
         {
-            kind: 'printLayout',
-            inputPath: options.inputPath,
-            outputPath: options.outputPath,
-            viewMode: options.printOptions.viewMode,
-            orientation: options.printOptions.orientation,
+            kind: 'pdf-operation',
+            options: {
+                operation: 'printLayoutFile',
+                payload: `${options.printOptions.viewMode} ${options.printOptions.orientation}`,
+            },
         },
-        {
-            timeoutMs: PDF_PRINT_LAYOUT_TIMEOUT_MS,
-            maxResponseBytes: PDF_PRINT_LAYOUT_MAX_REPORT_BYTES,
-            commandLabel: 'evb-pdf-page-ops(print-layout)',
-            ...(options.signal ? { signal: options.signal } : {}),
-            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
-        },
+        [options.inputPath],
+        { outputPath: options.outputPath, signal: options.signal },
     );
-    return report;
+    if (report.data === null || report.data === undefined) {
+        return EMPTY_PRINT_LAYOUT_REPORT;
+    }
+    return v.parse(PDF_PRINT_LAYOUT_REPORT_SCHEMA, report.data);
 }

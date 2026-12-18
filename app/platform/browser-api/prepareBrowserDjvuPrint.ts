@@ -3,7 +3,7 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { TJobId } from '@contracts/shared';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { getDocumentRefBaseName } from '@app/utils/documentRef';
-import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversion';
 import { writeBrowserPrintLayoutDocument } from '@app/platform/browser-api/browserPrintLayout';
 
 // Each print's cancellation, from conversion through layout and publication.

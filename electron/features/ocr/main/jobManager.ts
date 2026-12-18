@@ -7,7 +7,6 @@ import { createOcrQueueFailure, type IOcrQueueStartResult } from '@electron/feat
 import type { TOcrPdfPageSelection, TWorkerLog } from '@electron/features/ocr/pipeline/types';
 import { runOcrJob } from '@electron/features/ocr/pipeline/runOcrJob';
 import { resolveOcrPipelinePaths } from '@electron/features/ocr/main/paths';
-import { runOcrEngine, shutdownOcrEnginePool } from '@electron/features/ocr/main/ocrEnginePool';
 import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
 import type {
     IOcrCancelResult,
@@ -36,7 +35,7 @@ import {
     type TMainJobTerminalSnapshot,
 } from '@electron/operation-lifecycle/createMainJobRegistry';
 import { buildOcrErrorEnvelope } from '@electron/features/ocr/contracts';
-import { getOcrPageSelectionCount } from '@ocr-core/ocrPageSelection';
+import { getFirstOcrSelectionPage, getOcrPageSelectionCount } from '@contracts/ocrJob';
 import type { IOcrEventMap } from '@contracts/ocrPlatformFeature';
 
 const log = createLogger('ocr-ipc');
@@ -145,10 +144,11 @@ function toOcrJobError(cause: unknown, kind: TMainJobErrorKind): IOcrJobError {
         const message = 'OCR job was cancelled';
         return createOcrJobError(buildOcrErrorEnvelope('OCR_INTERNAL_ERROR', message, { details: getErrorMessage(cause) }), [message]);
     }
+    const isInvalidRequest = cause instanceof Error && 'code' in cause && cause.code === 'invalid-request';
     const envelope = isOcrErrorEnvelope(cause)
         ? cause
         : buildOcrErrorEnvelope(
-              kind === 'duplicate-job-id' ? 'OCR_QUEUE_BACKPRESSURE' : 'OCR_INTERNAL_ERROR',
+              kind === 'duplicate-job-id' ? 'OCR_QUEUE_BACKPRESSURE' : isInvalidRequest ? 'OCR_INVALID_PAYLOAD' : 'OCR_INTERNAL_ERROR',
               getErrorMessage(cause) || 'OCR job failed',
               { retryable: kind === 'duplicate-job-id' },
           );
@@ -225,22 +225,6 @@ const ocrJobs = createMainJobRegistry<IOcrRegistryProgress, IOcrJobOutcome, IOcr
         }),
 });
 
-function getFirstRequestedPage(pages: TOcrPdfPageSelection) {
-    if (Array.isArray(pages)) {
-        return pages[0]?.pageNumber ?? 0;
-    }
-    switch (pages.kind) {
-        case 'all':
-            return 1;
-        case 'range':
-            return pages.firstPage;
-        case 'ranges':
-            return pages.ranges[0]?.firstPage ?? 0;
-        case 'pages':
-            return pages.pages[0]?.pageNumber ?? 0;
-    }
-}
-
 export async function handleOcrCreateSearchablePdfAsync(
     context: IOcrManagerContext,
     sourcePdfPath: string,
@@ -296,7 +280,7 @@ export async function handleOcrCreateSearchablePdfAsync(
             },
             initialProgress: {
                 requestId,
-                currentPage: getFirstRequestedPage(pages),
+                currentPage: getFirstOcrSelectionPage(pages),
                 processedCount: 0,
                 totalPages: getOcrPageSelectionCount(pages),
                 phase: 'pdf-prep',
@@ -325,8 +309,6 @@ export async function handleOcrCreateSearchablePdfAsync(
                     pages,
                     options,
                     paths: resolveOcrPipelinePaths(),
-                    runEngine: (request, engineSignal) => runOcrEngine(request, engineSignal, `ocr:${requestId}`),
-                    engineChargesBroker: true,
                     prepareLanguageModels,
                     prepareEarlyPrintModels: (codes, signal) =>
                         ensureTessdataModels(codes, {
@@ -565,7 +547,6 @@ export function recoverOcrJobManager() {
 
 export async function shutdownOcrJobManager() {
     await ocrJobs.dispose();
-    shutdownOcrEnginePool();
 }
 
 export function subscribeManagedOcrProgress(context: IOcrManagerContext) {

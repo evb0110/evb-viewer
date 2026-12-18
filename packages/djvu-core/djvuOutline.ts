@@ -1,7 +1,7 @@
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { requirePageIndex, type TPageIndex } from '@contracts/pageNumbers';
 import { DJVU_OUTLINE_MAX_DEPTH, DJVU_OUTLINE_MAX_NODES, DJVU_OUTLINE_MAX_TITLE_CHARS } from '@contracts/djvuResourceLimits';
-import type { IDjvuDocFileEntry, IDjvuOutlineRawItem } from '@djvu-core/djvuLibreTypes';
+import type { IDjvuDocFileEntry, IDjvuOutlineRawItem } from '@djvu-core/djvuTypes';
 
 /** Maximum serialized outline byte size accepted before refusing oversized NAVM metadata. */
 export const DJVU_OUTLINE_MAX_BYTES = 1 * 1024 * 1024;
@@ -53,7 +53,7 @@ export function resolveDjvuOutlineUrlToPageIndex(
     return null;
 }
 
-/** Normalizes a DjVuLibre WASM outline tree into bounded `IPdfBookmarkEntry[]`. */
+/** Normalizes a DjVu WASM outline tree into bounded `IPdfBookmarkEntry[]`. */
 export function normalizeDjvuOutlineTree(
     items: readonly IDjvuOutlineRawItem[],
     pageComponents?: ReadonlyMap<string, number>,

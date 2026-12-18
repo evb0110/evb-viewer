@@ -238,51 +238,20 @@ function getReferenceName(node) {
 }
 
 export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
-    // First-party browser, Node, and CLI gateways.
-    'app/platform/browser-api/browserRasterIoWasm.ts',
-    'app/platform/browser-api/browserToolPanelCompile.worker.ts',
     'app/platform/browser/loadWasmWithDeadline.ts',
     'app/platform/browser/nativeWasmThread.worker.ts',
     'app/platform/browser/nativeWasmThreadedTool.ts',
-    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadWorker.ts',
-    'electron/features/scan-cleanup/engine/scanCleanupEngineThreadsController.ts',
-    'electron/features/scan-cleanup/engine/scanCleanupEngineWorker.ts',
-    'electron/features/search/pdfSearchWasmRunner.ts',
-    'electron/pdf/sourceDpiDetection.ts',
     'packages/contracts/nativeWasmThreadHost.ts',
-    'packages/node-runtime/pdfImageCombineHostBindings.ts',
-    'packages/node-runtime/verifiedWasmLoader.ts',
-    'packages/node-runtime/pdfPageOpsWasmRunner.ts',
     'packages/wasm-runtime/nativeWasmTool.ts',
     'scripts/benchmark-wasm-engines.mjs',
-    'scripts/qualifyPdfPageOpsRaster.ts',
-    'scripts/scanCleanupCliAdapters.ts',
-    // Artifact ABI and deployment verification.
-    'scripts/check-web-deploy-assets.mjs',
-    'scripts/lib/raster-io-codec.mjs',
     'scripts/lib/wasm-binary-abi.mjs',
-    'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
-    // Hosts for the pinned third-party Emscripten engines.
-    'app/platform/browser-api/browserOcrEngine.worker.ts',
-    'app/platform/browser-api/browserQpdfEngine.worker.ts',
-    'electron/features/djvu/main/djvuEnginePool.ts',
-    'electron/features/djvu/main/djvuEngineWorker.ts',
-    'electron/features/ocr/main/ocrEngineWorker.ts',
-    'packages/djvu-core/djvuLibreEngine.ts',
-    'packages/node-runtime/qpdfWasmRunner.ts',
-    'packages/node-runtime/rasterIoWasm.ts',
-    'packages/ocr-core/tesseractEngine.ts',
-    'scripts/test-ocr-quality-corpus.mjs',
 ]);
 
 export const WASM_DEADLINE_LOADER_OWNERS = new Set([
     'app/platform/browser/loadWasmWithDeadline.ts',
     'app/platform/browser/nativeWasmTool.ts',
     'app/platform/browser/nativeWasmThreadedTool.ts',
-    'app/platform/browser-api/browserRasterIoWasm.ts',
     'app/platform/browser-api/browserDjvuEngine.worker.ts',
-    'app/platform/browser-api/browserOcrEngine.worker.ts',
-    'app/platform/browser-api/browserQpdfEngine.worker.ts',
 ]);
 
 const RAW_WASM_PATHS = new Set([
@@ -791,12 +760,7 @@ const architectureRules = {
     'top-level-pdf-composable': makeArchitectureRule('Keep PDF composables in feature modules', (context) => ({
         Program() {
             const fileName = toRepoPath(context.filename);
-            if (
-                fileName.startsWith('app/composables/usePdf') &&
-                fileName.endsWith('.ts') &&
-                !fileName.endsWith('.d.ts') &&
-                fileName !== 'app/composables/usePdfFile.ts'
-            ) {
+            if (fileName.startsWith('app/composables/usePdf') && fileName.endsWith('.ts') && !fileName.endsWith('.d.ts')) {
                 context.report({
                     node: context.sourceCode.ast,
                     message: 'Top-level app/composables/usePdf*.ts files are blocked; keep PDF composables in feature modules.',
@@ -2330,7 +2294,7 @@ const noShellIdentityBranching = {
             !file.startsWith('app/') ||
             file.startsWith('app/platform/android/') ||
             file === 'app/platform/androidPlatformApi.ts' ||
-            file === 'app/utils/platform.ts'
+            file === 'app/platform/androidShell.ts'
         ) {
             return {};
         }

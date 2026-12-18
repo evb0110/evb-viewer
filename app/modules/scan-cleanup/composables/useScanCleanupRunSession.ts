@@ -3,15 +3,13 @@ import type {
     IScanCleanupPlacementAnchorSummary,
     TScanCleanupErrorCode,
     TScanCleanupDetectionJobState,
-    TScanCleanupOutputHalf,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
 import type { IScanCleanupConversionEvidence } from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
 import type { ComputedRef, Ref } from 'vue';
-import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import { collectScanCleanupSheetInkTops, usesScanCleanupInkAlignment } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { usesScanCleanupInkAlignment } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {
     beginScanCleanupAttempt,
     cancelScanCleanup,
@@ -71,7 +69,6 @@ interface IUseScanCleanupRunSessionOptions {
     detectionEvidenceComplete?: ComputedRef<boolean>;
     documentRevision: ComputedRef<string>;
     ownerId: string;
-    placementAnchorsByPage: ComputedRef<TScanCleanupPlacementAnchorsByPage>;
     previewTotalPages: () => number;
     skippedBlankPage?: ComputedRef<number | null>;
     resolvedOptions?: ComputedRef<IScanCleanupOptions>;
@@ -238,50 +235,19 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
             return null;
         }
         if (requested === null) {
-            // Xlarge runs carry their bounded document calibration through the
-            // detection state. Small full runs retain every page map, so only
-            // selected pages can observe a bounded-map eviction here.
             return null;
         }
-        const evidenceByPage = options.resolveConversionEvidence(requested).pagePlanEvidenceByPage;
         for (const pageNumber of requested) {
             const documentPage = documentPageOf(pageNumber);
             if (
-                documentPage === null ||
-                getScanCleanupPageOverride(
+                documentPage !== null &&
+                !getScanCleanupPageOverride(
                     resolvedOptions.pageOverrides,
                     documentPage,
                     resolvedOptions.pageOverrideDefaults,
                     resolvedOptions.marginsMm,
                 ).excluded
             ) {
-                continue;
-            }
-            const evidence = evidenceByPage.get(pageNumber);
-            if (evidence === undefined) {
-                // A completed large detection keeps the authoritative records
-                // in main. The renderer map is intentionally bounded, so an
-                // absent selected record must refuse rather than let native
-                // choose its top-center fallback.
-                if (options.detectionEvidenceComplete?.value === true) {
-                    return pageNumber;
-                }
-                continue;
-            }
-            // The outputs the anchor map has to cover are the ones the shared
-            // collector places, so a box kept on a discarded half asks for none.
-            const anchors = options.placementAnchorsByPage.value.get(pageNumber);
-            const inkTops = collectScanCleanupSheetInkTops(
-                resolvedOptions,
-                {
-                    pageNumber,
-                    layoutClassification: evidence.layoutClassification,
-                    evidence,
-                    metadata: undefined,
-                },
-                0,
-            );
-            if (Object.keys(inkTops).some((half) => anchors?.[half as TScanCleanupOutputHalf] === undefined)) {
                 return pageNumber;
             }
         }
@@ -432,30 +398,6 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
                     ? (options.resolveConversionEvidence(requestedPageNumbers, { includeLegacyRequestFields: true }).legacyRequestFields ??
                       {})
                     : {};
-            // Clustered over the whole document, then narrowed to the pages
-            // this run produces: a partial run has to place its pages where a
-            // full run would have. For xlarge ink runs the bounded summary is
-            // authoritative, so do not duplicate it with the renderer's
-            // retained-page anchor window in the IPC request. The conversion
-            // resolves each batch from the summary instead.
-            const placementAnchors: Array<readonly [string, NonNullable<ReturnType<typeof options.placementAnchorsByPage.value.get>>]> = [];
-            const usesBoundedPlacementAnchorSummary = placementAnchorSummary !== null && detectionResultStoreId !== null;
-            if (!usesBoundedPlacementAnchorSummary) {
-                if (requestedPageNumbers === null) {
-                    for (const [pageNumber, anchors] of options.placementAnchorsByPage.value) {
-                        if (Object.keys(anchors).length > 0) {
-                            placementAnchors.push([String(pageNumber), anchors]);
-                        }
-                    }
-                } else {
-                    for (const pageNumber of requestedPageNumbers) {
-                        const anchors = options.placementAnchorsByPage.value.get(pageNumber);
-                        if (anchors !== undefined && Object.keys(anchors).length > 0) {
-                            placementAnchors.push([String(pageNumber), anchors]);
-                        }
-                    }
-                }
-            }
             return {
                 sourcePdfPath: requestSourcePdfPath,
                 ownerId: options.ownerId,
@@ -465,7 +407,6 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
                 ...(detectionResultStoreId === null ? {} : { detectionResultStoreId }),
                 ...(placementAnchorSummary === null ? {} : { placementAnchorSummary }),
                 ...legacyDetectionFields,
-                ...(placementAnchors.length === 0 ? {} : { placementAnchorsByPage: Object.fromEntries(placementAnchors) }),
             };
         };
         stopRequested.value = false;

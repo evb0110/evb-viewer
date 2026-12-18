@@ -1,6 +1,7 @@
 import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { canStoreBrowserOcrModels } from '@app/utils/browserOcrSupport';
+import { isInstalledAndroidApp } from '@app/platform/androidShell';
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 import {
@@ -120,8 +121,42 @@ async function isPinnedModel(code: TOcrModelCode, bytes: Uint8Array<ArrayBuffer>
     return bytes.byteLength === OCR_LANGUAGE_MODEL_BYTES[code] && (await sha256Hex(bytes)) === OCR_LANGUAGE_MODEL_SHA256[code];
 }
 
-/** Whether a model is in the cache; its bytes are verified when read. */
+function nativeModelUrl(code: TOcrModelCode) {
+    return `/_evb/models/${code}.traineddata`;
+}
+
+async function installAndroidModel(code: TOcrModelCode, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal) {
+    const { installOcrModel } = await import('@app/platform/android/androidEngine');
+    await installOcrModel(code, bytes, signal);
+}
+
+// Old WebView downloads become native only after ModelStore verifies and
+// publishes the file. A failed transfer leaves the previous cache usable.
+async function migrateAndroidModel(code: TOcrModelCode, signal: AbortSignal) {
+    if (typeof caches === 'undefined' || !(await caches.has(MODEL_CACHE_NAME))) {
+        return false;
+    }
+    const cache = await caches.open(MODEL_CACHE_NAME);
+    const url = getOcrModelDownloadUrl(code);
+    const response = await cache.match(url);
+    if (!response) {
+        return false;
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const valid = await isPinnedModel(code, bytes);
+    if (valid) {
+        await installAndroidModel(code, bytes, signal);
+    }
+    await cache.delete(url);
+    return valid;
+}
+
 export async function hasCachedOcrModel(code: TOcrModelCode) {
+    if (isInstalledAndroidApp()) {
+        // The native route verifies the complete digest before serving a range.
+        const response = await fetch(nativeModelUrl(code), { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
+        return response.status === 206;
+    }
     const cache = await openModelCache(code);
     return (await cache.match(getOcrModelDownloadUrl(code))) !== undefined;
 }
@@ -166,6 +201,13 @@ async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | und
  * downloaded. Only a model still missing or damaged after that fails the read.
  */
 export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSignal) {
+    if (isInstalledAndroidApp()) {
+        const response = await fetch(nativeModelUrl(code), { cache: 'no-store', signal: signal ?? null });
+        if (response.status !== 200) {
+            throw new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
+        }
+        return new Uint8Array(await response.arrayBuffer());
+    }
     const cache = await awaitWithAbort(openModelCache(code), signal);
     const url = getOcrModelDownloadUrl(code);
     // Read-only work can outlive a canceled repair. Keep mutations inside the lock until they settle.
@@ -331,9 +373,16 @@ async function downloadAndStore(code: TOcrModelCode, signal: AbortSignal, report
         if (signal.aborted) {
             throw abortError(signal);
         }
+        if (isInstalledAndroidApp() && (await migrateAndroidModel(code, signal))) {
+            return;
+        }
         for (let attempt = 1; ; attempt += 1) {
             try {
                 const bytes = await downloadAttempt(code, attempt, signal, report);
+                if (isInstalledAndroidApp()) {
+                    await installAndroidModel(code, bytes, signal);
+                    return;
+                }
                 const cache = await openModelCache(code);
                 try {
                     await cache.put(

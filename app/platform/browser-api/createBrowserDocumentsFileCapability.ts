@@ -1,6 +1,6 @@
 import { closeBrowserWorkingCopyWork } from '@app/platform/browser-api/browserWorkingCopyClose';
 import type { IDocumentMutationRevisionOptions, IDocumentsFileCapability, IPdfNativeSaveResult } from '@contracts/electronApiDocuments';
-import { readBrowserPdfCatalogOpeningPage, readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
+import { decodeBrowserPdfCatalog, readBrowserPdfCatalogOpeningPage, readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
 import { PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import { createSessionId, type TSessionId } from '@contracts/shared';
@@ -50,14 +50,23 @@ import {
     saveWorkingBytesToSource,
     saveWorkingBytesToSourceStructured,
 } from '@app/platform/browser-api/browserSaveTargets';
-import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {
+    appendBrowserPdfMutationsToStoreFile,
+    blobToUint8Array,
+    runBrowserPdfOperation,
+} from '@app/platform/browser-api/browserPdfOperation';
+import { tryRunBrowserPageOpsWithWasm } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     acquireBrowserDjvuDirectOpenLease,
     findIndirectDjvuSelection,
     openPickedIndirectDjvu,
 } from '@app/platform/browser-api/browserDjvuComponents';
-import { isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
-import { appendPdfMutationsToStoreFile } from '@app/platform/browser/browserStorePort';
+import {
+    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
+    isBrowserPageOpsWasmFailure,
+    type IBrowserPageOpsWasmFailure,
+} from '@contracts/browserPageOpsWorker';
+import { isMatchingPdfViewerDataResult, PDF_VIEWER_DATA_SCHEMA } from '@contracts/pdfViewerData';
 import { decodeBrowserPdfAnnotationsOutput } from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
 import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
 import { nativePdfSemanticScope } from '@contracts/nativePdfSemanticScope';
@@ -367,7 +376,11 @@ export function createBrowserDocumentsFileCapability(
         readFile: (path) => browserDocumentStore.read(path),
         async readPdfPageLabelRanges(path) {
             const source = await browserDocumentStore.readableBlob(path);
-            const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', { source }, { dedicated: true });
+            const { report } = await runBrowserPdfOperation({ operation: 'readCatalog' }, [source]);
+            const catalog = decodeBrowserPdfCatalog(report.data);
+            if (!catalog) {
+                throw new Error('Document engine returned a malformed PDF catalog');
+            }
             return readBrowserPdfCatalogPart(catalog, 'pageLabels').map((range): IPdfPageLabelRange => ({
                 startPage: range.pageIndex + 1,
                 style: range.style !== undefined && isOneOf(PDF_PAGE_LABEL_STYLE_VALUES, range.style) ? range.style : null,
@@ -377,22 +390,26 @@ export function createBrowserDocumentsFileCapability(
         },
         async readPdfOpeningPage(path) {
             const source = await browserDocumentStore.readableBlob(path);
-            const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', { source }, { dedicated: true });
+            const { report } = await runBrowserPdfOperation({ operation: 'readCatalog' }, [source]);
+            const catalog = decodeBrowserPdfCatalog(report.data);
+            if (!catalog) {
+                throw new Error('Document engine returned a malformed PDF catalog');
+            }
             return readBrowserPdfCatalogOpeningPage(catalog);
         },
         async applyPdfNativeMutationsToWorkingCopy(path, mutations, modifiedAt, options: IDocumentMutationRevisionOptions) {
-            // The engine appends to the working copy's own file in the store worker, reading the document by range;
-            // the receipt names that uncommitted append until a commit, replace, clone or release ends it.
+            // The engine runs `saveMutationsReported` over the document by range and writes the full output;
+            // only the appended tail is written past `base` under the staged lease until commit, replace, clone or release.
             const appearanceSource = mutations.originalAppearanceSource
                 ? await browserDocumentStore.readableBlob(mutations.originalAppearanceSource)
                 : undefined;
-            let appended: Exclude<Awaited<ReturnType<typeof appendPdfMutationsToStoreFile>>, IBrowserPageOpsWasmFailure> | undefined;
+            let appended: Exclude<Awaited<ReturnType<typeof appendBrowserPdfMutationsToStoreFile>>, IBrowserPageOpsWasmFailure> | undefined;
             let failure: IBrowserPageOpsWasmFailure | undefined;
             const lease = await browserDocumentStore.stageAppend(
                 path,
                 options.expectedDocumentRevisionToken,
                 async (file, base) => {
-                    const result = await appendPdfMutationsToStoreFile(file, base, {
+                    const result = await appendBrowserPdfMutationsToStoreFile(file, base, {
                         mutations,
                         modifiedAt,
                         ...(appearanceSource ? { appearanceSource } : {}),
@@ -423,7 +440,7 @@ export function createBrowserDocumentsFileCapability(
                     size: staged.length,
                     sha256: staged.sha256,
                     validations: {
-                        qpdfCheck: false,
+                        structureCheck: false,
                         tailCheck: true,
                         semanticCheck: true,
                         semanticScopeSha256: nativePdfSemanticScope,
@@ -520,17 +537,17 @@ export function createBrowserDocumentsFileCapability(
         },
         async parsePdfAnnotations(path, options) {
             await browserDocumentStore.assertDocumentRevisionCurrent(path, options.expectedDocumentRevisionToken);
-            // The engine reads the revision's objects and the streams it parses by range.
+            // The engine streams JSONL annotation parse output to its output Blob.
             const source = await browserDocumentStore.readableBlob(path);
-            const wasmResult = await runBrowserPageOpsWorkerRequest(
-                'parseAnnotations',
-                { source },
-                {
-                    dedicated: true,
-                    ...(options.signal ? { signal: options.signal } : {}),
-                },
+            const { output } = await runBrowserPdfOperation(
+                { operation: 'parseAnnotationsToSink' },
+                [source],
+                options.signal ? { signal: options.signal } : undefined,
             );
-            const parsed = decodeBrowserPdfAnnotationsOutput(wasmResult.data);
+            if (!output) {
+                throw new Error('PDF annotation parse engine output is empty');
+            }
+            const parsed = decodeBrowserPdfAnnotationsOutput(await blobToUint8Array(output));
             await browserDocumentStore.assertDocumentRevisionCurrent(path, options.expectedDocumentRevisionToken);
             return {
                 documentRevisionToken: options.expectedDocumentRevisionToken,
@@ -558,14 +575,8 @@ export function createBrowserDocumentsFileCapability(
             } = await browserDocumentStore.readableRevision(path, {
                 token: parsedOptions.expectedDocumentRevisionToken,
             });
-            const result = await runBrowserPageOpsWorkerRequest(
-                'readPageSizes',
-                { source },
-                {
-                    dedicated: true,
-                    requireWorker: true,
-                },
-            );
+            const { report } = await runBrowserPdfOperation({ operation: 'readPageSizes' }, [source]);
+            const result = v.parse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageSizes, report.data, { abortEarly: true });
             if (isBrowserPageOpsWasmFailure(result)) {
                 throw new Error(result.error.message);
             }
@@ -587,42 +598,48 @@ export function createBrowserDocumentsFileCapability(
                 path,
                 options,
                 PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
-                (source, parsedOptions, signal) =>
-                    runBrowserPageOpsWorkerRequest(
-                        'readPageDisplayList',
-                        { source, pageNumber: parsedOptions.pageNumber },
-                        {
-                            requireWorker: true,
-                            ...(signal ? { signal } : {}),
-                        },
-                    ),
+                async (source, parsedOptions, signal) => {
+                    const { report } = await runBrowserPdfOperation(
+                        { operation: 'readPageDisplayList', pages: [parsedOptions.pageNumber], afterPage: 0 },
+                        [source],
+                        signal ? { signal } : undefined,
+                    );
+                    return v.parse(
+                        BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList,
+                        { commands: report.data },
+                        { abortEarly: true },
+                    );
+                },
             );
             return { commands: result.commands };
         },
         async getPdfPageImage(path, options) {
             const result = await runRevisionFencedPageRead(path, options, PDF_PAGE_IMAGE_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
-                runBrowserPageOpsWorkerRequest(
+                tryRunBrowserPageOpsWithWasm(
                     'decodePageImage',
                     { source, request: parsedOptions.request },
-                    {
-                        requireWorker: true,
-                        ...(signal ? { signal } : {}),
-                    },
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    signal,
                 ),
             );
             return { pixels: result.pixels };
         },
         getPdfViewerData(path, options) {
-            return runRevisionFencedPageRead(path, options, PDF_VIEWER_DATA_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
-                runBrowserPageOpsWorkerRequest(
-                    'readViewerData',
-                    { source, query: parsedOptions.query },
-                    {
-                        requireWorker: true,
-                        ...(signal ? { signal } : {}),
-                    },
-                ),
-            );
+            return runRevisionFencedPageRead(path, options, PDF_VIEWER_DATA_OPTIONS_SCHEMA, async (source, parsedOptions, signal) => {
+                const { report } = await runBrowserPdfOperation(
+                    { operation: 'readViewerData', afterPage: 0, payload: parsedOptions.query },
+                    [source],
+                    signal ? { signal } : undefined,
+                );
+                const parsed = v.parse(PDF_VIEWER_DATA_SCHEMA, report.data, { abortEarly: true });
+                if (!isMatchingPdfViewerDataResult(parsedOptions.query, parsed)) {
+                    throw new Error('Document engine returned mismatched viewer data');
+                }
+                return parsed;
+            });
         },
         getDocumentRevision(path) {
             return browserDocumentStore.getDocumentRevision(path);

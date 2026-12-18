@@ -8,6 +8,9 @@
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 mod wasm;
 
+#[cfg(feature = "job")]
+pub mod job;
+
 use evb_native_support::{NativeError, NativeErrorCode};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -126,6 +129,7 @@ pub struct SearchIndex<R = Cursor<Vec<u8>>> {
     data: R,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
@@ -133,9 +137,9 @@ pub struct Coverage {
     pub pages_scanned: u32,
     pub pages_written: u32,
     pub truncated: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub incomplete_text: bool,
-    /// The first scanned pages that carry no text, for OCR recommendations.
+    // The first scanned pages that carry no text, for OCR recommendations.
     pub missing_text_page_sample: Vec<u32>,
 }
 
@@ -594,6 +598,7 @@ pub struct SearchOptions {
     pub pages: Option<BTreeSet<u32>>,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct SearchExcerpt {
     pub prefix: bool,
@@ -604,6 +609,7 @@ pub struct SearchExcerpt {
     pub after: String,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchMatch {
@@ -615,6 +621,7 @@ pub struct SearchMatch {
     pub excerpt: SearchExcerpt,
 }
 
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
@@ -1395,9 +1402,10 @@ pub fn match_page_window(
     })
 }
 
-#[derive(Deserialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-enum WireResultOffset {
+pub enum WireResultOffset {
     Number(usize),
     Tag(String),
 }
@@ -1412,9 +1420,10 @@ impl WireResultOffset {
     }
 }
 
-#[derive(Deserialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WireSearchQuery {
+pub struct WireSearchQuery {
     query: String,
     #[serde(default)]
     limit: Option<usize>,
@@ -1488,12 +1497,10 @@ const RESIDENT_INDEX_MAX_BYTES: usize = 48 * 1024 * 1024;
 /// next query of the same document skips folding: typing a query searches
 /// once per keystroke, and folding vocalized pages costs more than matching.
 ///
-/// The WASM instance owns it. A search reuses it only when the request
+/// Each viewer WASM instance or warm desktop engine owns one. A search reuses it only when the request
 /// carries the same index bytes, which embed the document revision, so a
 /// rebuilt or replaced index is never answered from it; any other index
-/// replaces it. It is freed with the instance, which the desktop runner
-/// drops past its memory high-water mark, after a panic and with its idle
-/// lane, and the browser drops with its search worker.
+/// replaces it. The owning process or worker frees it on shutdown.
 struct ResidentIndex {
     bytes: Vec<u8>,
     folds: PageFolds,

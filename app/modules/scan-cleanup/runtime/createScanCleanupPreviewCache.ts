@@ -55,9 +55,9 @@ export function createScanCleanupPreviewCacheKey(
     pageLayoutClassification: TScanCleanupLayoutClassification | null = null,
     pagePlanEvidence: IScanCleanupPagePlanEvidence | null = null,
     layoutDetectionComplete = false,
-    // Resolved across the whole document, so this page's `ink` position can
-    // move when another page's content box does.
-    placementAnchors: IScanCleanupPreviewRequest['placementAnchors'] | null = null,
+    // Document-level calibration summary computed in Rust, so this page's `ink`
+    // position revalidates when the document calibration changes.
+    placementCalibration: unknown = null,
     detectionResultStoreId: string | null = null,
 ) {
     attachScanCleanupPageOverrideDefaults(previewOptions.pageOverrides, previewOptions.pageOverrideDefaults, previewOptions.marginsMm);
@@ -76,7 +76,7 @@ export function createScanCleanupPreviewCacheKey(
         pageLayoutClassification,
         pagePlanEvidence,
         layoutDetectionComplete,
-        placementAnchors: previewOptions.matchPageSize ? placementAnchors : null,
+        placementCalibration: previewOptions.matchPageSize ? placementCalibration : null,
     });
     const identity = JSON.stringify({
         sourcePath: previewSourcePath,

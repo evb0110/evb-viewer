@@ -62,19 +62,15 @@ async function startConversion(session: IElectronE2ESession, tempRoot: string) {
             timeoutMs: 60_000,
         },
     );
-    // The compact manifest marks a conversion past setup, with native page work running.
-    await expect
-        .poll(() => listExportScratch(tempRoot).some((entry) => existsSync(join(tempRoot, entry, 'compact-manifest.jsonl'))), {
-            timeout: 120_000,
-        })
-        .toBe(true);
+    await expect.poll(() => listExportScratch(tempRoot), { timeout: 120_000 }).not.toEqual([]);
     await waitForFunctionInPage(
         session.page,
         () =>
             Array.from(document.querySelectorAll<HTMLElement>('.app-progress-overlay')).some((overlay) => {
                 const rect = overlay.getBoundingClientRect();
                 const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-                return rect.height > 0 && hit !== null && overlay.contains(hit);
+                const percent = Number.parseInt(overlay.querySelector('.app-progress-overlay-percent')?.textContent ?? '', 10);
+                return percent > 0 && percent < 98 && rect.height > 0 && hit !== null && overlay.contains(hit);
             }),
         { timeout: 30_000 },
     );
@@ -90,7 +86,6 @@ describe('DjVu conversion lifecycle', () => {
         TEMP: tempRoot,
         EVB_APP_STATE_DIR: tempRoot,
         EVB_E2E_SAVE_DIALOG_PATH: join(tempRoot, 'converted.pdf'),
-        EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
     });
     beforeAll(() => {
         mkdirSync(switchRoot, { recursive: true });
@@ -194,7 +189,6 @@ describe('DjVu conversion lifecycle', () => {
                 extraEnv: {
                     ...conversionEnv(tempRoot),
                     EVB_E2E_SAVE_DIALOG_PATH: savePath,
-                    EVB_TIFF_COMBINE_NATIVE_ENABLE: '1',
                 },
             });
             await openDjvuInApp(session.page, fixture, 120_000);

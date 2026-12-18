@@ -230,7 +230,7 @@ export type TPdfOptimizeColorMode = (typeof PDF_OPTIMIZE_COLOR_MODES)[number];
 /** `embeddedImagesOnly` recompresses the images pages draw and never renders a page. */
 export type TPdfOptimizeScope = (typeof PDF_OPTIMIZE_SCOPES)[number];
 
-/** What an Optimize run does; `@pdf-core/pdfOptimization` expands presets into these and bounds them. */
+/** What an Optimize run does; the Rust optimizer applies presets and bounds. */
 export interface IPdfOptimizeSettings {
     mode: TPdfOptimizeMode;
     /** Largest DPI (72..600) pages and images keep, or null to keep their resolution. Nothing is upscaled. */
@@ -247,12 +247,11 @@ export interface IPdfOptimizeSettings {
     losslessImageOptimization: boolean;
     /** Remove pages' embedded `/Thumb` thumbnails. */
     stripThumbnails: boolean;
-    linearize: boolean;
 }
 
 /**
  * Overrides of a preset's settings as they cross IPC: each is checked for
- * kind only; `resolvePdfOptimizeSettings` owns the bounds.
+ * kind only; the Rust optimizer owns the bounds.
  */
 export const PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA: v.GenericSchema<unknown, Partial<IPdfOptimizeSettings>> = v.strictObject({
     mode: v.exactOptional(v.picklist(PDF_OPTIMIZE_MODES)),
@@ -264,7 +263,6 @@ export const PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA: v.GenericSchema<unknown, Pa
     recompressFlateImages: v.exactOptional(v.boolean()),
     losslessImageOptimization: v.exactOptional(v.boolean()),
     stripThumbnails: v.exactOptional(v.boolean()),
-    linearize: v.exactOptional(v.boolean()),
 });
 
 /** An optimized candidate reports at most this many of its changed pages, for choosing a preview page. */

@@ -306,9 +306,15 @@ describe('Electron E2E - OCR selection geometry (AP-17c)', () => {
                 height: (entry.normalizedInkRect.bottom - entry.normalizedInkRect.top) * canvasBounds!.height,
             };
 
-            const midY = (inkRect.top + inkRect.bottom) / 2;
+            // Chromium preserves fractional CDP coordinates for pointerdown but truncates
+            // mousedown. Keep both on the same side of the caret in a gap between words.
+            const midY = Math.round((inkRect.top + inkRect.bottom) / 2);
             const leadInPx = Math.max(4, Math.min(8, inkRect.height * 0.2));
-            await dragSelectWithMouse(page, { x: inkRect.left - leadInPx, y: midY }, { x: inkRect.right + leadInPx, y: midY });
+            await dragSelectWithMouse(
+                page,
+                { x: Math.round(inkRect.left - leadInPx), y: midY },
+                { x: Math.round(inkRect.right + leadInPx), y: midY },
+            );
 
             const selectionResult = await evaluateInPage(page, () => {
                 const selection = window.getSelection();

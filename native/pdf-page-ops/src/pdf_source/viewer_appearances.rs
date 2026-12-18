@@ -87,6 +87,27 @@ pub(crate) fn evb_read_viewer_slice_with_prefix<S: ByteSource>(
     )
 }
 
+/// Flatten visible appearances for document jobs under the requested rendering intent.
+pub fn page_slice<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+    intent: Intent,
+) -> Result<Vec<u8>> {
+    let options = EvbSliceOptions {
+        intent,
+        ..Default::default()
+    };
+    slice::read_selected_page_slice(
+        &session.source,
+        session.len,
+        &mut session.indexes,
+        page_number,
+        MAX_SLICE_BYTES,
+        0,
+        &options,
+    )
+}
+
 fn read_selected_slice<B: ByteSource + ?Sized>(
     source: &B,
     len: u64,
@@ -384,5 +405,190 @@ impl SliceHooks for EvbSliceOptions {
         source_streams: &HashMap<ObjectId, (u64, u64)>,
     ) -> Result<()> {
         flatten_viewer_appearances(document, page_id, source_streams, self.print())
+    }
+}
+
+#[cfg(test)]
+mod page_slice_tests {
+    use super::*;
+    use lopdf::{dictionary, Stream};
+
+    fn build_print_intent_fixture() -> Vec<u8> {
+        let mut doc = Document::with_version("1.7");
+        let make_annot = |doc: &mut Document, rect: [i64; 4], flags: i64, op: &str| {
+            let ap = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                },
+                format!("q {op} 0 0 100 100 re f Q").into_bytes(),
+            ));
+            doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Square",
+                "Rect" => rect.into_iter().map(Object::from).collect::<Vec<_>>(),
+                "F" => flags,
+                "AP" => dictionary! { "N" => ap },
+            })
+        };
+        let print_only = make_annot(&mut doc, [20, 180, 120, 280], 4, "0.88 0.08 0.08 rg");
+        let display_only = make_annot(&mut doc, [180, 180, 280, 280], 0, "0.08 0.14 0.88 rg");
+        let noview_print = make_annot(&mut doc, [20, 20, 120, 120], 36, "0.08 0.72 0.14 rg");
+        let hidden = make_annot(&mut doc, [180, 20, 280, 120], 2, "0.84 0.08 0.84 rg");
+
+        let ocg_print = doc.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("PrintOnlyLayer"),
+            "Usage" => dictionary! {
+                "Print" => dictionary! { "PrintState" => "ON" },
+                "View" => dictionary! { "ViewState" => "OFF" },
+            },
+        });
+        let ocg_screen = doc.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("ScreenOnlyLayer"),
+            "Usage" => dictionary! {
+                "Print" => dictionary! { "PrintState" => "OFF" },
+                "View" => dictionary! { "ViewState" => "ON" },
+            },
+        });
+        let ocg_default_off = doc.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("DefaultOffLayer"),
+            "Usage" => dictionary! {
+                "Print" => dictionary! { "PrintState" => "ON" },
+                "View" => dictionary! { "ViewState" => "OFF" },
+            },
+        });
+        let contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"/OC /P BDC 0 0 10 10 re f EMC /OC /S BDC 20 0 10 10 re f EMC /OC /D BDC 40 0 10 10 re f EMC"
+                .to_vec(),
+        ));
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+            "Contents" => contents,
+            "Resources" => dictionary! {
+                "Properties" => dictionary! {
+                    "P" => ocg_print,
+                    "S" => ocg_screen,
+                    "D" => ocg_default_off,
+                },
+            },
+            "Annots" => vec![
+                Object::Reference(print_only),
+                Object::Reference(display_only),
+                Object::Reference(noview_print),
+                Object::Reference(hidden),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1_i64,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "OCProperties" => dictionary! {
+                "OCGs" => vec![
+                    Object::Reference(ocg_print),
+                    Object::Reference(ocg_screen),
+                    Object::Reference(ocg_default_off),
+                ],
+                "D" => dictionary! {
+                    "BaseState" => "ON",
+                    "ON" => vec![Object::Reference(ocg_print), Object::Reference(ocg_screen)],
+                    "OFF" => vec![Object::Reference(ocg_default_off)],
+                },
+            },
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn slice_flattened_xobject_colors(slice_bytes: &[u8]) -> Vec<String> {
+        let doc = Document::load_mem(slice_bytes).unwrap();
+        let page_id = *doc.get_pages().get(&1).unwrap();
+        let page = doc.get_dictionary(page_id).unwrap();
+        assert!(!page.has(b"Annots"), "slice should flatten annotations");
+        let Ok(res) = page.get_deref(b"Resources", &doc).and_then(Object::as_dict) else {
+            return Vec::new();
+        };
+        let Ok(xobjs) = res.get_deref(b"XObject", &doc).and_then(Object::as_dict) else {
+            return Vec::new();
+        };
+        let mut colors = Vec::new();
+        for (_, obj) in xobjs.iter() {
+            if let Some(stream) = doc.resolved(obj).ok().and_then(|v| v.as_stream().ok()) {
+                let text = String::from_utf8_lossy(&stream.content).into_owned();
+                colors.push(text);
+            }
+        }
+        colors
+    }
+
+    fn slice_off_ocg_names(slice_bytes: &[u8]) -> Vec<String> {
+        let doc = Document::load_mem(slice_bytes).unwrap();
+        let catalog = doc.catalog().unwrap();
+        let props = catalog
+            .get_deref(b"OCProperties", &doc)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let d = props.get_deref(b"D", &doc).unwrap().as_dict().unwrap();
+        let off = d.get_deref(b"OFF", &doc).unwrap().as_array().unwrap();
+        let mut names: Vec<String> = off
+            .iter()
+            .map(|entry| {
+                let ocg = doc.resolved(entry).unwrap().as_dict().unwrap();
+                String::from_utf8_lossy(ocg.get(b"Name").unwrap().as_str().unwrap()).into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn page_slice_selects_print_vs_display_annotations_and_layers() {
+        let pdf = build_print_intent_fixture();
+        let mut session =
+            ViewerSourceSession::persistent(pdf.as_slice(), pdf.len() as u64).unwrap();
+
+        let print_slice = page_slice(&mut session, 1, Intent::Print).unwrap();
+        let print_colors = slice_flattened_xobject_colors(&print_slice);
+        assert_eq!(print_colors.len(), 2);
+        assert!(print_colors.iter().any(|s| s.contains("0.88 0.08 0.08 rg")));
+        assert!(print_colors.iter().any(|s| s.contains("0.08 0.72 0.14 rg")));
+        assert_eq!(
+            slice_off_ocg_names(&print_slice),
+            vec!["DefaultOffLayer", "ScreenOnlyLayer"]
+        );
+
+        let display_slice = page_slice(&mut session, 1, Intent::Display).unwrap();
+        let display_colors = slice_flattened_xobject_colors(&display_slice);
+        assert_eq!(display_colors.len(), 2);
+        assert!(display_colors
+            .iter()
+            .any(|s| s.contains("0.88 0.08 0.08 rg")));
+        assert!(display_colors
+            .iter()
+            .any(|s| s.contains("0.08 0.14 0.88 rg")));
+        assert_eq!(
+            slice_off_ocg_names(&display_slice),
+            vec!["DefaultOffLayer", "PrintOnlyLayer"]
+        );
+
+        let none_slice = page_slice(&mut session, 1, Intent::None).unwrap();
+        assert!(slice_flattened_xobject_colors(&none_slice).is_empty());
     }
 }

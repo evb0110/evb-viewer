@@ -1,4 +1,3 @@
-import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import * as lifecycle from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type { IPdfAnnotationParseOptions } from '@contracts/pdfAnnotationParseTypes';
 
@@ -25,8 +24,7 @@ const mocks = vi.hoisted(() => ({
     getAppTempDir: vi.fn(),
     getWorkingCopyRevision: vi.fn(),
     resolveExistingReadablePdfPath: vi.fn(),
-    resolveNativePageOpsPath: vi.fn(),
-    runDesktopPageOpsWasm: vi.fn(),
+    runDesktopEngine: vi.fn(),
     runWithWorkingCopyReadBacking: vi.fn(),
 }));
 
@@ -39,14 +37,8 @@ vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
 vi.mock('@electron/features/documents/main/documentFilePathResolution', () => ({
     resolveExistingReadablePdfPath: (...args: unknown[]) => mocks.resolveExistingReadablePdfPath(...args),
 }));
-vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({
-    resolveNativePageOpsPath: (...args: unknown[]) => mocks.resolveNativePageOpsPath(...args),
-}));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
-    resolveNativePageOpsPath: (...args: unknown[]) => mocks.resolveNativePageOpsPath(...args),
-}));
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
-    runDesktopPageOpsWasm: (...args: unknown[]) => mocks.runDesktopPageOpsWasm(...args),
+vi.mock('@electron/engine', () => ({
+    runDesktopEngine: (...args: unknown[]) => mocks.runDesktopEngine(...args),
 }));
 vi.mock('@electron/platform-ipc/trustedIpcSender', () => ({ isTrustedIpcInvokeSender: () => true }));
 vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: (...args: unknown[]) => mocks.getAppTempDir(...args) }));
@@ -118,15 +110,14 @@ describe('PDF annotation parsing', () => {
         mocks.runWithWorkingCopyReadBacking.mockImplementation(
             async (path: string, operation: (physicalPath: string) => Promise<unknown>) => operation(path),
         );
-        mocks.resolveNativePageOpsPath.mockReturnValue('/native/evb-pdf-page-ops');
         mocks.createLogger.mockReturnValue({
             debug: vi.fn(),
             warn: vi.fn(),
         });
-        mocks.runDesktopPageOpsWasm.mockImplementation(async (_nativePath: string, request: TDesktopPageOpsRequest<'parseAnnotations'>) => {
-            sidecarPath = request.outputPath;
+        mocks.runDesktopEngine.mockImplementation(async (_job: unknown, _inputs: readonly string[], options?: { outputPath?: string }) => {
+            sidecarPath = options!.outputPath!;
             await writeFile(sidecarPath, sidecarText);
-            return { written: true };
+            return { output: sidecarPath, report: { pageCount: 1, bytes: sidecarText.length, appended: false, data: null } };
         });
     });
 
@@ -175,11 +166,10 @@ describe('PDF annotation parsing', () => {
         vi.stubGlobal('window', { electronAPI: { documentWorkingCopy: preload } });
         const nativeStarted = Promise.withResolvers<{
             signal: AbortSignal;
-            cancelGroup: string;
         }>();
-        mocks.runDesktopPageOpsWasm.mockImplementation(
-            async (_nativePath: string, request: TDesktopPageOpsRequest<'parseAnnotations'>, options) => {
-                sidecarPath = request.outputPath;
+        mocks.runDesktopEngine.mockImplementation(
+            async (_job: unknown, _inputs: readonly string[], options: { outputPath: string; signal: AbortSignal }) => {
+                sidecarPath = options.outputPath;
                 await writeFile(sidecarPath, 'partial native output');
                 nativeStarted.resolve(options);
                 await new Promise((_resolve, reject) => {

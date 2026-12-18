@@ -1,0 +1,21 @@
+[package]
+name = "evb-ocr"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+staged-models = []
+
+[dependencies]
+evb-ocr-inference = { version = "0.1.0", path = "../evb-ocr-inference" }
+evb-ocr-policy = { version = "0.1.0", path = "../ocr-policy" }
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }
