@@ -72,10 +72,8 @@ pub struct LayoutParams {
     pub textord_tabvector_vertical_gap_fraction: f64,
     /// `textord_tabvector_vertical_box_ratio` (global)
     pub textord_tabvector_vertical_box_ratio: f64,
-    /// PSM 1/12 OSD context (`osd_tesseract_` + allowed scripts); `None` = no OSD
-    pub osd: Option<std::sync::Arc<crate::osd::OsdCtx>>,
-    /// The `tprintf` messages Tesseract writes during layout analysis (resolution estimate, "Empty page!!",
-    /// OSD messages) are appended here; `None` = silent (library default).
+    /// The `tprintf` messages Tesseract writes during layout analysis (resolution estimate, "Empty page!!")
+    /// are appended here; `None` = silent (library default).
     pub messages: Option<Messages>,
 }
 
@@ -147,7 +145,6 @@ impl Default for LayoutParams {
             textord_tabfind_aligned_gap_fraction: 0.75,
             textord_tabvector_vertical_gap_fraction: 0.5,
             textord_tabvector_vertical_box_ratio: 0.5,
-            osd: None,
             messages: None,
         }
     }
@@ -193,7 +190,6 @@ impl LayoutParams {
             textord_tabvector_vertical_gap_fraction: p
                 .double("textord_tabvector_vertical_gap_fraction"),
             textord_tabvector_vertical_box_ratio: p.double("textord_tabvector_vertical_box_ratio"),
-            osd: None,
             messages: None,
         }
     }

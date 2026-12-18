@@ -1316,12 +1316,8 @@ pub fn line_units(
     if w <= 0 || hh <= 0 {
         return Vec::new();
     }
-    let pix = match img {
-        ImageRef::Gray(g) => crate::netinput::Pix::Gray(g.clone()),
-        ImageRef::Pix(p) => p.clone(),
-    };
     let dpi = super::thresh::effective_dpi(0, 0);
-    let bin = super::thresh::threshold(&pix, dpi, &super::thresh::ThresholdParams::default());
+    let bin = super::thresh::threshold_ref(img, dpi, &super::thresh::ThresholdParams::default());
     let (mut h, blocks) = super::api::segment_page(&bin, dpi, pageseg_mode, false, lp);
     let units = build_units(&mut h, &blocks, w, hh, false);
     units

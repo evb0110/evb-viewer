@@ -102,11 +102,7 @@ pub fn make_real_word(
 
 /// `make_words`: fixed-pitch detection, word gap thresholds and ROW/WERD creation.
 pub fn make_words(h: &mut Heap, gradient: f32, tbs: &[u32]) {
-    if h.lp.textord_use_cjk_fp_model {
-        super::cjkpitch::compute_fixed_pitch_cjk(h, tbs);
-    } else {
-        super::topitch::compute_fixed_pitch(h, tbs, gradient);
-    }
+    super::topitch::compute_fixed_pitch(h, tbs, gradient);
     super::tospace::to_spacing(h, tbs);
     for &tb in tbs {
         make_real_words(h, tb);

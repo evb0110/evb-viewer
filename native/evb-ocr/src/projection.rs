@@ -1,5 +1,7 @@
 //! Project the recognition iterator into the document job's coordinate system.
-use crate::{BBox, BlockKind, Character, Image, Line, Orientation, Recognizer, StrongDirection};
+use crate::{
+    BBox, BlockKind, Character, Image, ImageRef, Line, Orientation, Recognizer, StrongDirection,
+};
 use evb_ocr_policy::{
     early::{Glyph, GlyphLine, GlyphWord},
     Baseline, Block, Direction, Line as TextLine, Page, Paragraph, Rect, Word,
@@ -15,9 +17,21 @@ pub struct Recognition {
 
 impl Recognizer {
     pub fn recognize_page(&self, image: Image) -> Result<Recognition, String> {
-        let (width, height) = match &image {
-            Image::Gray { width, height, .. } | Image::Rgb { width, height, .. } => {
-                (*width as f64, *height as f64)
+        self.recognize_page_borrowed_with_threads(image.as_ref(), 1)
+    }
+
+    pub fn recognize_page_borrowed(&self, image: ImageRef<'_>) -> Result<Recognition, String> {
+        self.recognize_page_borrowed_with_threads(image, 1)
+    }
+
+    pub fn recognize_page_borrowed_with_threads(
+        &self,
+        image: ImageRef<'_>,
+        threads: usize,
+    ) -> Result<Recognition, String> {
+        let (width, height) = match image {
+            ImageRef::Gray { width, height, .. } | ImageRef::Rgb { width, height, .. } => {
+                (width as f64, height as f64)
             }
         };
         let mut page = Page {
@@ -28,7 +42,7 @@ impl Recognizer {
         };
         let mut glyphs = Vec::new();
         let mut last = None;
-        for line in self.recognize(image)? {
+        for line in self.recognize_borrowed_with_threads(image, threads)? {
             if last.map(|(b, _)| b) != Some(line.block) {
                 page.blocks.push(Block {
                     bbox: rect(line.block_bbox),

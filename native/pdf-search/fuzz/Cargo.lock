@@ -39,10 +39,10 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "evb-native-support"
 version = "0.1.0"
 dependencies = [
+ "evb-pdf-wasm-support",
  "libc",
  "serde",
  "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -51,6 +51,7 @@ version = "0.1.0"
 dependencies = [
  "evb-native-support",
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "unicode-normalization",
@@ -62,6 +63,16 @@ version = "0.0.0"
 dependencies = [
  "evb-pdf-search",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "evb-pdf-wasm-support"
+version = "0.1.5"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=c16c253596251b1d65ea27da9a38a6744c0cbcde#c16c253596251b1d65ea27da9a38a6744c0cbcde"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

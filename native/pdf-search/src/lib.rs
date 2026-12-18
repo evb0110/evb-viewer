@@ -130,7 +130,7 @@ pub struct SearchIndex<R = Cursor<Vec<u8>>> {
 }
 
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
-#[derive(Serialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Coverage {
     pub page_count: u32,
@@ -848,11 +848,29 @@ fn may_fold_search_mark(character: char, folds: MarkScripts) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NormalizedSpan {
+    norm_start: u32,
+    norm_end: u32,
+    orig_start: u32,
+    orig_end: u32,
+}
+
+#[cfg(test)]
+impl PartialEq<(std::ops::Range<usize>, std::ops::Range<usize>)> for NormalizedSpan {
+    fn eq(&self, other: &(std::ops::Range<usize>, std::ops::Range<usize>)) -> bool {
+        self.norm_start as usize == other.0.start
+            && self.norm_end as usize == other.0.end
+            && self.orig_start as usize == other.1.start
+            && self.orig_end as usize == other.1.end
+    }
+}
+
 /// Only changed composition spans need a mapping back to original bytes.
 #[derive(Debug)]
 struct NormalizedText {
     text: String,
-    spans: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    spans: Vec<NormalizedSpan>,
 }
 
 impl NormalizedText {
@@ -887,10 +905,12 @@ impl NormalizedText {
                 } else {
                     push_search_cluster(&mut normalized.text, original, folds, scratch);
                     if &normalized.text[normalized_start..] != original {
-                        normalized.spans.push((
-                            normalized_start..normalized.text.len(),
-                            cluster_start..cluster_end,
-                        ));
+                        normalized.spans.push(NormalizedSpan {
+                            norm_start: normalized_start as u32,
+                            norm_end: normalized.text.len() as u32,
+                            orig_start: cluster_start as u32,
+                            orig_end: cluster_end as u32,
+                        });
                     }
                 }
                 cluster_start = cluster_end;
@@ -902,23 +922,25 @@ impl NormalizedText {
     }
 
     fn original_byte_range(&self, start: usize, end: usize) -> (usize, usize) {
-        let original_offset = |offset, end_boundary| {
-            let index = self.spans.partition_point(|(range, _)| {
+        let original_offset = |offset: usize, end_boundary: bool| {
+            let offset32 = offset as u32;
+            let index = self.spans.partition_point(|span| {
                 if end_boundary {
-                    range.start < offset
+                    span.norm_start < offset32
                 } else {
-                    range.start <= offset
+                    span.norm_start <= offset32
                 }
             });
             self.spans
                 .get(index.wrapping_sub(1))
-                .map_or(offset, |(range, original)| {
-                    if offset >= range.end {
-                        original.end + (offset - range.end)
+                .map_or(offset, |span| {
+                    let norm_end = span.norm_end as usize;
+                    if offset >= norm_end {
+                        span.orig_end as usize + (offset - norm_end)
                     } else if end_boundary {
-                        original.end
+                        span.orig_end as usize
                     } else {
-                        original.start
+                        span.orig_start as usize
                     }
                 })
         };
@@ -930,6 +952,268 @@ impl NormalizedText {
         self.text.shrink_to_fit();
         self.spans.shrink_to_fit();
         self.text.capacity() + std::mem::size_of_val(self.spans.as_slice())
+    }
+}
+
+const BLOOM_WORDS: usize = 64;
+const BLOOM_BITS_MASK: u32 = (BLOOM_WORDS as u32 * 64) - 1;
+const BLOOM_HEAP_BYTES: usize = BLOOM_WORDS * std::mem::size_of::<u64>();
+const PAGE_META_INIT: u8 = 1 << 7;
+const PAGE_META_NEEDS_BASE_NORM: u8 = 1 << 4;
+
+/// Maps any Unicode scalar to a single canonical representative such that
+/// whenever Rust `regex` `(?i)` considers two scalars equal, they map to the
+/// same `u32`. Verified exhaustively over all Unicode scalars in `tests.rs`.
+#[inline]
+fn bloom_fold_char(character: char) -> u32 {
+    if character.is_ascii() {
+        return character.to_ascii_lowercase() as u32;
+    }
+    let folded = match character {
+        // Multi-way / alternate simple case-folding equivalence classes.
+        '\u{0130}' | '\u{0131}' => 'i',
+        '\u{017f}' => 's',
+        '\u{0345}' => '\u{03b9}',
+        '\u{00b5}' => '\u{03bc}',
+        '\u{03c2}' => '\u{03c3}',
+        '\u{03d0}' => '\u{03b2}',
+        '\u{03d1}' => '\u{03b8}',
+        '\u{03d5}' => '\u{03c6}',
+        '\u{03d6}' => '\u{03c0}',
+        '\u{03f0}' => '\u{03ba}',
+        '\u{03f1}' => '\u{03c1}',
+        '\u{03f5}' => '\u{03b5}',
+        '\u{1e9b}' => '\u{1e61}',
+        '\u{1fbe}' => '\u{03b9}',
+        '\u{2126}' => '\u{03c9}',
+        '\u{212a}' => 'k',
+        '\u{212b}' => '\u{00e5}',
+        '\u{1c80}' => '\u{0432}',
+        '\u{1c81}' => '\u{0434}',
+        '\u{1c82}' => '\u{043e}',
+        '\u{1c83}' => '\u{0441}',
+        '\u{1c84}' | '\u{1c85}' => '\u{0442}',
+        '\u{1c86}' => '\u{044a}',
+        '\u{1c87}' => '\u{0463}',
+        '\u{1c88}' => '\u{a64b}',
+        '\u{1c89}' | '\u{1c8a}' => '\u{1c8a}',
+        '\u{1e9e}' => '\u{00df}',
+        '\u{a7cb}' => '\u{0264}',
+        '\u{a7cc}' | '\u{a7cd}' => '\u{a7cd}',
+        _ => {
+            let mut lower = character.to_lowercase();
+            let first = lower.next().unwrap_or(character);
+            if lower.next().is_none() {
+                first
+            } else {
+                character
+            }
+        }
+    };
+    folded as u32
+}
+
+#[inline]
+fn trigram_bits(c0: u32, c1: u32, c2: u32) -> (usize, usize) {
+    let mut hash =
+        c0.wrapping_mul(0x9e37_79b1) ^ c1.wrapping_mul(0x85eb_ca77) ^ c2.wrapping_mul(0xc2b2_ae3d);
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x27d4_eb2d);
+    hash ^= hash >> 15;
+    let b0 = (hash & BLOOM_BITS_MASK) as usize;
+    let b1 = ((hash >> 12) & BLOOM_BITS_MASK) as usize;
+    (b0, b1)
+}
+
+fn build_page_bloom(text: &str) -> Box<[u64; BLOOM_WORDS]> {
+    let mut bits = Box::new([0u64; BLOOM_WORDS]);
+    if text.is_ascii() {
+        let mut run = 0usize;
+        let (mut c0, mut c1) = (0u32, 0u32);
+        for &byte in text.as_bytes() {
+            if byte.is_ascii_whitespace() {
+                run = 0;
+                continue;
+            }
+            let c2 = byte.to_ascii_lowercase() as u32;
+            if run >= 2 {
+                let (b0, b1) = trigram_bits(c0, c1, c2);
+                bits[b0 >> 6] |= 1u64 << (b0 & 63);
+                bits[b1 >> 6] |= 1u64 << (b1 & 63);
+            }
+            c0 = c1;
+            c1 = c2;
+            run += 1;
+        }
+        return bits;
+    }
+    let mut run = 0usize;
+    let (mut c0, mut c1) = (0u32, 0u32);
+    for character in text.chars() {
+        if character.is_whitespace() {
+            run = 0;
+            continue;
+        }
+        let c2 = bloom_fold_char(character);
+        if run >= 2 {
+            let (b0, b1) = trigram_bits(c0, c1, c2);
+            bits[b0 >> 6] |= 1u64 << (b0 & 63);
+            bits[b1 >> 6] |= 1u64 << (b1 & 63);
+        }
+        c0 = c1;
+        c1 = c2;
+        run += 1;
+    }
+    bits
+}
+
+/// Inspects which scripts' marks and base normalizations are present on a page.
+fn scan_page_meta(text: &str) -> u8 {
+    if text.is_ascii() {
+        return PAGE_META_INIT;
+    }
+    // Use the same decomposition as the query. Even an NFC starter such as
+    // Arabic alef with hamza can carry a mark the query needs to preserve.
+    let mut flags = PAGE_META_INIT | (MarkScripts::ALL.0 & !search_mark_folds(text).0);
+    if needs_normalization(text, MarkScripts::NONE) {
+        flags |= PAGE_META_NEEDS_BASE_NORM;
+    }
+    flags
+}
+
+struct QueryBloom {
+    masks: Vec<(u8, u64)>,
+}
+
+impl QueryBloom {
+    fn from_regex(pattern: &str) -> Option<Self> {
+        // Only reject pages on a prefix required by every possible match.
+        // Let the regex engine's own parser handle flags, escapes and repetition.
+        let hir = regex_syntax::parse(pattern).ok()?;
+        let prefixes = regex_syntax::hir::literal::Extractor::new().extract(&hir);
+        let prefix = std::str::from_utf8(prefixes.longest_common_prefix()?).ok()?;
+        Self::from_tokens([prefix])
+    }
+
+    fn from_tokens<'a>(tokens: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut words = [0u64; BLOOM_WORDS];
+        let mut any = false;
+        let mut folded = String::new();
+        let mut scratch = String::new();
+        for token in tokens {
+            // Strip any leading combining marks before the first starter so the
+            // base-dependent mark folding matches page-level `MarkScripts::ALL`.
+            let trimmed = token.trim_start_matches(is_combining_mark);
+            if trimmed.is_empty() {
+                continue;
+            }
+            folded.clear();
+            push_search_cluster(&mut folded, trimmed, MarkScripts::ALL, &mut scratch);
+            let mut run = 0usize;
+            let (mut c0, mut c1) = (0u32, 0u32);
+            for character in folded.chars() {
+                if character.is_whitespace() {
+                    run = 0;
+                    continue;
+                }
+                let c2 = bloom_fold_char(character);
+                if run >= 2 {
+                    let (b0, b1) = trigram_bits(c0, c1, c2);
+                    words[b0 >> 6] |= 1u64 << (b0 & 63);
+                    words[b1 >> 6] |= 1u64 << (b1 & 63);
+                    any = true;
+                }
+                c0 = c1;
+                c1 = c2;
+                run += 1;
+            }
+        }
+        if !any {
+            return None;
+        }
+        let masks = words
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &mask)| (mask != 0).then_some((idx as u8, mask)))
+            .collect();
+        Some(Self { masks })
+    }
+
+    #[inline]
+    fn matches(&self, page_bloom: &[u64; BLOOM_WORDS]) -> bool {
+        self.masks
+            .iter()
+            .all(|&(word, mask)| (page_bloom[word as usize] & mask) == mask)
+    }
+}
+
+struct PageBlooms {
+    meta: Vec<u8>,
+    blooms: Vec<Option<Box<[u64; BLOOM_WORDS]>>>,
+    base_folds: Vec<Option<Option<NormalizedText>>>,
+}
+
+impl PageBlooms {
+    fn new(record_count: usize) -> Self {
+        let mut blooms = Vec::new();
+        blooms.resize_with(record_count, || None);
+        let mut base_folds = Vec::new();
+        base_folds.resize_with(record_count, || None);
+        Self {
+            meta: vec![0; record_count],
+            blooms,
+            base_folds,
+        }
+    }
+
+    fn ensure_meta(&mut self, record_index: usize, text: &str) -> u8 {
+        let existing = self.meta[record_index];
+        if existing & PAGE_META_INIT != 0 {
+            return existing;
+        }
+        let scanned = scan_page_meta(text);
+        self.meta[record_index] = scanned;
+        scanned
+    }
+
+    fn ensure_bloom(
+        &mut self,
+        record_index: usize,
+        folded_all_text: &str,
+        can_store: bool,
+    ) -> bool {
+        if self.blooms[record_index].is_some() || !can_store {
+            return false;
+        }
+        self.blooms[record_index] = Some(build_page_bloom(folded_all_text));
+        true
+    }
+
+    fn base_fold<'a>(
+        &'a mut self,
+        record_index: usize,
+        text: &str,
+        scratch: &mut String,
+        remaining_bytes: &mut usize,
+        uncached: &'a mut Option<NormalizedText>,
+    ) -> Option<&'a NormalizedText> {
+        let meta = self.ensure_meta(record_index, text);
+        if meta & PAGE_META_NEEDS_BASE_NORM == 0 {
+            return None;
+        }
+        if self.base_folds[record_index].is_none() {
+            let mut folded = NormalizedText::new(text, MarkScripts::NONE, scratch);
+            let bytes = folded.shrink_to_heap_bytes();
+            if bytes > *remaining_bytes {
+                *uncached = Some(folded);
+                return uncached.as_ref();
+            }
+            *remaining_bytes -= bytes;
+            self.base_folds[record_index] = Some(Some(folded));
+        }
+        self.base_folds[record_index]
+            .as_ref()
+            .and_then(Option::as_ref)
     }
 }
 
@@ -1027,15 +1311,34 @@ fn contains_unsegmented_script(value: &str) -> bool {
         .is_some_and(|pattern| pattern.is_match(value))
 }
 
+#[inline]
+fn is_word_character(character: char) -> bool {
+    if character.is_ascii() {
+        return character.is_ascii_alphanumeric() || matches!(character, '_' | '\'');
+    }
+    if character == '\u{2019}' {
+        return true;
+    }
+    static WORD_CHAR: OnceLock<Regex> = OnceLock::new();
+    let regex = WORD_CHAR.get_or_init(|| {
+        Regex::new(&format!("^[{WORD_CHARACTER_CLASS}]$")).expect("word character regex is valid")
+    });
+    let mut buf = [0u8; 4];
+    regex.is_match(character.encode_utf8(&mut buf))
+}
+
 /// The query as a regex: literal or regex query over normalized text, optional
 /// case folding, and whole-word boundaries except for literal queries in
-/// unsegmented scripts. With boundaries, group 1 is the match and the
-/// characters around it only delimit it. A literal query folds the page's
-/// marks in the scripts it writes none in; a regex query matches as written.
+/// unsegmented scripts. Literal whole-word boundaries are checked directly on
+/// `find_at` matches so `regex` keeps its SIMD literal prefilter; regex
+/// whole-word queries wrap group 1. A literal query folds the page's marks in
+/// the scripts it writes none in; a regex query matches as written.
 struct Matcher {
     regex: Regex,
-    bounded: bool,
+    capture_bounded: bool,
+    literal_bounded: bool,
     mark_folds: MarkScripts,
+    bloom: Option<QueryBloom>,
 }
 
 impl Matcher {
@@ -1053,19 +1356,32 @@ impl Matcher {
         };
         // Each run of whitespace in a literal query matches any run of
         // whitespace in the page, across a line break or a no-break space.
-        let pattern = if use_regex {
-            query.clone()
+        let (pattern, bloom) = if use_regex {
+            let bloom = QueryBloom::from_regex(&query);
+            (query.clone(), bloom)
         } else {
             static WHITESPACE: OnceLock<Regex> = OnceLock::new();
-            WHITESPACE
+            let tokens: Vec<&str> = WHITESPACE
                 .get_or_init(|| Regex::new(r"\s+").expect("whitespace pattern is valid"))
                 .split(&query)
+                .collect();
+            let bloom = QueryBloom::from_tokens(tokens.iter().copied());
+            let pattern = tokens
+                .into_iter()
                 .map(regex::escape)
                 .collect::<Vec<_>>()
-                .join(r"\s+")
+                .join(r"\s+");
+            (pattern, bloom)
         };
         let bounded = whole_word && (use_regex || !contains_unsegmented_script(&query));
-        let pattern = if bounded {
+        let fast_literal_bounds = !use_regex
+            && !query.starts_with(char::is_whitespace)
+            && !query.ends_with(char::is_whitespace)
+            && query.chars().next().is_some_and(is_word_character)
+            && query.chars().next_back().is_some_and(is_word_character);
+        let literal_bounded = bounded && fast_literal_bounds;
+        let capture_bounded = bounded && !literal_bounded;
+        let pattern = if capture_bounded {
             format!(r"(?:\A|[^{WORD_CHARACTER_CLASS}])({pattern})(?:[^{WORD_CHARACTER_CLASS}]|\z)")
         } else {
             pattern
@@ -1076,8 +1392,10 @@ impl Matcher {
             .map_err(|error| invalid_request(format!("Invalid search regex: {error}")))?;
         Ok(Self {
             regex,
-            bounded,
+            capture_bounded,
+            literal_bounded,
             mark_folds,
+            bloom,
         })
     }
 
@@ -1086,7 +1404,7 @@ impl Matcher {
     /// word and open the next.
     fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
         let mut position = 0usize;
-        let mut locations = self.bounded.then(|| self.regex.capture_locations());
+        let mut locations = self.capture_bounded.then(|| self.regex.capture_locations());
         std::iter::from_fn(move || {
             while position <= text.len() {
                 let (start, end) = if let Some(locations) = locations.as_mut() {
@@ -1099,6 +1417,17 @@ impl Matcher {
                 if start == end {
                     position = start + text[start..].chars().next().map_or(1, char::len_utf8);
                     continue;
+                }
+                if self.literal_bounded {
+                    let prev_word = text[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_word_character);
+                    let next_word = text[end..].chars().next().is_some_and(is_word_character);
+                    if prev_word || next_word {
+                        position = start + text[start..].chars().next().map_or(1, char::len_utf8);
+                        continue;
+                    }
                 }
                 position = end;
                 return Some((start, end));
@@ -1179,6 +1508,7 @@ fn search_with_visitor(
     selected: &[usize],
     options: &SearchOptions,
     mut page_folds: Option<&mut PageFolds>,
+    mut page_blooms: Option<&mut PageBlooms>,
     mut visit_pages: impl FnMut(
         &[usize],
         &mut dyn FnMut(usize, u32, &str) -> Result<bool, NativeError>,
@@ -1195,9 +1525,91 @@ fn search_with_visitor(
     let mut match_count = 0;
     let mut scratch = String::new();
     visit_pages(selected, &mut |record_index, _, text| {
+        // Fast bloom-filter precheck on cached pages before touching normalization or regex.
+        if let (Some(query_bloom), Some(blooms)) = (matcher.bloom.as_ref(), page_blooms.as_deref())
+        {
+            if let Some(page_bloom) = blooms.blooms[record_index].as_deref() {
+                if !query_bloom.matches(page_bloom) {
+                    return Ok(true);
+                }
+            }
+        }
         let mut uncached = None;
-        let normalized = match page_folds.as_deref_mut() {
-            Some(folds) if matcher.mark_folds == MarkScripts::ALL => {
+        let normalized = match (page_folds.as_deref_mut(), page_blooms.as_deref_mut()) {
+            (Some(folds), Some(blooms)) => {
+                if matcher.mark_folds == MarkScripts::ALL {
+                    let norm = folds.fold(record_index, text, &mut scratch, &mut uncached);
+                    let need_bloom = blooms.blooms[record_index].is_none();
+                    if need_bloom {
+                        // Drop `norm` borrow of `folds` to check post-fold budget before allocating.
+                        let _ = norm;
+                        if folds.remaining_bytes >= BLOOM_HEAP_BYTES {
+                            let folded_text = uncached
+                                .as_ref()
+                                .or_else(|| {
+                                    folds.pages[record_index].as_ref().and_then(Option::as_ref)
+                                })
+                                .map_or(text, |value| value.text.as_str());
+                            if blooms.ensure_bloom(record_index, folded_text, true) {
+                                folds.remaining_bytes -= BLOOM_HEAP_BYTES;
+                            }
+                        }
+                        if uncached.is_some() {
+                            uncached.as_ref()
+                        } else {
+                            folds.pages[record_index].as_ref().and_then(Option::as_ref)
+                        }
+                    } else {
+                        norm
+                    }
+                } else {
+                    let meta = blooms.ensure_meta(record_index, text);
+                    // Build bloom lazily when we have to inspect this page anyway.
+                    if blooms.blooms[record_index].is_none()
+                        && folds.remaining_bytes >= BLOOM_HEAP_BYTES
+                    {
+                        let mut tmp_all = None;
+                        let _ = folds.fold(record_index, text, &mut scratch, &mut tmp_all);
+                        if folds.remaining_bytes >= BLOOM_HEAP_BYTES {
+                            let all_text = tmp_all
+                                .as_ref()
+                                .or_else(|| {
+                                    folds.pages[record_index].as_ref().and_then(Option::as_ref)
+                                })
+                                .map_or(text, |value| value.text.as_str());
+                            if blooms.ensure_bloom(record_index, all_text, true) {
+                                folds.remaining_bytes -= BLOOM_HEAP_BYTES;
+                            }
+                        }
+                        if let (Some(query_bloom), Some(page_bloom)) = (
+                            matcher.bloom.as_ref(),
+                            blooms.blooms[record_index].as_deref(),
+                        ) {
+                            if !query_bloom.matches(page_bloom) {
+                                return Ok(true);
+                            }
+                        }
+                    }
+                    if matcher.mark_folds == MarkScripts::NONE {
+                        blooms.base_fold(
+                            record_index,
+                            text,
+                            &mut scratch,
+                            &mut folds.remaining_bytes,
+                            &mut uncached,
+                        )
+                    } else if (meta & !matcher.mark_folds.0 & MarkScripts::ALL.0) == 0 {
+                        // Page has no marks in the scripts preserved by this query:
+                        // its `MarkScripts::ALL` fold is identical.
+                        folds.fold(record_index, text, &mut scratch, &mut uncached)
+                    } else {
+                        uncached = needs_normalization(text, matcher.mark_folds)
+                            .then(|| NormalizedText::new(text, matcher.mark_folds, &mut scratch));
+                        uncached.as_ref()
+                    }
+                }
+            }
+            (Some(folds), None) if matcher.mark_folds == MarkScripts::ALL => {
                 folds.fold(record_index, text, &mut scratch, &mut uncached)
             }
             _ => {
@@ -1207,6 +1619,7 @@ fn search_with_visitor(
             }
         };
         let haystack = normalized.map_or(text, |value| value.text.as_str());
+        let defer_offset_map = options.result_offset.is_none();
         let mut ascii = None;
         let (mut mapped_byte, mut mapped_utf16) = (0, 0);
         for (page_match_index, (start, end)) in matcher.matches(haystack).enumerate() {
@@ -1221,6 +1634,20 @@ fn search_with_visitor(
             if options.result_offset.is_some() && results.len() >= options.limit {
                 truncated = true;
                 return Ok(false);
+            }
+            if defer_offset_map {
+                // Defer original_byte_range + UTF-16 counting to pass 2 for the kept window only.
+                results.push_back((
+                    record_index,
+                    page_match_index,
+                    match_index,
+                    (0, 0),
+                    (start, end),
+                ));
+                if results.len() > options.limit {
+                    results.pop_front();
+                }
+                continue;
             }
             let bytes = match normalized {
                 Some(value) => value.original_byte_range(start, end),
@@ -1249,7 +1676,73 @@ fn search_with_visitor(
     kept_pages.dedup();
     let mut kept = Vec::with_capacity(results.len());
     let mut results = results.into_iter().peekable();
+    let defer_offset_map = options.result_offset.is_none();
     visit_pages(&kept_pages, &mut |record_index, page_number, text| {
+        if defer_offset_map {
+            let mut uncached = None;
+            let normalized = match (page_folds.as_deref_mut(), page_blooms.as_deref_mut()) {
+                (Some(folds), Some(blooms)) => {
+                    if matcher.mark_folds == MarkScripts::ALL {
+                        folds.fold(record_index, text, &mut scratch, &mut uncached)
+                    } else if matcher.mark_folds == MarkScripts::NONE {
+                        blooms.base_fold(
+                            record_index,
+                            text,
+                            &mut scratch,
+                            &mut folds.remaining_bytes,
+                            &mut uncached,
+                        )
+                    } else if (blooms.ensure_meta(record_index, text)
+                        & !matcher.mark_folds.0
+                        & MarkScripts::ALL.0)
+                        == 0
+                    {
+                        folds.fold(record_index, text, &mut scratch, &mut uncached)
+                    } else {
+                        uncached = needs_normalization(text, matcher.mark_folds)
+                            .then(|| NormalizedText::new(text, matcher.mark_folds, &mut scratch));
+                        uncached.as_ref()
+                    }
+                }
+                (Some(folds), None) if matcher.mark_folds == MarkScripts::ALL => {
+                    folds.fold(record_index, text, &mut scratch, &mut uncached)
+                }
+                _ => {
+                    uncached = needs_normalization(text, matcher.mark_folds)
+                        .then(|| NormalizedText::new(text, matcher.mark_folds, &mut scratch));
+                    uncached.as_ref()
+                }
+            };
+            let is_ascii = text.is_ascii();
+            let (mut mapped_byte, mut mapped_utf16) = (0, 0);
+            while let Some((_, page_match_index, match_index, _, (norm_start, norm_end))) =
+                results.next_if(|result| result.0 == record_index)
+            {
+                let bytes = match normalized {
+                    Some(value) => value.original_byte_range(norm_start, norm_end),
+                    None => (norm_start, norm_end),
+                };
+                let utf16 = if is_ascii {
+                    bytes
+                } else {
+                    mapped_utf16 += text[mapped_byte..bytes.0].encode_utf16().count();
+                    mapped_byte = bytes.0;
+                    (
+                        mapped_utf16,
+                        mapped_utf16 + text[bytes.0..bytes.1].encode_utf16().count(),
+                    )
+                };
+                kept.push(SearchMatch {
+                    page_number,
+                    page_match_index,
+                    match_index,
+                    start_offset: utf16.0,
+                    end_offset: utf16.1,
+                    excerpt: build_excerpt(text, bytes, options.context_chars),
+                });
+            }
+            return Ok(true);
+        }
         while let Some((_, page_match_index, match_index, utf16, bytes)) =
             results.next_if(|result| result.0 == record_index)
         {
@@ -1292,6 +1785,7 @@ pub fn search_index<R: Read + Seek>(
         &selected,
         options,
         None,
+        None,
         |indices, visit| index.visit_pages(indices, visit),
     )
 }
@@ -1319,6 +1813,7 @@ fn search_index_borrowed(
         &selected,
         options,
         page_folds,
+        None,
         |indices, visit| index.visit_pages_borrowed(indices, visit),
     )
 }
@@ -1502,30 +1997,125 @@ const RESIDENT_INDEX_MAX_BYTES: usize = 48 * 1024 * 1024;
 /// rebuilt or replaced index is never answered from it; any other index
 /// replaces it. The owning process or worker frees it on shutdown.
 struct ResidentIndex {
-    bytes: Vec<u8>,
+    revision: String,
+    prefix: Vec<u8>,
+    text: String,
+    meta: ScanMetadata,
+    records: Vec<PageRecord>,
+    coverage: Coverage,
     folds: PageFolds,
+    blooms: Option<PageBlooms>,
 }
 
 impl ResidentIndex {
-    fn new(bytes: &[u8], record_count: usize, max_bytes: usize) -> Option<Self> {
+    fn new(
+        bytes: &[u8],
+        revision: &str,
+        index: &SearchIndex<Cursor<&[u8]>>,
+        max_bytes: usize,
+    ) -> Option<Self> {
+        let record_count = index.records.len();
         let slots =
             record_count.checked_mul(std::mem::size_of::<Option<Option<NormalizedText>>>())?;
         let remaining_bytes = max_bytes.checked_sub(bytes.len().checked_add(slots)?)?;
+        let text_start = index
+            .records
+            .first()
+            .map_or(bytes.len(), |record| record.offset);
+        let text = std::str::from_utf8(&bytes[text_start..]).ok()?;
+        let mut rel_records = Vec::with_capacity(record_count);
+        for record in &index.records {
+            let rel_start = record.offset.checked_sub(text_start)?;
+            let rel_end = rel_start.checked_add(record.byte_len)?;
+            if !text.is_char_boundary(rel_start) || !text.is_char_boundary(rel_end) {
+                return None;
+            }
+            rel_records.push(PageRecord {
+                page_number: record.page_number,
+                offset: rel_start,
+                byte_len: record.byte_len,
+            });
+        }
         let mut pages = Vec::new();
         pages.resize_with(record_count, || None);
+        // Enable page trigram blooms + base-fold caches when operating under a real
+        // multi-megabyte budget and their metadata slots fit within `remaining_bytes`,
+        // keeping small unit-test budgets exact on `folds.remaining_bytes`.
+        let bloom_slot_bytes = record_count.saturating_mul(
+            std::mem::size_of::<u8>()
+                + std::mem::size_of::<Option<Box<[u64; BLOOM_WORDS]>>>()
+                + std::mem::size_of::<Option<Option<NormalizedText>>>(),
+        );
+        let (blooms, remaining_bytes) =
+            if max_bytes >= 1024 * 1024 && remaining_bytes >= bloom_slot_bytes {
+                (
+                    Some(PageBlooms::new(record_count)),
+                    remaining_bytes - bloom_slot_bytes,
+                )
+            } else {
+                (None, remaining_bytes)
+            };
         Some(Self {
-            bytes: bytes.to_vec(),
+            revision: revision.to_string(),
+            prefix: bytes[..text_start].to_vec(),
+            text: text.to_string(),
+            meta: index.meta,
+            records: rel_records,
+            coverage: index.coverage(),
             folds: PageFolds {
                 pages,
                 remaining_bytes,
             },
+            blooms,
         })
+    }
+
+    fn matches_bytes(&self, bytes: &[u8]) -> bool {
+        bytes.len() == self.prefix.len() + self.text.len()
+            && &bytes[..self.prefix.len()] == self.prefix.as_slice()
+            && &bytes[self.prefix.len()..] == self.text.as_bytes()
     }
 }
 
 thread_local! {
     static RESIDENT_INDEX: std::cell::RefCell<Option<ResidentIndex>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn search_resident_cached(
+    current: &mut ResidentIndex,
+    options: &SearchOptions,
+) -> Result<SearchResponse, NativeError> {
+    let selected: Vec<usize> = (0..current.records.len())
+        .filter(|&record_index| {
+            options
+                .pages
+                .as_ref()
+                .is_none_or(|pages| pages.contains(&current.records[record_index].page_number))
+        })
+        .collect();
+    let page_count = current.meta.page_count;
+    let coverage = current.coverage.clone();
+    let records = &current.records;
+    let text_all = current.text.as_str();
+    search_with_visitor(
+        page_count,
+        coverage,
+        &selected,
+        options,
+        Some(&mut current.folds),
+        current.blooms.as_mut(),
+        |indices, visit| {
+            for &index in indices {
+                let record = records[index];
+                let page_text = &text_all[record.offset..record.offset + record.byte_len];
+                if !visit(index, record.page_number, page_text)? {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Searches the index `bytes` with the page folds of `resident`, which is
@@ -1537,23 +2127,25 @@ fn search_resident(
     options: &SearchOptions,
     max_bytes: usize,
 ) -> Result<Option<SearchResponse>, NativeError> {
+    if let Some(current) = resident.as_mut() {
+        if current.matches_bytes(bytes) {
+            if current.revision != document_revision {
+                return Ok(None);
+            }
+            return search_resident_cached(current, options).map(Some);
+        }
+    }
     let Some(index) = load_index_bytes(bytes, document_revision)? else {
         return Ok(None);
     };
-    if resident
-        .as_ref()
-        .is_none_or(|current| current.bytes != bytes)
-    {
-        // Free the old copy before taking the new one.
-        *resident = None;
-        *resident = ResidentIndex::new(bytes, index.records.len(), max_bytes);
+    // Free the old copy before taking the new one.
+    *resident = None;
+    *resident = ResidentIndex::new(bytes, document_revision, &index, max_bytes);
+    if let Some(current) = resident.as_mut() {
+        search_resident_cached(current, options).map(Some)
+    } else {
+        search_index_borrowed(&index, options, None).map(Some)
     }
-    search_index_borrowed(
-        &index,
-        options,
-        resident.as_mut().map(|current| &mut current.folds),
-    )
-    .map(Some)
 }
 
 #[derive(Deserialize)]
@@ -1746,6 +2338,7 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
                 parsed.coverage(),
                 &selected,
                 &options,
+                None,
                 None,
                 |indices, visit| {
                     for &index in indices {

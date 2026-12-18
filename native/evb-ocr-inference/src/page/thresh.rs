@@ -105,25 +105,24 @@ pub fn threshold(pix: &Pix, dpi: i32, p: &ThresholdParams) -> Bitmap {
 /// [`threshold`] on a borrowed image (a gray image is not copied).
 pub fn threshold_ref(img: ImageRef<'_>, dpi: i32, p: &ThresholdParams) -> Bitmap {
     let (w, h) = (img.width() as i32, img.height() as i32);
-    let gray: Option<&Gray> = match img {
-        ImageRef::Gray(g) | ImageRef::Pix(Pix::Gray(g)) => Some(g),
-        ImageRef::Pix(Pix::Rgb(_)) => None,
-    };
+    let gray = img.as_gray_parts();
     if p.binary_input
-        && let Some(g) = gray
+        && let Some((_, _, gdata)) = gray
     {
         return Bitmap {
             w,
             h,
-            data: g.data.iter().map(|&v| (v == 0) as u8).collect(),
+            data: gdata.iter().map(|&v| (v == 0) as u8).collect(),
         };
     }
     match p.method {
         ThresholdMethod::Otsu => otsu_page(img),
-        ThresholdMethod::LeptonicaOtsu | ThresholdMethod::Sauvola => match (gray, img) {
-            (Some(g), _) => threshold_gray(g, dpi, p),
-            (None, ImageRef::Pix(pix)) => threshold_gray(&pix.to_gray(), dpi, p),
-            (None, ImageRef::Gray(g)) => threshold_gray(g, dpi, p),
+        ThresholdMethod::LeptonicaOtsu | ThresholdMethod::Sauvola => match gray {
+            Some((gw, gh, gdata)) => threshold_gray_slice(gw, gh, gdata, dpi, p),
+            None => {
+                let g = img.to_gray_owned();
+                threshold_gray_slice(g.w, g.h, &g.data, dpi, p)
+            }
         },
     }
 }
@@ -133,10 +132,7 @@ pub fn threshold_ref(img: ImageRef<'_>, dpi: i32, p: &ThresholdParams) -> Bitmap
 /// same thresholds and per-channel lookup tables (black if any informative channel says black), rows
 /// produced in parallel.
 fn otsu_page(img: ImageRef<'_>) -> Bitmap {
-    let (w, h, nch, data) = match img {
-        ImageRef::Gray(g) | ImageRef::Pix(Pix::Gray(g)) => (g.w, g.h, 1, &g.data),
-        ImageRef::Pix(Pix::Rgb(c)) => (c.w, c.h, 3, &c.data),
-    };
+    let (w, h, nch, data) = img.as_parts();
     let stride = w * nch;
     const ROWS: usize = 128;
     let blocks: Vec<usize> = (0..h.div_ceil(ROWS)).collect();
@@ -191,7 +187,17 @@ fn otsu_page(img: ImageRef<'_>) -> Bitmap {
 
 /// Methods 1/2 on a gray image (`ImageThresholder::Threshold`).
 pub fn threshold_gray(g: &Gray, dpi: i32, p: &ThresholdParams) -> Bitmap {
-    let (pix_w, pix_h) = (g.w as i32, g.h as i32);
+    threshold_gray_slice(g.w, g.h, &g.data, dpi, p)
+}
+
+fn threshold_gray_slice(
+    gw: usize,
+    gh: usize,
+    gdata: &[u8],
+    dpi: i32,
+    p: &ThresholdParams,
+) -> Bitmap {
+    let (pix_w, pix_h) = (gw as i32, gh as i32);
     let yres = dpi;
     if p.method == ThresholdMethod::Sauvola && pix_w > 6 && pix_h > 6 {
         let mut window_size = (p.window_size * yres as f64) as i32;
@@ -208,14 +214,16 @@ pub fn threshold_gray(g: &Gray, dpi: i32, p: &ThresholdParams) -> Bitmap {
             ny = pix_h / (half + 2);
         }
         let kfactor = p.kfactor.max(0.0);
-        sauvola_binarize_tiled(g, half, kfactor as f32, nx, ny)
+        sauvola_binarize_tiled_slice(gw, gh, gdata, half, kfactor as f32, nx, ny)
             .unwrap_or_else(|| Bitmap::new(pix_w, pix_h))
     } else {
         let tile_size = ((p.tile_size * yres as f64) as i32).max(16);
         let smooth = (p.smooth_kernel_size.max(0.0) * yres as f64) as i32;
         let half_smooth = smooth / 2;
-        otsu_adaptive_threshold(
-            g,
+        otsu_adaptive_threshold_slice(
+            gw,
+            gh,
+            gdata,
             tile_size,
             tile_size,
             half_smooth,
@@ -249,7 +257,21 @@ pub fn otsu_adaptive_threshold(
     smoothy: i32,
     scorefract: f32,
 ) -> Bitmap {
-    let (w, h) = (g.w as i32, g.h as i32);
+    otsu_adaptive_threshold_slice(g.w, g.h, &g.data, sx, sy, smoothx, smoothy, scorefract)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn otsu_adaptive_threshold_slice(
+    gw: usize,
+    gh: usize,
+    gdata: &[u8],
+    sx: i32,
+    sy: i32,
+    smoothx: i32,
+    smoothy: i32,
+    scorefract: f32,
+) -> Bitmap {
+    let (w, h) = (gw as i32, gh as i32);
     let mut out = Bitmap::new(w, h);
     if w == 0 || h == 0 {
         return out;
@@ -265,7 +287,7 @@ pub fn otsu_adaptive_threshold(
             let (x0, x1) = tile_span(nx, w, j);
             let mut hist = [0f32; 256];
             for y in y0..y1 {
-                let row = &g.data[(y * w) as usize..(y * w + w) as usize];
+                let row = &gdata[(y * w) as usize..(y * w + w) as usize];
                 for &v in &row[x0 as usize..x1 as usize] {
                     hist[v as usize] += 1.0;
                 }
@@ -283,7 +305,7 @@ pub fn otsu_adaptive_threshold(
             let t = th[(i * nx + j) as usize] as i32;
             for y in y0..y1 {
                 for x in x0..x1 {
-                    if (g.data[(y * w + x) as usize] as i32) < t {
+                    if (gdata[(y * w + x) as usize] as i32) < t {
                         out.data[(y * w + x) as usize] = 1;
                     }
                 }
@@ -494,15 +516,40 @@ pub fn sauvola_binarize_tiled(
     nx: i32,
     ny: i32,
 ) -> Option<Bitmap> {
-    let (w, h) = (g.w as i32, g.h as i32);
+    sauvola_binarize_tiled_slice(g.w, g.h, &g.data, whsize, factor, nx, ny)
+}
+
+fn sauvola_binarize_tiled_slice(
+    gw: usize,
+    gh: usize,
+    gdata: &[u8],
+    whsize: i32,
+    factor: f32,
+    nx: i32,
+    ny: i32,
+) -> Option<Bitmap> {
+    let (w, h) = (gw as i32, gh as i32);
     if whsize < 2 || w < 2 * whsize + 3 || h < 2 * whsize + 3 || factor < 0.0 {
         return None;
     }
     let (mut nx, mut ny) = (nx, ny);
     let mut d = Bitmap::new(w, h);
+    let mut scratch = SauvolaScratch::default();
     if nx <= 1 && ny <= 1 {
         // pixSauvolaBinarize(addborder = 1): whole image, mirrored border
-        sauvola_region(g, whsize, factor, 0, 0, w, h, &mut d);
+        sauvola_region(
+            gw,
+            gh,
+            gdata,
+            whsize,
+            factor,
+            0,
+            0,
+            w,
+            h,
+            &mut d,
+            &mut scratch,
+        );
         return Some(d);
     }
     let (xrat, yrat) = (w / nx, h / ny);
@@ -513,7 +560,19 @@ pub fn sauvola_binarize_tiled(
         ny = h / (whsize + 2);
     }
     if nx <= 1 && ny <= 1 {
-        sauvola_region(g, whsize, factor, 0, 0, w, h, &mut d);
+        sauvola_region(
+            gw,
+            gh,
+            gdata,
+            whsize,
+            factor,
+            0,
+            0,
+            w,
+            h,
+            &mut d,
+            &mut scratch,
+        );
         return Some(d);
     }
     // pixTilingCreate(nx, ny, overlap whsize + 1): tile inner regions; overlap is the mirrored border
@@ -523,17 +582,38 @@ pub fn sauvola_binarize_tiled(
         let (y0, y1) = tile_span(ny, h, i);
         for j in 0..nx {
             let (x0, x1) = tile_span(nx, w, j);
-            sauvola_region(g, whsize, factor, x0, y0, x1, y1, &mut d);
+            sauvola_region(
+                gw,
+                gh,
+                gdata,
+                whsize,
+                factor,
+                x0,
+                y0,
+                x1,
+                y1,
+                &mut d,
+                &mut scratch,
+            );
         }
     }
     Some(d)
+}
+
+#[derive(Default)]
+struct SauvolaScratch {
+    pad: Vec<u8>,
+    acc: Vec<u32>,
+    accsq: Vec<f64>,
 }
 
 /// Sauvola for the inner region [x0,x1) x [y0,y1): the window is mirrored at image borders (pixAddMirroredBorder;
 /// real pixels if the tile overlap is inside the image).
 #[allow(clippy::too_many_arguments)]
 fn sauvola_region(
-    g: &Gray,
+    gw: usize,
+    gh: usize,
+    gdata: &[u8],
     whsize: i32,
     factor: f32,
     x0: i32,
@@ -541,8 +621,9 @@ fn sauvola_region(
     x1: i32,
     y1: i32,
     out: &mut Bitmap,
+    scratch: &mut SauvolaScratch,
 ) {
-    let (w, h) = (g.w as i32, g.h as i32);
+    let (w, h) = (gw as i32, gh as i32);
     let b = whsize + 1;
     // expanded region: [x0-b, x1+b) x [y0-b, y1+b), mirrored
     let (pw, ph) = (x1 - x0 + 2 * b, y1 - y0 + 2 * b);
@@ -555,31 +636,50 @@ fn sauvola_region(
             v
         }
     };
-    let mut pad = vec![0u8; (pw * ph) as usize];
+    let (pwu, phu) = (pw as usize, ph as usize);
+    let n = pwu * phu;
+    scratch.pad.resize(n, 0);
+    let pad = &mut scratch.pad;
     for py in 0..ph {
         let sy = mirror(y0 - b + py, h);
         for px in 0..pw {
             let sx = mirror(x0 - b + px, w);
-            pad[(py * pw + px) as usize] = g.data[(sy * w + sx) as usize];
+            pad[(py * pw + px) as usize] = gdata[(sy * w + sx) as usize];
         }
     }
-    // accumulator'lar
-    let acc = accum_u32(&pad, pw, ph);
-    let (pwu, phu) = (pw as usize, ph as usize);
-    let mut accsq = vec![0f64; pwu * phu];
+    scratch.acc.resize(n, 0);
+    let acc = &mut scratch.acc;
+    scratch.accsq.resize(n, 0.0);
+    let accsq = &mut scratch.accsq;
     for i in 0..phu {
         for j in 0..pwu {
-            let v = pad[i * pwu + j] as f64;
+            let idx = i * pwu + j;
+            let vu = pad[idx] as u32;
+            let v = vu as f64;
             let vv = v * v;
-            accsq[i * pwu + j] = match (i, j) {
-                (0, 0) => vv,
-                (0, _) => accsq[j - 1] + vv,
-                (_, 0) => accsq[(i - 1) * pwu] + vv,
-                _ => {
-                    accsq[i * pwu + j - 1] + accsq[(i - 1) * pwu + j] - accsq[(i - 1) * pwu + j - 1]
-                        + vv
+            match (i, j) {
+                (0, 0) => {
+                    acc[idx] = vu;
+                    accsq[idx] = vv;
                 }
-            };
+                (0, _) => {
+                    acc[idx] = acc[j - 1].wrapping_add(vu);
+                    accsq[idx] = accsq[j - 1] + vv;
+                }
+                (_, 0) => {
+                    acc[idx] = vu.wrapping_add(acc[(i - 1) * pwu]);
+                    accsq[idx] = accsq[(i - 1) * pwu] + vv;
+                }
+                _ => {
+                    let prev_row = (i - 1) * pwu;
+                    acc[idx] = vu
+                        .wrapping_add(acc[idx - 1])
+                        .wrapping_add(acc[prev_row + j])
+                        .wrapping_sub(acc[prev_row + j - 1]);
+                    accsq[idx] =
+                        accsq[idx - 1] + accsq[prev_row + j] - accsq[prev_row + j - 1] + vv;
+                }
+            }
         }
     }
     let wincr = (2 * whsize + 1) as usize;
@@ -607,7 +707,7 @@ fn sauvola_region(
             let thresh = (mv as f64 * (-factor_d).fma_c(t, 1.0)) as i32;
             let thresh = thresh as u8 as i32;
             let (x, y) = (x0 + j as i32, y0 + i as i32);
-            let vals = g.data[(y * w + x) as usize] as i32;
+            let vals = gdata[(y * w + x) as usize] as i32;
             if vals < thresh {
                 out.data[(y * w + x) as usize] = 1;
             }

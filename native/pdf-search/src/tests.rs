@@ -1810,3 +1810,185 @@ fn resident_folds_stay_within_their_byte_budget() {
     assert_eq!(folds.pages.iter().filter(|page| page.is_some()).count(), 3);
     assert_eq!(folds.remaining_bytes, one_fold / 2);
 }
+
+#[test]
+fn bloom_fold_char_is_sound_for_every_unicode_case_fold_in_regex() {
+    let mut tested = 0usize;
+    let mut mismatches = Vec::new();
+    for scalar in 0u32..=0x10_ffff {
+        let Some(character) = char::from_u32(scalar) else {
+            continue;
+        };
+        let mut lower = character.to_lowercase();
+        let lo = lower.next().unwrap_or(character);
+        let single_lower = lower.next().is_none();
+        if single_lower && lo != character {
+            if bloom_fold_char(character) != bloom_fold_char(lo) {
+                mismatches.push(format!(
+                    "lower U+{scalar:04X} -> U+{:04X} ({:04X} != {:04X})",
+                    lo as u32,
+                    bloom_fold_char(character),
+                    bloom_fold_char(lo)
+                ));
+            }
+            tested += 1;
+        }
+        let mut upper = character.to_uppercase();
+        let up = upper.next().unwrap_or(character);
+        let single_upper = upper.next().is_none();
+        if single_upper && up != character {
+            let re = RegexBuilder::new(&format!("^{}$", regex::escape(&character.to_string())))
+                .case_insensitive(true)
+                .build()
+                .unwrap();
+            if re.is_match(&up.to_string()) && bloom_fold_char(character) != bloom_fold_char(up) {
+                mismatches.push(format!(
+                    "upper U+{scalar:04X} -> U+{:04X} ({:04X} != {:04X})",
+                    up as u32,
+                    bloom_fold_char(character),
+                    bloom_fold_char(up)
+                ));
+            }
+            tested += 1;
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "bloom_fold_char mismatches ({}):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+    assert!(tested > 2_000);
+    // Explicitly check multi-way regex (?i) equivalence classes.
+    for group in [
+        &['s', 'S', '\u{017f}'][..],
+        &['k', 'K', '\u{212a}'][..],
+        &['\u{00e5}', '\u{00c5}', '\u{212b}'][..],
+        &['\u{03c3}', '\u{03a3}', '\u{03c2}'][..],
+        &['\u{03bc}', '\u{039c}', '\u{00b5}'][..],
+        &['\u{03b2}', '\u{0392}', '\u{03d0}'][..],
+        &['\u{03b8}', '\u{0398}', '\u{03d1}'][..],
+        &['\u{03c6}', '\u{03a6}', '\u{03d5}'][..],
+        &['\u{03c0}', '\u{03a0}', '\u{03d6}'][..],
+        &['\u{03ba}', '\u{039a}', '\u{03f0}'][..],
+        &['\u{03c1}', '\u{03a1}', '\u{03f1}'][..],
+        &['\u{03b5}', '\u{0395}', '\u{03f5}'][..],
+        &['\u{03b9}', '\u{0399}', '\u{1fbe}'][..],
+        &['\u{03c9}', '\u{03a9}', '\u{2126}'][..],
+        &['\u{00df}', '\u{1e9e}'][..],
+    ] {
+        let repr = bloom_fold_char(group[0]);
+        for &ch in &group[1..] {
+            assert_eq!(
+                bloom_fold_char(ch),
+                repr,
+                "multi-way fold mismatch for U+{:04X}",
+                ch as u32
+            );
+        }
+    }
+}
+
+#[test]
+fn resident_bloom_and_deferred_last_match_uncached_across_scripts() {
+    let index = serialized_index(REVISION, VOCALIZED_PAGES);
+    let mut resident = None;
+    let cases = [
+        ("ברא", false, false, false, Some(0)),
+        ("בָּרָא", false, false, false, Some(0)),
+        ("בָּרָא", false, false, false, None),
+        ("الرحمن", false, true, false, Some(0)),
+        ("الرحمن", false, true, false, None),
+        ("ܡܠܬܐ", false, false, false, Some(0)),
+        ("λογος", false, false, false, Some(0)),
+        ("Λόγος", true, false, false, Some(0)),
+        ("final state", false, false, false, Some(0)),
+        ("final", false, true, false, None),
+        ("final\\s+state", false, false, true, Some(0)),
+        ("(?i)final\\s+\\w+", false, false, true, Some(0)),
+        ("needle|ברא", false, false, true, Some(0)),
+        ("(?x) final ", false, false, true, Some(0)),
+        ("finals?\\s+state", false, false, true, Some(0)),
+        ("\\x66inal", false, false, true, Some(0)),
+        ("\\u0066inal", false, false, true, Some(0)),
+        ("[]f]inal", false, false, true, Some(0)),
+        ("[^]x]inal", false, false, true, Some(0)),
+        ("[a-z--[aeiou]]inal", false, false, true, Some(0)),
+        ("finals{0,1}\\s+state", false, false, true, Some(0)),
+        (r"abcd\{foo|needle", false, false, true, Some(0)),
+        (" needle ", false, true, false, Some(0)),
+    ];
+    for _round in 0..3 {
+        for (query, match_case, whole_word, use_regex, result_offset) in cases {
+            let mut opts = options(query);
+            opts.match_case = match_case;
+            opts.whole_word = whole_word;
+            opts.use_regex = use_regex;
+            opts.result_offset = result_offset;
+            opts.limit = 2;
+            let expected = uncached_search(REVISION, &index, &opts);
+            let actual = search_resident(
+                &mut resident,
+                &index,
+                REVISION,
+                &opts,
+                RESIDENT_INDEX_MAX_BYTES,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(actual, expected, "{query:?} offset={result_offset:?}");
+        }
+    }
+    assert!(resident.as_ref().unwrap().blooms.is_some());
+}
+
+#[test]
+fn resident_search_preserves_composed_marks_word_edges_and_regex_matches() {
+    let pages = [
+        (
+            1,
+            "precomposed \u{fb1d}\u{05dc}\u{05d5}\u{05dd} and -- plus a  needle  b",
+        ),
+        (2, "literal abcd{foo or bar} and fo"),
+        (3, "أول"),
+    ];
+    let index = serialized_index(REVISION, &pages);
+    let mut resident = None;
+    let cases = [
+        (
+            "\u{05d9}\u{05b4}\u{05dc}\u{05d5}\u{05dd}",
+            false,
+            false,
+            false,
+        ),
+        ("\u{fb1d}\u{05dc}\u{05d5}\u{05dd}", false, false, false),
+        ("أول", false, false, false),
+        ("-", false, true, false),
+        (" needle ", false, true, false),
+        ("literal\\s+abcd{0,1}", false, false, true),
+        (r"abcd\{foo|bar}", false, false, true),
+        (r"\b{start}literal", false, false, true),
+        (r"impossible[^^]|literal", false, false, true),
+        (r"literalx{ 0 }", false, false, true),
+    ];
+    for _round in 0..2 {
+        for (query, match_case, whole_word, use_regex) in cases {
+            let mut opts = options(query);
+            opts.match_case = match_case;
+            opts.whole_word = whole_word;
+            opts.use_regex = use_regex;
+            let expected = uncached_search(REVISION, &index, &opts);
+            let actual = search_resident(
+                &mut resident,
+                &index,
+                REVISION,
+                &opts,
+                RESIDENT_INDEX_MAX_BYTES,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(actual, expected, "{query:?}");
+            assert!(!actual.results.is_empty(), "expected match for {query:?}");
+        }
+    }
+}

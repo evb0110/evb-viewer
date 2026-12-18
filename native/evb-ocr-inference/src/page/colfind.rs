@@ -1505,7 +1505,6 @@ pub(crate) fn auto_page_seg_in(
     rtl: bool,
     lp: &super::lparams::LayoutParams,
 ) -> (Heap, AutoSegOut) {
-    let osd: Option<&crate::osd::OsdCtx> = lp.osd.as_deref();
     // LineFinder::FindAndRemoveLines + ImageFind::FindImages
     let mut prep =
         super::linefind::prepare_lines(bin, source_resolution, psm::col_find_enabled(pageseg_mode));
@@ -1589,33 +1588,7 @@ pub(crate) fn auto_page_seg_in(
                 &mut osd_blobs,
             );
     }
-    // OSD (PSM 1/12; if osd_tess and osr exist): os_detect_blobs + orientation decision
-    let mut osd_orientation = 0;
-    if let Some(ctx) = osd.filter(|_| psm::osd_enabled(pageseg_mode)) {
-        let cbs: Vec<_> = osd_blobs
-            .iter()
-            .map(|&b| h.cblobs[h.bb[b as usize].cblob as usize])
-            .collect();
-        match ctx.detect_for_layout(
-            &h.ols,
-            &cbs,
-            vertical_text,
-            pageseg_mode == psm::OSD_ONLY,
-            lp.messages.as_ref(),
-        ) {
-            Ok(d) => {
-                finder.cjk_script |= d.cjk;
-                osd_orientation = d.osd_orientation;
-            }
-            // Tesseract: std::out_of_range (only for featureless blobs); orientation does not change
-            Err(e) => eprintln!("{}", e),
-        }
-        // PSM 0: no blocks are found after os_detect_blobs (SetupPageSegAndDetectOrientation returns nullptr)
-        if pageseg_mode == psm::OSD_ONLY {
-            return (h, out);
-        }
-    }
-    finder.correct_orientation(&mut h, tb, vertical_text, osd_orientation);
+    finder.correct_orientation(&mut h, tb, vertical_text, 0);
     let result = finder.find_blocks(
         &mut h,
         pageseg_mode,

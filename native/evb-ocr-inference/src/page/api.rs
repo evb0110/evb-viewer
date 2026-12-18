@@ -41,14 +41,8 @@ pub struct PageOptions {
     /// split). `None`: the recognizer's base-language parameters (`Engine::params` / `MultiEngine`; for
     /// sub-languages the largest split strategy is taken).
     pub layout: Option<super::lparams::LayoutParams>,
-    /// PSM 1/12 orientation and script detection context (`None`: no OSD; PSM 1/12 behaves like 3/11)
-    pub osd: Option<std::sync::Arc<crate::osd::OsdCtx>>,
     /// Collector for the layout analysis `tprintf` messages (`None`: silent); see `LayoutParams::messages`.
     pub messages: Option<super::lparams::Messages>,
-    /// Input file name (Tesseract `SetInputName`; `ProcessPage` sets it to the page's file name). If set
-    /// and non-empty, in the modes without column finding (every PSM except 1-3) a UNLV zone file
-    /// `<name up to its last '.'>.uzn` that exists replaces block finding (see [`super::uzn`]).
-    pub input_name: Option<String>,
 }
 
 impl Default for PageOptions {
@@ -61,9 +55,7 @@ impl Default for PageOptions {
             line: Options::default(),
             threads: 1,
             layout: None,
-            osd: None,
             messages: None,
-            input_name: None,
         }
     }
 }
@@ -90,9 +82,7 @@ impl PageOptions {
             line: p.line_options(),
             threads: 1,
             layout: None,
-            osd: None,
             messages: None,
-            input_name: None,
         }
     }
 }
@@ -439,31 +429,18 @@ pub fn recognize_page_with<R: UnitRecognizer + Send>(
         .layout
         .clone()
         .unwrap_or_else(|| recs[0].layout_params());
-    if lp.osd.is_none() {
-        lp.osd = opt.osd.clone();
-    }
     if lp.messages.is_none() {
         lp.messages = opt.messages.clone();
     }
-    // SegmentPage: a UNLV zone file replaces block finding (PSM_SINGLE_BLOCK on the zones)
-    let zones = match super::uzn::segment_page_zones(opt.input_name.as_deref(), opt.psm, bin.h) {
-        Some((msg, zones)) => {
-            lp.tprintf(msg);
-            super::uzn::check_zones(&zones, bin.w, bin.h)?;
-            zones
-        }
-        None => Vec::new(),
-    };
     // SegmentPage, modes without AutoPageSeg: PSM 9 removes the enclosing circle from the binary image
-    // (not with a zone file: the mode is PSM_SINGLE_BLOCK then)
-    let bin = if opt.psm == psm::CIRCLE_WORD && zones.is_empty() {
+    let bin = if opt.psm == psm::CIRCLE_WORD {
         remove_enclosing_circle(&bin).unwrap_or(bin)
     } else {
         bin
     };
     // layout analysis internal parallelism (result independent of the thread count)
     let (mut heap, blocks, est) = super::par::with_threads(opt.threads, || {
-        segment_page_owned(bin, dpi, opt.psm, major_rtl(recs), &lp, &zones)
+        segment_page_owned(bin, dpi, opt.psm, major_rtl(recs), &lp)
     });
     let estimated_resolution = if est != dpi { est } else { 0 };
     if opt.psm == psm::AUTO_ONLY {
@@ -519,60 +496,18 @@ pub fn segment_page_est(
     rtl: bool,
     lp: &super::lparams::LayoutParams,
 ) -> (super::blobbox::Heap, Vec<u32>, i32) {
-    segment_page_zones(bin, dpi, pageseg_mode, rtl, lp, &[])
+    segment_page_owned(bin.clone(), dpi, pageseg_mode, rtl, lp)
 }
 
-/// [`segment_page_est`] with the blocks of a UNLV zone file (`zones`, see [`super::uzn`]; empty: none).
-pub fn segment_page_zones(
-    bin: &super::outline::Bitmap,
-    dpi: i32,
-    pageseg_mode: i32,
-    rtl: bool,
-    lp: &super::lparams::LayoutParams,
-    zones: &[super::uzn::Zone],
-) -> (super::blobbox::Heap, Vec<u32>, i32) {
-    let seg_bin = super::devanagari::split(bin, lp.pageseg_devanagari_split_strategy, None)
-        .unwrap_or_else(|| bin.clone());
-    segment_split(seg_bin, Some(bin), dpi, pageseg_mode, rtl, lp, zones)
-}
-
-/// [`segment_page_est`] taking the thresholded image: without Devanagari splitting (the default) the layout
-/// analysis works on `bin` itself instead of a copy.
+/// Layout analysis on the owned thresholded image (modified in-place: lines are removed).
 fn segment_page_owned(
-    bin: super::outline::Bitmap,
-    dpi: i32,
-    pageseg_mode: i32,
-    rtl: bool,
-    lp: &super::lparams::LayoutParams,
-    zones: &[super::uzn::Zone],
-) -> (super::blobbox::Heap, Vec<u32>, i32) {
-    use super::devanagari::NO_SPLIT;
-    if lp.pageseg_devanagari_split_strategy == NO_SPLIT
-        && lp.ocr_devanagari_split_strategy == NO_SPLIT
-    {
-        // `split` returns None and `prepare_for_ocr` does not read the original image
-        return segment_split(bin, None, dpi, pageseg_mode, rtl, lp, zones);
-    }
-    segment_page_zones(&bin, dpi, pageseg_mode, rtl, lp, zones)
-}
-
-/// Layout analysis on `seg_bin` (the possibly split image, modified: lines are removed); `orig`: the thresholded
-/// image for `prepare_for_ocr` (`None` only when both split strategies are NO_SPLIT).
-/// `zones`: UNLV zone blocks (non-empty: `PSM_SINGLE_BLOCK` on them instead of `pageseg_mode`).
-fn segment_split(
     mut seg_bin: super::outline::Bitmap,
-    orig: Option<&super::outline::Bitmap>,
     dpi: i32,
     pageseg_mode: i32,
     rtl: bool,
     lp: &super::lparams::LayoutParams,
-    zones: &[super::uzn::Zone],
 ) -> (super::blobbox::Heap, Vec<u32>, i32) {
-    let (mut heap, blocks, est) = if !zones.is_empty() {
-        // SegmentPage: "UNLV file present. Use PSM_SINGLE_BLOCK."
-        let (heap, b) = super::textord::textord_page_zones(&seg_bin, zones, lp);
-        (heap, b, dpi)
-    } else if psm::osd_enabled(pageseg_mode)
+    let (heap, blocks, est) = if psm::osd_enabled(pageseg_mode)
         || psm::block_find_enabled(pageseg_mode)
         || psm::sparse(pageseg_mode)
     {
@@ -589,17 +524,7 @@ fn segment_split(
         }
         (heap, b, dpi)
     };
-    match orig {
-        Some(bin) => super::devanagari::prepare_for_ocr(
-            &mut heap,
-            &blocks,
-            bin,
-            lp.pageseg_devanagari_split_strategy,
-            lp.ocr_devanagari_split_strategy,
-        ),
-        // both strategies NO_SPLIT: nothing to refresh (the original image is not read)
-        None => drop(seg_bin),
-    }
+    drop(seg_bin);
     (heap, blocks, est)
 }
 
