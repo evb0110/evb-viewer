@@ -1,5 +1,6 @@
 package com.evbviewer.app
 
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -27,7 +28,7 @@ class ForResultLaunchTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.packageName
     private val probe = "$app.test"
-    private val viewer = "$app/${MainActivity::class.java.name}"
+    private val viewer = ComponentName(app, MainActivity::class.java.name).flattenToShortString()
     private val record = Regex("""Hist +#\d+: ActivityRecord\{\S+ u0 (\S+) t(\d+)""")
 
     private fun waitFor(label: String, check: () -> Boolean) {
