@@ -1943,13 +1943,14 @@ fn resident_bloom_and_deferred_last_match_uncached_across_scripts() {
 }
 
 #[test]
-fn resident_meta_preserves_hebrew_presentation_forms_and_literal_edge_whole_words() {
+fn resident_search_preserves_composed_marks_word_edges_and_regex_matches() {
     let pages = [
         (
             1,
             "precomposed \u{fb1d}\u{05dc}\u{05d5}\u{05dd} and -- plus a  needle  b",
         ),
         (2, "literal abcd{foo or bar} and fo"),
+        (3, "أول"),
     ];
     let index = serialized_index(REVISION, &pages);
     let mut resident = None;
@@ -1961,10 +1962,14 @@ fn resident_meta_preserves_hebrew_presentation_forms_and_literal_edge_whole_word
             false,
         ),
         ("\u{fb1d}\u{05dc}\u{05d5}\u{05dd}", false, false, false),
+        ("أول", false, false, false),
         ("-", false, true, false),
         (" needle ", false, true, false),
         ("literal\\s+abcd{0,1}", false, false, true),
         (r"abcd\{foo|bar}", false, false, true),
+        (r"\b{start}literal", false, false, true),
+        (r"impossible[^^]|literal", false, false, true),
+        (r"literalx{ 0 }", false, false, true),
     ];
     for _round in 0..2 {
         for (query, match_case, whole_word, use_regex) in cases {

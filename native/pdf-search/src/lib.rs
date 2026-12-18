@@ -1072,45 +1072,11 @@ fn scan_page_meta(text: &str) -> u8 {
     if text.is_ascii() {
         return PAGE_META_INIT;
     }
-    let mut flags = PAGE_META_INIT;
-    let mut last_class = 0u8;
-    let mut base: Option<char> = None;
-    for character in text.chars() {
-        if !is_combining_mark(character) {
-            base = Some(character);
-        }
-        if let Some(script) = search_mark_script(character, base) {
-            flags |= script.0;
-        } else if !is_stable_starter(character)
-            && is_nfd_quick(std::iter::once(character)) != IsNormalized::Yes
-        {
-            // Precomposed characters (e.g. Arabic hamza forms, Greek accented letters,
-            // Hebrew presentation forms like U+FB1D) decompose into base + combining marks
-            // under NFD; inspect the decomposition so no script's marks are missed.
-            let mut nfd_base = base;
-            for decomposed in character.nfd() {
-                if !is_combining_mark(decomposed) {
-                    nfd_base = Some(decomposed);
-                } else if let Some(script) = search_mark_script(decomposed, nfd_base) {
-                    flags |= script.0;
-                }
-            }
-            base = nfd_base;
-        }
-        if flags & PAGE_META_NEEDS_BASE_NORM == 0 {
-            if is_stable_starter(character) {
-                last_class = 0;
-            } else {
-                let class = canonical_combining_class(character);
-                if (class != 0 && last_class > class)
-                    || fold_search_ligature(character).is_some()
-                    || is_nfc_quick(std::iter::once(character)) != IsNormalized::Yes
-                {
-                    flags |= PAGE_META_NEEDS_BASE_NORM;
-                }
-                last_class = class;
-            }
-        }
+    // Use the same decomposition as the query. Even an NFC starter such as
+    // Arabic alef with hamza can carry a mark the query needs to preserve.
+    let mut flags = PAGE_META_INIT | (MarkScripts::ALL.0 & !search_mark_folds(text).0);
+    if needs_normalization(text, MarkScripts::NONE) {
+        flags |= PAGE_META_NEEDS_BASE_NORM;
     }
     flags
 }
@@ -1120,6 +1086,15 @@ struct QueryBloom {
 }
 
 impl QueryBloom {
+    fn from_regex(pattern: &str) -> Option<Self> {
+        // Only reject pages on a prefix required by every possible match.
+        // Let the regex engine's own parser handle flags, escapes and repetition.
+        let hir = regex_syntax::parse(pattern).ok()?;
+        let prefixes = regex_syntax::hir::literal::Extractor::new().extract(&hir);
+        let prefix = std::str::from_utf8(prefixes.longest_common_prefix()?).ok()?;
+        Self::from_tokens([prefix])
+    }
+
     fn from_tokens<'a>(tokens: impl IntoIterator<Item = &'a str>) -> Option<Self> {
         let mut words = [0u64; BLOOM_WORDS];
         let mut any = false;
@@ -1170,170 +1145,6 @@ impl QueryBloom {
             .iter()
             .all(|&(word, mask)| (page_bloom[word as usize] & mask) == mask)
     }
-}
-
-/// Conservatively extracts top-level required literal runs from a regex pattern.
-/// Returns empty on any top-level alternation (`|`) or extended mode (`(?x)`),
-/// guaranteeing zero false negatives when used with the page trigram bloom.
-fn extract_regex_required_literals(pattern: &str) -> Vec<String> {
-    let mut literals = Vec::new();
-    let mut current = String::new();
-    let mut chars = pattern.chars().peekable();
-    let mut paren_depth = 0usize;
-    let mut class_depth = 0usize;
-    let mut class_first = false;
-
-    while let Some(ch) = chars.next() {
-        if class_depth > 0 {
-            if ch == '\\' {
-                let _ = chars.next();
-                class_first = false;
-            } else if class_first && ch == '^' {
-                // `[^]a]` still treats the leading `]` as a literal member.
-            } else if class_first && ch == ']' {
-                class_first = false;
-            } else if ch == '[' {
-                class_depth += 1;
-                class_first = true;
-            } else if ch == ']' {
-                class_depth -= 1;
-                class_first = false;
-            } else {
-                class_first = false;
-            }
-            continue;
-        }
-        if paren_depth > 0 {
-            match ch {
-                '\\' => {
-                    let _ = chars.next();
-                }
-                '[' => {
-                    class_depth = 1;
-                    class_first = true;
-                }
-                '(' => paren_depth += 1,
-                ')' => paren_depth -= 1,
-                _ => {}
-            }
-            continue;
-        }
-        match ch {
-            '|' => return Vec::new(),
-            '\\' => {
-                if !current.is_empty() {
-                    literals.push(std::mem::take(&mut current));
-                }
-                if let Some(esc) = chars.next() {
-                    if matches!(esc, 'p' | 'P' | 'u' | 'U' | 'x') {
-                        if chars.peek() == Some(&'{') {
-                            for c in chars.by_ref() {
-                                if c == '}' {
-                                    break;
-                                }
-                            }
-                        } else {
-                            let skip = match esc {
-                                'p' | 'P' => 1,
-                                'x' => 2,
-                                'u' => 4,
-                                'U' => 8,
-                                _ => 0,
-                            };
-                            for _ in 0..skip {
-                                let _ = chars.next();
-                            }
-                        }
-                    }
-                }
-            }
-            '[' => {
-                if !current.is_empty() {
-                    literals.push(std::mem::take(&mut current));
-                }
-                class_depth = 1;
-                class_first = true;
-            }
-            '(' => {
-                if !current.is_empty() {
-                    literals.push(std::mem::take(&mut current));
-                }
-                if chars.peek() == Some(&'?') {
-                    // Bail out if `(?x...)` extended mode might alter whitespace/comments.
-                    let mut lookahead = chars.clone();
-                    let _ = lookahead.next();
-                    for flag in lookahead {
-                        if flag == 'x' {
-                            return Vec::new();
-                        }
-                        if matches!(flag, ':' | ')' | '(') {
-                            break;
-                        }
-                    }
-                }
-                paren_depth = 1;
-            }
-            '.' | '^' | '$' | ')' => {
-                if !current.is_empty() {
-                    literals.push(std::mem::take(&mut current));
-                }
-            }
-            '?' | '*' => {
-                // Preceding char is optional: drop it before flushing.
-                current.pop();
-                if !current.is_empty() {
-                    literals.push(std::mem::take(&mut current));
-                }
-            }
-            '+' => {
-                // Preceding char is required at least once, but repetition breaks adjacency after it.
-                if !current.is_empty() {
-                    literals.push(std::mem::take(&mut current));
-                }
-            }
-            '{' => {
-                // Only `{m}`, `{m,}`, or `{m,n}` (ASCII digits) is a repetition quantifier;
-                // any other `{` is a literal character and must not swallow a following `|`.
-                let mut lookahead = chars.clone();
-                let mut saw_min_digit = false;
-                let mut saw_comma = false;
-                let mut valid_quantifier = false;
-                let mut consumed = 0usize;
-                for c in lookahead.by_ref() {
-                    consumed += 1;
-                    if c.is_ascii_digit() {
-                        if !saw_comma {
-                            saw_min_digit = true;
-                        }
-                    } else if c == ',' && saw_min_digit && !saw_comma {
-                        saw_comma = true;
-                    } else if c == '}' && saw_min_digit {
-                        valid_quantifier = true;
-                        break;
-                    } else {
-                        break;
-                    }
-                }
-                if valid_quantifier {
-                    // Conservatively treat `{m,n}` as potentially zero-count: drop preceding char.
-                    current.pop();
-                    if !current.is_empty() {
-                        literals.push(std::mem::take(&mut current));
-                    }
-                    for _ in 0..consumed {
-                        let _ = chars.next();
-                    }
-                } else {
-                    current.push('{');
-                }
-            }
-            _ => current.push(ch),
-        }
-    }
-    if !current.is_empty() {
-        literals.push(current);
-    }
-    literals
 }
 
 struct PageBlooms {
@@ -1546,8 +1357,7 @@ impl Matcher {
         // Each run of whitespace in a literal query matches any run of
         // whitespace in the page, across a line break or a no-break space.
         let (pattern, bloom) = if use_regex {
-            let literals = extract_regex_required_literals(&query);
-            let bloom = QueryBloom::from_tokens(literals.iter().map(String::as_str));
+            let bloom = QueryBloom::from_regex(&query);
             (query.clone(), bloom)
         } else {
             static WHITESPACE: OnceLock<Regex> = OnceLock::new();

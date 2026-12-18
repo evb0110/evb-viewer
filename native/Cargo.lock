@@ -626,6 +626,7 @@ dependencies = [
  "evb-native-support",
  "evb-pdf-reader",
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "ts-rs",
