@@ -346,15 +346,6 @@ impl<S: ByteSource> AssembleInput<'_, S> {
         }
     }
 
-    pub(super) fn stream_is_empty(&self, id: ObjectId, stream: &Stream) -> bool {
-        match self {
-            Self::Indexed { pdf, .. } => pdf
-                .stream_range(id)
-                .map_or(stream.content.is_empty(), |(_, _, len)| len == 0),
-            Self::Eager { .. } => stream.content.is_empty(),
-        }
-    }
-
     pub(super) fn read_page_content(&self, page_id: ObjectId) -> Result<Vec<u8>> {
         match self {
             Self::Indexed { pdf, .. } => Ok(page_content_read_with_limit(

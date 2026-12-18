@@ -300,32 +300,7 @@ fn import<S: ByteSource>(
         if let Some(tokens) = source_reals.get(&id) {
             reals.insert(new, tokens.clone());
         }
-        let mut object = doc.objects[&id].clone();
-        if !primary {
-            if let Object::Dictionary(annotation) = &mut object {
-                // qpdf rebuilds imported appearances. A zero-byte normal
-                // appearance triggers viewer synthesis there; retaining the
-                // empty, unfiltered form instead suppresses it in Poppler.
-                if annotation.has_type(b"Annot")
-                    && annotation
-                        .get_deref(b"AP", doc)
-                        .and_then(Object::as_dict)
-                        .is_ok_and(|ap| {
-                            ap.len() == 1
-                                && ap.get(b"N").and_then(|n| doc.dereference(n)).is_ok_and(
-                                    |(n_id, n_obj)| {
-                                        n_obj.as_stream().is_ok_and(|s| match n_id {
-                                            Some(stream_id) => input.stream_is_empty(stream_id, s),
-                                            None => s.content.is_empty(),
-                                        })
-                                    },
-                                )
-                        })
-                {
-                    annotation.remove(b"AP");
-                }
-            }
-        }
+        let object = doc.objects[&id].clone();
         if matches!(object, Object::Stream(ref stream) if stream.content.is_empty()) {
             if let Some((offset, len)) = input.stream_range(id) {
                 if len > MAX_EAGER_BYTES {
