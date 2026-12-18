@@ -1081,15 +1081,21 @@ fn scan_page_meta(text: &str) -> u8 {
         }
         if let Some(script) = search_mark_script(character, base) {
             flags |= script.0;
-        } else if matches!(
-            character,
-            '\u{622}'..='\u{626}' | '\u{6c0}' | '\u{6c2}' | '\u{6d3}'
-        ) {
-            flags |= MarkScripts::ARABIC.0;
-        } else if is_greek_letter(character)
+        } else if !is_stable_starter(character)
             && is_nfd_quick(std::iter::once(character)) != IsNormalized::Yes
         {
-            flags |= MarkScripts::GREEK.0;
+            // Precomposed characters (e.g. Arabic hamza forms, Greek accented letters,
+            // Hebrew presentation forms like U+FB1D) decompose into base + combining marks
+            // under NFD; inspect the decomposition so no script's marks are missed.
+            let mut nfd_base = base;
+            for decomposed in character.nfd() {
+                if !is_combining_mark(decomposed) {
+                    nfd_base = Some(decomposed);
+                } else if let Some(script) = search_mark_script(decomposed, nfd_base) {
+                    flags |= script.0;
+                }
+            }
+            base = nfd_base;
         }
         if flags & PAGE_META_NEEDS_BASE_NORM == 0 {
             if is_stable_starter(character) {
@@ -1286,15 +1292,39 @@ fn extract_regex_required_literals(pattern: &str) -> Vec<String> {
                 }
             }
             '{' => {
-                // Conservatively treat `{m,n}` as potentially zero-count: drop preceding char.
-                current.pop();
-                if !current.is_empty() {
-                    literals.push(std::mem::take(&mut current));
-                }
-                for c in chars.by_ref() {
-                    if c == '}' {
+                // Only `{m}`, `{m,}`, or `{m,n}` (ASCII digits) is a repetition quantifier;
+                // any other `{` is a literal character and must not swallow a following `|`.
+                let mut lookahead = chars.clone();
+                let mut saw_min_digit = false;
+                let mut saw_comma = false;
+                let mut valid_quantifier = false;
+                let mut consumed = 0usize;
+                for c in lookahead.by_ref() {
+                    consumed += 1;
+                    if c.is_ascii_digit() {
+                        if !saw_comma {
+                            saw_min_digit = true;
+                        }
+                    } else if c == ',' && saw_min_digit && !saw_comma {
+                        saw_comma = true;
+                    } else if c == '}' && saw_min_digit {
+                        valid_quantifier = true;
+                        break;
+                    } else {
                         break;
                     }
+                }
+                if valid_quantifier {
+                    // Conservatively treat `{m,n}` as potentially zero-count: drop preceding char.
+                    current.pop();
+                    if !current.is_empty() {
+                        literals.push(std::mem::take(&mut current));
+                    }
+                    for _ in 0..consumed {
+                        let _ = chars.next();
+                    }
+                } else {
+                    current.push('{');
                 }
             }
             _ => current.push(ch),
@@ -1475,7 +1505,7 @@ fn is_word_character(character: char) -> bool {
     if character.is_ascii() {
         return character.is_ascii_alphanumeric() || matches!(character, '_' | '\'');
     }
-    if character == '\u{2019}' || is_combining_mark(character) {
+    if character == '\u{2019}' {
         return true;
     }
     static WORD_CHAR: OnceLock<Regex> = OnceLock::new();
@@ -1534,8 +1564,13 @@ impl Matcher {
             (pattern, bloom)
         };
         let bounded = whole_word && (use_regex || !contains_unsegmented_script(&query));
-        let capture_bounded = bounded && use_regex;
-        let literal_bounded = bounded && !use_regex;
+        let fast_literal_bounds = !use_regex
+            && !query.starts_with(char::is_whitespace)
+            && !query.ends_with(char::is_whitespace)
+            && query.chars().next().is_some_and(is_word_character)
+            && query.chars().next_back().is_some_and(is_word_character);
+        let literal_bounded = bounded && fast_literal_bounds;
+        let capture_bounded = bounded && !literal_bounded;
         let pattern = if capture_bounded {
             format!(r"(?:\A|[^{WORD_CHARACTER_CLASS}])({pattern})(?:[^{WORD_CHARACTER_CLASS}]|\z)")
         } else {
@@ -1693,20 +1728,22 @@ fn search_with_visitor(
         let normalized = match (page_folds.as_deref_mut(), page_blooms.as_deref_mut()) {
             (Some(folds), Some(blooms)) => {
                 if matcher.mark_folds == MarkScripts::ALL {
-                    let can_store_bloom = blooms.blooms[record_index].is_none()
-                        && folds.remaining_bytes >= BLOOM_HEAP_BYTES;
                     let norm = folds.fold(record_index, text, &mut scratch, &mut uncached);
-                    let stored = if can_store_bloom {
-                        let folded_text = norm.map_or(text, |value| value.text.as_str());
-                        blooms.ensure_bloom(record_index, folded_text, true)
-                    } else {
-                        false
-                    };
-                    if stored {
-                        // Drop borrow of `folds` only after bloom is built; deduct below via saturating_sub.
+                    let need_bloom = blooms.blooms[record_index].is_none();
+                    if need_bloom {
+                        // Drop `norm` borrow of `folds` to check post-fold budget before allocating.
                         let _ = norm;
-                        folds.remaining_bytes =
-                            folds.remaining_bytes.saturating_sub(BLOOM_HEAP_BYTES);
+                        if folds.remaining_bytes >= BLOOM_HEAP_BYTES {
+                            let folded_text = uncached
+                                .as_ref()
+                                .or_else(|| {
+                                    folds.pages[record_index].as_ref().and_then(Option::as_ref)
+                                })
+                                .map_or(text, |value| value.text.as_str());
+                            if blooms.ensure_bloom(record_index, folded_text, true) {
+                                folds.remaining_bytes -= BLOOM_HEAP_BYTES;
+                            }
+                        }
                         if uncached.is_some() {
                             uncached.as_ref()
                         } else {
@@ -1722,15 +1759,17 @@ fn search_with_visitor(
                         && folds.remaining_bytes >= BLOOM_HEAP_BYTES
                     {
                         let mut tmp_all = None;
-                        let stored = {
-                            let all_norm =
-                                folds.fold(record_index, text, &mut scratch, &mut tmp_all);
-                            let all_text = all_norm.map_or(text, |value| value.text.as_str());
-                            blooms.ensure_bloom(record_index, all_text, true)
-                        };
-                        if stored {
-                            folds.remaining_bytes =
-                                folds.remaining_bytes.saturating_sub(BLOOM_HEAP_BYTES);
+                        let _ = folds.fold(record_index, text, &mut scratch, &mut tmp_all);
+                        if folds.remaining_bytes >= BLOOM_HEAP_BYTES {
+                            let all_text = tmp_all
+                                .as_ref()
+                                .or_else(|| {
+                                    folds.pages[record_index].as_ref().and_then(Option::as_ref)
+                                })
+                                .map_or(text, |value| value.text.as_str());
+                            if blooms.ensure_bloom(record_index, all_text, true) {
+                                folds.remaining_bytes -= BLOOM_HEAP_BYTES;
+                            }
                         }
                         if let (Some(query_bloom), Some(page_bloom)) = (
                             matcher.bloom.as_ref(),
@@ -2190,8 +2229,22 @@ impl ResidentIndex {
         let mut pages = Vec::new();
         pages.resize_with(record_count, || None);
         // Enable page trigram blooms + base-fold caches when operating under a real
-        // multi-megabyte budget, keeping small unit-test budgets exact on `folds.remaining_bytes`.
-        let blooms = (max_bytes >= 1024 * 1024).then(|| PageBlooms::new(record_count));
+        // multi-megabyte budget and their metadata slots fit within `remaining_bytes`,
+        // keeping small unit-test budgets exact on `folds.remaining_bytes`.
+        let bloom_slot_bytes = record_count.saturating_mul(
+            std::mem::size_of::<u8>()
+                + std::mem::size_of::<Option<Box<[u64; BLOOM_WORDS]>>>()
+                + std::mem::size_of::<Option<Option<NormalizedText>>>(),
+        );
+        let (blooms, remaining_bytes) =
+            if max_bytes >= 1024 * 1024 && remaining_bytes >= bloom_slot_bytes {
+                (
+                    Some(PageBlooms::new(record_count)),
+                    remaining_bytes - bloom_slot_bytes,
+                )
+            } else {
+                (None, remaining_bytes)
+            };
         Some(Self {
             revision: revision.to_string(),
             prefix: bytes[..text_start].to_vec(),

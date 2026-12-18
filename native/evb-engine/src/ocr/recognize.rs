@@ -42,7 +42,7 @@ struct RecognizerKey {
 /// retained after parsing.
 pub(crate) struct ModelStore {
     available_inputs: HashMap<String, usize>,
-    models: RwLock<HashMap<String, Model>>,
+    models: RwLock<HashMap<String, Option<Model>>>,
     recognizers: RwLock<HashMap<RecognizerKey, Arc<Recognizer>>>,
     lexicons: RwLock<HashMap<String, Option<Arc<HashSet<String>>>>>,
     early_word_lists: RwLock<HashMap<String, Option<Vec<String>>>>,
@@ -65,7 +65,7 @@ impl ModelStore {
         self.available_inputs.get(code).copied()
     }
 
-    pub(crate) fn has_model(&self, code: &str) -> bool {
+    pub(crate) fn has_model_entry(&self, code: &str) -> bool {
         self.models
             .read()
             .expect("model lock poisoned")
@@ -75,7 +75,7 @@ impl ModelStore {
     pub(crate) fn insert_model(
         &self,
         code: String,
-        model: Model,
+        model: Option<Model>,
         lexicon: Option<Option<Arc<HashSet<String>>>>,
     ) {
         self.models
@@ -109,6 +109,7 @@ impl ModelStore {
             .read()
             .expect("model lock poisoned")
             .get(code)
+            .and_then(|entry| entry.as_ref())
             .cloned()
             .ok_or_else(|| format!("OCR model '{code}' is not available in job inputs"))
     }
@@ -201,11 +202,11 @@ impl ModelStore {
     }
 
     fn early_print_ready(&self, languages: &[String]) -> bool {
-        if self.input_index("ita_old").is_some() && !self.has_model("ita_old") {
+        if self.input_index("ita_old").is_some() && !self.has_model_entry("ita_old") {
             return false;
         }
         let single_fra = languages.len() == 1 && languages[0] == "fra";
-        if !single_fra && self.input_index("fra").is_some() && !self.has_model("fra") {
+        if !single_fra && self.input_index("fra").is_some() && !self.has_model_entry("fra") {
             return false;
         }
         let mut key: Vec<String> = languages.to_vec();

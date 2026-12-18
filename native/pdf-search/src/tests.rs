@@ -1914,6 +1914,9 @@ fn resident_bloom_and_deferred_last_match_uncached_across_scripts() {
         ("[]f]inal", false, false, true, Some(0)),
         ("[^]x]inal", false, false, true, Some(0)),
         ("[a-z--[aeiou]]inal", false, false, true, Some(0)),
+        ("finals{0,1}\\s+state", false, false, true, Some(0)),
+        (r"abcd\{foo|needle", false, false, true, Some(0)),
+        (" needle ", false, true, false, Some(0)),
     ];
     for _round in 0..3 {
         for (query, match_case, whole_word, use_regex, result_offset) in cases {
@@ -1937,4 +1940,50 @@ fn resident_bloom_and_deferred_last_match_uncached_across_scripts() {
         }
     }
     assert!(resident.as_ref().unwrap().blooms.is_some());
+}
+
+#[test]
+fn resident_meta_preserves_hebrew_presentation_forms_and_literal_edge_whole_words() {
+    let pages = [
+        (
+            1,
+            "precomposed \u{fb1d}\u{05dc}\u{05d5}\u{05dd} and -- plus a  needle  b",
+        ),
+        (2, "literal abcd{foo or bar} and fo"),
+    ];
+    let index = serialized_index(REVISION, &pages);
+    let mut resident = None;
+    let cases = [
+        (
+            "\u{05d9}\u{05b4}\u{05dc}\u{05d5}\u{05dd}",
+            false,
+            false,
+            false,
+        ),
+        ("\u{fb1d}\u{05dc}\u{05d5}\u{05dd}", false, false, false),
+        ("-", false, true, false),
+        (" needle ", false, true, false),
+        ("literal\\s+abcd{0,1}", false, false, true),
+        (r"abcd\{foo|bar}", false, false, true),
+    ];
+    for _round in 0..2 {
+        for (query, match_case, whole_word, use_regex) in cases {
+            let mut opts = options(query);
+            opts.match_case = match_case;
+            opts.whole_word = whole_word;
+            opts.use_regex = use_regex;
+            let expected = uncached_search(REVISION, &index, &opts);
+            let actual = search_resident(
+                &mut resident,
+                &index,
+                REVISION,
+                &opts,
+                RESIDENT_INDEX_MAX_BYTES,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(actual, expected, "{query:?}");
+            assert!(!actual.results.is_empty(), "expected match for {query:?}");
+        }
+    }
 }

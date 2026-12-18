@@ -664,6 +664,9 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
                     let (lock, cv) = queue_ref;
                     let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                    if stream_res.is_err() {
+                        guard.items.clear();
+                    }
                     guard.closed = true;
                     cv.notify_all();
                 });
@@ -1137,15 +1140,14 @@ fn load_needed_models(
     }
     let store = ModelStore::new(available_inputs);
     for (idx, code) in model_names.iter().enumerate() {
-        if needed_set.contains(code.as_str()) && !store.has_model(code) {
+        if needed_set.contains(code.as_str()) && !store.has_model_entry(code) {
             let bytes = host.input(idx + 1)?;
             let lexicon = multi_pass_models
                 .contains(code)
                 .then(|| evb_ocr::read_lexicon(&bytes).map(Arc::new));
             // Parse the model and immediately release raw `.traineddata` bytes.
-            if let Ok(model) = evb_ocr::Model::from_bytes(code, &bytes) {
-                store.insert_model(code.clone(), model, lexicon);
-            }
+            let parsed = evb_ocr::Model::from_bytes(code, &bytes).ok();
+            store.insert_model(code.clone(), parsed, lexicon);
             drop(bytes);
         }
     }
@@ -1166,12 +1168,11 @@ fn ensure_early_print_loaded(
         model_codes.push("fra");
     }
     for code in model_codes {
-        if !store.has_model(code) {
+        if !store.has_model_entry(code) {
             if let Some(input_idx) = store.input_index(code) {
                 let bytes = host.input(input_idx)?;
-                if let Ok(model) = evb_ocr::Model::from_bytes(code, &bytes) {
-                    store.insert_model(code.to_owned(), model, None);
-                }
+                let parsed = evb_ocr::Model::from_bytes(code, &bytes).ok();
+                store.insert_model(code.to_owned(), parsed, None);
                 drop(bytes);
             }
         }

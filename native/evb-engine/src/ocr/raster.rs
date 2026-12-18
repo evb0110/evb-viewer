@@ -71,10 +71,10 @@ impl OcrRaster {
         let Pixels::Rgb(ref mut data) = self.pixels else {
             return;
         };
-        if !data.chunks_exact(3).all(|p| p[0] == p[1] && p[1] == p[2]) {
+        let px = self.width * self.height;
+        if data.len() != px * 3 || !data.chunks_exact(3).all(|p| p[0] == p[1] && p[1] == p[2]) {
             return;
         }
-        let px = self.width * self.height;
         let mut owned = std::mem::take(data);
         for i in 0..px {
             owned[i] = owned[i * 3];
