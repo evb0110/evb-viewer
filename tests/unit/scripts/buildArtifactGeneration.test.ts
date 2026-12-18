@@ -1,12 +1,24 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AVAILABLE_OCR_LANGUAGES, BUNDLED_OCR_LANGUAGE_CODES, BUNDLED_OCR_LANGUAGE_CODE_SET } from '@contracts/ocrLanguages';
+import { generateBuildArtifacts } from '@scripts/generateBuildArtifacts';
 import { createElectronBuilderResourcePlan, renderElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
 import { NATIVE_TOOL_RESOURCE_FAMILIES } from '@scripts/nativeResourceManifest';
 import { unicodeRanges } from '@scripts/generateFirstUnsupportedAnnotationCharacter';
 
+// The private web deployment ships verified WASM and omits native/ entirely.
+vi.mock('@scripts/native-build-id.mjs', () => ({
+    getNativeExternalBuildInputs() {
+        throw new Error('Native sources are absent from the hosted build');
+    },
+}));
+
 describe('build artifact generation', () => {
+    it('loads and skips desktop generators in the hosted web build', async () => {
+        expect(await generateBuildArtifacts({ env: { VERCEL: '1' } })).toBe(false);
+    });
+
     it('generates Electron Builder OCR and native resource manifests from their registries', async () => {
         const plan = await createElectronBuilderResourcePlan();
         const rendered = renderElectronBuilderResources();

@@ -1326,8 +1326,14 @@ html,
 body {
     overscroll-behavior-y: none;
 
-    /* Chrome may use native pinch zoom; the document viewport handles its own pinch. */
+    /* Browsers may magnify the interface. The document handles its own pinch. */
     touch-action: manipulation;
+}
+
+/* In the installed app, pinching a menu would magnify the whole WebView
+   even after closing it, taking subsequent pinches away from the PDF. */
+html[data-android-app] {
+    touch-action: pan-x pan-y;
 }
 
 html {

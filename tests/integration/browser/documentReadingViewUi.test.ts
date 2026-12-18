@@ -646,7 +646,7 @@ it('keeps the PDF point between moving fingers through successive mobile pinches
     }
 });
 
-it('allows native pinch magnification on the compact Start interface', async () => {
+it('keeps the Android app menu at normal scale and allows browser Start pinch magnification', async () => {
     const context = await lifecycle.browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
     try {
         const page = await context.newPage();
@@ -666,6 +666,19 @@ it('allows native pinch magnification on the compact Start interface', async () 
             }
             await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         }
+        // The APK smoke checks the shipped root policy. Exercise it here with
+        // the same native touch sequence that must still zoom a browser page.
+        expect(await page.evaluate(() => document.documentElement.hasAttribute('data-android-app'))).toBe(false);
+        await page.evaluate(() => document.documentElement.setAttribute('data-android-app', ''));
+        await page.getByRole('button', { name: 'Menu', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Settings', exact: true }).waitFor();
+        await pinch(35, 175);
+        await waitForAnimationFrames(page, 2);
+        expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
+        await page.getByRole('button', { name: 'Close', exact: true }).click();
+        await page.getByRole('menu').waitFor({ state: 'hidden' });
+        await page.evaluate(() => document.documentElement.removeAttribute('data-android-app'));
+
         await pinch(35, 175);
         await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeGreaterThanOrEqual(2);
         await pinch(175, 35);

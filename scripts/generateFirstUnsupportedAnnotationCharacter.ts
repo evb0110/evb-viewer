@@ -10,7 +10,6 @@ export interface IGenerateFirstUnsupportedAnnotationCharacterOptions {
 }
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const fontRelativePaths = getNativeExternalBuildInputs('pdf-page-ops').filter((file) => file.startsWith('public/fonts/annotation/'));
 const coverageRelativePath = 'packages/contracts/annotationFontCoverage.json';
 const generatedRelativePath = 'packages/contracts/firstUnsupportedAnnotationCharacter.ts';
 const fontFacesRelativePath = 'app/assets/css/annotation-fonts.css';
@@ -269,6 +268,7 @@ export function renderFirstUnsupportedAnnotationCharacter() {
 
 export async function generateFirstUnsupportedAnnotationCharacter(options: IGenerateFirstUnsupportedAnnotationCharacterOptions = {}) {
     const root = options.projectRoot ?? projectRoot;
+    const fontRelativePaths = getNativeExternalBuildInputs('pdf-page-ops').filter((file) => file.startsWith('public/fonts/annotation/'));
     const programs = await Promise.all(fontRelativePaths.map((file) => readFile(path.join(root, file))));
     const files = fontRelativePaths.map((file) => path.basename(file));
     const ranges = faceRanges(files, programs);
