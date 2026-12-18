@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import { androidNightlyVersionCode, androidReleaseNames } from '@contracts/androidVersionCode.mjs';
+import { DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL } from '@contracts/updateMirrorDefaults.mjs';
 import * as v from 'valibot';
 
 const MAX_METADATA_BYTES = 64 * 1_024;
+const NIGHTLY_MIRROR_ROOT = new URL('../', DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL).href;
+const NIGHTLY_OBJECT_ROOT = 'https://mss-backend.storage.yandexcloud.net/evb-viewer/nightly/';
 // The protected release publishes this Store input to GitHub only. It is
 // deliberately excluded by scripts/release/publish-release-mirror.mjs.
 const GITHUB_ONLY_PRODUCER_ARCHIVE = 'release-shared-build.tar';
@@ -28,6 +31,25 @@ export interface INightlyReleaseWitness {
     tag: string;
     checksumUrl: string;
     assets: ReadonlyMap<string, TPointer['assets'][number]>;
+}
+
+async function fetchNightlyMetadata(url: string, deadlineMs: number) {
+    const options = { cache: 'no-store', signal: AbortSignal.timeout(deadlineMs) } as const;
+    const viaMirror = url.startsWith(NIGHTLY_MIRROR_ROOT);
+    const response = await fetch(url, { ...options, redirect: viaMirror ? 'manual' : 'error' });
+    if (!viaMirror || response.status !== 307) {
+        return response;
+    }
+
+    // The public mirror signs one GET for this exact object. Keep both hops
+    // within the same deadline and never follow a second redirect.
+    await response.body?.cancel();
+    const location = response.headers.get('location');
+    const expected = NIGHTLY_OBJECT_ROOT + url.slice(NIGHTLY_MIRROR_ROOT.length);
+    if (!location?.startsWith(expected + '?')) {
+        throw new Error('Unexpected Nightly mirror destination');
+    }
+    return fetch(location, { ...options, redirect: 'error' });
 }
 
 async function readBoundedMetadata(response: Response): Promise<string> {
@@ -76,11 +98,7 @@ export async function readActiveNightlyWitness(
             return null;
         }
         const url = new URL('../channels/nightly.json', source.href + '/');
-        const response = await fetch(url.href, {
-            redirect: 'error',
-            cache: 'no-store',
-            signal: AbortSignal.timeout(deadlineMs),
-        });
+        const response = await fetchNightlyMetadata(url.href, deadlineMs);
         if (response.status !== 200) {
             return null;
         }
@@ -149,11 +167,7 @@ export async function githubAssetsMatchNightlyWitness(
     // witnessed by both providers. A syntactically valid unrelated hash is
     // not a release receipt. Do not fetch the large producer archive itself.
     try {
-        const response = await fetch(witness.checksumUrl, {
-            redirect: 'error',
-            cache: 'no-store',
-            signal: AbortSignal.timeout(deadlineMs),
-        });
+        const response = await fetchNightlyMetadata(witness.checksumUrl, deadlineMs);
         if (response.status !== 200) {
             return false;
         }
