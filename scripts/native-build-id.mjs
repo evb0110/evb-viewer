@@ -2,8 +2,6 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-const NATIVE_TOOL_CRATES = ['pdf-image-combine', 'pdf-page-ops', 'scan-cleanup'];
-
 const WORKSPACE_FILES = ['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
 
 // Cargo metadata --no-deps omits transitive [patch.crates-io] sources.
@@ -116,9 +114,4 @@ export function computeNativeBuildId(projectRoot, crateName) {
  */
 export function computeNativeWasmBuildId(projectRoot, crateName) {
     return hashNativeBuildInputs(projectRoot, crateName);
-}
-
-/** Build IDs keyed by binary name, as the app embeds them. @param {string} projectRoot @returns {Record<string, string>} */
-export function computeNativeBuildIds(projectRoot) {
-    return Object.fromEntries(NATIVE_TOOL_CRATES.map((crateName) => [`evb-${crateName}`, computeNativeBuildId(projectRoot, crateName)]));
 }

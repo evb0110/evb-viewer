@@ -24,7 +24,6 @@ import * as documentStoreLifecycle from '@electron/file-access/documentStore';
 import { sampleFilePath } from '@electron/file-access/originalPathSnapshot';
 import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
 import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
-import { NativeToolBuildMismatchError } from '@electron/native-tools/runNativeToolCommand';
 import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import { readPdfNativePageGeometry } from '@electron/pdf/pdfPageSizes';
 import {
@@ -821,7 +820,6 @@ export async function validateOpeningPdfWithGeometry(
             );
         }
         if (
-            error instanceof NativeToolBuildMismatchError ||
             error instanceof DocumentOpenRefusalError ||
             error instanceof WorkingCopyMaterializationError ||
             getUnprovenNativeTerminationDetail(error) !== undefined ||

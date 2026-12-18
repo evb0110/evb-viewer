@@ -46,7 +46,6 @@ import { sampleFilePath } from '@electron/file-access/originalPathSnapshot';
 import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
 import { getRecentFiles } from '@electron/recentFiles';
 import { readingViewSourceOf, readRecentReadingViewOf } from '@electron/recentReadingViews';
-import { NativeToolBuildMismatchError } from '@electron/native-tools/runNativeToolCommand';
 import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
 import { runDesktopEngine } from '@electron/engine';
 import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
@@ -570,7 +569,7 @@ function handleOpeningGeometryError(error: unknown, signal?: AbortSignal): null 
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
-    if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined || error instanceof NativeToolBuildMismatchError) {
+    if (isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
         throw error;
     }
     if (hasNativeErrorCode(error) && (error.code === 'encrypted' || error.code === 'needs-password')) {

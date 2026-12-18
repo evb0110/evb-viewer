@@ -26,7 +26,7 @@ import { getAppTempDir } from '@electron/utils/appTempDir';
 afterAll(async () => {
     await shutdownDesktopEngine();
 });
-import * as nativeToolCommands from '@electron/native-tools/runNativeToolCommand';
+import * as nativeCommands from '@electron/native-tools/runNativeCommand';
 import { createDocument, type IDocumentStore, type IPublicationPort } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { hasPreservedDocumentTextIdentity } from '@electron/features/documents/main/registerDocumentRevisionInvalidationEffects';
@@ -35,7 +35,6 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { createEpochMs } from '@contracts/timestamps';
 import { inspectPdfPageTextVisibility, openPdfPageTextVisibilitySession } from '@electron/pdf/inspectPdfPageTextVisibility';
-import { runNativeToolCommand } from '@electron/native-tools/runNativeToolCommand';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { findPdfSearchMatches } from '@pdf-core/pdfSearchAlgorithms';
 import { mainJobBroker } from '@electron/resources/jobBroker';
@@ -407,7 +406,7 @@ describe('native PDF search integration', () => {
 
             const readPageOneGeometry = async (pdfPath: string) => {
                 const oraclePdfinfo = resolveExternalPdfOracle('pdfinfo');
-                const { stdout } = await runNativeToolCommand(oraclePdfinfo, ['-box', '-f', '1', '-l', '1', pdfPath], {
+                const { stdout } = await nativeCommands.runNativeCommand(oraclePdfinfo, ['-box', '-f', '1', '-l', '1', pdfPath], {
                     commandLabel: 'pdfinfo(lineage geometry)',
                 });
                 const sizeMatch = /^Page\s+1\s+size:\s+(\d+(?:\.\d+)?)\s+x\s+(\d+(?:\.\d+)?)/mu.exec(stdout);
@@ -799,12 +798,12 @@ describe('native PDF search integration', () => {
     it('handles encrypted empty password, unreadable corrupt xref, catalog snapshot, and indexed search with zero pdftotext launches', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-enc-corrupt-'));
         const pdftotextCalls: string[] = [];
-        const originalRunNativeToolCommand = nativeToolCommands.runNativeToolCommand;
-        const spawnSpy = vi.spyOn(nativeToolCommands, 'runNativeToolCommand').mockImplementation((command, args, options) => {
+        const originalRunNativeCommand = nativeCommands.runNativeCommand;
+        const spawnSpy = vi.spyOn(nativeCommands, 'runNativeCommand').mockImplementation((command, args, options) => {
             if (/pdftotext(\.exe)?$/iu.test(command)) {
                 pdftotextCalls.push(command);
             }
-            return originalRunNativeToolCommand(command, args, options);
+            return originalRunNativeCommand(command, args, options);
         });
         try {
             const plainPdfPath = await createFortyPageMarkerPdf(tempDir);

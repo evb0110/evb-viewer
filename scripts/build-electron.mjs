@@ -5,7 +5,6 @@ import { resolve } from 'node:path';
 import esbuild from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { electronNodeBundleOptions } from './lib/electron-worker-build.mjs';
-import { computeNativeBuildIds } from './native-build-id.mjs';
 import { readBuildEnvironment, resolveBuildGitSha } from './lib/build-environment.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -55,7 +54,6 @@ const buildGitShaDefine = {
 const buildMetadataDefine = {
     ...buildGitShaDefine,
     __EVB_APP_VERSION__: JSON.stringify(effectiveAppVersion),
-    __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
 };
 const mainSentryDefine = {
     ...buildMetadataDefine,

@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
     resolveExistingReadablePdfPath: vi.fn(),
     resolveOriginalBackedReadTransport: vi.fn(),
     actualReadTransport: null as unknown as (...args: unknown[]) => unknown,
-    runNativeToolCommand: vi.fn(),
+    runNativeCommand: vi.fn(),
     runDesktopEngine: vi.fn(),
     readPdfNativePageGeometry: vi.fn(),
     appTempDir: '',
@@ -55,13 +55,10 @@ vi.mock('@electron/features/documents/main/documentFileReadHandlers', async (imp
     return { ...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args) };
 });
 vi.mock('@electron/engine', () => ({ runDesktopEngine: mocks.runDesktopEngine }));
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
-    NativeToolBuildMismatchError: class NativeToolBuildMismatchError extends Error {},
-    runNativeToolCommand: mocks.runNativeToolCommand,
-}));
+vi.mock('@electron/native-tools/runNativeCommand', () => ({ runNativeCommand: mocks.runNativeCommand }));
 
 beforeEach(() => {
-    mocks.runNativeToolCommand.mockReset();
+    mocks.runNativeCommand.mockReset();
     mocks.runDesktopEngine.mockReset();
     mocks.readPdfNativePageGeometry
         .mockReset()
@@ -207,11 +204,6 @@ describe('complete PDF opening geometry', () => {
             },
             read: async <T>(read: (path: string) => Promise<T>) => read('/books/full-geometry.pdf'),
         });
-        mocks.runNativeToolCommand.mockResolvedValue({
-            stdout: `Pages: ${String(pageCount)}
-Page 1 size: 600 x 780 pts
-Page 1 rot: 0`,
-        });
         mocks.readPdfNativePageGeometry.mockResolvedValue(
             Array.from({ length: pageCount }, (_, index) => ({
                 pageNumber: index + 1,
@@ -299,7 +291,7 @@ describe('PDF opening geometry typed page-ops outcomes without pdfinfo', () => {
         );
 
         await expect(handlePdfOpeningGeometry({ senderId: 7 }, '/books/locked.pdf')).resolves.toBeNull();
-        expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
+        expect(mocks.runNativeCommand).not.toHaveBeenCalled();
     });
 });
 

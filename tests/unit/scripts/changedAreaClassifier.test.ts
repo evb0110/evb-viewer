@@ -803,13 +803,11 @@ describe('changed-area classifier', () => {
             browser_specs: [],
         });
 
-        expect(classifyChangedFiles(['tests/integration/native/pdfRasterHostElectronHarness.ts'], { event: 'pull_request' })).toMatchObject(
-            {
-                selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
-                lanes: [],
-                browser_specs: [],
-            },
-        );
+        expect(classifyChangedFiles(['tests/integration/native/desktopPdfRasterEngine.test.ts'], { event: 'pull_request' })).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
+            lanes: [],
+            browser_specs: [],
+        });
 
         expect(classifyChangedFiles(['tests/integration/wasm/browserWasmHostShim.ts'], { event: 'pull_request' })).toMatchObject({
             selected: BASE_JOBS,
