@@ -7,12 +7,6 @@ export {
     searchPdfPages,
     type ISearchIndexedDocument,
 } from '@electron/features/search/searchIndex';
-export {
-    extractPdfAppendedPageTextBoxes,
-    probePdfOcrPageBatches,
-    readPdfPageTexts,
-    streamPdfPageTexts,
-} from '@electron/features/search/pdfPageTexts';
-export type { IPdfOcrProbeBatch } from '@electron/features/search/pdfTextExtraction';
+export { readPdfPageTexts, streamPdfPageTexts } from '@electron/features/search/pdfPageTexts';
 export { streamItems } from '@electron/features/search/streamItems';
 export type { IPageText } from '@electron/features/search/pageText';

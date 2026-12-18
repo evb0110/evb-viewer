@@ -1,7 +1,10 @@
-import { AVAILABLE_OCR_LANGUAGES, type TOcrLanguageScript, type TOcrLanguageCode } from '@contracts/ocrLanguages';
-import { hasLongSSignature } from '@ocr-core/earlyPrintReading';
-import { foldOcrLanguageText, ocrLanguageWords } from '@ocr-core/ocrLanguageFeatures';
-import { OCR_LANGUAGE_PROFILES } from '@ocr-core/ocrLanguageProfiles.generated';
+import { AVAILABLE_OCR_LANGUAGES, type TOcrLanguageCode, type TOcrLanguageScript } from '@contracts/ocrLanguages';
+import { foldOcrLanguageText, ocrLanguageWords } from '@scripts/lib/ocrLanguageFeatures';
+import { OCR_LANGUAGE_PROFILES } from '@scripts/lib/ocrLanguageProfiles.generated';
+
+const SIGNATURE_MIN_LETTERS = 30;
+const SIGNATURE_MIN_F_SHARE = 0.45;
+const LETTER = /\p{L}/u;
 
 interface ILanguageProfile {
     readonly code: TOcrLanguageCode;
@@ -18,6 +21,25 @@ export interface ITextLanguageMatch {
     readonly likelihood: number;
     readonly earlyPrint: boolean;
     readonly plausible: boolean;
+}
+
+function hasLongSSignature(words: readonly string[]) {
+    let f = 0;
+    let s = 0;
+    for (const text of words) {
+        for (let index = 0; index < text.length - 1; index++) {
+            if (!LETTER.test(text[index + 1]!)) {
+                continue;
+            }
+            const ch = text[index]!;
+            if (ch === 'f') {
+                f += 1;
+            } else if (ch === 's') {
+                s += 1;
+            }
+        }
+    }
+    return f + s >= SIGNATURE_MIN_LETTERS && f / (f + s) >= SIGNATURE_MIN_F_SHARE;
 }
 
 function unpack(data: string) {

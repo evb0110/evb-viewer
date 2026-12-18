@@ -1,29 +1,20 @@
 import { stat } from 'node:fs/promises';
-import { probePdfPageTextAndBoxes } from '@ocr-core/paintedTextBoxes';
-import { readNativeTextPages, extractPages } from '@electron/features/search/pdfTextExtraction';
+import { extractPages } from '@electron/features/search/pdfTextExtraction';
 import { range } from 'es-toolkit/math';
 import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 import { createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
 import { normalizeExtractedPageText } from '@pdf-core/pdfSearchAlgorithms';
 import { openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis } from '@electron/pdf/inspectPdfPageTextVisibility';
-import { isStaleRevisionError } from '@contracts/documentMutationErrors';
-import type { IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
 import { isAbortError } from '@electron/utils/abort';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import type { IPageText } from '@electron/features/search/pageText';
-import { formatExistingTextProbeFailure } from '@ocr-core/ocrPageSelection';
 import { readOcrLayerLayout } from '@ocr-core/readOcrLayerLayout';
-import {
-    isPureEvbOcrVisibility,
-    readPdfPageText,
-    resolvePdfPageCropStatus,
-    type TPdfPageCropStatus,
-    type TPdfPageTextResult,
-} from '@pdf-core/pdfPageText';
-import type { IPdfPageRange, IPdfOcrProbeBatch, TExtractPdfPageTextPurpose } from '@electron/features/search/pdfTextExtraction';
+import { isPureEvbOcrVisibility, readPdfPageText, resolvePdfPageCropStatus, type TPdfPageCropStatus } from '@pdf-core/pdfPageText';
+import type { IPdfPageRange, TExtractPdfPageTextPurpose } from '@electron/features/search/pdfTextExtraction';
 const VISIBILITY_PAGE_WINDOW_SIZE = 256;
 const VISIBILITY_WINDOWS_PER_LOAD = 4;
 const log = createLogger('search-page-text');
@@ -491,81 +482,4 @@ export async function readPdfPageTexts(
         texts.push(page);
     }
     return texts;
-}
-
-export async function probePdfOcrPageBatches(input: {
-    pdfPath: string;
-    batches: readonly IPdfOcrProbeBatch[];
-    timeoutMs: number;
-    maxOutputBytes: number;
-    signal: AbortSignal;
-    onWarning: (message: string) => void;
-}): Promise<Map<number, TPdfPageTextResult>> {
-    const probeResults = new Map<number, TPdfPageTextResult>();
-    for (const { firstPage, lastPage } of input.batches) {
-        input.signal.throwIfAborted();
-        const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs)]);
-        try {
-            let remaining = input.maxOutputBytes;
-            for await (const page of readNativeTextPages(input.pdfPath, 'ocr-probe', range(firstPage, lastPage + 1), signal)) {
-                const result = await readPdfPageText(page, { purpose: 'ocr-probe', signal, maxOutputBytes: remaining });
-                if (result.status === 'available') {
-                    remaining -= Buffer.byteLength(result.text);
-                }
-                if (remaining < 0 || (result.status === 'unavailable' && result.reason === 'output-budget-exceeded')) {
-                    throw new Error(`Existing-text probe output exceeded ${input.maxOutputBytes} bytes`);
-                }
-                probeResults.set(page.pageNumber, result);
-            }
-            signal.throwIfAborted();
-            for (let number = firstPage; number <= lastPage; number++) {
-                const result = probeResults.get(number);
-                if (!result) {
-                    const message = `Requested page ${number} is outside document page count`;
-                    probeResults.set(number, { status: 'unavailable', reason: 'extraction-failed', message });
-                    input.onWarning(formatExistingTextProbeFailure(number, number, message));
-                } else if (result.status === 'unavailable') {
-                    input.onWarning(formatExistingTextProbeFailure(number, number, result.message));
-                }
-            }
-        } catch (error) {
-            input.signal.throwIfAborted();
-            if (isStaleRevisionError(error) || isAbortError(error)) {
-                throw error;
-            }
-            const message = getErrorMessage(error);
-            for (let number = firstPage; number <= lastPage; number++) {
-                probeResults.set(number, { status: 'unavailable', reason: 'extraction-failed', message });
-            }
-            input.onWarning(formatExistingTextProbeFailure(firstPage, lastPage, message));
-        }
-    }
-    return probeResults;
-}
-
-export async function extractPdfAppendedPageTextBoxes(input: {
-    pdfPath: string;
-    increment: Uint8Array;
-    pageNumbers: readonly number[];
-    timeoutMs?: number;
-    signal?: AbortSignal;
-}): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
-    const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();
-    const orderedPages = Array.from(new Set(input.pageNumbers)).sort((left, right) => left - right);
-    if (orderedPages.length === 0) {
-        return boxesByPage;
-    }
-
-    const timeout = AbortSignal.timeout(input.timeoutMs ?? 120_000);
-    const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
-    const assertSource = await createPdfSourceWitness(input.pdfPath);
-    for await (const page of readNativeTextPages(input.pdfPath, 'appended-boxes', orderedPages, signal, input.increment)) {
-        const { boxes } = await probePdfPageTextAndBoxes(page, '');
-        if (boxes) {
-            boxesByPage.set(page.pageNumber, boxes);
-        }
-    }
-    signal.throwIfAborted();
-    await assertSource();
-    return boxesByPage;
 }

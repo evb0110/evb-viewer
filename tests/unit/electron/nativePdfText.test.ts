@@ -1,16 +1,47 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { crc32 as zlibCrc32, deflateSync } from 'node:zlib';
 import { buildPdfWithUnsupportedText, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
-import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { PDFDocument, StandardFonts, beginText, degrees, endText, setFontAndSize, setTextMatrix, showText } from 'pdf-lib';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import type { OcrSupersessionPolicy } from '@contracts/engine.generated';
+import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
 import { readNativeTextPages, extractPdfDocumentText, type TExtractPdfPageTextPurpose } from '@electron/features/search/pdfTextExtraction';
 import { buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/e2e/electron/helpers/fixtures';
 import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
-import { extractPdfAppendedPageTextBoxes, probePdfOcrPageBatches } from '@electron/features/search/pdfPageTexts';
-import { probePdfPageTextAndBoxes } from '@ocr-core/paintedTextBoxes';
-import { readPdfPageText, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
+import {
+    readPdfPageText,
+    UnsupportedPdfPageTextError,
+    type IPdfPageTextSource,
+    type IPdfRawTextItem,
+    type TPdfPageTextResult,
+} from '@pdf-core/pdfPageText';
+
+function createWhiteGrayPng(width: number, height: number): Buffer {
+    const chunk = (type: string, data: Buffer) => {
+        const header = Buffer.alloc(8);
+        header.writeUInt32BE(data.length, 0);
+        header.write(type, 4, 4, 'ascii');
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(zlibCrc32(Buffer.concat([header.subarray(4), data])) >>> 0, 0);
+        return Buffer.concat([header, data, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // 8-bit grayscale
+    const raw = Buffer.alloc((width + 1) * height, 0xff);
+    for (let y = 0; y < height; y += 1) {
+        raw[y * (width + 1)] = 0; // filter type None
+    }
+    return Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        chunk('IHDR', ihdr),
+        chunk('IDAT', deflateSync(raw)),
+        chunk('IEND', Buffer.alloc(0)),
+    ]);
+}
 
 let tempDir: string | null = null;
 
@@ -24,6 +55,10 @@ afterEach(async () => {
         await rm(tempDir, { recursive: true, force: true });
         tempDir = null;
     }
+});
+
+afterAll(async () => {
+    await shutdownDesktopEngine();
 });
 
 /**
@@ -72,7 +107,62 @@ async function readReferencePdfjsPageTexts(
     }
 }
 
-async function readReferencePdfjsBoxes(pdfSource: string | Uint8Array, pageNumbers: readonly number[]) {
+interface IPageTextItemGeometry {
+    readonly str: string;
+    readonly dir: string | undefined;
+    readonly transform: readonly number[] | undefined;
+    readonly width: number | undefined;
+    readonly height: number | undefined;
+}
+
+interface IPageGeometrySnapshot {
+    readonly width: number;
+    readonly height: number;
+    readonly transform: readonly number[];
+    readonly items: readonly IPageTextItemGeometry[];
+}
+
+function normalizeGeometryItems(items: readonly unknown[]): IPageTextItemGeometry[] {
+    const normalized: IPageTextItemGeometry[] = [];
+    for (const raw of items) {
+        if (typeof raw !== 'object' || raw === null || !('str' in raw) || typeof raw.str !== 'string' || raw.str.trim().length === 0) {
+            continue;
+        }
+        const item = raw as IPdfRawTextItem;
+        normalized.push({
+            str: item.str,
+            dir: item.dir,
+            transform: item.transform,
+            width: item.width,
+            height: item.height,
+        });
+    }
+    return normalized;
+}
+
+async function readNativePageGeometry(
+    pdfPath: string,
+    pageNumbers: readonly number[],
+    increment: Uint8Array = new Uint8Array(0),
+): Promise<Map<number, IPageGeometrySnapshot>> {
+    const geometryByPage = new Map<number, IPageGeometrySnapshot>();
+    for await (const page of readNativeTextPages(pdfPath, 'appended-boxes', pageNumbers, undefined, increment)) {
+        const viewport = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        geometryByPage.set(page.pageNumber, {
+            width: viewport.width,
+            height: viewport.height,
+            transform: viewport.transform,
+            items: normalizeGeometryItems(content.items),
+        });
+    }
+    return geometryByPage;
+}
+
+async function readReferencePdfjsPageGeometry(
+    pdfSource: string | Uint8Array,
+    pageNumbers: readonly number[],
+): Promise<Map<number, IPageGeometrySnapshot>> {
     const { getDocument } = await loadReferencePdfjs();
     const loadingTask = getDocument({
         ...(typeof pdfSource === 'string' ? { url: pdfSource } : { data: pdfSource }),
@@ -80,22 +170,80 @@ async function readReferencePdfjsBoxes(pdfSource: string | Uint8Array, pageNumbe
     });
     try {
         const doc = await loadingTask.promise;
-        const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();
+        const geometryByPage = new Map<number, IPageGeometrySnapshot>();
         for (const pageNumber of pageNumbers) {
             const page = await doc.getPage(pageNumber);
             try {
-                const probe = await probePdfPageTextAndBoxes(page, '');
-                if (probe.boxes !== undefined) {
-                    boxesByPage.set(pageNumber, probe.boxes);
-                }
+                const viewport = page.getViewport({ scale: 1 });
+                const content = await page.getTextContent();
+                geometryByPage.set(pageNumber, {
+                    width: viewport.width,
+                    height: viewport.height,
+                    transform: viewport.transform,
+                    items: normalizeGeometryItems(content.items),
+                });
             } finally {
                 page.cleanup();
             }
         }
-        return boxesByPage;
+        return geometryByPage;
     } finally {
         await loadingTask.destroy();
     }
+}
+
+function expectGeometryClose(actual: IPageGeometrySnapshot | undefined, expected: IPageGeometrySnapshot | undefined, maxDelta = 0.5) {
+    expect(actual).toBeDefined();
+    expect(expected).toBeDefined();
+    expect(Math.abs(actual!.width - expected!.width)).toBeLessThanOrEqual(maxDelta);
+    expect(Math.abs(actual!.height - expected!.height)).toBeLessThanOrEqual(maxDelta);
+    expect(actual!.transform).toHaveLength(6);
+    expect(expected!.transform).toHaveLength(6);
+    for (let i = 0; i < 6; i += 1) {
+        expect(Math.abs(actual!.transform[i]! - expected!.transform[i]!)).toBeLessThanOrEqual(maxDelta);
+    }
+    expect(actual!.items.length).toBe(expected!.items.length);
+    for (let i = 0; i < expected!.items.length; i += 1) {
+        const actualItem = actual!.items[i]!;
+        const expectedItem = expected!.items[i]!;
+        expect(actualItem.str).toBe(expectedItem.str);
+        expect(actualItem.dir).toBe(expectedItem.dir);
+        expect(actualItem.transform).toHaveLength(6);
+        expect(expectedItem.transform).toHaveLength(6);
+        for (let j = 0; j < 6; j += 1) {
+            expect(Math.abs(actualItem.transform![j]! - expectedItem.transform![j]!)).toBeLessThanOrEqual(maxDelta);
+        }
+        expect(Math.abs((actualItem.width ?? 0) - (expectedItem.width ?? 0))).toBeLessThanOrEqual(maxDelta);
+        expect(Math.abs((actualItem.height ?? 0) - (expectedItem.height ?? 0))).toBeLessThanOrEqual(maxDelta);
+    }
+}
+
+async function readNativeOcrProbeTexts(pdfPath: string, pageNumbers: readonly number[]): Promise<Array<[number, TPdfPageTextResult]>> {
+    const entries: Array<[number, TPdfPageTextResult]> = [];
+    for await (const page of readNativeTextPages(pdfPath, 'ocr-probe', pageNumbers)) {
+        entries.push([page.pageNumber, await readPdfPageText(page, { purpose: 'ocr-probe' })]);
+    }
+    return entries;
+}
+
+async function selectOcrPages(pdfPath: string, pageNumbers: readonly number[], supersessionPolicy: OcrSupersessionPolicy = 'missing-only') {
+    const { report } = await runDesktopEngine(
+        {
+            kind: 'ocr',
+            options: {
+                pages: {
+                    kind: 'pages',
+                    pages: pageNumbers.map((pageNumber) => ({ pageNumber, languages: ['eng'] })),
+                },
+                models: [],
+                supersessionPolicy,
+                ...(supersessionPolicy === 'replace-all' ? { replaceAllAcknowledged: true } : {}),
+                selectOnly: true,
+            },
+        },
+        [pdfPath],
+    );
+    return report;
 }
 
 function buildMinimalSyntheticPdf(content: string): { bytes: Buffer; contentObjectOffset: number; prevXrefOffset: number } {
@@ -133,44 +281,6 @@ function buildContentReplaceIncrement(baseLength: number, prevXrefOffset: number
     tail += `xref\n4 1\n${String(obj4Offset).padStart(10, '0')} 00000 n \n`;
     tail += `trailer\n<< /Size 6 /Root 1 0 R /Prev ${prevXrefOffset} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
     return Uint8Array.from(Buffer.from(tail, 'latin1'));
-}
-
-function expectBoxesClose(
-    actual: readonly TPdfOcrNormalizedBox[] | undefined,
-    expected: readonly TPdfOcrNormalizedBox[] | undefined,
-    maxDelta = 0.01,
-) {
-    expect(actual).toBeDefined();
-    expect(expected).toBeDefined();
-    expect(actual!.length).toBe(expected!.length);
-    for (let i = 0; i < expected!.length; i += 1) {
-        for (let coord = 0; coord < 4; coord += 1) {
-            expect(Math.abs(actual![i]![coord]! - expected![i]![coord]!)).toBeLessThanOrEqual(maxDelta);
-        }
-    }
-}
-
-async function probeText({
-    pdfPath,
-    firstPage,
-    lastPage,
-    maxOutputBytes,
-}: {
-    pdfPath: string;
-    firstPage: number;
-    lastPage: number;
-    maxOutputBytes: number;
-}) {
-    const warnings: string[] = [];
-    const results = await probePdfOcrPageBatches({
-        pdfPath,
-        batches: [{ firstPage, lastPage }],
-        maxOutputBytes,
-        timeoutMs: 30_000,
-        signal: new AbortController().signal,
-        onWarning: (message) => warnings.push(message),
-    });
-    return { entries: [...results], warnings };
 }
 
 describe('Native desktop PDF reader', () => {
@@ -228,26 +338,16 @@ describe('Native desktop PDF reader', () => {
         const cropVisible = await extractPdfDocumentText(cropBoundaryPath, {}, { purpose: 'visible-search' });
         expect(cropCatalog[0]!.text).not.toBe(cropVisible[0]!.text);
 
-        // Verify OCR probe and painted-box geometry parity on mixed/invisible OCR fixture.
+        // Verify OCR probe text and viewport/item geometry parity on mixed/invisible OCR fixture.
         const rtlOcrPath = resolve('tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf');
-        const rustProbe = await probeText({
-            pdfPath: rtlOcrPath,
-            firstPage: 1,
-            lastPage: 2,
-            maxOutputBytes: 4 * 1024 * 1024,
-        });
+        const rustProbe = await readNativeOcrProbeTexts(rtlOcrPath, [1, 2]);
         const refProbe = await readReferencePdfjsPageTexts(rtlOcrPath, 'ocr-probe');
-        expect(rustProbe.warnings).toEqual([]);
-        expect(rustProbe.entries).toEqual(refProbe.map((p) => [p.pageNumber, { status: 'available', text: p.text }]));
+        expect(rustProbe).toEqual(refProbe.map((p) => [p.pageNumber, { status: 'available', text: p.text }]));
 
-        const rustBoxes = await extractPdfAppendedPageTextBoxes({
-            pdfPath: rtlOcrPath,
-            increment: new Uint8Array(0),
-            pageNumbers: [1, 2],
-        });
-        const refBoxes = await readReferencePdfjsBoxes(rtlOcrPath, [1, 2]);
-        expectBoxesClose(rustBoxes.get(1), refBoxes.get(1));
-        expectBoxesClose(rustBoxes.get(2), refBoxes.get(2));
+        const rustGeometry = await readNativePageGeometry(rtlOcrPath, [1, 2]);
+        const refGeometry = await readReferencePdfjsPageGeometry(rtlOcrPath, [1, 2]);
+        expectGeometryClose(rustGeometry.get(1), refGeometry.get(1));
+        expectGeometryClose(rustGeometry.get(2), refGeometry.get(2));
     });
 
     it('matches visible and appearance text independently across the catalog, search and OCR', async () => {
@@ -268,14 +368,9 @@ describe('Native desktop PDF reader', () => {
             const catalog = await extractPdfDocumentText(pdfPath, {}, { purpose: 'catalog' });
             expect(catalog, relativePath).toEqual(await readReferencePdfjsPageTexts(pdfPath, 'catalog'));
             const expected = await readReferencePdfjsPageTexts(pdfPath, 'ocr-probe');
-            const probe = await probeText({
-                pdfPath,
-                firstPage: 1,
-                lastPage: 1,
-                maxOutputBytes: 4 * 1024 * 1024,
-            });
-            expect(probe.entries, relativePath).toEqual([[1, { status: 'available', text: expected[0]!.text }]]);
-            expect(probe.warnings).toEqual([]);
+            expect(await readNativeOcrProbeTexts(pdfPath, [1]), relativePath).toEqual([
+                [1, { status: 'available', text: expected[0]!.text }],
+            ]);
         }
     });
 
@@ -287,16 +382,10 @@ describe('Native desktop PDF reader', () => {
             expect(await extractPdfDocumentText(pdfPath, {}, { purpose })).toEqual(expected);
         }
         const reference = await readReferencePdfjsPageTexts(pdfPath, 'ocr-probe');
-        const probe = await probeText({
-            pdfPath,
-            firstPage: 1,
-            lastPage: 1,
-            maxOutputBytes: 4 * 1024 * 1024,
-        });
-        expect(probe.entries).toEqual([[1, { status: 'available', text: reference[0]!.text }]]);
-        expect(probe.warnings).toEqual([]);
-        const boxes = await extractPdfAppendedPageTextBoxes({ pdfPath, increment: new Uint8Array(0), pageNumbers: [1] });
-        expectBoxesClose(boxes.get(1), (await readReferencePdfjsBoxes(pdfPath, [1])).get(1));
+        expect(await readNativeOcrProbeTexts(pdfPath, [1])).toEqual([[1, { status: 'available', text: reference[0]!.text }]]);
+        const rustGeometry = await readNativePageGeometry(pdfPath, [1]);
+        const refGeometry = await readReferencePdfjsPageGeometry(pdfPath, [1]);
+        expectGeometryClose(rustGeometry.get(1), refGeometry.get(1));
     });
 
     it('keeps readable pages around unsupported text during native extraction', async () => {
@@ -316,22 +405,23 @@ describe('Native desktop PDF reader', () => {
             expect(await extractPdfDocumentText(pdfPath, {}, { purpose })).toEqual([{ pageNumber: 1, text: '', textUnavailable: true }]);
         }
 
-        const probe = await probeText({
-            pdfPath,
-            firstPage: 1,
-            lastPage: 1,
-            maxOutputBytes: 4 * 1024 * 1024,
-        });
-        expect(probe.entries).toEqual([[1, expect.objectContaining({ status: 'unavailable', reason: 'unsupported-text' })]]);
-        expect(probe.warnings).toHaveLength(1);
+        expect(await readNativeOcrProbeTexts(pdfPath, [1])).toEqual([
+            [1, expect.objectContaining({ status: 'unavailable', reason: 'unsupported-text' })],
+        ]);
 
-        // Painted-text box probe must omit the unsupported page rather than returning `[]`.
-        const boxes = await extractPdfAppendedPageTextBoxes({
-            pdfPath,
-            increment: new Uint8Array(0),
-            pageNumbers: [1],
-        });
-        expect(boxes.has(1)).toBe(false);
+        // Appended-boxes reader rejects the unsupported page instead of returning empty items.
+        await expect(readNativePageGeometry(pdfPath, [1])).rejects.toBeInstanceOf(UnsupportedPdfPageTextError);
+
+        // Rust OCR selection fails closed on unsupported text rather than overwriting it.
+        const selected = await selectOcrPages(pdfPath, [1], 'missing-only');
+        expect(selected.outcome).toBe('failed');
+        expect(selected.diagnostics).toContainEqual(
+            expect.objectContaining({
+                pageNumber: 1,
+                severity: 'warning',
+                code: 'OCR_EXISTING_TEXT_SKIPPED',
+            }),
+        );
     });
 
     it('reads zero-copy appended PDF views and rotated/cropped page viewports matching reference PDF.js', async () => {
@@ -346,26 +436,18 @@ describe('Native desktop PDF reader', () => {
         await writeFile(basePath, base.bytes);
         const increment = buildContentReplaceIncrement(base.bytes.byteLength, base.prevXrefOffset, strippedContent);
 
-        const baseBoxes = await extractPdfAppendedPageTextBoxes({
-            pdfPath: basePath,
-            increment: new Uint8Array(0),
-            pageNumbers: [1],
-        });
-        const strippedBoxes = await extractPdfAppendedPageTextBoxes({
-            pdfPath: basePath,
-            increment,
-            pageNumbers: [1],
-        });
+        const baseGeometry = await readNativePageGeometry(basePath, [1]);
+        const strippedGeometry = await readNativePageGeometry(basePath, [1], increment);
         const combinedBytes = Uint8Array.from(Buffer.concat([base.bytes, Buffer.from(increment)]));
-        const refStrippedBoxes = await readReferencePdfjsBoxes(combinedBytes, [1]);
+        const refStrippedGeometry = await readReferencePdfjsPageGeometry(combinedBytes, [1]);
 
-        expect(baseBoxes.get(1)?.length).toBe(2);
-        expect(strippedBoxes.get(1)?.length).toBe(1);
-        expectBoxesClose(strippedBoxes.get(1), refStrippedBoxes.get(1));
+        expect(baseGeometry.get(1)?.items.map((item) => item.str)).toEqual(['VisibleHeader', 'OldHiddenOcrLayer']);
+        expect(strippedGeometry.get(1)?.items.map((item) => item.str)).toEqual(['VisibleHeader']);
+        expectGeometryClose(strippedGeometry.get(1), refStrippedGeometry.get(1));
         // Base file on disk remains unmodified.
         expect(await readFile(basePath)).toEqual(base.bytes);
 
-        // Rotated pages (90, 180, 270) and non-zero CropBox origin match reference PDF.js boxes.
+        // Rotated pages (0, 90, 180, 270) and non-zero CropBox origin match reference PDF.js viewports and text items.
         const rotatedDoc = await PDFDocument.create();
         const font = await rotatedDoc.embedFont(StandardFonts.Helvetica);
         for (const angle of [0, 90, 180, 270] as const) {
@@ -377,20 +459,17 @@ describe('Native desktop PDF reader', () => {
         const rotatedPath = join(dir, 'rotated-cropped.pdf');
         await writeFile(rotatedPath, await rotatedDoc.save());
 
-        const rustRotated = await extractPdfAppendedPageTextBoxes({
-            pdfPath: rotatedPath,
-            increment: new Uint8Array(0),
-            pageNumbers: [1, 2, 3, 4],
-        });
-        const refRotated = await readReferencePdfjsBoxes(rotatedPath, [1, 2, 3, 4]);
+        const rustRotated = await readNativePageGeometry(rotatedPath, [1, 2, 3, 4]);
+        const refRotated = await readReferencePdfjsPageGeometry(rotatedPath, [1, 2, 3, 4]);
         for (const pageNumber of [1, 2, 3, 4]) {
-            expectBoxesClose(rustRotated.get(pageNumber), refRotated.get(pageNumber));
+            expectGeometryClose(rustRotated.get(pageNumber), refRotated.get(pageNumber));
         }
     });
 
-    it('rejects malformed forms and reads stamp text and ActualText through the Rust OCR probe', async () => {
+    it('rejects malformed forms and honors stamp, widget, cropped authored, ActualText, hidden sentinel, and degenerate painted-text OCR selection in the Rust engine', async () => {
         const dir = await ensureTempDir();
 
+        // Malformed Form XObject dictionary fails closed in both ocr-probe and OCR selection.
         const damagedPath = join(dir, 'damaged-form.pdf');
         await writeFile(
             damagedPath,
@@ -401,16 +480,20 @@ describe('Native desktop PDF reader', () => {
                 extraObjects: ['6 0 obj\n<< /Type /XObject /Subtype /Form >>\nendobj\n'],
             }),
         );
-        const damaged = await probeText({
-            pdfPath: damagedPath,
-            firstPage: 1,
-            lastPage: 1,
-            maxOutputBytes: 64 * 1024 * 1024,
-        });
-        expect(damaged.entries).toEqual([[1, expect.objectContaining({ status: 'unavailable', reason: 'unsupported-text' })]]);
-        expect(damaged.warnings).toHaveLength(1);
+        expect(await readNativeOcrProbeTexts(damagedPath, [1])).toEqual([
+            [1, expect.objectContaining({ status: 'unavailable', reason: 'unsupported-text' })],
+        ]);
+        const damagedSelect = await selectOcrPages(damagedPath, [1], 'missing-only');
+        expect(damagedSelect.outcome).toBe('failed');
+        expect(damagedSelect.diagnostics).toContainEqual(
+            expect.objectContaining({
+                pageNumber: 1,
+                severity: 'warning',
+                code: 'OCR_EXISTING_TEXT_SKIPPED',
+            }),
+        );
 
-        // A page with text only in the stamp appearance is not blank.
+        // Printable Stamp and text-widget appearance text keep the page out of OCR under all 3 policies.
         const apStream = 'BT /F1 12 Tf 10 15 Td (Author note) Tj ET';
         const stampPath = join(dir, 'stamp.pdf');
         await writeFile(
@@ -424,15 +507,29 @@ describe('Native desktop PDF reader', () => {
                 ],
             }),
         );
-        const stamp = await probeText({
-            pdfPath: stampPath,
-            firstPage: 1,
-            lastPage: 1,
-            maxOutputBytes: 64 * 1024 * 1024,
-        });
-        expect(stamp.entries).toEqual([[1, { status: 'available', text: 'Author note' }]]);
-        expect(stamp.warnings).toEqual([]);
+        expect(await readNativeOcrProbeTexts(stampPath, [1])).toEqual([[1, { status: 'available', text: 'Author note' }]]);
+        for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
+            expect((await selectOcrPages(stampPath, [1], policy)).outcome, `stamp ${policy}`).toBe('no-pages-to-process');
+        }
 
+        const widgetPath = join(dir, 'widget.pdf');
+        await writeFile(
+            widgetPath,
+            buildSyntheticPdf({
+                pageExtra: '/MediaBox [0 0 600 800] /Annots [6 0 R]',
+                content: '',
+                extraObjects: [
+                    '6 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (NoteField) /V (Author note) /F 4 /Rect [50 700 250 740] /AP << /N 7 0 R >> >>\nendobj\n',
+                    `7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 200 40] /Resources << /Font << /F1 5 0 R >> >> /Length ${apStream.length} >>\nstream\n${apStream}\nendstream\nendobj\n`,
+                ],
+            }),
+        );
+        expect(await readNativeOcrProbeTexts(widgetPath, [1])).toEqual([[1, { status: 'available', text: 'Author note' }]]);
+        for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
+            expect((await selectOcrPages(widgetPath, [1], policy)).outcome, `widget ${policy}`).toBe('no-pages-to-process');
+        }
+
+        // /ActualText logical heading is read in ocr-probe and keeps the page out of OCR.
         const cleanPath = join(dir, 'clean-actualtext.pdf');
         await writeFile(
             cleanPath,
@@ -441,14 +538,68 @@ describe('Native desktop PDF reader', () => {
                 content: 'BT /F1 12 Tf 72 700 Td /Span << /ActualText (Logical Heading) >> BDC (Raw) Tj EMC ET',
             }),
         );
-        const clean = await probeText({
-            pdfPath: cleanPath,
-            firstPage: 1,
-            lastPage: 1,
-            maxOutputBytes: 64 * 1024 * 1024,
-        });
-        expect(clean.entries).toEqual([[1, { status: 'available', text: 'Logical Heading' }]]);
-        expect(clean.warnings).toEqual([]);
+        expect(await readNativeOcrProbeTexts(cleanPath, [1])).toEqual([[1, { status: 'available', text: 'Logical Heading' }]]);
+        expect((await selectOcrPages(cleanPath, [1], 'missing-only')).outcome).toBe('no-pages-to-process');
+
+        // Cropped-only authored text keeps the page out of OCR across all 3 policies.
+        const croppedOnlyPath = join(dir, 'cropped-authored.pdf');
+        await writeFile(
+            croppedOnlyPath,
+            buildSyntheticPdf({
+                pagesExtra: '/MediaBox [0 0 600 800] /CropBox [100 100 500 700]',
+                content: 'BT /F1 12 Tf 15 760 Td (HIDDEN NATIVE) Tj ET',
+            }),
+        );
+        for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
+            expect((await selectOcrPages(croppedOnlyPath, [1], policy)).outcome, `cropped ${policy}`).toBe('no-pages-to-process');
+        }
+
+        // Hidden-only page literally containing the legacy sentinel string is treated as available text, not a probe failure.
+        const sentinelPath = join(dir, 'hidden-sentinel.pdf');
+        await writeFile(
+            sentinelPath,
+            buildSyntheticPdf({
+                pageExtra: '/MediaBox [0 0 600 800]',
+                content: 'BT 3 Tr /F1 12 Tf 72 700 Td ([text-probe-unavailable]) Tj 0 Tr ET',
+            }),
+        );
+        for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
+            const result = await selectOcrPages(sentinelPath, [1], policy);
+            expect(result.outcome, `sentinel ${policy}`).toBe('selected');
+            expect(result.errors, `sentinel ${policy}`).toEqual([]);
+        }
+
+        // Hybrid scan pages with collapsed zero-width/zero-height painted text matrices are skipped safely,
+        // while a positive-area painted folio is accepted for deduplicated hybrid OCR.
+        const degenerateDoc = await PDFDocument.create();
+        const font = await degenerateDoc.embedFont(StandardFonts.Helvetica);
+        const scanImage = await degenerateDoc.embedPng(createWhiteGrayPng(100, 100));
+        for (const [a, b, c, d] of [
+            [0, 1, 0, 1],
+            [1, 0, 1, 0],
+            [1, 0, 0, 1],
+        ] as const) {
+            const page = degenerateDoc.addPage([500, 600]);
+            page.setCropBox(50, 80, 250, 420);
+            page.drawImage(scanImage, { x: 0, y: 0, width: 500, height: 600 });
+            const fontKey = page.node.newFontDictionary(font.name, font.ref);
+            page.pushOperators(
+                beginText(),
+                setFontAndSize(fontKey, 25),
+                setTextMatrix(a, b, c, d, 120, 200),
+                showText(font.encodeText('Folio')),
+                endText(),
+            );
+        }
+        const degeneratePath = join(dir, 'degenerate-hybrid.pdf');
+        await writeFile(degeneratePath, await degenerateDoc.save());
+
+        const degenerateSelection = await selectOcrPages(degeneratePath, [1, 2, 3], 'missing-only');
+        expect(degenerateSelection.outcome).toBe('selected');
+        expect(degenerateSelection.diagnostics.map((d) => ({ pageNumber: d.pageNumber, code: d.code, severity: d.severity }))).toEqual([
+            { pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning' },
+            { pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning' },
+        ]);
     });
 
     it('extracts catalog vs visible-search projections, sparse page lists, and enforces single-page maxPageBytes via shared readPdfPageText', async () => {
@@ -480,6 +631,7 @@ describe('Native desktop PDF reader', () => {
         expect(await extractPdfDocumentText(croppedPath, {}, { pageNumbers: [1, 99] })).toEqual(visiblePages);
     });
 });
+
 function buildSyntheticPdf({
     pagesExtra = '',
     pageExtra = '',

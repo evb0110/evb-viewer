@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AVAILABLE_OCR_LANGUAGES } from '@contracts/ocrLanguages';
-import { foldOcrLanguageText, ocrLanguageWords } from '@ocr-core/ocrLanguageFeatures';
+import { foldOcrLanguageText, ocrLanguageWords } from '@scripts/lib/ocrLanguageFeatures';
 import { writeGeneratedFileIfChanged } from '@scripts/writeGeneratedFileIfChanged';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,7 +110,7 @@ export async function generateOcrLanguageProfiles({ projectRoot = root } = {}) {
         '} as const satisfies Readonly<Record<TOcrLanguageCode, readonly [grams: string, words: string, marks: string]>>;',
         '',
     ].join('\n');
-    return writeGeneratedFileIfChanged(path.join(projectRoot, 'packages/ocr-core/ocrLanguageProfiles.generated.ts'), source);
+    return writeGeneratedFileIfChanged(path.join(projectRoot, 'scripts/lib/ocrLanguageProfiles.generated.ts'), source);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
