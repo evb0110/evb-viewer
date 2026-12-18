@@ -1,7 +1,27 @@
 import { describe, expect, it } from 'vitest';
+import middleware from '@landing/localeMiddleware';
 import { localizeLandingPath, matchAcceptLanguage, parseLocalizedRouteName, resolveRouteLocale } from '@landing/shared/localeRoutes';
 
 describe('landing locale routes', () => {
+    it('negotiates only the bare root before serving static English HTML', () => {
+        const request = (cookie: string) =>
+            middleware(
+                new Request('https://evb-viewer.com/?source=abc%20def', {
+                    headers: { cookie, 'accept-language': 'pt-BR,fr' },
+                }),
+            );
+        const english = request('i18n_locale=en');
+        expect(english.headers.get('x-middleware-next')).toBe('1');
+        expect(english.headers.has('set-cookie')).toBe(false);
+        const remembered = request('theme=light; i18n_locale=ru');
+        expect(remembered.status).toBe(302);
+        expect(remembered.headers.get('location')).toBe('https://evb-viewer.com/ru?source=abc%20def');
+        expect(remembered.headers.get('cache-control')).toContain('no-store');
+        const detected = request('i18n_locale=invalid');
+        expect(detected.headers.get('location')).toBe('https://evb-viewer.com/pt-BR?source=abc%20def');
+        expect(detected.headers.get('set-cookie')).toContain('i18n_locale=pt-BR;');
+    });
+
     it('prefixes every locale except the default', () => {
         expect(localizeLandingPath('/', 'en')).toBe('/');
         expect(localizeLandingPath('/', 'pt-BR')).toBe('/pt-BR');

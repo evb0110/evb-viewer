@@ -451,8 +451,9 @@ it('paints the system or chosen theme from the first frame through hydration', a
         const page = await context.newPage();
         const themeTrail = () => page.evaluate(() => Reflect.get(window, '__themeTrail'));
 
-        // No saved choice: the server renders no theme, the page follows the system.
-        await page.goto(origin + '/');
+        // The same neutral HTML must paint either theme before hydration.
+        const initialHtml = await (await page.goto(origin + '/'))!.text();
+        expect(initialHtml).not.toContain(MOCK_GITHUB_RELEASE.tag_name);
         const toggle = page.getByRole('button', { name: 'Switch to light mode', exact: true });
         await toggle.waitFor();
         expect(await themeTrail()).toEqual(['dark']);
@@ -460,14 +461,13 @@ it('paints the system or chosen theme from the first frame through hydration', a
         await page.waitForLoadState('networkidle');
         expect(await themeTrail()).toEqual(['dark']);
 
-        // An explicit choice outranks the system and survives reloads, on the
-        // server-rendered home page and on prerendered pages alike.
+        // An explicit choice outranks the system and survives reloads.
         await page.goto(origin + '/');
         await toggle.click();
         await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).waitFor();
         expect((await context.cookies()).find((cookie) => cookie.name === 'nuxt-color-mode')?.value).toBe('light');
         const home = await page.goto(origin + '/');
-        expect(await home!.text()).toMatch(/<html[^>]*class="light"/u);
+        expect(await home!.text()).toBe(initialHtml);
         await page.getByRole('button', { name: 'Switch to dark mode', exact: true }).waitFor();
         expect(await themeTrail()).toEqual(['light']);
         await page.goto(origin + '/docs');
