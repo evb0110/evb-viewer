@@ -535,6 +535,36 @@ describe('usePdfFile façade', () => {
         expect(mocks.read).not.toHaveBeenCalled();
     });
 
+    it('keeps a refused native save dirty and reopens the committed working revision for Save As', async () => {
+        const file = createFacade();
+        await file.openFile(pdfResult('write-refused'));
+        const path = file.workingCopyPath.value;
+        file.isDirty.value = true;
+        mocks.nativeApply.mockResolvedValueOnce(stagedMutation(PDF_BYTES.byteLength));
+        mocks.nativeCommit.mockImplementationOnce(async () => {
+            const revision = { ...file.documentRevisionInfo.value, token: 'unpublished', contentRevision: 2 };
+            mocks.getRevision.mockResolvedValue(revision);
+            file.documentRevisionInfo.value = await mocks.getRevision(path);
+            return { applied: false, validation: null, externalWriteCommitted: false, error: { code: 'io', message: 'EACCES' } };
+        });
+
+        const result = await file.trySavePdfNativeMutations(
+            { bookmarks: { totalPages: 1, untitledLabel: 'Untitled', items: [] } },
+            {
+                preserveLoadedSource: true,
+                saveMode: 'incremental',
+                modifiedAt: requirePdfDateString('D:20261008000000Z'),
+                expectedWorkingPath: path,
+            },
+        );
+
+        expect(result).toMatchObject({ success: false, failure: { reason: 'write-failed', message: 'EACCES' } });
+        expect(file.isDirty.value).toBe(true);
+        expect(file.pdfSrc.value).toMatchObject({ kind: 'path', path, revision: 'unpublished' });
+        expect(file.pdfReloadSrc.value).toBe(file.pdfSrc.value);
+        expect(file.admittedIntents.at(-1)).toBe('adopt-preserved');
+    });
+
     it('publishes non-preserved adopt when a path-backed save does not preserve the loaded source', async () => {
         const size = 32 * 1024 * 1024;
         mocks.stat.mockResolvedValue({ size });

@@ -755,6 +755,15 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                         ),
                     );
                     if (!committed.applied || !committed.validation?.isValid) {
+                        // The store commits the working revision before publishing to the original.
+                        // A refusal leaves that revision dirty, but its predecessor can no longer render or save.
+                        if (
+                            state.isActiveWorkingCopy(workingPath) &&
+                            state.documentRevisionToken.value !== expectedDocumentRevisionToken &&
+                            hasPathBackedSource(state, workingPath)
+                        ) {
+                            await adoptStablePathBackedPersistedState(state, workingPath, true);
+                        }
                         return committed;
                     }
                     const committedIdentityBindings = validateNativeIdentityBindings(
