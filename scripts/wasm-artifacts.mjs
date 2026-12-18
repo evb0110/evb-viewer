@@ -274,7 +274,7 @@ export const WASM_ARTIFACTS = artifactBuilds.map((artifact) => {
 });
 
 const PREBUILT_WASM_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/download/runtime-binaries-v2';
-const EVB_PDF_RS_RELEASE_URL = 'https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.3';
+const EVB_PDF_RS_RELEASE_URL = 'https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.4';
 
 /**
  * Browser files built by a pinned toolchain outside cargo, fetched by digest.
@@ -283,19 +283,19 @@ const EVB_PDF_RS_RELEASE_URL = 'https://github.com/evb0110/evb-pdf-rs/releases/d
  * @type {IPrebuiltWasmFile[]}
  */
 export const PREBUILT_WASM_FILES = [
-    // Upstream evb0110/evb-pdf-rs v0.1.3 (61e4c72312df3b658bb684c1bd3842b1edc64998).
+    // Upstream evb0110/evb-pdf-rs v0.1.4 (6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f).
     {
-        bytes: 4280381,
+        bytes: 4280791,
         label: 'PDF reader WASM',
         publicRelativePath: 'public/wasm/evb-pdf-reader.wasm',
-        sha256: '56d23fb4d869a9c5a823cf1e2b6be5a37ce9656ba516b6b99c0b1fd5ae158796',
+        sha256: '9a733d4e7f0eb69080f741b9352358672241fa5f73c566484acfdd832cc89f0e',
         url: `${EVB_PDF_RS_RELEASE_URL}/evb-pdf-reader.wasm`,
     },
     {
-        bytes: 5034329,
+        bytes: 5034911,
         label: 'PDF tile renderer WASM',
         publicRelativePath: 'public/wasm/evb-pdf-tile.wasm',
-        sha256: '853e0864972c87c631d095576bf333d243c946dbc60fda00f0673da7a05e7fb9',
+        sha256: 'b6b2e736e1a292a6177c6025e2a753cbb61e6dbdd27bc422c09da005a858cff1',
         url: `${EVB_PDF_RS_RELEASE_URL}/evb-pdf-tile.wasm`,
     },
     {

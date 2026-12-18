@@ -896,5 +896,34 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             expect.objectContaining({ str: 'Foo Bar' }),
             { type: 'endMarkedContent' },
         ]);
+
+        // Differing horizontal scale (e.g. PDF Tz changes) must never coalesce into one span.
+        const variedTz: IPdfTextLayerRawItem[] = [
+            { str: 'Narrow', dir: 'ltr', transform: [10, 0, 0, 10, 10, 400], width: 30, height: 10, fontName: 'f1', hasEOL: false },
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 40, 400], width: 3, height: 10, fontName: 'f1', hasEOL: false },
+            { str: 'Stretched', dir: 'ltr', transform: [16, 0, 0, 10, 43, 400], width: 72, height: 10, fontName: 'f1', hasEOL: true },
+        ];
+        const variedTzOut = coalescePdfTextLayerItems(variedTz, styles) as IPdfTextLayerRawItem[];
+        expect(variedTzOut.map((item) => item.str)).toEqual(['Narrow ', 'Stretched']);
+        expect(variedTzOut[0]!.width).toBeCloseTo(33, 4);
+        expect(variedTzOut[1]!.transform[4]).toBe(43);
+        expect(variedTzOut[1]!.width).toBe(72);
+
+        // Uniform-500 GlyphlessFont OCR words keep their per-word boxes even when two adjacent words share the same Tz.
+        const glyphlessStyles = {
+            ocr: {
+                vertical: false,
+                fontFamily: 'monospace',
+                ascent: 1,
+                descent: -0.001,
+                charWidths: { "'": 500, S: 500, y: 500, r: 500, i: 500, s: 500, c: 500, h: 500, e: 500, ' ': 500 },
+            },
+        };
+        const ocrWords: IPdfTextLayerRawItem[] = [
+            { str: 'Dieses', dir: 'ltr', transform: [10, 0, 0, 10, 100, 300], width: 30, height: 10, fontName: 'ocr', hasEOL: false },
+            { str: ' ', dir: 'ltr', transform: [10, 0, 0, 10, 130, 300], width: 3, height: 10, fontName: 'ocr', hasEOL: false },
+            { str: "'Syrische", dir: 'ltr', transform: [10, 0, 0, 10, 133, 300], width: 45, height: 10, fontName: 'ocr', hasEOL: true },
+        ];
+        expect(coalescePdfTextLayerItems(ocrWords, glyphlessStyles)).toBe(ocrWords);
     });
 });
