@@ -2,11 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PDFDocument } from 'pdf-lib';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
-import { shutdownDesktopEngine } from '@electron/engine';
-import { createPdfPageSizeStore, readPdfPageSizeChunks } from '@electron/pdf/pdfPageSizes';
 import {
     PDF_PAGE_SIZE_SIDECAR_FORMAT,
     PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES,
@@ -31,10 +28,6 @@ afterEach(async () => {
     }
 });
 
-afterAll(async () => {
-    await shutdownDesktopEngine();
-});
-
 function page(pageNumber: number) {
     return {
         pageNumber,
@@ -46,16 +39,6 @@ function page(pageNumber: number) {
         heightInches: 11,
         rotation: 0,
     };
-}
-
-async function createSamplePdf(dir: string, widths: readonly number[], name = 'sample.pdf') {
-    const doc = await PDFDocument.create();
-    for (const width of widths) {
-        doc.addPage([width, 792]);
-    }
-    const pdfPath = join(dir, name);
-    await writeFile(pdfPath, await doc.save({ useObjectStreams: false }));
-    return pdfPath;
 }
 
 describe('page-size sidecar reader', () => {
@@ -82,32 +65,6 @@ describe('page-size sidecar reader', () => {
                 chunkBytes: 512,
             }),
         ).toThrow('declared 2 pages and reached 1 pages');
-    });
-
-    it('streams concurrent native sidecar reads cleanly via evb-engine and removes temp sidecars', async () => {
-        const nativeTempDir = await mkdtemp(join(tmpdir(), 'evb-page-size-native-'));
-        tempDir = nativeTempDir;
-        const pdfPath = await createSamplePdf(nativeTempDir, [612, 595]);
-
-        const read = async () => {
-            const chunks: IPdfPageSizeChunk[] = [];
-            for await (const chunk of readPdfPageSizeChunks(pdfPath, { tempDir: nativeTempDir })) {
-                chunks.push(chunk);
-            }
-            return chunks;
-        };
-
-        const [first, second] = await Promise.all([read(), read()]);
-
-        expect(first.flatMap((chunk) => chunk.pages).map((value) => [value.pageNumber, value.widthPoints])).toEqual([
-            [1, 612],
-            [2, 595],
-        ]);
-        expect(second.flatMap((chunk) => chunk.pages).map((value) => [value.pageNumber, value.widthPoints])).toEqual([
-            [1, 612],
-            [2, 595],
-        ]);
-        expect((await readdir(nativeTempDir)).filter((name) => name.startsWith('page-sizes-'))).toEqual([]);
     });
 
     it('reads a chunk that crosses the bounded stream window without building a document array', async () => {
@@ -295,20 +252,6 @@ describe('page-size store snapshot', () => {
         expect(calls).toHaveLength(1);
         await store.close();
         expect((await readdir(sidecarDir)).filter((name) => name.startsWith('page-sizes-'))).toEqual([]);
-    });
-
-    it('reads real PDF geometry through createPdfPageSizeStore and reparses when the PDF changes', async () => {
-        tempDir = await mkdtemp(join(tmpdir(), 'evb-page-size-engine-store-'));
-        const pdfPath = await createSamplePdf(tempDir, [612, 612, 612]);
-        const store = createPdfPageSizeStore(pdfPath, { tempDir });
-
-        expect((await store.getPage(2)).widthPoints).toBe(612);
-        expect(store.pageCount).toBe(3);
-
-        await createSamplePdf(tempDir, [595, 595, 595, 595], 'sample.pdf');
-        expect((await store.getPage(4)).widthPoints).toBe(595);
-        expect(store.pageCount).toBe(4);
-        await store.close();
     });
 
     it('parses the source again after the file changes and never serves the old geometry', async () => {

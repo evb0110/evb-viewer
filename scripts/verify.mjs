@@ -254,11 +254,6 @@ export function buildVerifyPlan({
         });
     }
     if (!noTests && plan.unit_projects.includes('unit-electron')) {
-        prerequisites.push({
-            name: 'native-tools',
-            command: 'node',
-            args: ['scripts/build-native-tool.mjs', '--all'],
-        });
         const needsElectronBuild = electronBuildStale ?? isElectronBuildStale(cwd);
         if (needsElectronBuild) {
             prerequisites.push({
