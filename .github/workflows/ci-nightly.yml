@@ -629,7 +629,7 @@ jobs:
           set -euo pipefail
           if [ "$E2E_DOWNLOADED" = 'true' ]; then
             tar -xf "$RUNNER_TEMP/ci-e2e-build/electron-e2e-build.tar" \
-              nuxt-output/public dist-electron public/wasm resources/wasm \
+              nuxt-output/public dist-electron public/wasm \
               .tmp/wasm-build-ids.json app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json
             rm -rf "$RUNNER_TEMP/ci-e2e-build"
             if [ "$PDF_PRINT_DIALOG_HIT" != 'true' ] || [ ! -x ".tmp/pdf-print-dialog/darwin-arm64/bin/pdf-print-dialog" ]; then
@@ -673,7 +673,7 @@ jobs:
 
       - name: Pack build
         run: >-
-          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
+          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm
           .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/evb-engine .tmp/pdf-print-dialog
           app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json native/target/test-fast/examples/fixture-codec
 
