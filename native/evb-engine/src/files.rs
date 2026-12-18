@@ -52,6 +52,14 @@ impl<'a> Files<'a> {
         read(file)
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub fn tile_source(&self) -> Option<(&str, std::time::SystemTime)> {
+        let modified = self
+            .with_source(0, |file| file.metadata()?.modified())
+            .ok()?;
+        Some((self.inputs.first()?, modified))
+    }
+
     pub fn input_len(&self, index: usize) -> io::Result<u64> {
         self.with_source(index, |file| Ok(file.metadata()?.len()))
     }

@@ -349,9 +349,7 @@ export async function handlePdfPageImage(
                     if (raw.byteLength !== expectedByteLength) {
                         throw new Error('Native decode-page-image output size did not match requested dimensions');
                     }
-                    const pixels = new Uint8Array(raw.byteLength);
-                    pixels.set(raw);
-                    return { pixels };
+                    return { pixels: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) };
                 } finally {
                     if (output !== null) {
                         await rm(output, { force: true }).catch(() => undefined);
@@ -365,7 +363,7 @@ export async function handlePdfPageImage(
                     options: {
                         operation: 'renderPageTile',
                         pages: [pageNumber],
-                        payload: { width, height, matrix, opaque, slice },
+                        payload: { width, height, matrix, opaque, slice, revision: expectedRevisionToken },
                     },
                 },
                 [physicalPath],
