@@ -598,6 +598,13 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     .unwrap();
     assert_eq!(iso_report.outcome, OcrOutcome::Written);
     assert_eq!(iso_report.recognized_pages, 1);
+    let progress = iso_host.progress_log.borrow();
+    assert_eq!(progress.first(), Some(&(0, 2)));
+    assert!(progress.contains(&(1, 2)));
+    assert_eq!(progress.last(), Some(&(2, 2)));
+    assert!(progress
+        .iter()
+        .all(|&(done, total)| total == 2 && done <= total));
     assert!(
         iso_report.errors.iter().any(|e| e.starts_with("Page 2:")),
         "expected isolated page 2 error, got: {:?}",

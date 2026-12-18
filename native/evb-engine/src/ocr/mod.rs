@@ -308,8 +308,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let requested = expand_selection(&options.pages, page_count)?;
     let requested_pages = u32::try_from(requested.len())
         .map_err(|_| invalid_request("Requested page count exceeds u32 range"))?;
-    let total_progress = requested_pages.saturating_add(1);
-    host.progress(0, total_progress)?;
+    // Hosts display progress in requested pages. Writing the PDF adds no page.
+    host.progress(0, requested_pages)?;
 
     let supersession_policy: PolicySupersession =
         options.supersession_policy.unwrap_or_default().into();
@@ -327,7 +327,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
     if options.select_only == Some(true) {
         let (needed_models, optional_models) = collect_selection_models(&selected);
-        host.progress(total_progress, total_progress)?;
+        host.progress(requested_pages, requested_pages)?;
         if selected.is_empty() {
             return Ok(build_empty_report(
                 page_count,
@@ -357,7 +357,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let had_target_pages = !selected.is_empty();
     let skipped_count = requested_pages.saturating_sub(selected.len() as u32);
     let mut completed = skipped_count;
-    host.progress(completed, total_progress)?;
+    host.progress(completed, requested_pages)?;
 
     let mut accepted_pages: Vec<u32> = Vec::new();
     let mut pages_to_recognize: Vec<PolicyPageRequest> = Vec::new();
@@ -369,7 +369,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                 accepted_pages.push(page.page_number);
             }
             completed = completed.saturating_add(1);
-            host.progress(completed, total_progress)?;
+            host.progress(completed, requested_pages)?;
         } else {
             pages_to_recognize.push(page);
         }
@@ -399,7 +399,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut finest_source_dpi: Option<f64> = None;
         if options.render_dpi.is_none() {
             for page in &pages_to_recognize {
-                host.progress(completed, total_progress)?;
+                host.progress(completed, requested_pages)?;
                 if let Ok(Some(dpi)) = pdf.page_source_dpi(page.page_number) {
                     source_dpi_by_page.insert(page.page_number, dpi);
                     finest_source_dpi = Some(finest_source_dpi.map_or(dpi, |cur| cur.max(dpi)));
@@ -413,7 +413,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let ordered = order_pages_by_recipe(pages_to_recognize);
         let mut cursor = 0usize;
         while cursor < ordered.len() {
-            host.progress(completed, total_progress)?;
+            host.progress(completed, requested_pages)?;
             let window_size = host.workers().max(1).min(ordered.len() - cursor);
             let window = &ordered[cursor..cursor + window_size];
             cursor += window_size;
@@ -491,7 +491,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     }
                 }
                 completed = completed.saturating_add(1);
-                host.progress(completed, total_progress)?;
+                host.progress(completed, requested_pages)?;
             }
         }
     }
@@ -499,7 +499,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     drop(pdf);
 
     if accepted_pages.is_empty() {
-        host.progress(total_progress, total_progress)?;
+        host.progress(requested_pages, requested_pages)?;
         return Ok(build_empty_report(
             page_count,
             requested_pages,
@@ -525,7 +525,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         Ok(serde_json::to_vec(&layer)?)
     })?;
 
-    host.progress(total_progress, total_progress)?;
+    host.progress(requested_pages, requested_pages)?;
 
     let (completion_messages, omitted_count) =
         collect_completion_messages(warnings, errors, &diagnostics);
