@@ -66,3 +66,7 @@ export function matchAcceptLanguage(header: string): TLocale | null {
     candidates.sort((a, b) => (a.score === b.score ? b.locale.length - a.locale.length : b.score - a.score));
     return candidates[0]?.locale ?? null;
 }
+
+export function rootLocale(cookie: string | undefined, acceptLanguage: string | null | undefined): TLocale {
+    return isLandingLocale(cookie) ? cookie : (matchAcceptLanguage(acceptLanguage ?? '') ?? DEFAULT_LOCALE);
+}

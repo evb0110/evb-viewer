@@ -1,11 +1,5 @@
 import { DEFAULT_LOCALE } from '@i18n-core';
-import {
-    LOCALE_COOKIE_MAX_AGE_SECONDS,
-    LOCALE_COOKIE_NAME,
-    isLandingLocale,
-    localizeLandingPath,
-    matchAcceptLanguage,
-} from '~~/shared/localeRoutes';
+import { LOCALE_COOKIE_MAX_AGE_SECONDS, LOCALE_COOKIE_NAME, localizeLandingPath, rootLocale } from '~~/shared/localeRoutes';
 
 // Only the bare root is language-neutral: it sends visitors to their
 // remembered language, else to their browser's, keeping the query string.
@@ -15,10 +9,7 @@ export default defineEventHandler((event) => {
     if (url.pathname !== '/') {
         return;
     }
-    const cookieLocale = getCookie(event, LOCALE_COOKIE_NAME);
-    const locale = isLandingLocale(cookieLocale)
-        ? cookieLocale
-        : (matchAcceptLanguage(getRequestHeader(event, 'accept-language') ?? '') ?? DEFAULT_LOCALE);
+    const locale = rootLocale(getCookie(event, LOCALE_COOKIE_NAME), getRequestHeader(event, 'accept-language'));
     if (locale === DEFAULT_LOCALE) {
         return;
     }

@@ -38,6 +38,7 @@ const RELEASE_COHORT_COOKIE = 'evb_release_cohort';
 const RELEASE_COHORT_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
 const channelQuery = v.optional(v.picklist(RELEASE_CHANNELS), 'stable');
 const loadStableCatalog = createReleaseCatalogLoader<TPublishedGithubRelease[]>();
+const RECENT_RELEASE_COUNT = 5;
 const CATALOG_PAGE_SIZE = 100;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
 const MIRROR_PROBE_TIMEOUT_MS = 1_200;
@@ -136,8 +137,7 @@ function getReleaseCohortKey(event: Parameters<typeof getCookie>[0]) {
     const cohortKey = isValidExisting ? (existingCohort as string) : crypto.randomUUID();
     const isProduction = process.env.NODE_ENV === 'production';
 
-    // Establish the cohort cookie at Path=/ so SSR of / and direct API calls
-    // share the same cohort, and expire any legacy /api/releases/latest cookie.
+    // Keep one cohort across pages and expire the legacy endpoint-scoped cookie.
     setCookie(event, RELEASE_COHORT_COOKIE, cohortKey, {
         httpOnly: true,
         maxAge: RELEASE_COHORT_MAX_AGE_SECONDS,
@@ -311,20 +311,26 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     async function fetchReleaseCatalog(signal: AbortSignal): Promise<TPublishedGithubRelease[]> {
         // ofetch ignores `timeout` when `signal` is supplied, so compose the
         // per-attempt deadline into `signal` directly via AbortSignal.any.
-        const page = (number: number) =>
+        const page = (number: number, size = CATALOG_PAGE_SIZE) =>
             $fetch<IGithubRelease[]>(`${githubRepositoryApiUrl}/releases`, {
                 headers,
-                query: { per_page: CATALOG_PAGE_SIZE, page: number },
+                query: { per_page: size, page: number },
                 retry: 0,
                 signal: AbortSignal.any([signal, AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS)]),
             });
+        // GitHub includes every asset for every release. Automatic rollout uses
+        // the first eligible tag in order, so usually a small prefix suffices.
+        const hasStable = (releases: IGithubRelease[]) =>
+            releases.some((release) => isPublishedGithubRelease(release) && isEligibleChannelRelease(release, 'stable', withdrawnTags));
+        if (configuredTags.length === 0) {
+            const recent = await page(1, RECENT_RELEASE_COUNT);
+            if (recent.length < RECENT_RELEASE_COUNT || hasStable(recent)) {
+                return recent.filter(isPublishedGithubRelease);
+            }
+        }
+        // Fall back to the original two full pages for a long run of nightlies.
         let releases = await page(1);
-        // Don't strand Stable if the first page is filled with Nightlies.
-        if (
-            releases.length === CATALOG_PAGE_SIZE &&
-            stableTags.length === 0 &&
-            !releases.some((release) => isPublishedGithubRelease(release) && isEligibleChannelRelease(release, 'stable', withdrawnTags))
-        ) {
+        if (releases.length === CATALOG_PAGE_SIZE && stableTags.length === 0 && !hasStable(releases)) {
             releases = [...releases, ...(await page(2))];
         }
         const exactReleases = await Promise.all(

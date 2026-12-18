@@ -465,28 +465,11 @@ const nuxtApp = useNuxtApp();
 const runtimeConfig = useRuntimeConfig();
 const colorMode = useLandingColorMode();
 const requestUrl = useRequestURL();
-const browserEntryUrl = new URL('/app', requestUrl).href;
-const requestHeaders = useRequestHeaders(['user-agent', 'sec-ch-ua-platform', 'sec-ch-ua-arch', 'sec-ch-prefers-color-scheme']);
-// Hold SSR theme until initial hydration finishes, then follow live colorMode immediately across client navigations.
+const browserEntryUrl = new URL('/app', runtimeConfig.public.siteUrl).href;
 const isMounted = ref(import.meta.client && !nuxtApp.isHydrating);
-const ssrColorSchemeHint = useState<'dark' | 'light' | null>('landing-ssr-color-scheme', () => {
-  if (colorMode.preference.value === 'dark' || colorMode.preference.value === 'light') {
-    return colorMode.preference.value;
-  }
-  const chScheme = requestHeaders['sec-ch-prefers-color-scheme']
-    ?.trim()
-    .replace(/^"+|"+$/gu, '')
-    .toLowerCase();
-  if (chScheme === 'dark' || chScheme === 'light') {
-    return chScheme;
-  }
-  return null;
-});
-const filmTheme = computed<'dark' | 'light' | 'system'>(() => {
-  if (isMounted.value && (colorMode.value.value === 'dark' || colorMode.value.value === 'light')) {
-    return colorMode.value.value;
-  }
-  return ssrColorSchemeHint.value ?? 'system';
+const filmTheme = computed(() => {
+  const theme = colorMode.value.value;
+  return isMounted.value && theme !== 'unknown' ? theme : 'system';
 });
 
 const FEATURE_ICONS = [
@@ -569,13 +552,8 @@ const clientProfileCookie = useCookie<string | null>(CLIENT_PROFILE_COOKIE_KEY, 
   secure: requestUrl.protocol === 'https:',
 });
 
-const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () =>
-  resolveInitialClientProfile(requestHeaders, clientProfileCookie.value),
-);
-
-const browserOnlyPlatform = useState('landing-browser-only', () =>
-  detectBrowserOnlyPlatform(import.meta.server ? (requestHeaders['user-agent'] ?? '') : navigator.userAgent),
-);
+const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () => ({ platform: 'unknown', arch: 'unknown' }));
+const browserOnlyPlatform = computed(() => (isMounted.value ? detectBrowserOnlyPlatform(navigator.userAgent) : null));
 
 const browserOnlyWebAppHint = computed(() => {
   if (browserOnlyPlatform.value === 'ios') {
@@ -709,6 +687,7 @@ useHead(() => ({
 
 onMounted(async () => {
   isMounted.value = true;
+  clientProfile.value = resolveInitialClientProfile({ 'user-agent': navigator.userAgent }, clientProfileCookie.value);
   const detected = await detectClientProfile();
   if (detected.platform !== clientProfile.value.platform || detected.arch !== clientProfile.value.arch) {
     clientProfile.value = detected;

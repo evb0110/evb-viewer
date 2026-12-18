@@ -369,13 +369,41 @@ describe('latest release endpoint policy', () => {
         }
     });
 
+    it('uses a small cached prefix for automatic rollout and refreshes the newest release', async () => {
+        vi.useFakeTimers();
+        try {
+            const newer = { ...release, tag_name: 'v2.0.1' };
+            const fetchGithub = vi.fn().mockResolvedValueOnce([release]).mockResolvedValueOnce([newer, release]);
+            vi.stubGlobal('$fetch', fetchGithub);
+            vi.stubGlobal('setCookie', vi.fn());
+            vi.stubGlobal('getCookie', vi.fn());
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async () => ({ ok: false })),
+            );
+            const handler = await channelHandler();
+            expect((await handler(eventStub)).release.tag).toBe('v2.0.0');
+            expect((await handler(eventStub)).release.tag).toBe('v2.0.0');
+            expect(fetchGithub).toHaveBeenCalledTimes(1);
+            expect(fetchGithub.mock.calls[0]?.[1].query).toEqual({ page: 1, per_page: 5 });
+            vi.advanceTimersByTime(5 * 60_000 + 1);
+            expect((await handler(eventStub)).release.tag).toBe('v2.0.1');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('preserves the default stable endpoint if the first catalog page is filled by prereleases', async () => {
         const prereleases = Array.from({ length: 100 }, (_, i) => ({
             ...release,
             prerelease: true,
             tag_name: 'v2.0.' + (i + 1) + '-nightly.20261215.1',
         }));
-        const fetchGithub = vi.fn().mockResolvedValueOnce(prereleases).mockResolvedValueOnce([release]);
+        const fetchGithub = vi
+            .fn()
+            .mockResolvedValueOnce(prereleases.slice(0, 5))
+            .mockResolvedValueOnce(prereleases)
+            .mockResolvedValueOnce([release]);
         vi.stubGlobal('$fetch', fetchGithub);
         vi.stubGlobal('setCookie', vi.fn());
         vi.stubGlobal('getCookie', vi.fn());
@@ -385,8 +413,8 @@ describe('latest release endpoint policy', () => {
         );
         const handler = await channelHandler();
         expect((await handler(eventStub)).release.tag).toBe(release.tag_name);
-        expect(fetchGithub).toHaveBeenCalledTimes(2);
-        expect(fetchGithub.mock.calls[1]?.[1].query).toMatchObject({ page: 2, per_page: 100 });
+        expect(fetchGithub).toHaveBeenCalledTimes(3);
+        expect(fetchGithub.mock.calls[2]?.[1].query).toMatchObject({ page: 2, per_page: 100 });
     });
 
     it('sets a private response and an opaque cohort cookie without freezing a device recommendation', async () => {
