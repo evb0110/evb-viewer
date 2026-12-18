@@ -247,8 +247,6 @@ dependencies = [
 [[package]]
 name = "djvu-jb2"
 version = "0.46.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed4561db1210a035873a30e18588ba45b02fa4c0ae3b2a0667f7184f74a7a6e7"
 dependencies = [
  "djvu-bitmap",
  "djvu-zp",

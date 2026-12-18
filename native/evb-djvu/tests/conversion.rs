@@ -1,6 +1,7 @@
 #![cfg(any(not(target_arch = "wasm32"), feature = "conversion"))]
 use evb_djvu::{
-    convert, convert_to_file, convert_with_resolver, ConversionOptions, Error, PdfStrategy,
+    convert, convert_to_file, convert_with_resolver, render, ConversionOptions, Error, Mode,
+    PdfStrategy, RenderOptions,
 };
 use lopdf::{decode_text_string, Dictionary, Document, ObjectId, Stream};
 use std::fs;
@@ -12,6 +13,7 @@ const MIXED: &[u8] =
 const PHOTO: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/photo-art.djvu");
 const LAYERED: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/layered.djvu");
 const INDIRECT: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/indirect/index.djvu");
+const DENSE: &[u8] = include_bytes!("../../../tests/fixtures/djvu/limits/dense-jb2-records.djvu");
 
 fn compact() -> ConversionOptions {
     ConversionOptions {
@@ -580,4 +582,23 @@ fn distinct_bibliographic_fields_stay_separate_and_subject_wins_in_pdf() {
             );
         }
     }
+}
+
+#[test]
+fn dense_jb2_page_over_64k_records_keeps_every_dot() {
+    // DjVuLibre cjb2 writes 90,001 records for 3 x 3 dots on a 5 px pitch.
+    let mut doc = evb_djvu::Document::open(DENSE).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    let options = RenderOptions {
+        mode: Mode::Mask,
+        ..Default::default()
+    };
+    let mask = render(page, &options).unwrap().unwrap();
+    assert_eq!((mask.width, mask.height), (1500, 1500));
+    for (i, pixel) in mask.bytes.chunks_exact(3).enumerate() {
+        let dot = i % 1500 % 5 < 3 && i / 1500 % 5 < 3;
+        assert_eq!(pixel[0] == 0, dot, "pixel {i}");
+    }
+    let pdf = read(&convert(DENSE, &compact(), |_, _| true).unwrap().pdf);
+    assert_eq!(pdf.get_pages().len(), 1);
 }

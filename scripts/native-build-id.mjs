@@ -21,7 +21,9 @@ function patchedCodecInputs() {
 export function getNativeExternalBuildInputs(crateName) {
     const inputs = ['pdf-page-ops', 'pdf-image-combine', 'evb-engine', 'evb-djvu'].includes(crateName) ? patchedCodecInputs() : [];
     if (crateName === 'evb-engine' || crateName === 'evb-djvu') {
-        inputs.push('native/evb-djvu/vendor/djvu-iw44/Cargo.toml', ...nativeInputs('evb-djvu/vendor/djvu-iw44/src'));
+        for (const name of ['djvu-iw44', 'djvu-jb2']) {
+            inputs.push(`native/evb-djvu/vendor/${name}/Cargo.toml`, ...nativeInputs(`evb-djvu/vendor/${name}/src`));
+        }
     }
     if (crateName === 'evb-engine' || crateName === 'scan-cleanup') {
         inputs.push(...nativeInputs('evb-ml/models'));

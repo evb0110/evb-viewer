@@ -543,7 +543,7 @@ jobs:
             .tmp/windows-job-launcher
             .tmp/evb-engine
             .tmp/native-build-manifest
-          key: native-tools-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/djvu-iw44/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'rust-toolchain.toml', 'scripts/build-native-tool.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'scripts/native-build-id.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
+          key: native-tools-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'rust-toolchain.toml', 'scripts/build-native-tool.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'scripts/native-build-id.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
 
       - name: Build native tools
         shell: bash
