@@ -1526,3 +1526,153 @@ fn page_validation_errors_keep_their_invalid_request_code_through_the_page_worke
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }
+
+#[test]
+fn detect_rereads_workers_after_downgrade_and_preserves_output(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+    };
+
+    struct DowngradeHost {
+        input: Vec<u8>,
+        scratch: RefCell<HashMap<String, Vec<u8>>>,
+        workers: Cell<usize>,
+        drop_after: Option<(u32, usize)>,
+        queries: RefCell<Vec<usize>>,
+        events: RefCell<Vec<String>>,
+    }
+
+    struct BufWriter<'a> {
+        host: &'a DowngradeHost,
+        name: String,
+        buf: Vec<u8>,
+    }
+
+    impl Write for BufWriter<'_> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.host
+                .scratch
+                .borrow_mut()
+                .insert(self.name.clone(), self.buf.clone());
+            Ok(())
+        }
+    }
+
+    impl Drop for BufWriter<'_> {
+        fn drop(&mut self) {
+            let _ = self.flush();
+        }
+    }
+
+    impl Host for DowngradeHost {
+        fn input_len(&self, _: usize) -> io::Result<u64> {
+            Ok(self.input.len() as u64)
+        }
+        fn read_at(&self, _: usize, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            let start = offset as usize;
+            buf.copy_from_slice(&self.input[start..start + buf.len()]);
+            Ok(())
+        }
+        fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(BufWriter {
+                host: self,
+                name: name.to_owned(),
+                buf: Vec::new(),
+            }))
+        }
+        fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+            let hit = self.scratch.borrow().get(name).cloned();
+            if name.starts_with("analysis-") && hit.is_none() {
+                self.events.borrow_mut().push(format!("miss:{name}"));
+            }
+            Ok(hit)
+        }
+        fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            let mut map = self.scratch.borrow_mut();
+            let data = map.remove(from).ok_or(io::ErrorKind::NotFound)?;
+            map.insert(to.to_owned(), data);
+            if to.starts_with("analysis-") {
+                self.events.borrow_mut().push(format!("checkpoint:{to}"));
+            }
+            Ok(())
+        }
+        fn remove(&self, name: &str) -> io::Result<()> {
+            self.scratch.borrow_mut().remove(name);
+            Ok(())
+        }
+        fn progress(&self, completed: u32, _: u32) -> io::Result<()> {
+            self.events
+                .borrow_mut()
+                .push(format!("progress:{completed}"));
+            if let Some((at, limit)) = self.drop_after {
+                if completed >= at {
+                    self.workers.set(limit);
+                }
+            }
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            let w = self.workers.get();
+            self.queries.borrow_mut().push(w);
+            w
+        }
+    }
+
+    let stream = "0 g 10 18 44 2 re f 10 30 44 2 re f 10 42 44 2 re f 10 54 44 2 re f".to_owned();
+    let pdf = build_vector_pages_pdf(&vec![(64.0, 84.0, stream); 6]);
+    let opts = DetectOptions {
+        settings: serde_json::json!({
+            "layoutMode": "force-single",
+            "outputMode": "auto",
+            "crop": true,
+            "matchPageSize": false,
+            "pageOverrides": {},
+        }),
+    };
+
+    let run = |initial: usize,
+               drop_after: Option<(u32, usize)>|
+     -> Result<_, Box<dyn std::error::Error>> {
+        let host = DowngradeHost {
+            input: pdf.clone(),
+            scratch: RefCell::new(HashMap::new()),
+            workers: Cell::new(initial),
+            drop_after,
+            queries: RefCell::new(Vec::new()),
+            events: RefCell::new(Vec::new()),
+        };
+        let report = detect(&host, &opts)?;
+        assert_eq!(report.page_count, 6);
+        let output = host.scratch.borrow().get("output").cloned().unwrap();
+        Ok((output, host.queries.into_inner(), host.events.into_inner()))
+    };
+
+    let (downgraded, queries, events) = run(4, Some((1, 1)))?;
+    let (single, single_queries, _) = run(1, None)?;
+    assert_eq!(downgraded, single);
+    assert_eq!(queries, vec![4, 1, 1]);
+    assert_eq!(single_queries, vec![1; 6]);
+
+    let after_first_batch = events
+        .iter()
+        .position(|e| e == "progress:4")
+        .expect("progress:4 event");
+    assert_eq!(
+        &events[after_first_batch + 1..],
+        &[
+            "miss:analysis-false-4-false-false",
+            "checkpoint:analysis-false-4-false-false",
+            "progress:5",
+            "miss:analysis-false-5-false-false",
+            "checkpoint:analysis-false-5-false-false",
+            "progress:6",
+        ]
+    );
+    Ok(())
+}

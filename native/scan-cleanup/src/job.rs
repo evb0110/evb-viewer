@@ -82,6 +82,7 @@ pub fn analyze(
     };
     let mut analyses = Vec::new();
     let mut completed = 0;
+    let mut single_thread = SingleThreadPool::default();
     loop {
         match next_analysis_step(&doc, &analyses)? {
             AnalysisStep::Finished(results) => {
@@ -91,9 +92,9 @@ pub fn analyze(
                     .collect()
             }
             AnalysisStep::Analyze(jobs) => {
-                let concurrency = host.workers().clamp(1, 8);
                 let mut iter = jobs.into_iter().peekable();
                 while iter.peek().is_some() {
+                    let concurrency = host.workers().clamp(1, 8);
                     let batch: Vec<_> = iter.by_ref().take(concurrency).collect();
                     enum Prepared {
                         Ready(Option<Box<PageResultMetadata>>),
@@ -189,7 +190,13 @@ pub fn analyze(
                             }
                         }
                     };
-                    let results: Vec<_> = if prepared.len() > 1 {
+                    let results: Vec<_> = if concurrency == 1
+                        && prepared
+                            .iter()
+                            .any(|item| matches!(item, Prepared::Classify { .. }))
+                    {
+                        single_thread.run(|| prepared.into_iter().map(classify_one).collect())?
+                    } else if prepared.len() > 1 {
                         prepared.into_par_iter().map(classify_one).collect()
                     } else {
                         prepared.into_iter().map(classify_one).collect()
@@ -341,6 +348,37 @@ pub fn render(
     }
     Ok((serde_json::to_value(metadata)?, result))
 }
+/// Single-thread Rayon pool used when the host allows only one worker so
+/// inner data-parallel loops do not fan out onto the process-wide pool.
+/// Built lazily and reused across single-worker calls within a job.
+#[derive(Default)]
+pub struct SingleThreadPool {
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    pool: Option<scan_primitives::parallel::ThreadPool>,
+}
+
+impl SingleThreadPool {
+    pub fn run<R: Send>(&mut self, op: impl FnOnce() -> R + Send) -> ResultJob<R> {
+        #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+        {
+            let pool = match &self.pool {
+                Some(pool) => pool,
+                None => self.pool.insert(
+                    scan_primitives::parallel::ThreadPoolBuilder::new()
+                        .num_threads(1)
+                        .thread_name(|index| format!("evb-scan-one-{index}"))
+                        .build()?,
+                ),
+            };
+            Ok(pool.install(op))
+        }
+        #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+        {
+            Ok(op())
+        }
+    }
+}
+
 /// Executes `op` over `items` on the shared parallel pool (or sequentially on
 /// single-threaded targets / single-item batches) while preserving item order.
 pub fn par_map_results<T, R, E, F>(items: Vec<T>, op: F) -> Result<Vec<R>, E>

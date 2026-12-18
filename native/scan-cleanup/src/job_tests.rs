@@ -1435,3 +1435,214 @@ fn l7_ocr_clean_parity_scenarios() {
         );
     }
 }
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+#[test]
+fn single_thread_pool_uses_one_thread_and_reuses_it() {
+    let mut pool = SingleThreadPool::default();
+    let (first_id, first_threads) = pool
+        .run(|| {
+            (
+                std::thread::current().id(),
+                scan_primitives::parallel::current_num_threads(),
+            )
+        })
+        .unwrap();
+    let (second_id, second_threads) = pool
+        .run(|| {
+            (
+                std::thread::current().id(),
+                scan_primitives::parallel::current_num_threads(),
+            )
+        })
+        .unwrap();
+    assert_eq!(first_threads, 1);
+    assert_eq!(second_threads, 1);
+    assert_eq!(first_id, second_id, "pool must be reused across calls");
+}
+
+#[test]
+fn analyze_rereads_workers_between_batches_and_preserves_output() {
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+        io::{self, Write},
+    };
+
+    struct AnalyzeHost {
+        workers: Cell<usize>,
+        drop_after: Option<(usize, usize)>,
+        queries: RefCell<Vec<usize>>,
+        events: RefCell<Vec<String>>,
+        scratch: RefCell<HashMap<String, Vec<u8>>>,
+    }
+
+    struct MemWriter<'a> {
+        host: &'a AnalyzeHost,
+        name: String,
+        buf: Vec<u8>,
+    }
+
+    impl Write for MemWriter<'_> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.host
+                .scratch
+                .borrow_mut()
+                .insert(self.name.clone(), self.buf.clone());
+            Ok(())
+        }
+    }
+
+    impl Drop for MemWriter<'_> {
+        fn drop(&mut self) {
+            let _ = self.flush();
+        }
+    }
+
+    impl Host for AnalyzeHost {
+        fn input_len(&self, _: usize) -> io::Result<u64> {
+            Ok(0)
+        }
+        fn read_at(&self, _: usize, _: u64, _: &mut [u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(MemWriter {
+                host: self,
+                name: name.to_owned(),
+                buf: Vec::new(),
+            }))
+        }
+        fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(self.scratch.borrow().get(name).cloned())
+        }
+        fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            let mut map = self.scratch.borrow_mut();
+            let data = map.remove(from).ok_or(io::ErrorKind::NotFound)?;
+            map.insert(to.to_owned(), data);
+            self.events.borrow_mut().push(format!("checkpoint:{to}"));
+            Ok(())
+        }
+        fn remove(&self, name: &str) -> io::Result<()> {
+            self.scratch.borrow_mut().remove(name);
+            Ok(())
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            let w = self.workers.get();
+            self.queries.borrow_mut().push(w);
+            w
+        }
+    }
+
+    let mut gray = GrayImage::new(64, 84, 248);
+    for row in [16, 28, 40, 52, 64] {
+        for x in 10..54 {
+            gray.set(x, row, 24);
+            gray.set(x, row + 1, 24);
+        }
+    }
+    let input = encode_gray(&gray).unwrap();
+    let opts = options(json!({
+        "outputMode": "auto",
+        "layout": "force-single",
+        "cropContent": true,
+        "matchPageSize": false,
+    }));
+    let pages: Vec<Page> = (0..6)
+        .map(|index| Page {
+            index,
+            geometry: PdfPageGeometry {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: 76.8,
+                height_points: 100.8,
+                rotation: 0,
+                source_dpi: 300.0,
+                user_unit: None,
+            },
+            options: opts.clone(),
+            alternate: None,
+            document_prior: None,
+        })
+        .collect();
+
+    let run = |initial: usize, drop_after: Option<(usize, usize)>| {
+        let host = AnalyzeHost {
+            workers: Cell::new(initial),
+            drop_after,
+            queries: RefCell::new(Vec::new()),
+            events: RefCell::new(Vec::new()),
+            scratch: RefCell::new(HashMap::new()),
+        };
+        let mut out = analyze(
+            &host,
+            &pages,
+            None,
+            |page, _| {
+                host.events
+                    .borrow_mut()
+                    .push(format!("fetch:{}", page.index));
+                Ok(input.clone())
+            },
+            |completed| {
+                host.events
+                    .borrow_mut()
+                    .push(format!("progress:{completed}"));
+                if let Some((at, limit)) = host.drop_after {
+                    if completed >= at {
+                        host.workers.set(limit);
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        for value in &mut out {
+            strip_timings(value);
+        }
+        (out, host.queries.into_inner(), host.events.into_inner())
+    };
+
+    let (downgraded, queries, events) = run(4, Some((1, 1)));
+    let (single, single_queries, single_events) = run(1, None);
+    let (four, four_queries, _) = run(4, None);
+
+    assert_eq!(downgraded, single);
+    assert_eq!(downgraded, four);
+    assert_eq!(queries, vec![4, 1, 1]);
+    assert_eq!(single_queries, vec![1; 6]);
+    assert_eq!(four_queries, vec![4, 4]);
+
+    let after_first_batch = events
+        .iter()
+        .position(|e| e == "progress:4")
+        .expect("progress:4 event");
+    assert_eq!(
+        &events[after_first_batch + 1..],
+        &[
+            "fetch:4",
+            "checkpoint:analysis-false-4-false-false",
+            "progress:5",
+            "fetch:5",
+            "checkpoint:analysis-false-5-false-false",
+            "progress:6",
+        ]
+    );
+    for page in 0..6 {
+        let fetch = single_events
+            .iter()
+            .position(|e| e == &format!("fetch:{page}"))
+            .unwrap();
+        assert_eq!(
+            single_events[fetch + 1],
+            format!("checkpoint:analysis-false-{page}-false-false")
+        );
+    }
+}
