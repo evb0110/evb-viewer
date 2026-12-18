@@ -1,7 +1,7 @@
 use super::{edits, read_viewer_slice};
 use crate::page_geometry::number_object;
 use crate::pdf_source::ByteSource;
-use crate::types::format_pdfjs_annotation_ref;
+use crate::types::format_pdf_object_ref;
 use crate::types::PdfObjectSource;
 use base64::Engine as _;
 use evb_native_support::{NativeError, NativeErrorCode};
@@ -275,17 +275,17 @@ fn replace_delete_retain_and_append_preserve_exact_stacking_order_and_skip_old_s
             "entries": [
                 {
                     "action": "replace",
-                    "id": format_pdfjs_annotation_ref(replaced_id),
+                    "id": format_pdf_object_ref(replaced_id),
                     "appearanceDocument": 0,
                     "appearanceIndex": 0
                 },
                 {
                     "action": "delete",
-                    "id": format_pdfjs_annotation_ref(deleted_id)
+                    "id": format_pdf_object_ref(deleted_id)
                 },
                 {
                     "action": "retain",
-                    "id": format_pdfjs_annotation_ref(retained_id)
+                    "id": format_pdf_object_ref(retained_id)
                 },
                 {
                     "action": "append",
@@ -612,10 +612,10 @@ fn respects_hidden_noview_print_flags_oc_and_avoids_writer_double_opacity() {
     let writer_bytes = save_pdf(&mut wdoc);
 
     let entries = json!([
-        { "action": "replace", "id": format_pdfjs_annotation_ref(hidden_id), "appearanceDocument": 0, "appearanceIndex": 0 },
-        { "action": "replace", "id": format_pdfjs_annotation_ref(noview_print_id), "appearanceDocument": 0, "appearanceIndex": 0 },
-        { "action": "replace", "id": format_pdfjs_annotation_ref(display_only_id), "appearanceDocument": 0, "appearanceIndex": 0 },
-        { "action": "replace", "id": format_pdfjs_annotation_ref(oc_off_id), "appearanceDocument": 0, "appearanceIndex": 0 },
+        { "action": "replace", "id": format_pdf_object_ref(hidden_id), "appearanceDocument": 0, "appearanceIndex": 0 },
+        { "action": "replace", "id": format_pdf_object_ref(noview_print_id), "appearanceDocument": 0, "appearanceIndex": 0 },
+        { "action": "replace", "id": format_pdf_object_ref(display_only_id), "appearanceDocument": 0, "appearanceIndex": 0 },
+        { "action": "replace", "id": format_pdf_object_ref(oc_off_id), "appearanceDocument": 0, "appearanceIndex": 0 },
         { "action": "append", "id": "append-noview-print", "appearanceDocument": 0, "appearanceIndex": 1 },
         { "action": "append", "id": "append-display-only", "appearanceDocument": 0, "appearanceIndex": 2 }
     ]);
@@ -695,7 +695,7 @@ fn sanitizes_writer_scripts_metadata_filespecs_and_rejects_external_or_multipage
     let scat = sdoc.add_object(dictionary! { "Type" => "Catalog", "Pages" => spages });
     sdoc.trailer.set("Root", scat);
     let source_bytes = save_pdf(&mut sdoc);
-    let src_id = format_pdfjs_annotation_ref(sannot);
+    let src_id = format_pdf_object_ref(sannot);
 
     // 1. Writer PDF with scripts, metadata, filespec, backlink to page/annot, and unselected annot.
     {
@@ -1006,8 +1006,8 @@ fn rejects_malformed_plans_stale_ids_wrong_subtype_and_size_or_count_limits() {
     doc.trailer.set("Root", catalog_id);
     let pdf_bytes = save_pdf(&mut doc);
 
-    let ft_ref = format_pdfjs_annotation_ref(ft_id);
-    let sq_ref = format_pdfjs_annotation_ref(sq_id);
+    let ft_ref = format_pdf_object_ref(ft_id);
+    let sq_ref = format_pdf_object_ref(sq_id);
     let writer_b64 = b64(&build_writer_pdf(&[(
         "k1",
         "Valid",
@@ -1292,7 +1292,7 @@ fn handles_inline_freetext_annotation_id_replace_delete_and_malformed_writer_ann
     let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog_id);
     let pdf_bytes = save_pdf(&mut doc);
-    let del_ref = format_pdfjs_annotation_ref(del_id);
+    let del_ref = format_pdf_object_ref(del_id);
 
     let writer_b64 = b64(&build_writer_pdf(&[(
         "inline-box",

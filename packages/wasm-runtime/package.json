@@ -7,6 +7,6 @@
   },
   "dependencies": {
     "@evb/contracts": "workspace:*",
-    "evb-pdf-rs": "https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.4/evb-pdf-rs-0.1.4.tgz"
+    "evb-pdf-rs": "https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.5/evb-pdf-rs-0.1.5.tgz"
   }
 }

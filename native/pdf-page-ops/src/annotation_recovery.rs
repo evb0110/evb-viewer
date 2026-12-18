@@ -173,8 +173,8 @@ pub(crate) fn hydrate_text_box_original_appearances(
         let Some(id) = original.source_annotation_id.as_deref() else {
             continue;
         };
-        let root = parse_pdfjs_annotation_object_id(id)
-            .ok_or("Invalid original appearance source annotation id")?;
+        let root =
+            parse_pdf_object_ref(id).ok_or("Invalid original appearance source annotation id")?;
         if annotation_subtype(source.dictionary(root)?) != "freetext" {
             return Err("Original appearance source is not FreeText".into());
         }
@@ -222,8 +222,8 @@ pub(crate) fn hydrate_text_box_original_appearances_from(
         else {
             continue;
         };
-        let root = parse_pdfjs_annotation_object_id(id)
-            .ok_or("Invalid original appearance source annotation id")?;
+        let root =
+            parse_pdf_object_ref(id).ok_or("Invalid original appearance source annotation id")?;
         let graph = capture_annotation_graph(
             &source,
             root,

@@ -145,8 +145,8 @@ dependencies = [
 
 [[package]]
 name = "evb-pdf-wasm-support"
-version = "0.1.4"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f#6476dcbc77c65d07b7fa84cd786d91c0bf1acb5f"
+version = "0.1.5"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=c16c253596251b1d65ea27da9a38a6744c0cbcde#c16c253596251b1d65ea27da9a38a6744c0cbcde"
 dependencies = [
  "serde",
  "serde_json",
@@ -158,12 +158,10 @@ name = "evb-raster-io"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "evb-native-support",
  "flate2",
  "png",
  "scan-primitives",
  "thiserror",
- "tiff",
 ]
 
 [[package]]

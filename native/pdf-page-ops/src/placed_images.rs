@@ -658,8 +658,8 @@ pub(crate) fn resolve_placed_image_target(
 ) -> Result<Option<ObjectId>> {
     let annots = get_page_annots(document, page_id)?;
     if let Some(annotation_id) = image.annotation_id.as_deref() {
-        let object_id = parse_pdfjs_annotation_object_id(annotation_id)
-            .ok_or("Invalid placed image annotation id")?;
+        let object_id =
+            parse_pdf_object_ref(annotation_id).ok_or("Invalid placed image annotation id")?;
         if !annots
             .iter()
             .any(|annotation| annotation.as_reference().ok() == Some(object_id))

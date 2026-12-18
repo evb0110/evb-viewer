@@ -11,9 +11,8 @@ use crate::placed_images::{
 };
 pub(crate) use crate::types::io_domain_error;
 use crate::types::{
-    annotation_subtype, page_tree_damaged, parse_pdfjs_annotation_object_id,
-    NativeMutationContinuationFamily, NativeMutationsFile, PageTreeResolver, PdfObjectSource,
-    Result,
+    annotation_subtype, page_tree_damaged, parse_pdf_object_ref, NativeMutationContinuationFamily,
+    NativeMutationsFile, PageTreeResolver, PdfObjectSource, Result,
 };
 use evb_native_support::pdf_catalog::BookmarkEntry;
 pub(crate) use evb_pdf_reader::pdf_source::{
@@ -407,7 +406,7 @@ impl<'a> MutationLoadPlan<'a> {
             if let Some(id) = editor
                 .annotation_id
                 .as_deref()
-                .and_then(parse_pdfjs_annotation_object_id)
+                .and_then(parse_pdf_object_ref)
             {
                 addressed_annotations.push(id);
             }
@@ -453,13 +452,13 @@ impl<'a> MutationLoadPlan<'a> {
                 if let Some(id) = shape
                     .annotation_id
                     .as_deref()
-                    .and_then(parse_pdfjs_annotation_object_id)
+                    .and_then(parse_pdf_object_ref)
                 {
                     addressed_annotations.push(id);
                 }
             }
             for id_str in &shapes.deleted_annotation_ids {
-                if let Some(id) = parse_pdfjs_annotation_object_id(id_str) {
+                if let Some(id) = parse_pdf_object_ref(id_str) {
                     addressed_annotations.push(id);
                 }
             }
@@ -467,11 +466,7 @@ impl<'a> MutationLoadPlan<'a> {
         if let Some(markup) = &mutations.markup {
             for hint in &markup.hints {
                 touched_pages.insert(hint.page_index);
-                if let Some(id) = hint
-                    .annotation_id
-                    .as_deref()
-                    .and_then(parse_pdfjs_annotation_object_id)
-                {
+                if let Some(id) = hint.annotation_id.as_deref().and_then(parse_pdf_object_ref) {
                     addressed_annotations.push(id);
                 }
             }
@@ -481,7 +476,7 @@ impl<'a> MutationLoadPlan<'a> {
             if let Some(id) = image
                 .annotation_id
                 .as_deref()
-                .and_then(parse_pdfjs_annotation_object_id)
+                .and_then(parse_pdf_object_ref)
             {
                 addressed_annotations.push(id);
             }
@@ -491,7 +486,7 @@ impl<'a> MutationLoadPlan<'a> {
             if let Some(id) = update
                 .annotation_id
                 .as_deref()
-                .and_then(parse_pdfjs_annotation_object_id)
+                .and_then(parse_pdf_object_ref)
             {
                 addressed_annotations.push(id);
             }

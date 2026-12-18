@@ -356,7 +356,7 @@ pub(crate) fn markup_annotation_name(hint: &MarkupSubtypeHint) -> Option<String>
         hint.annotation_id
             .as_deref()
             .map(str::trim)
-            .filter(|value| !value.is_empty() && parse_pdfjs_annotation_object_id(value).is_none())
+            .filter(|value| !value.is_empty() && parse_pdf_object_ref(value).is_none())
     })?;
     Some(identity.to_string())
 }
@@ -446,7 +446,7 @@ pub(crate) fn is_new_markup_hint_data(hint: &MarkupSubtypeHint) -> bool {
     if hint
         .annotation_id
         .as_deref()
-        .and_then(parse_pdfjs_annotation_object_id)
+        .and_then(parse_pdf_object_ref)
         .is_some()
     {
         return false;
@@ -854,7 +854,7 @@ pub(crate) fn create_markup_candidate(
         page_markup_index,
         quad_points: read_markup_quad_points(document, dict),
         rect,
-        ref_tag: format_pdfjs_annotation_ref(object_id),
+        ref_tag: format_pdf_object_ref(object_id),
         subtype,
     })
 }
@@ -890,7 +890,7 @@ fn resolve_markup_page_targets(
             let owner_page_id = hint
                 .annotation_ref
                 .as_deref()
-                .and_then(parse_pdfjs_annotation_object_id)
+                .and_then(parse_pdf_object_ref)
                 .and_then(|annotation_id| annotation_page_id(document, annotation_id));
             let page_id = if let Some(owner_page_id) = owner_page_id {
                 owner_page_id

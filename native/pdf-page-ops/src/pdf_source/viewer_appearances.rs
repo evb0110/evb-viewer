@@ -5,7 +5,7 @@ use super::{stamp, Reference, ViewerIndexes, ViewerSourceSession};
 use crate::pdf_source::{ByteSource, TargetedLoader};
 use crate::print_layout::flatten_viewer_appearances;
 use crate::types::{
-    annotation_print_flags, domain_error, format_pdfjs_annotation_ref, rect_object, set_print_flag,
+    annotation_print_flags, domain_error, format_pdf_object_ref, rect_object, set_print_flag,
     PdfObjectSource, Result,
 };
 use evb_native_support::NativeErrorCode;
@@ -241,7 +241,7 @@ impl SliceHooks for EvbSliceOptions {
                     if !seen.insert(actual) {
                         continue;
                     }
-                    format_pdfjs_annotation_ref(actual)
+                    format_pdf_object_ref(actual)
                 }
                 Object::Dictionary(_) => format!("inline_{page_number}_{index}"),
                 _ => continue,

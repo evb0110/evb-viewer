@@ -591,7 +591,7 @@ fn note_geometry_target_modified_at(
             let annotation_id_matches = editor
                 .annotation_id
                 .as_deref()
-                .and_then(parse_pdfjs_annotation_object_id)
+                .and_then(parse_pdf_object_ref)
                 == Some(target_id);
             let stable_name_matches = editor.annotation_id.is_none()
                 && read_annotation_name(target_dict).is_some_and(|actual_name| {
@@ -1449,7 +1449,7 @@ pub(crate) fn validate_shapes_document_postconditions(
         touched_page_ids.insert(page_resolver.page_id(document, page_number)?);
     }
     for annotation_id in &deleted_refs.annotation_ids {
-        let Some(annotation_id) = parse_pdfjs_annotation_object_id(annotation_id) else {
+        let Some(annotation_id) = parse_pdf_object_ref(annotation_id) else {
             continue;
         };
         let Some(page_id) = annotation_page_id(document, annotation_id) else {
@@ -1463,7 +1463,7 @@ pub(crate) fn validate_shapes_document_postconditions(
             let Ok(object_id) = object.as_reference() else {
                 continue;
             };
-            let annotation_id = format_pdfjs_annotation_ref(object_id);
+            let annotation_id = format_pdf_object_ref(object_id);
             if deleted_refs.annotation_ids.contains(&annotation_id) {
                 return Err("Deleted shape annotation is still referenced from page Annots".into());
             }
@@ -1512,7 +1512,7 @@ pub(crate) fn validate_shapes_document_postconditions(
         let requested_ref = shape
             .annotation_id
             .as_deref()
-            .and_then(parse_pdfjs_annotation_object_id);
+            .and_then(parse_pdf_object_ref);
         let matches = if let Some(key) = stable_key {
             refs_by_key
                 .get(&(page_id, key))
@@ -1704,11 +1704,7 @@ fn validate_markup_document_postconditions_with_index(
 ) -> Result<()> {
     let page_resolver = PageLookup::new(document, document.located_pages())?;
     for hint in &markup.hints {
-        match hint
-            .annotation_id
-            .as_deref()
-            .and_then(parse_pdfjs_annotation_object_id)
-        {
+        match hint.annotation_id.as_deref().and_then(parse_pdf_object_ref) {
             Some(object_id) => {
                 validate_markup_target(
                     document,

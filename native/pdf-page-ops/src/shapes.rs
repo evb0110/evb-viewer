@@ -761,7 +761,7 @@ impl<'a> ShapeConsumptionState<'a> {
             if let Some(annotation_id) = shape
                 .annotation_id
                 .as_deref()
-                .and_then(normalize_pdfjs_annotation_id)
+                .and_then(normalize_pdf_object_ref)
             {
                 state.by_annotation_id.insert(annotation_id, index);
             }
@@ -811,7 +811,7 @@ pub(crate) fn collect_deleted_shape_refs(shapes: &ShapesMutation) -> DeletedShap
         annotation_ids: shapes
             .deleted_annotation_ids
             .iter()
-            .filter_map(|value| normalize_pdfjs_annotation_id(value))
+            .filter_map(|value| normalize_pdf_object_ref(value))
             .collect(),
         stable_keys: shapes
             .deleted_stable_keys
@@ -859,7 +859,7 @@ pub(crate) fn apply_shape_annotation_decision(
         };
         (
             read_shape_stable_key(dict),
-            format_pdfjs_annotation_ref(object_id),
+            format_pdf_object_ref(object_id),
             annotation_subtype(dict),
         )
     };
@@ -1028,7 +1028,7 @@ fn collect_known_shape_delete_targets(
     let mut delete_batch = DeleteBatch::default();
     let mut page_ids = HashSet::new();
     for annotation_id in &deleted_refs.annotation_ids {
-        let Some(object_id) = parse_pdfjs_annotation_object_id(annotation_id) else {
+        let Some(object_id) = parse_pdf_object_ref(annotation_id) else {
             continue;
         };
         if document.dictionary(object_id).is_err() {
@@ -1071,7 +1071,7 @@ fn resolve_shape_page_ids(
         let Some(annotation_id) = shape
             .annotation_id
             .as_deref()
-            .and_then(parse_pdfjs_annotation_object_id)
+            .and_then(parse_pdf_object_ref)
         else {
             continue;
         };

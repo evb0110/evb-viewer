@@ -586,10 +586,9 @@ pub(crate) fn validate_text_box_targets(
         let index = &indexes[&page_id];
         let name = text_box_name(editor);
         let id = match editor.annotation_id.as_deref() {
-            Some(id) => Some(
-                parse_pdfjs_annotation_object_id(id)
-                    .ok_or("Invalid imported FreeText annotation id")?,
-            ),
+            Some(id) => {
+                Some(parse_pdf_object_ref(id).ok_or("Invalid imported FreeText annotation id")?)
+            }
             None => index.first_free_text_named(&name).or_else(|| {
                 mutations
                     .geometry_updates
@@ -649,8 +648,8 @@ fn resolve_text_box_target(
     let Some(annotation_id) = editor.annotation_id.as_deref() else {
         return Ok(None);
     };
-    let object_id = parse_pdfjs_annotation_object_id(annotation_id)
-        .ok_or("Invalid imported FreeText annotation id")?;
+    let object_id =
+        parse_pdf_object_ref(annotation_id).ok_or("Invalid imported FreeText annotation id")?;
     if !get_page_annots(document, page_id)?
         .iter()
         .any(|annotation| annotation.as_reference().ok() == Some(object_id))

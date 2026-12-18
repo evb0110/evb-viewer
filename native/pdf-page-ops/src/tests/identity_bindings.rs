@@ -40,9 +40,9 @@
 
     fn assert_binding_ref(binding: &AnnotationIdentityBinding, expected_id: &str) -> ObjectId {
         assert_eq!(binding.annotation_id, expected_id);
-        let object_id = parse_pdfjs_annotation_object_id(&binding.pdf_ref).unwrap();
+        let object_id = parse_pdf_object_ref(&binding.pdf_ref).unwrap();
         assert_eq!(
-            parse_pdfjs_annotation_object_id(&format_pdfjs_annotation_ref(object_id)),
+            parse_pdf_object_ref(&format_pdf_object_ref(object_id)),
             Some(object_id)
         );
         object_id
@@ -393,10 +393,10 @@
             ("17 12 R", "17R12", (17, 12)),
             (" 0017\t0\nR ", "17R", (17, 0)),
         ] {
-            assert_eq!(parse_pdfjs_annotation_object_id(canonical), Some(expected));
-            assert_eq!(parse_pdfjs_annotation_object_id(compact), Some(expected));
+            assert_eq!(parse_pdf_object_ref(canonical), Some(expected));
+            assert_eq!(parse_pdf_object_ref(compact), Some(expected));
             assert_eq!(
-                normalize_pdfjs_annotation_id(canonical).as_deref(),
+                normalize_pdf_object_ref(canonical).as_deref(),
                 Some(compact)
             );
         }
@@ -414,7 +414,7 @@
             "",
         ] {
             assert!(
-                parse_pdfjs_annotation_object_id(invalid).is_none(),
+                parse_pdf_object_ref(invalid).is_none(),
                 "{invalid}"
             );
         }
