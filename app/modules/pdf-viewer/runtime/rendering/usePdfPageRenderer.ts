@@ -4,6 +4,7 @@ import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
 import type { Ref } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
 import type { IPageRange, IPdfPageMatches } from '@app/types/pdfUi';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { captureRendererFailure } from '@app/utils/failureReporter';
@@ -123,7 +124,25 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     const annotationPaintIdentity = (pageNumber: number) => projection.value?.paintIdentity(pageNumber) ?? '';
     const pendingHydrations = new Set<Promise<void>>();
     const activePageFailureToastIds = new Map<string, string>();
-    let disposed = false;
+    const lifetime = new AbortController();
+    tryOnScopeDispose(() => lifetime.abort());
+    const isZoomGestureActive = () => viewport.isZoomGestureActive?.value === true;
+
+    async function waitForZoomGestureSettle(hydration: IPdfLayerHydration) {
+        const signal = AbortSignal.any([lifetime.signal, hydration.controller.signal]);
+        // A second pinch may already own the view when the continuation runs.
+        while (!signal.aborted && isZoomGestureActive()) {
+            await new Promise<void>((resolve) => {
+                const finish = () => {
+                    stop();
+                    signal.removeEventListener('abort', finish);
+                    resolve();
+                };
+                const stop = watch(isZoomGestureActive, finish, { flush: 'sync' });
+                signal.addEventListener('abort', finish, { once: true });
+            });
+        }
+    }
 
     type TPageFailureKind = 'canvas' | 'layer';
 
@@ -171,7 +190,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     }
     function renderCommittedPageLayers(commit: ICommittedPdfPageRaster, publishRaster?: TPdfRasterPublication) {
         const pageNumber = commit.pageNumber;
-        if (disposed || commit.signal?.aborted) {
+        if (lifetime.signal.aborted || commit.signal?.aborted) {
             return Promise.resolve();
         }
         const hydration = resources.beginHydration(pageNumber);
@@ -358,6 +377,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             return shouldContinue();
         }
         const viewportContainer = options.container.value;
+        // The scroll tracker bounds this wait even during continuous scrolling.
         if (viewportContainer && pdfViewportScrollActivity.isMotionActive(viewportContainer)) {
             try {
                 await pdfViewportScrollActivity.waitUntilSettled(viewportContainer, hydration.controller.signal);
@@ -371,6 +391,12 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                 };
             }
             if (!shouldContinue()) {
+                return false;
+            }
+        }
+        if (isZoomGestureActive()) {
+            await waitForZoomGestureSettle(hydration);
+            if (lifetime.signal.aborted || !shouldContinue()) {
                 return false;
             }
         }
@@ -451,14 +477,14 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         // creation. Connected promotion then hydrates layers asynchronously
         // (and defers/aborts automatically while scroll motion is active).
         // Atomic staging stays active for prioritized text-first targets,
-        // active search matches, annotation commits, and already-ready pages
+        // idle search matches, annotation commits, and already-ready pages
         // whose text layer can be reused.
         const deferFreshLayerHydration =
             Boolean(publishRaster) &&
             renderOptions.prioritizeTextLayer !== true &&
             !renderOptions.annotationCommit &&
-            currentMatchPage !== pageNumber &&
-            resources.get(pageNumber).layers !== 'ready';
+            resources.get(pageNumber).layers !== 'ready' &&
+            (currentMatchPage !== pageNumber || isZoomGestureActive());
         if (
             renderOptions.contentIntent === 'canvas-only-buffer' ||
             renderOptions.contentIntent === 'canvas-only-refine' ||
@@ -601,6 +627,9 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     }
 
     async function renderLayerPromotions(range: IPageRange, renderOptions: IRenderVisiblePagesOptions) {
+        if (isZoomGestureActive() && renderOptions.prioritizeTextLayer !== true) {
+            return;
+        }
         const currentMatchPage = toValue(currentSearchMatch) ? toValue(currentSearchMatch)!.pageIndex + 1 : null;
         const pages = (
             renderOptions.rasterDemandPages ?? Array.from({ length: range.end - range.start + 1 }, (_, index) => range.start + index)
@@ -738,7 +767,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         promoteTextLayers,
         cleanupAllLayers,
         dispose() {
-            disposed = true;
+            lifetime.abort();
             clearAllPageFailureToasts();
         },
         releasePageLayers,

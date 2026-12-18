@@ -73,12 +73,16 @@ describe('DocumentViewportHost touch pinch', () => {
             expect(wheels).toHaveLength(1);
             expect(wheels[0]!.intent).toBe('zoom');
             expect(wheels[0]!.deltaPx).toBeLessThan(0);
-            expect(wheels[0]!.panBy).toEqual({
+            expect(wheels[0]!.pinch?.panBy).toEqual({
                 x: -20,
                 y: -10,
             });
             expect(wheels[0]!.event.clientX).toBe(170);
             expect(wheels[0]!.event.clientY).toBe(210);
+            const signal = wheels[0]!.pinch!.signal;
+            expect(signal.aborted).toBe(false);
+            target!.dispatchEvent(createTouchEvent('touchend', [{ clientX: 80, clientY: 210, target: target! }]));
+            expect(signal.aborted).toBe(true);
         } finally {
             app.unmount();
             mountTarget.remove();

@@ -3,6 +3,7 @@
         :id="viewportId"
         :ref="setViewportElement"
         data-document-viewer-chassis-viewport
+        :class="{ 'document-viewer-chassis__viewport--pinch': !pageMagnified }"
         @scroll.passive="emit('scroll', $event)"
         @wheel="handleWheel"
         @mousedown="emit('mousedown', $event)"
@@ -118,16 +119,19 @@ interface ITouchPinch {
     y: number;
 }
 
-let pinch: ITouchPinch | null = null;
-let stopFollowingPinch: (() => void) | null = null;
+let pinch: { point: ITouchPinch; end: AbortController } | null = null;
 
 /*
  * A browser can magnify the interface itself, and only its own pinch brings
  * that back. While the page is magnified at all, however slightly, the pinch
  * is the browser's.
  */
-function isPageMagnified() {
-    return (window.visualViewport?.scale ?? 1) !== 1;
+const browserViewport = typeof window === 'undefined' ? null : window.visualViewport;
+const pageMagnified = shallowRef((browserViewport?.scale ?? 1) !== 1);
+if (browserViewport) {
+    useEventListener(browserViewport, 'resize', () => {
+        pageMagnified.value = browserViewport.scale !== 1;
+    });
 }
 
 function readTouchPinch(event: TouchEvent): ITouchPinch | null {
@@ -144,30 +148,33 @@ function readTouchPinch(event: TouchEvent): ITouchPinch | null {
 }
 
 function endTouchPinch() {
+    const current = pinch;
     pinch = null;
-    stopFollowingPinch?.();
-    stopFollowingPinch = null;
+    current?.end.abort();
 }
 
 function moveTouchPinch(event: TouchEvent) {
     const next = readTouchPinch(event);
-    if (!viewportElement.value || !next || !pinch || isPageMagnified()) {
+    if (!viewportElement.value || !next || !pinch || pageMagnified.value) {
         endTouchPinch();
         return;
     }
-    if (next.span === pinch.span && next.x === pinch.x && next.y === pinch.y) {
+    const previous = pinch.point;
+    if (next.span === previous.span && next.x === previous.x && next.y === previous.y) {
         return;
     }
-    const panBy = event.cancelable ? { x: pinch.x - next.x, y: pinch.y - next.y } : undefined;
     if (event.cancelable) {
         event.preventDefault();
     }
-    const deltaPx = resolveDocumentPinchZoomDeltaPx(pinch.span, next.span);
-    pinch = next;
+    const deltaPx = resolveDocumentPinchZoomDeltaPx(previous.span, next.span);
+    pinch.point = next;
     emit('wheel', {
         deltaPx,
         intent: 'zoom',
-        ...(panBy ? { panBy } : {}),
+        pinch: {
+            signal: pinch.end.signal,
+            panBy: { x: previous.x - next.x, y: previous.y - next.y },
+        },
         event: {
             cancelable: event.cancelable,
             clientX: next.x,
@@ -183,17 +190,30 @@ function moveTouchPinch(event: TouchEvent) {
 
 function startTouchPinch(event: TouchEvent) {
     const start = readTouchPinch(event);
-    if (!start || isPageMagnified()) {
+    if (!start || pageMagnified.value) {
         return;
     }
-    // Once the first finger has drifted into a scroll the browser no longer
-    // lets a move be canceled, but it still lets the second finger's
-    // touchstart be: canceling it is what stops the browser's own pinch.
     if (event.cancelable) {
         event.preventDefault();
     }
     endTouchPinch();
-    pinch = start;
+    pinch = { point: start, end: new AbortController() };
+    const { signal } = pinch.end;
+    // Once a one-finger drag has started scrolling, touchmove is no longer
+    // cancelable. Hand panning to the two-finger gesture until either lifts.
+    const viewport = viewportElement.value;
+    if (!event.cancelable && viewport) {
+        const { overflowX, overflowY } = viewport.style;
+        viewport.style.overflow = 'hidden';
+        signal.addEventListener(
+            'abort',
+            () => {
+                viewport.style.overflowX = overflowX;
+                viewport.style.overflowY = overflowY;
+            },
+            { once: true },
+        );
+    }
     const targets = new Set(Array.from(event.touches, (touch) => touch.target));
     const onTouchMove: EventListener = (touchEvent) => moveTouchPinch(touchEvent as TouchEvent);
     const onTouchEndOrCancel: EventListener = (touchEvent) => {
@@ -201,17 +221,11 @@ function startTouchPinch(event: TouchEvent) {
             endTouchPinch();
         }
     };
-    const stops = [...targets].map((target) => {
-        target.addEventListener('touchmove', onTouchMove, { passive: false });
-        target.addEventListener('touchend', onTouchEndOrCancel);
-        target.addEventListener('touchcancel', onTouchEndOrCancel);
-        return () => {
-            target.removeEventListener('touchmove', onTouchMove);
-            target.removeEventListener('touchend', onTouchEndOrCancel);
-            target.removeEventListener('touchcancel', onTouchEndOrCancel);
-        };
-    });
-    stopFollowingPinch = () => stops.forEach((stop) => stop());
+    for (const target of targets) {
+        target.addEventListener('touchmove', onTouchMove, { passive: false, signal });
+        target.addEventListener('touchend', onTouchEndOrCancel, { signal });
+        target.addEventListener('touchcancel', onTouchEndOrCancel, { signal });
+    }
 }
 
 const DOUBLE_TAP_MAX_DELAY_MS = 300;
@@ -240,7 +254,7 @@ function handleTouchStart(event: TouchEvent) {
     if (event.touches.length === 1) {
         const touch = event.touches.item(0);
         const viewport = viewportElement.value;
-        if (!touch || !viewport || isPageMagnified() || isInteractiveTouchTarget(event.target)) {
+        if (!touch || !viewport || pageMagnified.value || isInteractiveTouchTarget(event.target)) {
             lastCompletedTap = null;
             return;
         }
@@ -258,7 +272,7 @@ function handleTouchStart(event: TouchEvent) {
         const onTouchEnd = (endEvent: TouchEvent) => {
             endSingleTouch();
             const ended = endEvent.touches.length === 0 && endEvent.changedTouches.length === 1 ? endEvent.changedTouches.item(0) : null;
-            if (!ended || isPageMagnified()) {
+            if (!ended || pageMagnified.value) {
                 return;
             }
             if (
@@ -313,6 +327,12 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+/* Establish pinch ownership before a first finger can start native scroll.
+   When already magnified, the browser needs its own pinch to zoom back out. */
+.document-viewer-chassis__viewport--pinch {
+    touch-action: pan-x pan-y;
+}
+
 .document-viewer-chassis__opening-page {
     position: absolute;
 

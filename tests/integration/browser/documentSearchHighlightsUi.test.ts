@@ -26,6 +26,79 @@ async function searchFor(page: Page, term: string) {
 }
 
 describe('browser document lifecycle UI', () => {
+    it('moves the scanned page and current OCR hit together without reflowing text on each pinch step', async () => {
+        const pdf = await PDFDocument.load(await readFile('native/pdf-page-ops/tests/fixtures/ocr/legacy-tesseract-layer.pdf'));
+        // Put the two OCR lines in the middle of a phone-sized page.
+        const first = pdf.getPage(0);
+        first.setHeight(850);
+        first.translateContent(0, 380);
+        const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
+        try {
+            await openPdfFromChooser(page, { name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+            const sheet = page.locator('.page_container--rendered[data-page="1"]');
+            await sheet.locator('canvas').first().waitFor();
+            await page.getByRole('button', { name: 'Find...', exact: true }).click();
+            const input = page.locator('#editor-global-search-host input');
+            await input.fill('searchable');
+            await input.press('Enter');
+            const hit = sheet.locator('.pdf-search-highlight--current, .pdf-word-box--current').first();
+            await hit.waitFor();
+            const cdp = await page.context().newCDPSession(page);
+            const measure = () =>
+                sheet.evaluate((element: HTMLElement) => {
+                    const viewport = element.closest('[data-document-viewer-chassis-viewport]')!;
+                    return {
+                        painted: element.getBoundingClientRect().width,
+                        layout: element.offsetWidth,
+                        extent: [viewport.scrollWidth, viewport.scrollHeight, viewport.scrollLeft, viewport.scrollTop],
+                    };
+                });
+            const word = (await hit.boundingBox())!;
+            const x = Math.round(word.x + word.width / 2);
+            const y = Math.round(word.y + word.height / 2);
+            const expectHitAtPinchCenter = async () => {
+                const mark = (await hit.boundingBox())!;
+                expect(Math.abs(mark.x + mark.width / 2 - x)).toBeLessThan(2);
+                expect(Math.abs(mark.y + mark.height / 2 - y)).toBeLessThan(2);
+            };
+            const original = await measure();
+            for (const direction of [1, -1]) {
+                const start = await measure();
+                for (let step = 0; step <= 8; step += 1) {
+                    const radius = direction === 1 ? 52 + step * 7 : 108 - step * 7;
+                    await cdp.send('Input.dispatchTouchEvent', {
+                        type: step === 0 ? 'touchStart' : 'touchMove',
+                        touchPoints: [
+                            { x: x - radius, y, id: 1 },
+                            { x: x + radius, y, id: 2 },
+                        ],
+                    });
+                    if (step === 4 || step === 8) {
+                        const preview = await measure();
+                        expect(preview.painted / start.painted).toBeCloseTo(radius / (direction === 1 ? 52 : 108), 1);
+                        expect(preview.layout).toBe(start.layout);
+                        expect(preview.extent).toEqual(start.extent);
+                        if (direction === 1) {
+                            await expectHitAtPinchCenter();
+                        }
+                    }
+                }
+                await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+                const settled = await measure();
+                expect(settled.layout).toBe(Math.round(settled.painted));
+                expect(settled.painted / original.painted).toBeCloseTo(direction === 1 ? 108 / 52 : 1, 1);
+                if (direction === 1) {
+                    await hit.waitFor();
+                    await expectHitAtPinchCenter();
+                    await page.getByRole('button', { name: 'Close search', exact: true }).click();
+                    await expect.poll(() => hit.count()).toBe(0);
+                }
+            }
+        } finally {
+            await page.close();
+        }
+    });
+
     it('anchors a search hit to the saved OCR word on a cropped scan', async () => {
         const pdf = await PDFDocument.load(await readFile('native/pdf-page-ops/tests/fixtures/ocr/legacy-tesseract-layer.pdf'));
         // Exercise small print and force visible-text extraction with a crop.

@@ -57,9 +57,10 @@ export interface IDocumentWheelInteraction {
     readonly deltaPx: number;
     readonly event: IDocumentWheelSourceEvent;
     readonly intent: TDocumentWheelIntent;
-    readonly panBy?: {
-        readonly x: number;
-        readonly y: number;
+    /** Present while the viewer owns both fingers. The signal ends with the gesture. */
+    readonly pinch?: {
+        readonly signal: AbortSignal;
+        readonly panBy: { readonly x: number; readonly y: number };
     };
 }
 

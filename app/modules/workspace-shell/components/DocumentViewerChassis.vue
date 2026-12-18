@@ -188,14 +188,17 @@ function handleViewportWheel(interaction: IDocumentWheelInteraction) {
     if (owner === 'command-residue') {
         return;
     }
-    if (interaction.intent === 'zoom' && interaction.panBy && viewport) {
+    // The live PDF track moves with the pinch. Scrolling it here too would
+    // pan twice and force a new reading position on every touchmove.
+    const opening = openingPageFrameAuthority.shell.value;
+    if (interaction.intent === 'zoom' && interaction.pinch && viewport && (opening || rendererKind === 'page-source')) {
         // Horizontal overflow can be locked while a narrower page fits inside a
         // wider document track; skip lateral pinch pan while locked so it never
         // drifts off-center into another page's scroll range. Route the pan
         // through the write port so its scroll event stays part of the gesture.
         const isHorizontalLocked = typeof getComputedStyle === 'function' && getComputedStyle(viewport).overflowX === 'hidden';
-        const panX = isHorizontalLocked ? 0 : interaction.panBy.x;
-        const panY = interaction.panBy.y;
+        const panX = isHorizontalLocked ? 0 : interaction.pinch.panBy.x;
+        const panY = interaction.pinch.panBy.y;
         if (panX !== 0 || panY !== 0) {
             chassisAuthority.viewportWritePort.apply(viewport, {
                 intent: chassisAuthority.viewportWritePort.beginIntent('touch-pinch-pan'),
@@ -205,7 +208,7 @@ function handleViewportWheel(interaction: IDocumentWheelInteraction) {
             });
         }
     }
-    if (interaction.intent === 'zoom' && openingPageFrameAuthority.shell.value) {
+    if (interaction.intent === 'zoom' && opening) {
         interaction.event.preventDefault();
         openingPageFrameAuthority.zoomOpeningShell(interaction);
         return;
