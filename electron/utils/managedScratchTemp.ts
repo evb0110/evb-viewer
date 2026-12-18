@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, rmdir, utimes, writeFile } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { createLogger } from '@electron/utils/createLogger';
 import { getOwnStartTime, isRecordedProcessRunning } from '@electron/utils/processIdentity';
@@ -13,6 +13,8 @@ import { isErrnoException } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 const logger = createLogger('managed-scratch-temp');
+export const ENGINE_CHECKPOINTS_DIR_NAME = 'engine-checkpoints';
+const activeSlots = new Set<string>();
 const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
 export const MANAGED_SCRATCH_RECORD_FILE = '.evb-scratch-record';
 // The names makeSiblingTempPath gives a temporary file beside a stage or target.
@@ -475,6 +477,51 @@ export async function usingManagedScratchScope<T>(
     }
 }
 
+// The main process owns this profile. Simultaneous jobs with the same inputs
+// and options must not share an output or overwrite each other's checkpoints.
+export async function usingEngineCheckpoint<T>(
+    tempDir: string,
+    key: string,
+    run: (scratchPath: string) => Promise<T>,
+    signal?: AbortSignal,
+): Promise<T> {
+    const root = resolve(tempDir, ENGINE_CHECKPOINTS_DIR_NAME);
+    const slot = join(root, key);
+    if (activeSlots.has(slot)) {
+        return usingManagedScratchScope('engine-', tempDir, run);
+    }
+
+    activeSlots.add(slot);
+    try {
+        for (const directory of [root, slot]) {
+            await mkdir(directory, { recursive: true, mode: 0o700 });
+            if (!(await lstat(directory)).isDirectory()) {
+                throw new Error(`Engine checkpoint path is not a private directory: ${directory}`);
+            }
+        }
+
+        let completed = false;
+        try {
+            const result = await run(slot);
+            completed = true;
+            return result;
+        } finally {
+            if (completed || signal?.aborted) {
+                await rm(slot, { recursive: true, force: true }).catch((error: unknown) => {
+                    logger.warn('Failed to remove completed engine checkpoint directory', { slot, errorMessage: getErrorMessage(error) });
+                });
+                await rmdir(root).catch(() => undefined);
+            } else {
+                // Leave interrupted jobs available for a retry.
+                const now = new Date();
+                await utimes(slot, now, now).catch(() => undefined);
+            }
+        }
+    } finally {
+        activeSlots.delete(slot);
+    }
+}
+
 export async function sweepStaleManagedScratchTempDirs(
     tempDir: string,
     maxAgeMs = MANAGED_SCRATCH_STALE_MAX_AGE_MS,
@@ -491,39 +538,57 @@ export async function sweepStaleManagedScratchTempDirs(
         return 0;
     }
 
-    const managedEntries = entries.filter(
-        (entry) => MANAGED_SCRATCH_PREFIXES.some((prefix) => entry.startsWith(prefix)) && !entry.startsWith('native-command-'),
-    );
-    for (const entry of managedEntries.slice(0, maxEntries)) {
-        const scratchPath = join(tempDir, entry);
+    const root = resolve(tempDir, ENGINE_CHECKPOINTS_DIR_NAME);
+    const candidates = entries
+        .filter(
+            (entry) =>
+                entry !== ENGINE_CHECKPOINTS_DIR_NAME &&
+                !entry.startsWith('native-command-') &&
+                MANAGED_SCRATCH_PREFIXES.some((prefix) => entry.startsWith(prefix)),
+        )
+        .slice(0, maxEntries)
+        .map((entry) => join(tempDir, entry));
+    if (entries.includes(ENGINE_CHECKPOINTS_DIR_NAME) && (await lstat(root).catch(() => null))?.isDirectory()) {
+        const slots = (await readdir(root).catch(() => [])).filter((name) => /^[0-9a-f]{64}$/u.test(name));
+        candidates.push(...slots.slice(0, maxEntries).map((name) => join(root, name)));
+    }
+
+    for (const scratchPath of candidates) {
         try {
             const scratchStat = await lstat(scratchPath);
-            if (!scratchStat.isDirectory()) {
+            if (!scratchStat.isDirectory() || activeSlots.has(scratchPath)) {
                 continue;
             }
-            const marker = await readManagedScratchMarker(scratchPath);
-            // A scope is live while the run that made it does: its pid with its start time.
-            if (!marker || !entry.startsWith(marker.prefix) || (await isRecordedProcessRunning(marker.pid, marker.startTime, profile))) {
-                continue;
-            }
-            // An unsettled record keeps its scratch whatever its age.
-            if (!(await applyManagedScratchRecord(scratchPath))) {
-                continue;
+            const checkpoint = dirname(scratchPath) === root;
+            if (!checkpoint) {
+                const marker = await readManagedScratchMarker(scratchPath);
+                if (
+                    !marker ||
+                    !basename(scratchPath).startsWith(marker.prefix) ||
+                    (await isRecordedProcessRunning(marker.pid, marker.startTime, profile))
+                ) {
+                    continue;
+                }
+                // An unsettled record keeps its scratch whatever its age.
+                if (!(await applyManagedScratchRecord(scratchPath))) {
+                    continue;
+                }
             }
 
             // Date.now() has integer-millisecond precision, while filesystem
             // timestamps can retain a fractional millisecond. Compare both
             // clocks at the same precision so a zero-age sweep does not treat
             // a same-millisecond directory timestamp as slightly in the future.
-            const lastTouchedAt = Math.floor(Math.max(scratchStat.mtimeMs, scratchStat.ctimeMs));
+            const lastTouchedAt = Math.floor(checkpoint ? scratchStat.mtimeMs : Math.max(scratchStat.mtimeMs, scratchStat.ctimeMs));
             if (!Number.isFinite(lastTouchedAt) || now - lastTouchedAt < maxAgeMs) {
                 continue;
             }
 
-            await rm(scratchPath, {
-                force: true,
-                recursive: true,
-            });
+            // A retry may arrive while startup cleanup is removing an expired slot.
+            if (checkpoint) {
+                activeSlots.add(scratchPath);
+            }
+            await rm(scratchPath, { force: true, recursive: true }).finally(() => activeSlots.delete(scratchPath));
             deletedCount += 1;
         } catch (error) {
             logger.warn('Failed to remove stale managed scratch directory', { scratchPath, errorMessage: getErrorMessage(error) });

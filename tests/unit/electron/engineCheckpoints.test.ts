@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from '@contracts/engine.generated';
-import { ENGINE_CHECKPOINTS_DIR_NAME, sweepStaleEngineCheckpoints, withResumableEngineScratch } from '@electron/utils/engineCheckpoints';
+import { withResumableEngineScratch } from '@electron/utils/engineCheckpoints';
+import { ENGINE_CHECKPOINTS_DIR_NAME, sweepStaleManagedScratchTempDirs } from '@electron/utils/managedScratchTemp';
 
 describe('desktop persistent engine checkpoints (D1 / R02-4 / R05-2)', () => {
     let root: string;
@@ -143,7 +144,7 @@ describe('desktop persistent engine checkpoints (D1 / R02-4 / R05-2)', () => {
         expect(existsSync(ownerScratch)).toBe(false);
     });
 
-    it('sweeps expired unlocked checkpoints while keeping active locked slots', async () => {
+    it('sweeps expired checkpoints while keeping active slots', async () => {
         let staleSlot = '';
         await expect(
             withResumableEngineScratch(
@@ -177,7 +178,7 @@ describe('desktop persistent engine checkpoints (D1 / R02-4 / R05-2)', () => {
         );
 
         await activeEntered.promise;
-        const deleted = await sweepStaleEngineCheckpoints(root, 24 * 60 * 60 * 1000);
+        const deleted = await sweepStaleManagedScratchTempDirs(root, 24 * 60 * 60 * 1000);
         expect(deleted).toBe(1);
         expect(existsSync(staleSlot)).toBe(false);
         expect(existsSync(liveSlot)).toBe(true);
