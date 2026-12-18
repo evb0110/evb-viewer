@@ -195,7 +195,7 @@ pub(super) fn save_modern_indexed<S: ByteSource>(
             if let Some((offset, raw_len)) = raw(id) {
                 if recompress_streams {
                     if let Some(recompressed) =
-                        recompress_source_stream(stream, source, offset, raw_len)?
+                        recompress_source_stream(doc, stream, source, offset, raw_len)?
                     {
                         write_indirect_object_with_spelling(
                             &mut out,
@@ -218,15 +218,15 @@ pub(super) fn save_modern_indexed<S: ByteSource>(
                 continue;
             }
             if recompress_streams {
-                let mut copy = stream.clone();
-                recompress(&mut copy)?;
-                write_indirect_object_with_spelling(
-                    &mut out,
-                    id,
-                    &Object::Stream(copy),
-                    |path, value| lookup_real_spelling(reals, id, path, value),
-                )?;
-                continue;
+                if let Some(updated) = recompress_loaded_stream(doc, stream)? {
+                    write_indirect_object_with_spelling(
+                        &mut out,
+                        id,
+                        &Object::Stream(updated),
+                        |path, value| lookup_real_spelling(reals, id, path, value),
+                    )?;
+                    continue;
+                }
             }
         }
         write_indirect_object_with_spelling(&mut out, id, obj, |path, value| {

@@ -1,6 +1,6 @@
 // Generated from evb-engine by the generated_typescript test.
 
-export type ConvertOptions = { settings: object, pages?: Array<number>, range?: [number, number], detection?: boolean, review?: object, preview?: number, previewDpi?: number, diagnostics?: boolean, diagnosticMaskPages?: Array<number>, calibrate?: boolean, };
+export type ConvertOptions = { settings: object, pages?: Array<number>, range?: [number, number], detection?: boolean, review?: object, preview?: number, previewStage?: PreviewStage, previewDpi?: number, diagnostics?: boolean, diagnosticMaskPages?: Array<number>, calibrate?: boolean, };
 
 export type Coverage = { pageCount: number, pagesScanned: number, pagesWritten: number, truncated: boolean, incompleteText?: boolean, missingTextPageSample: Array<number>, };
 
@@ -126,6 +126,8 @@ export type OptimizeScope = "all" | "embeddedImagesOnly";
 export type PdfOptions = { operation: FileOperation, pages?: Array<number>, afterPage?: number, payload?: unknown, };
 
 export type PdfReport = { pageCount: number, bytes: number, appended: boolean, data: unknown, };
+
+export type PreviewStage = "raw" | "cleaned";
 
 export type RasterSize = { width: number, height: number, dpiX: number, dpiY: number, };
 

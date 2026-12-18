@@ -404,7 +404,7 @@ if [ -n "$cache_dir" ]; then
             echo 'Cached apt archives failed verification; refreshing from Ubuntu mirrors' >&2
         fi
     fi
-    rm -f -- "$cache_dir/packages.txt" "$cache_dir/checksums.sha256" "$cache_dir/snapshot-url.txt" "${archives[@]}"
+    rm -f -- "$cache_dir/packages.txt" "$cache_dir/checksums.sha256" "$cache_dir/snapshot-url.txt" "$cache_dir"/*.deb
 fi
 
 configure_apt_mirrors

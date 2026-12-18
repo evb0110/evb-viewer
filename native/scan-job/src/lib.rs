@@ -21,6 +21,13 @@ pub struct DetectOptions {
     #[ts(type = "object")]
     pub settings: Value,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum PreviewStage {
+    Raw,
+    Cleaned,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvertOptions {
@@ -41,6 +48,9 @@ pub struct ConvertOptions {
     #[serde(default)]
     #[ts(optional)]
     pub preview: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub preview_stage: Option<PreviewStage>,
     #[serde(default)]
     #[ts(optional)]
     pub preview_dpi: Option<u32>,

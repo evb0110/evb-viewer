@@ -21,6 +21,7 @@ export interface IEngineWorkerRequest {
     job: Job;
     inputs: readonly Blob[];
     scratch: string;
+    allowThreads?: boolean | undefined;
     output?: IEngineWorkerOutputStage | undefined;
 }
 
@@ -206,10 +207,15 @@ function createFiles(inputs: readonly Blob[]) {
     };
 }
 
-async function run({ inputs, scratch, job, output }: IEngineWorkerRequest) {
+async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorkerRequest) {
     const files = createFiles(inputs);
     const cores = navigator.hardwareConcurrency || 1;
-    const threaded = self.crossOriginIsolated && typeof SharedArrayBuffer === 'function' && cores > 1 && job.kind.startsWith('scan-');
+    const threaded =
+        allowThreads !== false &&
+        self.crossOriginIsolated &&
+        typeof SharedArrayBuffer === 'function' &&
+        cores > 1 &&
+        job.kind.startsWith('scan-');
     const createLoader = (useThreads: boolean) =>
         createNativeWasmToolLoader({
             prefix: 'evb_engine',

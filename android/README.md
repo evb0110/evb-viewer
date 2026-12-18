@@ -67,8 +67,13 @@ switch apps or lock the screen (Android 13+ asks once when you start your first
 long job or update download, never at startup). Tap the progress notification
 to return or choose **Cancel**; completion, review, pause, and failure alerts
 use the separate **Document and update alerts** channel. Removing EVB Viewer
-from Recents cancels running or paused document work, deletes job scratch, and
-stops `:engine` (`START_NOT_STICKY`). Update transfers are independent.
+from Recents while `:engine` is running cancels active or paused document work,
+deletes job scratch, and stops `:engine` (`START_NOT_STICKY`). If Android has
+already stopped `:engine` after the foreground-service time allowance expires,
+Android does not deliver task-removal to the stopped service, so swiping EVB
+Viewer from Recents leaves the saved timeout-paused state and scratch on disk
+and the next launch still offers **Resume** or **Discard**. Update transfers are
+independent.
 
 Moderate thermal pressure lowers native concurrency to 1. Processing pauses
 when thermal status reaches severe or higher, Battery Saver is on, charge drops

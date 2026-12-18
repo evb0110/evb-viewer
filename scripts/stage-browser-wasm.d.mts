@@ -10,6 +10,7 @@ interface IBrowserWasmCohort {
     hosted: boolean;
     mv3: boolean;
     mirror: boolean;
+    android: boolean;
     members: IBrowserWasmMember[];
 }
 

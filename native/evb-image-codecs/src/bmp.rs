@@ -9,6 +9,9 @@ const BI_RLE8: u32 = 1;
 const BI_RLE4: u32 = 2;
 const BI_BITFIELDS: u32 = 3;
 const BI_ALPHABITFIELDS: u32 = 6;
+const BITMAPV5_HEADER_LEN: usize = 124;
+const PROFILE_EMBEDDED: u32 = 0x4D42_4544; // 'MBED'
+const MAX_BMP_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 const METERS_PER_INCH: f64 = 0.0254;
 
 struct BmpHeader {
@@ -25,6 +28,7 @@ struct BmpHeader {
     dpi: Option<(u32, u32)>,
     masks: [u32; 4],
     has_explicit_masks: bool,
+    icc_profile_range: Option<(usize, usize)>,
 }
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16> {
@@ -86,6 +90,7 @@ fn parse_bmp_header(bytes: &[u8]) -> Result<BmpHeader> {
             dpi: None,
             masks: [0; 4],
             has_explicit_masks: false,
+            icc_profile_range: None,
         });
     }
 
@@ -157,6 +162,26 @@ fn parse_bmp_header(bytes: &[u8]) -> Result<BmpHeader> {
         0
     };
 
+    let icc_profile_range = if dib_size >= BITMAPV5_HEADER_LEN {
+        let cs_type = read_u32_le(bytes, BMP_FILE_HEADER_LEN + 56)?;
+        if cs_type == PROFILE_EMBEDDED {
+            let profile_offset = read_u32_le(bytes, BMP_FILE_HEADER_LEN + 112)? as usize;
+            let profile_size = read_u32_le(bytes, BMP_FILE_HEADER_LEN + 116)? as usize;
+            if (128..=MAX_BMP_ICC_PROFILE_BYTES).contains(&profile_size) {
+                BMP_FILE_HEADER_LEN
+                    .checked_add(profile_offset)
+                    .and_then(|start| start.checked_add(profile_size).map(|end| (start, end)))
+                    .filter(|&(start, end)| end <= bytes.len() && start < end)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     Ok(BmpHeader {
         width,
         height,
@@ -171,6 +196,7 @@ fn parse_bmp_header(bytes: &[u8]) -> Result<BmpHeader> {
         dpi,
         masks,
         has_explicit_masks,
+        icc_profile_range,
     })
 }
 
@@ -439,12 +465,16 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         }
     }
 
+    let icc_profile = header
+        .icc_profile_range
+        .map(|(start, end)| bytes[start..end].to_vec());
+
     Ok(DecodedRaster {
         width: header.width,
         height: header.height,
         rgb,
         dpi: header.dpi,
-        icc_profile: None,
+        icc_profile,
     })
 }
 
@@ -601,5 +631,20 @@ mod tests {
     fn rejects_bmp_exceeding_pixel_limit_before_decoding() {
         let bmp = make_24bit_bmp(2, 2, &[0u8; 16]);
         assert!(decode_bmp(&bmp, 3).is_err());
+    }
+
+    #[test]
+    fn extracts_bitmapv5_embedded_icc_profile() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/browser/image-combine-w01/bmp-24-v5-adobe-rgb.bmp");
+        let bytes = std::fs::read(path).unwrap();
+        let decoded = decode_bmp(&bytes, 1024).unwrap();
+        assert_eq!((decoded.width, decoded.height), (24, 16));
+        let icc = decoded
+            .icc_profile
+            .expect("expected BITMAPV5 embedded ICC profile");
+        assert_eq!(icc.len(), 472);
+        assert_eq!(icc.get(16..20), Some(b"RGB ".as_slice()));
+        assert_eq!(icc.get(36..40), Some(b"acsp".as_slice()));
     }
 }

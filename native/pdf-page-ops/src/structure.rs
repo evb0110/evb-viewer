@@ -5,7 +5,7 @@ use crate::{
     parse_complete_content_with_inline_images, ByteSource, NativeError, NativeErrorCode,
     PageTreeResolver, Reader, Result, SourcePdf, TargetedLoader,
 };
-use evb_pdf_reader::pdf_source::RangeCacheSource;
+use evb_pdf_reader::{pdf_source::RangeCacheSource, types::PdfObjectSource};
 use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
 use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
@@ -589,9 +589,16 @@ fn execute_mutating<S: ByteSource>(
         return Err("PDF object id overflow".into());
     }
     if matches!(operation, Operation::OptimizeRewrite { recompress: true }) {
-        for object in doc.objects.values_mut() {
-            if let Object::Stream(stream) = object {
-                recompress(stream)?;
+        let stream_ids: Vec<ObjectId> = doc
+            .objects
+            .iter()
+            .filter_map(|(&id, obj)| matches!(obj, Object::Stream(_)).then_some(id))
+            .collect();
+        for id in stream_ids {
+            if let Some(Object::Stream(stream)) = doc.objects.get(&id) {
+                if let Some(recompressed) = recompress_loaded_stream(&doc, stream)? {
+                    doc.objects.insert(id, Object::Stream(recompressed));
+                }
             }
         }
     }
@@ -805,73 +812,241 @@ fn check_streams<'d>(
     Ok(())
 }
 
-pub(super) enum StreamRecompressKind {
-    Unfiltered,
-    StandaloneFlate,
-    KeepRaw,
-}
-
-pub(super) fn stream_recompress_kind(stream: &Stream) -> StreamRecompressKind {
-    match stream.dict.get(b"Filter") {
-        Err(_) | Ok(Object::Null) => {
-            if stream.dict.has_type(b"Metadata") || stream.dict.has(b"F") {
-                StreamRecompressKind::KeepRaw
-            } else {
-                StreamRecompressKind::Unfiltered
-            }
-        }
-        _ if stream
-            .filters()
-            .is_ok_and(|f| f == [b"FlateDecode".as_slice()]) =>
-        {
-            StreamRecompressKind::StandaloneFlate
-        }
-        _ => StreamRecompressKind::KeepRaw,
+fn canonical_filter_name(name: &[u8]) -> &[u8] {
+    match name {
+        b"A85" => b"ASCII85Decode",
+        b"AHx" => b"ASCIIHexDecode",
+        b"Fl" => b"FlateDecode",
+        other => other,
     }
 }
 
-pub(super) fn recompress_source_stream<S: ByteSource>(
+fn is_ascii_wrapper_filter(name: &[u8]) -> bool {
+    matches!(
+        canonical_filter_name(name),
+        b"ASCII85Decode" | b"ASCIIHexDecode"
+    )
+}
+
+fn resolve_stream_filters(doc: &Document, dict: &Dictionary) -> Option<Vec<Vec<u8>>> {
+    let Ok(raw) = dict.get(b"Filter") else {
+        return Some(Vec::new());
+    };
+    match doc.resolved(raw).ok()? {
+        Object::Null => Some(Vec::new()),
+        Object::Name(name) => Some(vec![name.clone()]),
+        Object::Array(values) => {
+            let mut names = Vec::with_capacity(values.len());
+            for value in values {
+                let Object::Name(name) = doc.resolved(value).ok()? else {
+                    return None;
+                };
+                names.push(name.clone());
+            }
+            Some(names)
+        }
+        _ => None,
+    }
+}
+
+fn resolve_aligned_decode_parms(
+    doc: &Document,
+    dict: &Dictionary,
+    filter_count: usize,
+) -> Option<Vec<Option<Object>>> {
+    let Ok(raw) = dict.get(b"DecodeParms") else {
+        return Some(vec![None; filter_count]);
+    };
+    match doc.resolved(raw).ok()? {
+        Object::Null => Some(vec![None; filter_count]),
+        Object::Dictionary(_) if filter_count == 1 => Some(vec![Some(raw.clone())]),
+        Object::Array(values) if values.len() == filter_count => {
+            let mut entries = Vec::with_capacity(filter_count);
+            for value in values {
+                match doc.resolved(value).ok()? {
+                    Object::Null => entries.push(None),
+                    Object::Dictionary(_) => entries.push(Some(value.clone())),
+                    _ => return None,
+                }
+            }
+            Some(entries)
+        }
+        _ => None,
+    }
+}
+
+fn is_empty_decode_parms(doc: &Document, entry: &Option<Object>) -> bool {
+    match entry {
+        None => true,
+        Some(obj) => {
+            matches!(doc.resolved(obj), Ok(Object::Null))
+                || matches!(doc.resolved(obj), Ok(Object::Dictionary(d)) if d.is_empty())
+        }
+    }
+}
+
+fn apply_remaining_filters(dict: &mut Dictionary, filters: &[Vec<u8>], parms: &[Option<Object>]) {
+    match filters {
+        [] => {
+            dict.remove(b"Filter");
+            dict.remove(b"DecodeParms");
+        }
+        [single] => {
+            dict.set("Filter", Object::Name(single.clone()));
+            match &parms[0] {
+                Some(entry) => dict.set("DecodeParms", entry.clone()),
+                None => {
+                    dict.remove(b"DecodeParms");
+                }
+            }
+        }
+        many => {
+            dict.set(
+                "Filter",
+                Object::Array(many.iter().map(|n| Object::Name(n.clone())).collect()),
+            );
+            if parms.iter().all(Option::is_none) {
+                dict.remove(b"DecodeParms");
+            } else {
+                dict.set(
+                    "DecodeParms",
+                    Object::Array(
+                        parms
+                            .iter()
+                            .map(|entry| entry.clone().unwrap_or(Object::Null))
+                            .collect(),
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn recompress_loaded_stream(doc: &Document, stream: &Stream) -> Result<Option<Stream>> {
+    recompress_source_stream(
+        doc,
+        stream,
+        stream.content.as_slice(),
+        0,
+        stream.content.len() as u64,
+    )
+}
+
+// Indexed files and repaired in-memory PDFs must choose the same filter chain.
+// Ordinary Flate/predictor data flows directly from the source into the encoder.
+fn recompress_source_stream<S: ByteSource + ?Sized>(
+    doc: &Document,
     stream: &Stream,
     source: &S,
     offset: u64,
     raw_len: u64,
 ) -> Result<Option<Stream>> {
+    if stream.dict.has(b"F") {
+        return Ok(None);
+    }
+    let Some(filters) = resolve_stream_filters(doc, &stream.dict) else {
+        return Ok(None);
+    };
     let mut dict = stream.dict.clone();
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    match stream_recompress_kind(stream) {
-        StreamRecompressKind::Unfiltered => {
+    let data = match filters.as_slice() {
+        [] if !dict.has_type(b"Metadata") => {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
             source.copy_range(offset, raw_len, &mut encoder)?;
             dict.set("Filter", "FlateDecode");
+            encoder.finish()?
         }
-        StreamRecompressKind::StandaloneFlate => {
+        [name] if canonical_filter_name(name) == b"FlateDecode" => {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
             inflate_from_source(source, offset, raw_len, &mut encoder)?;
+            encoder.finish()?
         }
-        StreamRecompressKind::KeepRaw => return Ok(None),
-    }
-    let mut updated = Stream::new(dict, encoder.finish()?);
+        _ => {
+            let Some(data) =
+                strip_ascii_wrappers(doc, &mut dict, &filters, source, offset, raw_len)?
+            else {
+                return Ok(None);
+            };
+            data
+        }
+    };
+    let mut updated = Stream::new(dict, data);
     updated.allows_compression = false;
     Ok(Some(updated))
 }
 
-fn recompress(stream: &mut Stream) -> Result<()> {
-    // Rewrap the predicted bytes, leaving DecodeParms (including predictors)
-    // intact. Image codecs and compound filter chains stay byte-for-byte.
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    match stream_recompress_kind(stream) {
-        StreamRecompressKind::Unfiltered => {
-            encoder.write_all(&stream.content)?;
-            stream.dict.set("Filter", "FlateDecode");
-        }
-        StreamRecompressKind::StandaloneFlate => {
-            inflate(&stream.content, &mut encoder)?;
-        }
-        StreamRecompressKind::KeepRaw => return Ok(()),
+// ReportLab often wraps already compressed images with ASCII85. Only
+// materialize that encoded stream, within the per-stream admission limit.
+fn strip_ascii_wrappers<S: ByteSource + ?Sized>(
+    doc: &Document,
+    dict: &mut Dictionary,
+    filters: &[Vec<u8>],
+    source: &S,
+    offset: u64,
+    raw_len: u64,
+) -> Result<Option<Vec<u8>>> {
+    let count = filters
+        .iter()
+        .take_while(|name| is_ascii_wrapper_filter(name))
+        .count();
+    if count == 0 || count > 4 {
+        return Ok(None);
     }
-    stream.set_content(encoder.finish()?);
-    Ok(())
+    let Some(parms) = resolve_aligned_decode_parms(doc, dict, filters.len()) else {
+        return Ok(None);
+    };
+    if !parms[..count]
+        .iter()
+        .all(|entry| is_empty_decode_parms(doc, entry))
+    {
+        return Ok(None);
+    }
+
+    let mut stripped = vec![0u8; usize::try_from(raw_len)?];
+    source
+        .read_at(offset, &mut stripped)
+        .map_err(io_domain_error)?;
+    for filter in &filters[..count] {
+        let mut stage_dict = Dictionary::new();
+        stage_dict.set(
+            "Filter",
+            Object::Name(canonical_filter_name(filter).to_vec()),
+        );
+        let stage = Stream::new(stage_dict, stripped);
+        let Ok(decoded) = decompressed_stream_with_limit(&stage, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        else {
+            return Ok(None);
+        };
+        stripped = decoded;
+    }
+    let remaining = &filters[count..];
+    match remaining {
+        [] => {
+            if dict.has_type(b"Metadata") {
+                return Ok(None);
+            }
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            encoder.write_all(&stripped)?;
+            stripped = encoder.finish()?;
+            dict.set("Filter", "FlateDecode");
+            dict.remove(b"DecodeParms");
+        }
+        [name] if canonical_filter_name(name) == b"FlateDecode" => {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            if inflate(&stripped, &mut encoder).is_err() {
+                return Ok(None);
+            }
+            let recompressed = encoder.finish()?;
+            if recompressed.len() < stripped.len() {
+                stripped = recompressed;
+            }
+            apply_remaining_filters(dict, &[b"FlateDecode".to_vec()], &parms[count..]);
+        }
+        _ => apply_remaining_filters(dict, remaining, &parms[count..]),
+    }
+    Ok(((stripped.len() as u64) < raw_len).then_some(stripped))
 }
 
-fn inflate_from_source<S: ByteSource>(
+fn inflate_from_source<S: ByteSource + ?Sized>(
     source: &S,
     offset: u64,
     raw_len: u64,
@@ -921,25 +1096,5 @@ fn inflate_from_source<S: ByteSource>(
 // lopdf's permissive decoder can return an empty or partial buffer on
 // corruption. Never certify or recompress a truncated Flate payload.
 fn inflate(data: &[u8], output: &mut impl Write) -> Result<()> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    let mut decoder = Decompress::new(true);
-    let mut buffer = [0; 16384];
-    loop {
-        let start = decoder.total_in() as usize;
-        let before = decoder.total_out();
-        let status = decoder.decompress(&data[start..], &mut buffer, FlushDecompress::None)?;
-        if decoder.total_out() > MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64 {
-            return Err("Flate stream exceeds decompression limit".into());
-        }
-        let produced = (decoder.total_out() - before) as usize;
-        output.write_all(&buffer[..produced])?;
-        if status == Status::StreamEnd {
-            return Ok(());
-        }
-        if produced == 0 && start == decoder.total_in() as usize {
-            return Err("Incomplete Flate stream".into());
-        }
-    }
+    inflate_from_source(data, 0, data.len() as u64, output)
 }
