@@ -41,24 +41,18 @@ export type TBrowserPdfTileWorkerReply =
     | { requestId: number; status: 'miss' }
     | { requestId: number; status: 'failed'; code: TNativeErrorCode; message: string };
 
-interface IRetainedTileSession {
-    readonly key: string;
-    readonly id: number | undefined;
-    readonly session: IPdfPageTileSession;
-}
-
 function hasLargeTilePreparation(session: IPdfPageTileSession, sliceBytes: number) {
     return (session.memory?.buffer.byteLength ?? 0) - sliceBytes > MAX_RETAINED_TILE_BYTES;
 }
 
 export function createBrowserPdfTileWorkerController(postMessage: (reply: TBrowserPdfTileWorkerReply, transfer?: Transferable[]) => void) {
-    let activeSession: IRetainedTileSession | undefined;
-    let releaseGeneration = 0;
+    let activePass: v.InferOutput<typeof RETAIN_SCHEMA> | undefined;
+    let activeSession: IPdfPageTileSession | undefined;
 
     function releaseSession(id?: number) {
-        releaseGeneration += 1;
-        if (id === undefined || id === activeSession?.id) {
-            activeSession?.session.close();
+        if (id === undefined || id === activePass?.id) {
+            activePass = undefined;
+            activeSession?.close();
             activeSession = undefined;
         }
     }
@@ -112,21 +106,20 @@ export function createBrowserPdfTileWorkerController(postMessage: (reply: TBrows
         }
 
         if (slice === undefined) {
-            if (!activeSession || !retain || activeSession.key !== retain.key) {
+            if (!activeSession || !retain || activePass?.key !== retain.key) {
                 postReply({ requestId, status: 'miss' });
                 return;
             }
-            const current = activeSession;
             let pixels: Uint8Array<ArrayBuffer>;
             try {
-                pixels = current.session.render(request);
+                pixels = activeSession.render(request);
             } catch (error) {
                 releaseSession();
                 postPaintError(requestId, error);
                 return;
             }
             let retained = true;
-            if (current.id === undefined && (current.session.memory?.buffer.byteLength ?? Infinity) > 2 * wasmMemoryHighWaterBytes()) {
+            if (activePass.id === undefined && (activeSession.memory?.buffer.byteLength ?? Infinity) > 2 * wasmMemoryHighWaterBytes()) {
                 releaseSession();
                 retained = false;
             }
@@ -135,7 +128,8 @@ export function createBrowserPdfTileWorkerController(postMessage: (reply: TBrows
         }
 
         releaseSession();
-        const generationAtStart = releaseGeneration;
+        // A previous pass can finish while this one is still loading its slice.
+        activePass = retain;
 
         let sliceBytes: Uint8Array<ArrayBuffer>;
         try {
@@ -163,8 +157,7 @@ export function createBrowserPdfTileWorkerController(postMessage: (reply: TBrows
             return;
         }
 
-        const canRetain = retain !== undefined && releaseGeneration === generationAtStart;
-        if (!canRetain) {
+        if (!retain || activePass !== retain) {
             try {
                 const pixels = renderPdfPageTile(tileModule, sliceBytes, request);
                 postValidatedPixels(requestId, request, pixels, false);
@@ -187,7 +180,7 @@ export function createBrowserPdfTileWorkerController(postMessage: (reply: TBrows
                 session.close();
                 session = undefined;
             } else {
-                activeSession = { key: retain.key, id: retain.id, session };
+                activeSession = session;
                 session = undefined;
                 retained = true;
             }

@@ -127,6 +127,24 @@ describe('browserPageOps decodePageImage tile branch', () => {
         releaseTileRender(43);
     });
 
+    it('keeps the next page ready when an earlier tile pass ends during preparation', async () => {
+        const slice = new Blob([await readFile('tests/fixtures/optimize-typeset-photo.pdf')]);
+        const tile = await readFile('public/wasm/evb-pdf-tile.wasm');
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
+        vi.stubGlobal('fetch', async () => new Response(new Uint8Array(tile)));
+        const { createBrowserPdfTileWorkerController } = await import('@app/platform/browser-api/browserPdfTile.worker');
+        const replies: string[] = [];
+        const worker = createBrowserPdfTileWorkerController((reply) => replies.push(reply.status));
+        const render = { type: 'render', request: { ...SAMPLE_TILE_REQUEST, pageNumber: 1 }, retain: { id: 6, key: 'id:6:1' } };
+        const opening = worker.handleMessage({ ...render, requestId: 1, slice });
+        await worker.handleMessage({ type: 'release', id: 5 });
+        await opening;
+        await worker.handleMessage({ ...render, requestId: 2 });
+        await worker.handleMessage({ type: 'release', id: 6 });
+        await worker.handleMessage({ ...render, requestId: 3 });
+        expect(replies).toEqual(['ok', 'ok', 'miss']);
+    });
+
     it('reuses expensive drawing geometry across independent zooms only for identical source, page and slice options', async () => {
         const source = new Blob([new TextEncoder().encode('%PDF-1.7')]);
         let slices = 0;
