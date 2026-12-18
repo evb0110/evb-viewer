@@ -43,10 +43,6 @@ const FLAT_BASELINE_DRIFT_RATIO: f64 = 0.25;
 /// line into reversed or interleaved vertical fragments while keeping every
 /// word's box overlapping its ink.
 const MAX_FLAT_BASELINE_SLOPE: f64 = 0.045;
-/// Maximum end-to-end baseline drift (as a share of line band height) allowed
-/// when flattening a mildly skewed line onto its centered horizontal baseline
-/// (max vertical offset at either margin is half this ratio).
-const MAX_FLAT_CENTERED_DRIFT_RATIO: f64 = 1.20;
 /// Vertical quantization step (as a share of line band height) for sloped
 /// upright lines. Exceeds PDF.js's 0.25 `VERTICAL_SHIFT_RATIO` so PDF.js
 /// flushes a new horizontal span instead of accumulating tens of pixels of
@@ -559,9 +555,10 @@ fn upright_line_word_vertical_bands(
     let line_left = line.bbox[0];
     let step = chosen.band_height * SLOPED_VERTICAL_STEP_RATIO;
     let base_offset = chosen.slope * (chosen.min_mid_x - line_left);
-    let flatten_sloped = chosen.slope != 0.0
-        && chosen.slope.abs() <= MAX_FLAT_BASELINE_SLOPE
-        && chosen.drift <= MAX_FLAT_CENTERED_DRIFT_RATIO * chosen.band_height;
+    // Centering can move either end by at most half a band. Beyond that,
+    // stay on the slope so highlights do not drift onto the adjacent line.
+    let flatten_sloped =
+        chosen.slope.abs() <= MAX_FLAT_BASELINE_SLOPE && chosen.drift <= chosen.band_height;
     let centered_offset = chosen.slope * ((chosen.min_mid_x + chosen.max_mid_x) * 0.5 - line_left);
     let placements = line
         .words
@@ -1222,7 +1219,7 @@ mod tests {
             assert!((frame.height - rtl_frames[0].height).abs() < 1e-6);
         }
 
-        // 3. Large vertical drift (> 1.20 * band_height) still steps along the
+        // 3. Drift exceeding one band height still steps along the
         //    sloped baseline so wide 2-degree lines do not drift off their ink.
         let wide_slope = 0.035;
         let wide_words: Vec<_> = (0..10)

@@ -940,7 +940,8 @@ function loadPdfPageTextModule() {
 
 /**
  * Extract independent viewer text from a PDF using `evb-engine` `search` (`op: 'text'`)
- * projected through `packages/pdf-core/pdfPageText.ts` (`readPdfPageText`, `purpose: 'visible-search'`).
+ * projected through `packages/pdf-core/pdfPageText.ts`. The OCR probe preserves
+ * line-ending hyphens that visible search intentionally joins across lines.
  *
  * @param {{
  *   pdfPath: string,
@@ -948,10 +949,11 @@ function loadPdfPageTextModule() {
  *   server?: ReturnType<typeof createEvbEngineServer>,
  *   binaryPath?: string,
  *   pageNumbers?: readonly number[],
+ *   purpose?: 'visible-search' | 'ocr-probe',
  * }} params
  * @returns {Promise<string[]>}
  */
-export async function extractViewerPageTexts({ pdfPath, scratchDir, server, binaryPath, pageNumbers }) {
+export async function extractViewerPageTexts({ pdfPath, scratchDir, server, binaryPath, pageNumbers, purpose = 'visible-search' }) {
     if (!server && !binaryPath) {
         throw new Error('extractViewerPageTexts requires either an evb-engine server or binaryPath');
     }
@@ -989,7 +991,7 @@ export async function extractViewerPageTexts({ pdfPath, scratchDir, server, bina
                 kind: 'search',
                 options: {
                     op: 'text',
-                    purpose: 'visible-search',
+                    purpose,
                     pages: batch,
                 },
             },
@@ -1022,7 +1024,7 @@ export async function extractViewerPageTexts({ pdfPath, scratchDir, server, bina
                         return structure?.tree ?? null;
                     },
                 };
-                const pageResult = await readPdfPageText(pageAdapter, { purpose: 'visible-search' });
+                const pageResult = await readPdfPageText(pageAdapter, { purpose });
                 if (pageResult.status === 'available') {
                     extracted.push(pageResult.text);
                 } else if (pageResult.reason === 'extraction-failed') {

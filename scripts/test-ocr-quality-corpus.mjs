@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { GlobalFonts } from '@napi-rs/canvas';
+import { tsImport } from 'tsx/esm/api';
 import { resolveExternalPdfOracle } from './externalPdfOracle.mjs';
 import {
     buildOcrJobRequest,
@@ -30,6 +31,7 @@ import {
     evaluateSyriacHistoricalReading,
     measureOcrQuality,
     measureUnicodeMarks,
+    normalizeFaithfulOcrText,
     parseOcrQualityCorpusArgs,
     resolveOcrQualitySelection,
     retainsCriticalToken,
@@ -132,7 +134,7 @@ function describeProbeError(error) {
     return String(error);
 }
 
-async function extractViewerPageText(pdfPath, pageNumbers) {
+async function extractViewerPageText(pdfPath, pageNumbers, purpose = 'visible-search') {
     const viewerScratch = await mkdtemp(join(workDirectory, 'viewer-text-'));
     try {
         return await extractViewerPageTexts({
@@ -141,6 +143,7 @@ async function extractViewerPageText(pdfPath, pageNumbers) {
             server: viewerEngineServer,
             binaryPath: engineBinaryPath,
             pageNumbers,
+            purpose,
         });
     } finally {
         await rm(viewerScratch, { recursive: true, force: true });
@@ -1142,7 +1145,11 @@ async function runEarlyPrintBreviaryCase(caseDirectory) {
         requireEarlyPrintModels: true,
     });
     const searchablePdfText = (await execFileAsync(pdftotext, [result.searchablePdfPath, '-'], { timeout: 30_000 })).stdout;
-    const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
+    // The transcription keeps printed line-end hyphens. Score the saved text
+    // before search joins those words, and check the search result separately.
+    const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1], 'ocr-probe'))[0] ?? '';
+    const searchText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
+    const { normalizeSearchablePageText } = await tsImport('../packages/pdf-core/pdfSearchAlgorithms.ts', import.meta.url);
 
     const rawMetrics = measureOcrQuality(transcription, result.text);
     const viewerMetrics = measureOcrQuality(transcription, viewerText);
@@ -1152,6 +1159,9 @@ async function runEarlyPrintBreviaryCase(caseDirectory) {
     const popplerEarlyPrint = evaluateEarlyPrintReading(transcription, searchablePdfText);
 
     const caseFailures = [];
+    if (normalizeFaithfulOcrText(searchText) !== normalizeFaithfulOcrText(normalizeSearchablePageText(result.text))) {
+        caseFailures.push('visible search text differs from the recognized text after joining line-end hyphenation');
+    }
     if (result.diagnostics.some((diagnostic) => diagnostic.code === 'OCR_EARLY_PRINT_UNAVAILABLE')) {
         caseFailures.push('early-print reread reported OCR_EARLY_PRINT_UNAVAILABLE');
     }
