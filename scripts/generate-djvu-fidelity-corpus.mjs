@@ -84,14 +84,15 @@ async function renderGolden(input, output, page = 1) {
     try {
         const { width, height, dpi } = await doc.getPageInfo(page);
         const scale = Math.min(Math.floor((width * 72) / dpi) / width, Math.floor((height * 72) / dpi) / height);
-        const result = await doc.renderPagePpm(page, {
+        const rendered = await doc.renderPage(page, {
+            pixelFormat: 'rgb',
             targetWidth: Math.max(1, Math.floor(width * scale)),
             targetHeight: Math.max(1, Math.floor(height * scale)),
         });
-        if (!result) {
+        if (!rendered.present || rendered.bytes.byteLength === 0) {
             throw new Error(`Missing page ${page} in ${input}`);
         }
-        await writeFile(output, result.ppm);
+        await writeFile(output, Buffer.concat([Buffer.from(`P6\n${rendered.width} ${rendered.height}\n255\n`, 'ascii'), rendered.bytes]));
     } finally {
         doc.close();
     }

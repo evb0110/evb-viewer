@@ -17,8 +17,8 @@ import type { TRendererHeavyWorkload } from '@contracts/systemPlatformFeature';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 
 /** Lanes admitted by resident bytes, including parked WebAssembly memory or compiled modules. */
-export type TBrowserWeightedWorkerCategory = 'ocr' | 'pdf-image-combine' | 'djvu';
-export type TBrowserHeavyWorkerCategory = 'ocr-preprocess' | 'scan-cleanup' | 'search' | 'page-ops' | TBrowserWeightedWorkerCategory;
+export type TBrowserWeightedWorkerCategory = 'djvu';
+export type TBrowserHeavyWorkerCategory = 'search' | TBrowserWeightedWorkerCategory;
 export type TBrowserHeavyWorkerPriority = 'interactive' | 'batch';
 
 export type TBrowserWorkerCategoryLimit = number | (() => number | undefined);
@@ -56,8 +56,6 @@ export interface IBrowserWeightedLaneLease {
     readonly pinned: boolean;
     /** Charges reported capacity above the active estimate in full. */
     report(bytes: number): void;
-    /** Updates a parked lane's resident charge when ephemeral retained buffers are released or reclaimed. */
-    updateParked?(bytes: number): void;
     /**
      * Frees the slot and keeps `bytes` charged, in one step. `reclaim` ends the
      * idle worker under memory pressure; a lane without one, such as an open
@@ -92,7 +90,7 @@ const MAX_AGGREGATE_HEAVY_WORKERS_DESKTOP = 8;
 
 /**
  * Computes the aggregate concurrent heavy-worker ceiling shared across browser
- * OCR, Scan Cleanup, Search, and PageOps pools.
+ * DjVu and Search worker pools.
  *
  * - Severely constrained devices (`lowMemory` / low performance mode,
  *   `deviceMemory <= 2`, or `<= 2` cores) stay at 2 (1 batch + 1 reserved
@@ -147,13 +145,7 @@ function defaultAbortError(signal?: AbortSignal) {
 }
 
 function categoryToRendererHeavyWorkload(category: TBrowserHeavyWorkerCategory): TRendererHeavyWorkload {
-    if (category === 'scan-cleanup') {
-        return 'scan-cleanup-preview';
-    }
-    if (category === 'djvu') {
-        return 'djvu-decode';
-    }
-    return 'renderer-heavy';
+    return category === 'djvu' ? 'djvu-decode' : 'renderer-heavy';
 }
 
 export interface IBrowserHeavyWorkerAdmissionConfig {
@@ -195,7 +187,7 @@ interface IQueuedWaiter {
 
 /**
  * Shared lightweight aggregate admission owner for heavy browser Web Workers
- * (OCR, Scan Cleanup, Search, PageOps). Preserves synchronous zero-overhead
+ * (DjVu, Search). Preserves synchronous zero-overhead
  * fast-path entry when capacity is free, prioritizes interactive operations
  * over batch work, reserves one slot for interactive requests when `limit > 1`,
  * and supports immediate queue eviction on `AbortSignal`.
@@ -203,12 +195,7 @@ interface IQueuedWaiter {
 export class BrowserHeavyWorkerAdmission {
     private activeCount = 0;
     private readonly activeByCategory: Record<TBrowserHeavyWorkerCategory, number> = {
-        ocr: 0,
-        'ocr-preprocess': 0,
-        'scan-cleanup': 0,
         search: 0,
-        'page-ops': 0,
-        'pdf-image-combine': 0,
         djvu: 0,
     };
     private readonly interactiveQueue: IQueuedWaiter[] = [];
@@ -468,7 +455,6 @@ export class BrowserHeavyWorkerAdmission {
                 return lane.pinnedBy > 0;
             },
             report: (bytes) => this.reportLane(lane, bytes),
-            updateParked: (bytes) => this.updateParkedLane(lane, bytes),
             park: (bytes, reclaim) => this.parkLane(lane, bytes, reclaim),
             release: () => this.releaseLane(lane),
         };
@@ -514,22 +500,6 @@ export class BrowserHeavyWorkerAdmission {
         }
         this.activeResidentBytes += bytes - lane.bytes;
         lane.bytes = bytes;
-    }
-
-    private updateParkedLane(lane: IWeightedLane, bytes: number) {
-        if (lane.state !== 'parked' || !Number.isFinite(bytes)) {
-            return;
-        }
-        const nextBytes = Math.max(0, bytes);
-        if (nextBytes === lane.bytes) {
-            return;
-        }
-        const previousBytes = lane.bytes;
-        this.parkedResidentBytes += nextBytes - previousBytes;
-        lane.bytes = nextBytes;
-        if (nextBytes < previousBytes) {
-            this.drainQueues();
-        }
     }
 
     private parkLane(lane: IWeightedLane, bytes: number, reclaim: (() => void) | undefined) {
@@ -586,11 +556,6 @@ export class BrowserHeavyWorkerAdmission {
         demand.desktopHold = null;
         this.syncLifecycle();
         return lane;
-    }
-
-    /** Re-evaluates queued waiters when an external pool budget (such as threaded WASM) frees room. */
-    public wake() {
-        this.drainQueues();
     }
 
     /** Synchronously acquires a slot when immediately available, or returns `null` when queued admission is needed. */
@@ -925,7 +890,6 @@ export interface IBrowserWorkerLaneMemoryOptions {
 export class BrowserWorkerLaneMemory {
     private lease: IBrowserWeightedLaneLease | null = null;
     private lifetimePeakBytes = 0;
-    private retainedExtraBytes = 0;
     private readonly options: IBrowserWorkerLaneMemoryOptions;
 
     public constructor(options: IBrowserWorkerLaneMemoryOptions) {
@@ -970,13 +934,8 @@ export class BrowserWorkerLaneMemory {
     private acceptLease(lease: IBrowserWeightedLaneLease) {
         if (this.lease !== lease) {
             this.lifetimePeakBytes = 0;
-            this.retainedExtraBytes = 0;
         }
         this.lease = lease;
-    }
-
-    private currentTotalResidentBytes() {
-        return this.lifetimePeakBytes + this.retainedExtraBytes;
     }
 
     /**
@@ -989,27 +948,8 @@ export class BrowserWorkerLaneMemory {
 
     /** Includes measured private memory outside WASM when a worker retains it over its lifetime. */
     public observeResidentBytes(bytes: number | null) {
-        const baseline = Math.max(0, this.residentBytes - this.retainedExtraBytes);
-        this.lifetimePeakBytes = Math.max(this.lifetimePeakBytes, bytes ?? baseline);
-        this.lease?.report(this.currentTotalResidentBytes());
-    }
-
-    /**
-     * Tracks ephemeral worker-retained buffers (such as a canonical PNM kept
-     * between passes) separately from engine lifetime peak so releasing or
-     * reclaiming them lowers parked admission charges immediately.
-     */
-    public setRetainedExtraBytes(bytes: number) {
-        const nextBytes = Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes) : 0;
-        if (nextBytes === this.retainedExtraBytes) {
-            return;
-        }
-        this.retainedExtraBytes = nextBytes;
-        if (this.lease?.state === 'active') {
-            this.lease.report(this.currentTotalResidentBytes());
-        } else if (this.lease?.state === 'parked') {
-            this.lease.updateParked?.(Math.max(BROWSER_PARKED_LANE_FLOOR_BYTES, this.currentTotalResidentBytes()));
-        }
+        this.lifetimePeakBytes = Math.max(this.lifetimePeakBytes, bytes ?? this.residentBytes);
+        this.lease?.report(this.lifetimePeakBytes);
     }
 
     /** Gives the slot back and keeps the lane's worker-lifetime charge, before the result reaches its caller. */
@@ -1017,7 +957,7 @@ export class BrowserWorkerLaneMemory {
         if (this.lease?.state !== 'active') {
             return;
         }
-        this.lease.park(Math.max(BROWSER_PARKED_LANE_FLOOR_BYTES, this.currentTotalResidentBytes()), this.options.reclaim);
+        this.lease.park(Math.max(BROWSER_PARKED_LANE_FLOOR_BYTES, this.lifetimePeakBytes), this.options.reclaim);
     }
 
     /** Ends the lane's charge once its worker has ended (or never started). */
@@ -1025,7 +965,6 @@ export class BrowserWorkerLaneMemory {
         this.lease?.release();
         this.lease = null;
         this.lifetimePeakBytes = 0;
-        this.retainedExtraBytes = 0;
     }
 
     /** Settles a lane whose operation ended without a reply: parks a live worker, else ends the charge. */

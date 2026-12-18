@@ -14,7 +14,6 @@ import {
     WASM_MEMORY_HIGH_WATER_WEBKIT_BYTES,
 } from '@app/platform/browser/loadWasmWithDeadline';
 import { createWasmIdentityObserver } from '@app/platform/browser/wasmEngineIdentity';
-import { settleBrowserWorkerResult } from '@app/platform/browser-api/settleBrowserWorkerResult';
 import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
 
 const WASM_HEADER = Uint8Array.of(0, 97, 115, 109);
@@ -208,22 +207,6 @@ describe('loadWasmWithDeadline', () => {
         await expect(observer.observe!(Promise.resolve(sha256(WASM_WITH_CUSTOM_SECTION)))).rejects.toMatchObject({
             code: 'native-failure',
         });
-    });
-
-    it.each([null, undefined, 'a'.repeat(64)])('validates worker identity %s before resolving stamped output', (engineSha256) => {
-        const pending = { requestType: 'combinePdfs', resolveData: vi.fn(() => true), reject: vi.fn(), onEngineIdentity: vi.fn() };
-        const requests = new Map([[1, pending]]);
-        const settled = vi.fn();
-        settleBrowserWorkerResult(requests, { id: 1, type: 'combinePdfs', ok: true, data: new Uint8Array(1), engineSha256 }, settled);
-        if (engineSha256) {
-            expect(pending.onEngineIdentity).toHaveBeenCalledWith(engineSha256);
-            expect(pending.resolveData).toHaveBeenCalledOnce();
-            expect(pending.reject).not.toHaveBeenCalled();
-        } else {
-            expect(pending.resolveData).not.toHaveBeenCalled();
-            expect(pending.reject).toHaveBeenCalledWith(expect.objectContaining({ code: 'native-failure' }));
-        }
-        expect(settled).toHaveBeenCalledOnce();
     });
 });
 

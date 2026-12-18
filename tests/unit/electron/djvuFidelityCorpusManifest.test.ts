@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createDjvuEngine, type IDjvuEngine } from '@djvu-core/djvuEngine';
-import { encodePpmP6 } from '@djvu-core/djvuPnm';
 import { readDjvuSourceLayout } from '@djvu-core/djvuSourceLayout';
 
 const DJVU_TEST_TIMEOUT_MS = 20_000;
@@ -48,7 +47,7 @@ describe('generated DjVu fidelity goldens (DjVu WASM)', () => {
                         targetWidth,
                         targetHeight,
                     });
-                    const ppm = Buffer.from(encodePpmP6(rendered.width, rendered.height, rendered.bytes));
+                    const ppm = Buffer.concat([Buffer.from(`P6\n${rendered.width} ${rendered.height}\n255\n`, 'ascii'), rendered.bytes]);
                     expect(ppm).toEqual(await readFile(resolve(corpusDirectory, 'goldens', golden)));
                 } finally {
                     doc.close();

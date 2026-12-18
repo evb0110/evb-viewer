@@ -108,17 +108,17 @@ describe('RendererHeavyWorkController', () => {
 
         try {
             expect(controller.hasActiveWork()).toBe(false);
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
+            expect(controller.hasActiveWork('renderer-heavy')).toBe(false);
 
             const grant = await controller.acquire(
                 sender,
-                { cycleId: 'cycle-1', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-1', workload: 'renderer-heavy' },
                 { senderFrame: sender.mainFrame },
             );
             expect(grant.cycleId).toBe('cycle-1');
             expect(grant.generation).toBe(1);
             expect(controller.hasActiveWork()).toBe(true);
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
+            expect(controller.hasActiveWork('renderer-heavy')).toBe(true);
             expect(controller.hasActiveWork('djvu-decode')).toBe(false);
             expect(broker.getSnapshot()).toMatchObject({
                 active: 1,
@@ -198,12 +198,12 @@ describe('RendererHeavyWorkController', () => {
             );
             const second = controller.acquire(
                 sender,
-                { cycleId: 'cycle-shared', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-shared', workload: 'renderer-heavy' },
                 { senderFrame: sender.mainFrame, signal: abort2.signal },
             );
 
             expect(broker.getSnapshot().queued).toBe(1);
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
+            expect(controller.hasActiveWork('renderer-heavy')).toBe(true);
 
             // Aborting only one waiter keeps the queued broker request alive for the sibling waiter.
             abort1.abort();
@@ -231,7 +231,7 @@ describe('RendererHeavyWorkController', () => {
             const abort3 = new AbortController();
             const canceled = controller.acquire(
                 sender,
-                { cycleId: 'cycle-cancel', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-cancel', workload: 'renderer-heavy' },
                 { senderFrame: sender.mainFrame, signal: abort3.signal },
             );
             expect(broker.getSnapshot().queued).toBe(1);
@@ -355,7 +355,7 @@ describe('RendererHeavyWorkController', () => {
         try {
             const grant = await controller.acquire(
                 sender,
-                { cycleId: 'cycle-nav', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-nav', workload: 'renderer-heavy' },
                 { senderFrame: sender.mainFrame },
             );
             const activeRun = controller.getActiveRunContext(sender, {
@@ -447,7 +447,7 @@ describe('RendererHeavyWorkController', () => {
         try {
             const grant = await controller.acquire(
                 sender,
-                { cycleId: 'cycle-native-child', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-native-child', workload: 'renderer-heavy' },
                 { senderFrame: sender.mainFrame },
             );
             const activeRun = controller.getActiveRunContext(sender, {
@@ -498,7 +498,7 @@ describe('RendererHeavyWorkController', () => {
             // Window A bursts into the single heavy-interactive CPU/process slot while staying within bulk memory/I/O.
             const grantA = await controller.acquire(
                 windowA,
-                { cycleId: 'win-a-1', workload: 'scan-cleanup-preview' },
+                { cycleId: 'win-a-1', workload: 'renderer-heavy' },
                 { senderFrame: windowA.mainFrame },
             );
             expect(broker.getSnapshot()).toMatchObject({
@@ -599,7 +599,7 @@ describe('RendererHeavyWorkController', () => {
 
             // Subsequent work in the same window must acquire cleanly without queueing forever.
             replyGate.resolve();
-            const nextHold = await client.acquire('scan-cleanup-preview');
+            const nextHold = await client.acquire('renderer-heavy');
             expect(broker.getSnapshot()).toMatchObject({ active: 1, queued: 0 });
 
             // A mismatched cycleId without leaseId must never release a different active cycle.
@@ -767,7 +767,7 @@ describe('RendererHeavyWorkController', () => {
 
             const first = await controller.acquire(
                 sender,
-                { cycleId: 'cycle-proof-1', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-proof-1', workload: 'renderer-heavy' },
                 { senderFrame: sender.mainFrame },
             );
             const activeRun = controller.getActiveRunContext(sender, {
@@ -830,7 +830,7 @@ describe('RendererHeavyWorkController', () => {
         try {
             const grant = await controller2.acquire(
                 sender2,
-                { cycleId: 'cycle-proof-dispose', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-proof-dispose', workload: 'renderer-heavy' },
                 { senderFrame: sender2.mainFrame },
             );
             const activeRun = controller2.getActiveRunContext(sender2, {
@@ -884,7 +884,7 @@ describe('RendererHeavyWorkController', () => {
 
         try {
             const abortController = new AbortController();
-            const acquirePromise = client.acquire('scan-cleanup-preview', { signal: abortController.signal });
+            const acquirePromise = client.acquire('renderer-heavy', { signal: abortController.signal });
 
             // Wait for main to grant, then release the IPC reply promise and abort on the
             // exact microtask after startPendingAcquire assigns currentCycle and before
@@ -980,7 +980,7 @@ describe('RendererHeavyWorkController', () => {
             // Start a preview acquire that is still in flight to main (pendingAcquire !== null).
             gateNextAcquire = true;
             const previewAbort = new AbortController();
-            const pendingPreview = client.acquire('scan-cleanup-preview', { signal: previewAbort.signal });
+            const pendingPreview = client.acquire('renderer-heavy', { signal: previewAbort.signal });
             await Promise.resolve();
             expect(client.getSnapshot().pendingAcquire).toBe(true);
 
@@ -1014,145 +1014,6 @@ describe('RendererHeavyWorkController', () => {
         }
     });
 
-    it('clears scan-cleanup-preview workload immediately on preview hold release while DjVu keeps the shared lease, and on navigation fence', async () => {
-        const broker = createLowHostBroker();
-        const controller = new RendererHeavyWorkController({ broker });
-        const sender = createFakeSender(27);
-        const bridge: IDesktopRendererHeavyWorkBridge = {
-            acquireRendererHeavyWork: (request, options) =>
-                controller.acquire(sender, request, { senderFrame: sender.mainFrame, signal: options?.signal }),
-            releaseRendererHeavyWork: (request) => controller.release(sender, request, { senderFrame: sender.mainFrame }),
-        };
-        const client = new RendererHeavyWorkClient(() => bridge);
-
-        try {
-            // Case 1: DjVu holds the shared cycle; preview joins and then finishes while DjVu remains active.
-            const djvuHold = await client.acquire('djvu-decode');
-            expect(controller.hasActiveWork('djvu-decode')).toBe(true);
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-
-            const previewHold = await client.acquire('scan-cleanup-preview');
-            await flushMicrotasks();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
-
-            await previewHold.release();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-            expect(controller.hasActiveWork('djvu-decode')).toBe(true);
-            expect(controller.hasActiveWork()).toBe(true);
-            expect(broker.getSnapshot().active).toBe(1);
-
-            // Re-acquiring preview on the same shared cycle re-marks it active, and releasing clears it again.
-            const secondPreviewHold = await client.acquire('scan-cleanup-preview');
-            await flushMicrotasks();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
-            await secondPreviewHold.release();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-            await djvuHold.release();
-            expect(broker.getSnapshot().active).toBe(0);
-
-            // Case 2: Preview starts the cycle first, DjVu joins second, then preview finishes first.
-            const firstPreview = await client.acquire('scan-cleanup-preview');
-            const secondDjvu = await client.acquire('djvu-decode');
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
-            await firstPreview.release();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-            expect(broker.getSnapshot().active).toBe(1);
-            await secondDjvu.release();
-            expect(broker.getSnapshot().active).toBe(0);
-
-            // Case 3: Navigation-fenced preview cycle clears hasActiveWork('scan-cleanup-preview') immediately
-            // even while the broker retains the window lease until commit.
-            const fencedPreview = await client.acquire('scan-cleanup-preview');
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
-            sender.emitNavigation(false, true);
-            expect(broker.getSnapshot().active).toBe(1);
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-            expect(controller.hasActiveWork()).toBe(false);
-            sender.emitNavigationCommit();
-            await fencedPreview.release();
-            expect(broker.getSnapshot().active).toBe(0);
-        } finally {
-            client.reset();
-            controller.dispose();
-        }
-    });
-
-    it('clears scan-cleanup-preview immediately when a queued preview aborts while a shared DjVu acquire is still pending broker grant', async () => {
-        const broker = createLowHostBroker();
-        const controller = new RendererHeavyWorkController({ broker });
-        const sender = createFakeSender(28);
-        let forwardSignal = true;
-        const bridge: IDesktopRendererHeavyWorkBridge = {
-            acquireRendererHeavyWork: (request, options) =>
-                controller.acquire(sender, request, {
-                    senderFrame: sender.mainFrame,
-                    ...(forwardSignal ? { signal: options?.signal } : {}),
-                }),
-            releaseRendererHeavyWork: (request) => controller.release(sender, request, { senderFrame: sender.mainFrame }),
-        };
-        const client = new RendererHeavyWorkClient(() => bridge);
-
-        const blocker = await broker.acquire({
-            ownerId: 'conversion-blocker',
-            kind: 'scan-cleanup-conversion',
-            priority: 'user',
-            memoryAdmissionTimeoutMs: null,
-            resources: { cpuTokens: 1, estimatedResidentBytes: 2 * GIB, nativeProcesses: 1, ioWeight: 1 },
-        });
-
-        try {
-            // 1. DjVu starts queued acquire (broker grant held pending by blocker).
-            const djvuPromise = client.acquire('djvu-decode');
-            await flushMicrotasks();
-            expect(broker.getSnapshot()).toMatchObject({ active: 1, queued: 1 });
-            expect(controller.hasActiveWork('djvu-decode')).toBe(true);
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-
-            // 2. Preview joins the pending DjVu cycle -> main immediately reports scan-cleanup-preview active.
-            const previewAbort = new AbortController();
-            const previewPromise = client.acquire('scan-cleanup-preview', { signal: previewAbort.signal });
-            await flushMicrotasks();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
-
-            // 3. Preview aborts while DjVu is STILL waiting for broker grant ->
-            //    scan-cleanup-preview clears immediately BEFORE DjVu is granted.
-            previewAbort.abort();
-            await expect(previewPromise).rejects.toMatchObject({ name: 'AbortError' });
-            await flushMicrotasks();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-            expect(controller.hasActiveWork('djvu-decode')).toBe(true);
-            expect(broker.getSnapshot()).toMatchObject({ active: 1, queued: 1 });
-
-            // 4. Even on a transport that drops acquire signal forwarding, workload retirement is not
-            //    blocked behind the pending acquire reply and still clears scan-cleanup-preview before grant.
-            forwardSignal = false;
-            const previewAbort2 = new AbortController();
-            const previewPromise2 = client.acquire('scan-cleanup-preview', { signal: previewAbort2.signal });
-            await flushMicrotasks();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(true);
-            previewAbort2.abort();
-            await expect(previewPromise2).rejects.toMatchObject({ name: 'AbortError' });
-            await flushMicrotasks();
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-            forwardSignal = true;
-
-            // 5. Grant DjVu -> scan-cleanup-preview stays cleared while DjVu holds the lease.
-            blocker.release();
-            const djvuHold = await djvuPromise;
-            expect(controller.hasActiveWork('scan-cleanup-preview')).toBe(false);
-            expect(controller.hasActiveWork('djvu-decode')).toBe(true);
-            expect(broker.getSnapshot()).toMatchObject({ active: 1, queued: 0 });
-
-            await djvuHold.release();
-            expect(broker.getSnapshot()).toMatchObject({ active: 0, queued: 0 });
-            expect(controller.hasActiveWork()).toBe(false);
-        } finally {
-            blocker.release();
-            client.reset();
-            controller.dispose();
-        }
-    });
-
     it('keeps the replacement main frame registered in window state when the main frame swaps without a navigation event', async () => {
         const broker = createLowHostBroker();
         const controller = new RendererHeavyWorkController({ broker });
@@ -1162,7 +1023,7 @@ describe('RendererHeavyWorkController', () => {
             const frame1 = sender.mainFrame!;
             const firstGrant = await controller.acquire(
                 sender,
-                { cycleId: 'cycle-frame-1', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-frame-1', workload: 'renderer-heavy' },
                 { senderFrame: frame1 },
             );
             const firstRun = controller.getActiveRunContext(sender, { leaseId: firstGrant.leaseId, senderFrame: frame1 });
@@ -1174,7 +1035,7 @@ describe('RendererHeavyWorkController', () => {
 
             const secondGrant = await controller.acquire(
                 sender,
-                { cycleId: 'cycle-frame-2', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-frame-2', workload: 'renderer-heavy' },
                 { senderFrame: frame2 },
             );
             expect(firstRun?.isCurrent()).toBe(false);
@@ -1221,7 +1082,7 @@ describe('RendererHeavyWorkController', () => {
         try {
             const firstGrant = await controller.acquire(
                 sender,
-                { cycleId: 'cycle-unproven-preview', workload: 'scan-cleanup-preview' },
+                { cycleId: 'cycle-unproven-preview', workload: 'renderer-heavy' },
                 { senderFrame: sender.mainFrame },
             );
             const firstRun = controller.getActiveRunContext(sender, {
@@ -1321,7 +1182,7 @@ describe('RendererHeavyWorkController', () => {
             sender.emitNavigation(false, true);
             sender.emitNavigationFail(true);
 
-            const nextHoldPromise = client.acquire('scan-cleanup-preview');
+            const nextHoldPromise = client.acquire('renderer-heavy');
             await Promise.resolve();
             expect(client.getSnapshot().activeHolds).toBe(1);
             await firstHold.release();
@@ -1338,7 +1199,7 @@ describe('RendererHeavyWorkController', () => {
             expect(broker.getSnapshot().parked.tokens).toBe(1);
 
             failNextAcquire = true;
-            const failedAcquire = client.acquire('scan-cleanup-preview');
+            const failedAcquire = client.acquire('renderer-heavy');
             unregister();
             failGate.resolve();
             await expect(failedAcquire).rejects.toThrow('Transport timeout stripped across contextBridge');

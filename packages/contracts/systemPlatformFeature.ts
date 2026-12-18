@@ -4,7 +4,7 @@ import * as v from 'valibot';
 
 const MAX_RENDERER_HEAVY_WORK_ID_LENGTH = 128;
 
-export const RENDERER_HEAVY_WORKLOADS = ['scan-cleanup-preview', 'djvu-decode', 'renderer-heavy'] as const;
+export const RENDERER_HEAVY_WORKLOADS = ['djvu-decode', 'renderer-heavy'] as const;
 export type TRendererHeavyWorkload = (typeof RENDERER_HEAVY_WORKLOADS)[number];
 
 const OMITTED_BROWSER_METHOD = {

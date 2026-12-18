@@ -151,29 +151,4 @@ describe('main host resource profile', () => {
         });
         expect(getHostResourceProfileSnapshot().gpuStatus?.gpu_compositing).toBe('disabled_software');
     });
-
-    it('honors EVB_TEST_HOST_RAM_MB only when EVB_AUTOMATION_USER_DATA_DIR is set', async () => {
-        const { resolveEffectiveHostTotalRamBytes } = await import('@node-runtime/resolveEffectiveHostTotalRamBytes');
-        const readHostRam = () => 16 * GIB;
-
-        expect(resolveEffectiveHostTotalRamBytes({ EVB_TEST_HOST_RAM_MB: '3072' }, readHostRam)).toBe(16 * GIB);
-        expect(
-            resolveEffectiveHostTotalRamBytes(
-                {
-                    EVB_AUTOMATION_USER_DATA_DIR: '/tmp/evb-auto',
-                    EVB_TEST_HOST_RAM_MB: '3072',
-                },
-                readHostRam,
-            ),
-        ).toBe(3072 * 1024 * 1024);
-        expect(
-            resolveEffectiveHostTotalRamBytes(
-                {
-                    EVB_AUTOMATION_USER_DATA_DIR: '/tmp/evb-auto',
-                    EVB_TEST_HOST_RAM_MB: '128',
-                },
-                readHostRam,
-            ),
-        ).toBe(16 * GIB);
-    });
 });
