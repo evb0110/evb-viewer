@@ -123,6 +123,13 @@ export default {
             selectLabel: 'Select installer',
             details: '{name} · {size}',
             downloadSelected: 'Download selected installer',
+            stableRelease: 'Stable release on GitHub',
+            nightly: {
+                title: 'Nightly downloads',
+                hint: 'Preview builds may contain bugs. Choose the regular download above for everyday use.',
+                androidHint: 'On Android, switching back to Stable requires a newer Stable build.',
+                all: 'All Nightly downloads and release notes on GitHub',
+            },
             noArtifacts: 'No installers are available for this release yet.',
             recommended: 'Recommended',
             mirror: 'Mirror',

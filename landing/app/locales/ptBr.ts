@@ -124,6 +124,13 @@ export default {
             selectLabel: 'Selecionar instalador',
             details: '{name} · {size}',
             downloadSelected: 'Baixar instalador selecionado',
+            stableRelease: 'Versão estável no GitHub',
+            nightly: {
+                title: 'Downloads Nightly',
+                hint: 'As versões de teste podem conter erros. Para uso diário, escolha o download normal acima.',
+                androidHint: 'No Android, só é possível voltar a instalar a versão estável quando houver uma versão estável mais recente.',
+                all: 'Todos os downloads e notas da versão Nightly no GitHub',
+            },
             noArtifacts: 'Nenhum artefato de instalador encontrado na versão mais recente.',
             recommended: 'Recomendado',
             mirror: 'Espelho',
