@@ -16,6 +16,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
     const download = vi.fn(async () => ({ started: true }));
     const defer = vi.fn(async () => {});
     const install = vi.fn(async () => ({ started: true }));
+    const setChannel = vi.fn();
     const getState = vi.fn(async () => ({ ...base, origin: 'auto' as const }));
     setBrowserPlatformApi(
         createElectronPlatformApiFixture({
@@ -44,9 +45,11 @@ it('checks beyond a staged web update and leaves the system install retry under 
                 return () =>
                     ui.isUpdateSupported.value
                         ? h(SettingsUpdatesPanel, {
+                              channelState: { supported: true, channel: 'stable', buildChannel: 'stable' },
                               status: ui.status.value,
                               focusUpdates: focusUpdates.value,
                               isCheckInProgress: ui.isCheckInProgress.value,
+                              onChannel: setChannel,
                               onCheck: ui.checkForUpdates,
                               onDownload: ui.downloadUpdate,
                               onInstall: ui.installUpdateNow,
@@ -65,6 +68,15 @@ it('checks beyond a staged web update and leaves the system install retry under 
     });
     app.component('AppBadge', { render: () => null });
     app.component(
+        'AppFormField',
+        defineComponent({
+            setup:
+                (_, { slots }) =>
+                () =>
+                    h('div', slots.default?.()),
+        }),
+    );
+    app.component(
         'AppButton',
         defineComponent({
             props: { label: String },
@@ -78,6 +90,11 @@ it('checks beyond a staged web update and leaves the system install retry under 
         return node!;
     };
     const status = () => host.querySelector('[role="status"]')?.textContent;
+    const nightlyChannel = () => {
+        const node = host.querySelector<HTMLButtonElement>('[aria-label="updates.nightly"]');
+        expect(node, 'updates.nightly').not.toBeNull();
+        return node!;
+    };
     const push = async (patch: Partial<IAppUpdateStatus>) => {
         publish({ ...base, ...patch });
         await nextTick();
@@ -97,9 +114,16 @@ it('checks beyond a staged web update and leaves the system install retry under 
     expect(scroll).toHaveBeenCalledOnce();
     expect(install).not.toHaveBeenCalled();
     await push({ phase: 'checking' });
+    expect(status()).toBe('updates.checkingStatus');
+    expect(nightlyChannel().disabled).toBe(true);
     expect(button('updates.checkingAction').disabled).toBe(true);
     button('updates.checkingAction').click();
     await push({ phase: 'checking', origin: 'auto', requestedHere: false });
+    expect(status()).toBe('updates.checkingStatus');
+    expect(nightlyChannel().disabled).toBe(true);
+    nightlyChannel().click();
+    expect(setChannel).not.toHaveBeenCalled();
+    expect(button('settings.checkForUpdates').disabled).toBe(false);
     button('settings.checkForUpdates').click();
     await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
     await push({ phase: 'downloading', origin: 'auto', androidPayload: 'web', percent: 12 });
@@ -111,7 +135,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
     expect(download).toHaveBeenCalledOnce();
     await push({ phase: 'downloading', percent: 37 });
     expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('37');
-    expect(host.querySelector('button')).toBeNull();
+    expect(host.querySelector('.settings-updates-actions button')).toBeNull();
     await push({ phase: 'downloading', androidPayload: 'apk', androidCanCancel: true, percent: 37 });
     button('androidShell.cancel').click();
     expect(defer).toHaveBeenCalledOnce();
@@ -155,7 +179,7 @@ it('checks beyond a staged web update and leaves the system install retry under 
     expect(status()).toBe('updates.unsupportedDescription');
     button('settings.checkForUpdates');
     await push({ phase: 'unsupported', reason: 'signed-build-required' });
-    expect(host.querySelector('button')).toBeNull();
+    expect(host.querySelector('.settings-updates-actions button')).toBeNull();
 });
 
 it('only shows the channel picker on supported desktop builds and explains why Stable cannot downgrade', async () => {
