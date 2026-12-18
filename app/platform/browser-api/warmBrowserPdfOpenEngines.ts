@@ -9,6 +9,9 @@ export function warmBrowserPdfOpenEngines() {
         return;
     }
     prefetch = new AbortController();
+    // Frozen pages cannot drain the response. A late WASM download alone can
+    // exceed Chromium's history cache buffer and force a full reload on Back.
+    globalThis.addEventListener?.('pagehide', stopPrefetchingBrowserPdfOpenEngines, { once: true, signal: prefetch.signal });
     const path = browserWasmPath('evb-engine.wasm');
     void fetch(path, { priority: 'low', signal: prefetch.signal })
         .then((response) => response.body?.pipeTo(new WritableStream()))

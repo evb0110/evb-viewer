@@ -379,9 +379,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     if (signal.aborted || isAbortError(error)) {
                         throw error;
                     }
-                    if (isBrowserOcrStorageFullError(error)) {
-                        throw new BrowserOcrJobError('OCR_STORAGE_QUOTA_EXCEEDED', getErrorMessage(error));
-                    }
                     BrowserLogger.warn('ocr', 'Optional early-print OCR model unavailable; continuing without it', {
                         code,
                         error: getErrorMessage(error),
@@ -426,9 +423,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             } catch (error) {
                 if (signal.aborted || isAbortError(error)) {
                     throw error;
-                }
-                if (isBrowserOcrStorageFullError(error)) {
-                    throw new BrowserOcrJobError('OCR_STORAGE_QUOTA_EXCEEDED', getErrorMessage(error));
                 }
                 BrowserLogger.warn('ocr', 'Cached optional early-print OCR model could not be read; continuing without it', {
                     code,

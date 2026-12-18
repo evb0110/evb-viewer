@@ -93,12 +93,23 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     let settings = options.resolve();
     let original_bytes = host.input_len(0)?;
     if original_bytes > MAX_ENCODED_PDF_BYTES as u64 {
+        if settings.mode == OptimizeMode::Lossy {
+            return Err(domain_error(
+                NativeErrorCode::TooLarge,
+                format!(
+                    "Encoded PDF input ({original_bytes} bytes) exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
+                ),
+            ));
+        }
+        #[cfg(target_family = "wasm")]
         return Err(domain_error(
             NativeErrorCode::TooLarge,
             format!(
                 "Encoded PDF input ({original_bytes} bytes) exceeds the {MAX_ENCODED_PDF_BYTES}-byte admission ceiling"
             ),
         ));
+        #[cfg(not(target_family = "wasm"))]
+        return optimize_lossless_file_backed(host, options, &settings, original_bytes);
     }
     let mut input = host.input(0)?;
     let facts = pdf_conformance_facts_from_source(&input.as_slice(), original_bytes, false)?;
@@ -201,6 +212,184 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
             file.flush()?;
             (OptimizeOutcome::Ready, None, notes)
         }
+    };
+    host.progress(total, total)?;
+    Ok(Report {
+        outcome,
+        preset: options.preset,
+        original_bytes,
+        optimized_bytes,
+        page_count,
+        optimized_pages,
+        diagnostics,
+        validation_error,
+        warnings,
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct LazyCountingOutput<'a, H> {
+    host: &'a H,
+    file: Option<Box<dyn Write + 'a>>,
+    written: u64,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl<H: Host> Write for LazyCountingOutput<'_, H> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self.file.insert(self.host.create("output")?),
+        };
+        let n = file.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.file {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn optimize_lossless_file_backed(
+    host: &impl Host,
+    options: &OptimizeOptions,
+    settings: &Settings,
+    original_bytes: u64,
+) -> Result<Report> {
+    use crate::job_source::{scratch_source, ChainedSource};
+    use crate::structure::{execute_sources, Operation};
+    use evb_pdf_reader::pdf_source::RangeCacheSource;
+
+    let source = job_source(host, 0);
+    let facts =
+        pdf_conformance_facts_from_source(&RangeCacheSource::new(&source), original_bytes, false)?;
+    let remove = options.remove_pdfa.unwrap_or(false);
+    if let Some(reason) = refusal(
+        facts.is_signed,
+        facts.is_encrypted,
+        facts.pdfa_level.as_deref(),
+        facts.has_xfa,
+        remove,
+    ) {
+        return Err(format!(
+            "Optimize PDF does not rewrite a {reason}: it would no longer be one."
+        )
+        .into());
+    }
+    let strip_pdfa = remove && facts.pdfa_level.is_some();
+    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
+    let page_count = PageTreeResolver::new(&pdf.document)?.page_count();
+    let total = page_count * 2 + 4;
+    host.progress(total - 3, total)?;
+
+    let mut diagnostics = OptimizeDiagnostics::default();
+    let mut changed = BTreeSet::new();
+    let mut appended = Vec::new();
+    if settings.lossless_image_optimization || settings.strip_thumbnails || strip_pdfa {
+        let instructions = RecompressImagesFile {
+            lossless_only: true,
+            target_dpi: None,
+            quality: settings.jpeg_quality,
+            max_byte_ratio: 1.0,
+            skip_pages: if !settings.lossless_image_optimization {
+                (1..=page_count).collect()
+            } else {
+                Vec::new()
+            },
+            color_mode: RecompressColorMode::Original,
+            recompress_flate_images: false,
+            image_scale: None,
+            strip_thumbnails: settings.strip_thumbnails,
+            strip_pdfa,
+        };
+        let mut base = pdf.take_append_base()?;
+        let report = recompress_images_with_pin_budget(
+            &mut base,
+            Some(&pdf as StructuralSource),
+            &instructions,
+            MAX_PIN_TRAVERSAL_NODES,
+            || Ok(host.progress(total - 3, total)?),
+        )?;
+        if report.changed {
+            appended = appended_revision_bytes(&mut base)?;
+        }
+        changed.extend(report.changed_pages);
+        let s = report.summary;
+        diagnostics.recompressed_images += s.jpeg_recompressed;
+        diagnostics.flate_converted_images += s.flate_converted;
+        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
+        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
+        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+    }
+    drop(pdf);
+
+    let optimized_pages = changed.len() as u32;
+    diagnostics.changed_page_numbers = changed.into_iter().take(50).collect();
+    host.progress(total - 2, total)?;
+
+    let chained = ChainedSource {
+        base: &source,
+        base_len: original_bytes,
+        tail: &appended,
+    };
+    let chained_len = original_bytes
+        .checked_add(appended.len() as u64)
+        .ok_or("Optimized PDF size overflow")?;
+    let mut out = LazyCountingOutput {
+        host,
+        file: None,
+        written: 0,
+    };
+    let rewrite_result = execute_sources(
+        &Operation::OptimizeRewrite { recompress: true },
+        &[(chained, chained_len)],
+        &mut out,
+    );
+    if let Err(error) = rewrite_result {
+        let created = out.file.is_some();
+        drop(out);
+        if created {
+            let _ = host.remove("output");
+        }
+        return Err(error);
+    }
+    out.flush()?;
+    let optimized_bytes = out.written;
+    drop(out);
+    drop(appended);
+
+    host.progress(total - 1, total)?;
+    let checked = execute_sources(
+        &Operation::Check,
+        &[(scratch_source(host, "output"), optimized_bytes)],
+        &mut std::io::sink(),
+    )
+    .and_then(|report| {
+        if report.page_count != page_count {
+            Err("Optimize changed the page count".into())
+        } else {
+            Ok(report.warnings)
+        }
+    });
+    let (outcome, validation_error, warnings) = match checked {
+        Err(error) => {
+            let _ = host.remove("output");
+            (
+                OptimizeOutcome::Invalid,
+                Some(error.to_string()),
+                Vec::new(),
+            )
+        }
+        Ok(notes) if optimized_bytes >= original_bytes => {
+            let _ = host.remove("output");
+            (OptimizeOutcome::NotSmaller, None, notes)
+        }
+        Ok(notes) => (OptimizeOutcome::Ready, None, notes),
     };
     host.progress(total, total)?;
     Ok(Report {

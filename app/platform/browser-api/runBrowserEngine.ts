@@ -121,7 +121,13 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
                     ports.push(data.port);
                     data.port.onmessage = (fault: MessageEvent<string>) => reject(new Error(fault.data));
                 } else if (data.type === 'error') {
-                    reject(data.code === 'storage-full' ? new DOMException(data.message, 'QuotaExceededError') : engineError(data));
+                    reject(
+                        data.code === 'storage-full'
+                            ? new DOMException(data.message, 'QuotaExceededError')
+                            : data.code === 'NotReadableError'
+                              ? new DOMException(data.message, 'NotReadableError')
+                              : engineError(data),
+                    );
                 } else if (data.type === 'progress') {
                     options.onProgress?.(data.completed, data.total);
                 } else {
@@ -172,7 +178,41 @@ async function runService(job: Exclude<Job, { kind: 'fingerprint' }>, inputs: re
 }
 
 // WebAssembly address space belongs to one document operation at a time.
-let idle = Promise.resolve();
+let workerBusy = false;
+const engineQueue: Array<() => void> = [];
+
+function releaseEngineTurn() {
+    const next = engineQueue.shift();
+    if (next) {
+        next();
+    } else {
+        workerBusy = false;
+    }
+}
+
+function acquireEngineTurn(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (!workerBusy) {
+        workerBusy = true;
+        return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+            const index = engineQueue.indexOf(grant);
+            if (index >= 0) {
+                engineQueue.splice(index, 1);
+            }
+            reject(signal?.reason);
+        };
+        const grant = () => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        };
+        engineQueue.push(grant);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
 export function runBrowserEngine<K extends Job['kind']>(
     job: { kind: K } & Extract<Job, { kind: K }>,
     inputs: readonly Blob[],
@@ -190,10 +230,11 @@ export async function runBrowserEngine(job: Job, inputs: readonly Blob[], option
     ) {
         return runService(job, inputs, options);
     }
-    const result = idle.then(() => runWorker(job, inputs, options));
-    idle = result.then(
-        () => undefined,
-        () => undefined,
-    );
-    return result;
+    await acquireEngineTurn(options.signal);
+    try {
+        options.signal?.throwIfAborted();
+        return await runWorker(job, inputs, options);
+    } finally {
+        releaseEngineTurn();
+    }
 }

@@ -303,10 +303,10 @@ fn import<S: ByteSource>(
         let mut object = doc.objects[&id].clone();
         if !primary {
             if let Object::Dictionary(annotation) = &mut object {
-                // qpdf rebuilds imported appearances. A zero-byte normal
-                // appearance triggers viewer synthesis there; retaining the
-                // empty, unfiltered form instead suppresses it in Poppler.
+                // An empty imported form normally needs viewer synthesis.
+                // Legacy note markers use it to suppress FreeText painting.
                 if annotation.has_type(b"Annot")
+                    && !crate::is_free_text_note_marker_candidate(doc, annotation)
                     && annotation
                         .get_deref(b"AP", doc)
                         .and_then(Object::as_dict)
@@ -314,9 +314,11 @@ fn import<S: ByteSource>(
                             ap.len() == 1
                                 && ap.get(b"N").and_then(|n| doc.dereference(n)).is_ok_and(
                                     |(n_id, n_obj)| {
-                                        n_obj.as_stream().is_ok_and(|s| match n_id {
-                                            Some(stream_id) => input.stream_is_empty(stream_id, s),
-                                            None => s.content.is_empty(),
+                                        n_obj.as_stream().is_ok_and(|stream| {
+                                            n_id.and_then(|id| input.stream_range(id)).map_or(
+                                                stream.content.is_empty(),
+                                                |(_, len)| len == 0,
+                                            )
                                         })
                                     },
                                 )
