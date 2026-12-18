@@ -1890,6 +1890,43 @@ fn bloom_fold_char_is_sound_for_every_unicode_case_fold_in_regex() {
 }
 
 #[test]
+fn bloom_keys_agree_across_every_case_class_but_iota() {
+    let keys = |character: char| {
+        let mut keys = Vec::new();
+        emit_bloom_keys(character, &mut |key| keys.push(key));
+        keys
+    };
+    let mut differing = BTreeSet::new();
+    for character in (0u32..=0x10_ffff).filter_map(char::from_u32) {
+        // Reordering moves only marks, so dropping them commutes with it.
+        assert!(
+            canonical_combining_class(character) == 0 || is_combining_mark(character),
+            "U+{:04X}",
+            character as u32
+        );
+        // Neither queries nor pages keep presentation ligatures.
+        if fold_search_ligature(character).is_some() {
+            continue;
+        }
+        let mut class =
+            regex_syntax::hir::ClassUnicode::new([regex_syntax::hir::ClassUnicodeRange::new(
+                character, character,
+            )]);
+        class.case_fold_simple();
+        let own = keys(character);
+        for member in class.iter().flat_map(|range| range.start()..=range.end()) {
+            if keys(member) != own {
+                differing.insert(character as u32);
+            }
+        }
+    }
+    assert_eq!(differing, BTreeSet::from([0x345, 0x399, 0x3b9, 0x1fbe]));
+    assert!(differing
+        .iter()
+        .all(|&scalar| bloom_fold_char(char::from_u32(scalar).unwrap()) == 0x3b9));
+}
+
+#[test]
 fn resident_bloom_and_deferred_last_match_uncached_across_scripts() {
     let index = serialized_index(REVISION, VOCALIZED_PAGES);
     let mut resident = None;
@@ -1989,6 +2026,140 @@ fn resident_search_preserves_composed_marks_word_edges_and_regex_matches() {
             .unwrap();
             assert_eq!(actual, expected, "{query:?}");
             assert!(!actual.results.is_empty(), "expected match for {query:?}");
+        }
+    }
+}
+
+/// A deterministic xorshift generator, so a failing case reproduces from its seed.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+/// Letters whose case classes cross scripts or hold a mark, precomposed and
+/// ligature forms, and the marks each fold drops or keeps; the iota, micro
+/// and acute forms twice.
+const MARK_HEAVY_ALPHABET: &[&str] = &[
+    "a", "A", "k", "K", "s", "x", "\u{212a}", "\u{212b}", "\u{130}", "\u{131}", "\u{17f}",
+    "\u{fb01}", "\u{3b1}", "\u{391}", "\u{3b9}", "\u{399}", "\u{3bb}", "\u{3bf}", "\u{3b3}",
+    "\u{3bc}", "\u{39c}", "\u{b5}", "\u{3c3}", "\u{3c2}", "\u{3ac}", "\u{1fb3}", "\u{1f00}",
+    "\u{e9}", "\u{5d1}", "\u{5e8}", "\u{5d0}", "\u{627}", "\u{644}", "\u{710}", "\u{301}",
+    "\u{308}", "\u{313}", "\u{323}", "\u{342}", "\u{345}", "\u{5b8}", "\u{5bc}", "\u{591}",
+    "\u{592}", "\u{64e}", "\u{651}", "\u{654}", "\u{730}", " ", "\u{a0}", "\u{3b9}", "\u{345}",
+    "\u{b5}", "\u{301}",
+];
+
+fn generated_text(random: &mut Xorshift, max_len: usize) -> String {
+    let len = 1 + random.below(max_len);
+    (0..len).map(|_| random.pick(MARK_HEAVY_ALPHABET)).collect()
+}
+
+/// A query a page may answer: a slice of the page, recased, renormalized or
+/// with a mark added, or fresh text.
+fn generated_query(random: &mut Xorshift, pages: &[String]) -> String {
+    let page: Vec<char> = pages[random.below(pages.len())].chars().collect();
+    let start = random.below(page.len());
+    let end = (start + 1 + random.below(6)).min(page.len());
+    let slice: String = page[start..end].iter().collect();
+    match random.below(6) {
+        0 => slice
+            .chars()
+            .map(|character| {
+                // Any member of the simple case class the regex matches.
+                let mut class = regex_syntax::hir::ClassUnicode::new([
+                    regex_syntax::hir::ClassUnicodeRange::new(character, character),
+                ]);
+                class.case_fold_simple();
+                let members: Vec<char> = class
+                    .iter()
+                    .flat_map(|range| range.start()..=range.end())
+                    .collect();
+                members[random.below(members.len())]
+            })
+            .collect(),
+        1 => slice.nfd().collect(),
+        2 => slice + random.pick(MARK_HEAVY_ALPHABET),
+        3 => generated_text(random, 5),
+        _ => slice,
+    }
+}
+
+/// A regex over `query`: as written, grouped, behind an alternative that
+/// never matches, or after a class only case-insensitive matching fills.
+fn generated_regex(random: &mut Xorshift, query: &str) -> String {
+    let escaped = regex::escape(query);
+    let first = query.chars().next().unwrap_or('a');
+    let rest = regex::escape(&query[first.len_utf8()..]);
+    let upper: String = first.to_uppercase().collect();
+    match random.below(6) {
+        0 => format!("(?:{escaped})"),
+        1 => format!("zqzq|{escaped}"),
+        2 => format!(
+            "[{}&&{}]{rest}|zqzq",
+            regex::escape(&first.to_string()),
+            regex::escape(&upper)
+        ),
+        3 => format!("{escaped}.?"),
+        _ => escaped,
+    }
+}
+
+#[test]
+fn resident_search_answers_generated_mark_heavy_queries_like_a_fresh_search() {
+    let mut random = Xorshift(0x9e37_79b9_7f4a_7c15);
+    for document in 0..96 {
+        let pages: Vec<String> = (0..4).map(|_| generated_text(&mut random, 12)).collect();
+        let numbered: Vec<(u32, &str)> = (1..).zip(pages.iter().map(String::as_str)).collect();
+        let index = serialized_index(REVISION, &numbered);
+        let mut resident = None;
+        for _ in 0..30 {
+            let query = generated_query(&mut random, &pages);
+            if query.trim().is_empty() {
+                continue;
+            }
+            let mut opts = options(&query);
+            opts.match_case = random.below(3) == 0;
+            opts.whole_word = random.below(8) == 0;
+            opts.use_regex = random.below(2) == 0;
+            if opts.use_regex {
+                opts.query = generated_regex(&mut random, &query);
+            }
+            let expected = uncached_search(REVISION, &index, &opts);
+            for round in 1..=2 {
+                let actual = search_resident(
+                    &mut resident,
+                    &index,
+                    REVISION,
+                    &opts,
+                    RESIDENT_INDEX_MAX_BYTES,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(
+                    offsets(&actual),
+                    offsets(&expected),
+                    "document {document} round {round} pages {pages:?} query {:?} \
+                     case {} word {} regex {}",
+                    opts.query,
+                    opts.match_case,
+                    opts.whole_word,
+                    opts.use_regex,
+                );
+            }
         }
     }
 }

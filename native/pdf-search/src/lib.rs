@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
-use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
+use unicode_normalization::char::{
+    canonical_combining_class, decompose_canonical, is_combining_mark,
+};
 use unicode_normalization::{is_nfc_quick, is_nfd_quick, IsNormalized, UnicodeNormalization};
 
 pub const MAGIC: &[u8; 8] = b"EVBSIDX4";
@@ -1025,44 +1027,66 @@ fn trigram_bits(c0: u32, c1: u32, c2: u32) -> (usize, usize) {
     (b0, b1)
 }
 
-fn build_page_bloom(text: &str) -> Box<[u64; BLOOM_WORDS]> {
-    let mut bits = Box::new([0u64; BLOOM_WORDS]);
-    if text.is_ascii() {
-        let mut run = 0usize;
-        let (mut c0, mut c1) = (0u32, 0u32);
-        for &byte in text.as_bytes() {
-            if byte.is_ascii_whitespace() {
-                run = 0;
-                continue;
-            }
-            let c2 = byte.to_ascii_lowercase() as u32;
-            if run >= 2 {
-                let (b0, b1) = trigram_bits(c0, c1, c2);
-                bits[b0 >> 6] |= 1u64 << (b0 & 63);
-                bits[b1 >> 6] |= 1u64 << (b1 & 63);
-            }
-            c0 = c1;
-            c1 = c2;
-            run += 1;
-        }
-        return bits;
-    }
-    let mut run = 0usize;
-    let (mut c0, mut c1) = (0u32, 0u32);
-    for character in text.chars() {
-        if character.is_whitespace() {
-            run = 0;
-            continue;
-        }
-        let c2 = bloom_fold_char(character);
-        if run >= 2 {
-            let (b0, b1) = trigram_bits(c0, c1, c2);
+/// Sets the bits of each trigram of consecutive bloom keys; whitespace ends a
+/// run.
+#[derive(Default)]
+struct TrigramRun {
+    run: usize,
+    c0: u32,
+    c1: u32,
+}
+
+impl TrigramRun {
+    #[inline]
+    fn push(&mut self, key: Option<u32>, bits: &mut [u64; BLOOM_WORDS]) {
+        let Some(c2) = key else {
+            self.run = 0;
+            return;
+        };
+        if self.run >= 2 {
+            let (b0, b1) = trigram_bits(self.c0, self.c1, c2);
             bits[b0 >> 6] |= 1u64 << (b0 & 63);
             bits[b1 >> 6] |= 1u64 << (b1 & 63);
         }
-        c0 = c1;
-        c1 = c2;
-        run += 1;
+        self.c0 = self.c1;
+        self.c1 = c2;
+        self.run += 1;
+    }
+}
+
+/// Emits the bloom keys of `character`: its canonical decomposition without
+/// combining marks, each scalar case-folded, and `None` for whitespace.
+///
+/// The page folds matchers search differ only in the marks they drop and in
+/// composition, so they share one key sequence, and the keys of any match
+/// are a contiguous run of it.
+#[inline]
+fn emit_bloom_keys(character: char, emit: &mut impl FnMut(Option<u32>)) {
+    if character.is_ascii() {
+        emit((!character.is_whitespace()).then(|| character.to_ascii_lowercase() as u32));
+        return;
+    }
+    decompose_canonical(character, |part| {
+        if part.is_whitespace() {
+            emit(None);
+        } else if !is_combining_mark(part) {
+            emit(Some(bloom_fold_char(part)));
+        }
+    });
+}
+
+fn build_page_bloom(text: &str) -> Box<[u64; BLOOM_WORDS]> {
+    let mut bits = Box::new([0u64; BLOOM_WORDS]);
+    let mut run = TrigramRun::default();
+    if text.is_ascii() {
+        for &byte in text.as_bytes() {
+            let key = (!byte.is_ascii_whitespace()).then(|| byte.to_ascii_lowercase() as u32);
+            run.push(key, &mut bits);
+        }
+        return bits;
+    }
+    for character in text.chars() {
+        emit_bloom_keys(character, &mut |key| run.push(key, &mut bits));
     }
     bits
 }
@@ -1086,57 +1110,75 @@ struct QueryBloom {
 }
 
 impl QueryBloom {
-    fn from_regex(pattern: &str) -> Option<Self> {
-        // Only reject pages on a prefix required by every possible match.
-        // Let the regex engine's own parser handle flags, escapes and repetition.
-        let hir = regex_syntax::parse(pattern).ok()?;
+    /// The trigrams of the longest key prefix every match of `pattern`
+    /// starts with, parsed with the matcher's case folding.
+    fn from_regex(pattern: &str, case_insensitive: bool) -> Option<Self> {
+        let hir = regex_syntax::ParserBuilder::new()
+            .case_insensitive(case_insensitive)
+            .build()
+            .parse(pattern)
+            .ok()?;
+        // Each literal is the exact text of a match prefix, case variants
+        // included, so only the shared keys of all of them are required.
         let prefixes = regex_syntax::hir::literal::Extractor::new().extract(&hir);
-        let prefix = std::str::from_utf8(prefixes.longest_common_prefix()?).ok()?;
-        Self::from_tokens([prefix])
+        let mut common: Option<Vec<Option<u32>>> = None;
+        for literal in prefixes.literals()? {
+            let bytes = literal.as_bytes();
+            let text = match std::str::from_utf8(bytes) {
+                Ok(text) => text,
+                // A length limit may cut the last scalar.
+                Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?,
+            };
+            let mut keys = Vec::new();
+            for character in text.chars() {
+                emit_bloom_keys(character, &mut |key| keys.push(key));
+            }
+            common = Some(match common {
+                None => keys,
+                Some(mut prefix) => {
+                    let shared = prefix.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+                    prefix.truncate(shared);
+                    prefix
+                }
+            });
+        }
+        Self::from_keys(common?)
     }
 
-    fn from_tokens<'a>(tokens: impl IntoIterator<Item = &'a str>) -> Option<Self> {
-        let mut words = [0u64; BLOOM_WORDS];
-        let mut any = false;
-        let mut folded = String::new();
-        let mut scratch = String::new();
+    /// The trigrams of literal query tokens, which a match spells with any
+    /// member of each scalar's case class.
+    fn from_tokens<'a>(
+        tokens: impl IntoIterator<Item = &'a str>,
+        case_insensitive: bool,
+    ) -> Option<Self> {
+        let mut keys = Vec::new();
         for token in tokens {
-            // Strip any leading combining marks before the first starter so the
-            // base-dependent mark folding matches page-level `MarkScripts::ALL`.
-            let trimmed = token.trim_start_matches(is_combining_mark);
-            if trimmed.is_empty() {
-                continue;
-            }
-            folded.clear();
-            push_search_cluster(&mut folded, trimmed, MarkScripts::ALL, &mut scratch);
-            let mut run = 0usize;
-            let (mut c0, mut c1) = (0u32, 0u32);
-            for character in folded.chars() {
-                if character.is_whitespace() {
-                    run = 0;
-                    continue;
+            keys.push(None);
+            for character in token.chars() {
+                // Iota's case class holds the combining ypogegrammeni, which
+                // has no key, so a case-insensitive iota ends the run.
+                if case_insensitive && bloom_fold_char(character) == 0x3b9 {
+                    keys.push(None);
+                } else {
+                    emit_bloom_keys(character, &mut |key| keys.push(key));
                 }
-                let c2 = bloom_fold_char(character);
-                if run >= 2 {
-                    let (b0, b1) = trigram_bits(c0, c1, c2);
-                    words[b0 >> 6] |= 1u64 << (b0 & 63);
-                    words[b1 >> 6] |= 1u64 << (b1 & 63);
-                    any = true;
-                }
-                c0 = c1;
-                c1 = c2;
-                run += 1;
             }
         }
-        if !any {
-            return None;
+        Self::from_keys(keys)
+    }
+
+    fn from_keys(keys: Vec<Option<u32>>) -> Option<Self> {
+        let mut words = [0u64; BLOOM_WORDS];
+        let mut run = TrigramRun::default();
+        for key in keys {
+            run.push(key, &mut words);
         }
-        let masks = words
+        let masks: Vec<(u8, u64)> = words
             .iter()
             .enumerate()
             .filter_map(|(idx, &mask)| (mask != 0).then_some((idx as u8, mask)))
             .collect();
-        Some(Self { masks })
+        (!masks.is_empty()).then_some(Self { masks })
     }
 
     #[inline]
@@ -1357,7 +1399,7 @@ impl Matcher {
         // Each run of whitespace in a literal query matches any run of
         // whitespace in the page, across a line break or a no-break space.
         let (pattern, bloom) = if use_regex {
-            let bloom = QueryBloom::from_regex(&query);
+            let bloom = QueryBloom::from_regex(&query, !match_case);
             (query.clone(), bloom)
         } else {
             static WHITESPACE: OnceLock<Regex> = OnceLock::new();
@@ -1365,7 +1407,7 @@ impl Matcher {
                 .get_or_init(|| Regex::new(r"\s+").expect("whitespace pattern is valid"))
                 .split(&query)
                 .collect();
-            let bloom = QueryBloom::from_tokens(tokens.iter().copied());
+            let bloom = QueryBloom::from_tokens(tokens.iter().copied(), !match_case);
             let pattern = tokens
                 .into_iter()
                 .map(regex::escape)
