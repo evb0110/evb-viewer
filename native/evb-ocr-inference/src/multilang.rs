@@ -31,6 +31,7 @@ use crate::page::recog::{LineUnit, UnitWerd};
 use crate::params::{self, Params};
 use crate::unichar::UnicharsetExt;
 use std::path::Path;
+use std::sync::Arc;
 
 pub type UnitItem<'a> = (ImageRef<'a>, (usize, usize, usize, usize), UnitWerd);
 type BatchLangResult = Option<Result<(Vec<LangWord>, Option<LinePart>)>>;
@@ -39,7 +40,7 @@ type BatchLangResult = Option<Result<(Vec<LangWord>, Option<LinePart>)>>;
 pub struct Lang {
     /// language code (e.g. "eng", "script/Latin")
     pub code: String,
-    pub engine: Engine,
+    pub engine: Arc<Engine>,
     /// this language's parameters (language config + config files + `-c`)
     pub params: Params,
     /// feature/encoding view of the LSTM unicharset (case_ok, whitelist)
@@ -134,6 +135,18 @@ impl MultiEngine {
 
     /// From ready engines (main language first). Defaults if no parameters are given.
     pub fn from_engines(v: Vec<(String, Engine, Params, UnicharsetExt)>) -> MultiEngine {
+        Self::from_shared_engines(
+            v.into_iter()
+                .map(|(code, engine, params, us)| (code, Arc::new(engine), params, us))
+                .collect(),
+        )
+    }
+
+    /// From shared immutable engines (main language first), avoiding duplicate weight/DAWG copies
+    /// when multiple parameter recipes share the same model.
+    pub fn from_shared_engines(
+        v: Vec<(String, Arc<Engine>, Params, UnicharsetExt)>,
+    ) -> MultiEngine {
         let langs = v
             .into_iter()
             .map(|(code, engine, params, us)| Lang {
@@ -154,8 +167,15 @@ impl MultiEngine {
     /// Tesseract::SetBlackAndWhitelist: the main language's lists apply to all languages.
     pub fn apply_charset_filter(&mut self) {
         let main = self.langs[0].params.clone();
+        if main.str("tessedit_char_blacklist").is_empty()
+            && main.str("tessedit_char_whitelist").is_empty()
+        {
+            return;
+        }
         for l in &mut self.langs {
-            params::apply_charset_filter(&mut l.engine, &l.us, &main);
+            if let Some(engine) = Arc::get_mut(&mut l.engine) {
+                params::apply_charset_filter(engine, &l.us, &main);
+            }
         }
     }
 
@@ -290,7 +310,7 @@ fn load_langs(
         parse_language_string(&sub, pre, to_load, not_to_load);
         langs.push(Lang {
             code,
-            engine,
+            engine: Arc::new(engine),
             params: p,
             us,
         });
@@ -334,7 +354,9 @@ pub(crate) fn load_sublangs(main: &mut Engine, datadir: &Path) -> Vec<String> {
     main.params.copy_globals_from(&globals);
     for l in &mut langs {
         l.params.copy_globals_from(&globals);
-        params::apply_charset_filter(&mut l.engine, &l.us, &main.params);
+        if let Some(engine) = Arc::get_mut(&mut l.engine) {
+            params::apply_charset_filter(engine, &l.us, &main.params);
+        }
     }
     main.sublangs = langs;
     warnings

@@ -31,8 +31,6 @@ pub mod model;
 #[doc(hidden)]
 pub mod netinput;
 #[doc(hidden)]
-pub mod osd;
-#[doc(hidden)]
 pub mod page;
 
 #[doc(hidden)]
@@ -45,7 +43,6 @@ pub mod trie;
 pub mod unichar;
 
 mod gemm_neon;
-mod simd;
 mod tables;
 
 pub use engine::{Engine, LineOutput, LinePart, Options, Session};

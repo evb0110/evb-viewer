@@ -6,7 +6,7 @@ use evb_ml::{
     page_layout::{analyze_page_layout, analyze_page_layout_gray, PageLayoutAnalysis},
     table_grid::{analyze_table_grid, TableGridAnalysis, TableWordBox},
 };
-use evb_ocr::Image;
+use evb_ocr::{Image, ImageRef as OcrImageRef};
 use evb_ocr_policy::{raster::Raster as PolicyRaster, Affine, Rect};
 
 /// Packed top-down pixel buffer without stride padding.
@@ -65,6 +65,42 @@ impl OcrRaster {
         }
     }
 
+    /// Collapses exact-grayscale RGB rasters (`r == g && g == b`) in-place to 1-channel Gray,
+    /// cutting pixel memory and thresholding/pre-scaling bandwidth by 3x with bit-identical results.
+    pub(crate) fn compact_grayscale(&mut self) {
+        let Pixels::Rgb(ref mut data) = self.pixels else {
+            return;
+        };
+        if !data.chunks_exact(3).all(|p| p[0] == p[1] && p[1] == p[2]) {
+            return;
+        }
+        let px = self.width * self.height;
+        let mut owned = std::mem::take(data);
+        for i in 0..px {
+            owned[i] = owned[i * 3];
+        }
+        owned.truncate(px);
+        owned.shrink_to_fit();
+        self.pixels = Pixels::Gray(owned);
+    }
+
+    pub(crate) fn as_ocr_image(&self) -> OcrImageRef<'_> {
+        match &self.pixels {
+            Pixels::Gray(data) => OcrImageRef::Gray {
+                width: self.width,
+                height: self.height,
+                data,
+            },
+            Pixels::Rgb(data) => OcrImageRef::Rgb {
+                width: self.width,
+                height: self.height,
+                data,
+            },
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn to_ocr_image(&self) -> Image {
         match &self.pixels {
             Pixels::Gray(data) => Image::Gray {

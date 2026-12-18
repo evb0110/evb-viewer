@@ -466,6 +466,26 @@ pub fn forward(p: &Prep, x: Tensor, ctx: &mut Ctx) -> Tensor {
             concat_parallel(&outs.iter().collect::<Vec<_>>())
         }
         Prep::Reversed(kind, sub) => {
+            if let (
+                NT::XYTranspose | NT::XReversed,
+                Prep::Lstm {
+                    summary,
+                    ns,
+                    wx: Lin::F { a, bias },
+                    wh: Lin::F { a: ah, .. },
+                    ..
+                },
+            ) = (*kind, sub.as_ref())
+            {
+                let dir = if *kind == NT::XYTranspose {
+                    LstmDir::XYTranspose
+                } else {
+                    LstmDir::XReversed
+                };
+                return lstm_multi_f32_dir(&[&x], dir, *summary, *ns, a, ah, bias)
+                    .pop()
+                    .expect("single output");
+            }
             let r = reverse(*kind, &x);
             let y = forward(sub, r, ctx);
             reverse(*kind, &y)
@@ -562,6 +582,25 @@ pub fn forward_batch(p: &Prep, xs: Vec<Tensor>, ctxs: &mut [Ctx]) -> Vec<Tensor>
                 .collect()
         }
         Prep::Reversed(kind, sub) => {
+            if let (
+                NT::XYTranspose | NT::XReversed,
+                Prep::Lstm {
+                    summary,
+                    ns,
+                    wx: Lin::F { a, bias },
+                    wh: Lin::F { a: ah, .. },
+                    ..
+                },
+            ) = (*kind, sub.as_ref())
+            {
+                let dir = if *kind == NT::XYTranspose {
+                    LstmDir::XYTranspose
+                } else {
+                    LstmDir::XReversed
+                };
+                let refs: Vec<&Tensor> = xs.iter().collect();
+                return lstm_multi_f32_dir(&refs, dir, *summary, *ns, a, ah, bias);
+            }
             let r: Vec<Tensor> = xs.iter().map(|x| reverse(*kind, x)).collect();
             forward_batch(sub, r, ctxs)
                 .iter()
@@ -1150,7 +1189,17 @@ fn lstm_multi(xs: &[&Tensor], summary: bool, ns: usize, wx: &Lin, wh: &Lin) -> V
         }
         (Lin::F { a, bias }, Lin::F { a: ah, .. }) => {
             let _ = (&row0, rows, wmax, active_at);
-            lstm_multi_f32(xs, &order, summary, ns, a, ah, bias, &mut outs);
+            lstm_multi_f32(
+                xs,
+                &order,
+                LstmDir::Normal,
+                summary,
+                ns,
+                a,
+                ah,
+                bias,
+                &mut outs,
+            );
         }
         _ => unreachable!("wx/wh are packed with the same type"),
     }
@@ -1241,12 +1290,59 @@ fn cell_step(st: &mut [f32], ov: &mut [f32], ci: &[f32], gi: &[f32], gf: &[f32])
     cell_step_n::<true>(st, ov, ci, gi, gf)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LstmDir {
+    Normal,
+    XReversed,
+    XYTranspose,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lstm_multi_f32_dir(
+    xs: &[&Tensor],
+    dir: LstmDir,
+    summary: bool,
+    ns: usize,
+    ax: &PackedF32,
+    ah: &PackedF32,
+    bias: &[f32],
+) -> Vec<Tensor> {
+    let mut order: Vec<usize> = (0..xs.len()).collect();
+    order.sort_by(|&a, &b| {
+        let la = if dir == LstmDir::XYTranspose {
+            xs[a].h
+        } else {
+            xs[a].w
+        };
+        let lb = if dir == LstmDir::XYTranspose {
+            xs[b].h
+        } else {
+            xs[b].w
+        };
+        lb.cmp(&la)
+    });
+    let mut outs: Vec<Tensor> = xs
+        .iter()
+        .map(|x| {
+            let (oh, ow) = match dir {
+                LstmDir::XYTranspose => (if summary { 1 } else { x.h }, x.w),
+                LstmDir::Normal | LstmDir::XReversed => (x.h, if summary { 1 } else { x.w }),
+            };
+            Tensor::new_like(false, oh, ow, ns)
+        })
+        .collect();
+    lstm_multi_f32(xs, &order, dir, summary, ns, ax, ah, bias, &mut outs);
+    outs
+}
+
 /// Unified 1D float LSTM across all targets: time-tiled `Wx * X` GEMM + accumulate-in-place
 /// `Wh * H` GEMM (post-dot bias) + fused SIMD gate/state/output update.
+/// Directly indexes `XReversed` and `XYTranspose` inputs/outputs to eliminate tensor copies.
 #[allow(clippy::too_many_arguments)]
 fn lstm_multi_f32(
     xs: &[&Tensor],
     order: &[usize],
+    dir: LstmDir,
     summary: bool,
     ns: usize,
     ax: &PackedF32,
@@ -1257,23 +1353,39 @@ fn lstm_multi_f32(
     struct Seq {
         idx: usize,
         y: usize,
-        w: usize,
+        len: usize,
+        stride_w: usize,
         ni: usize,
     }
     let g4 = 4 * ns;
     let g4p = ax.mp;
-    let total_rows: usize = order.iter().map(|&i| xs[i].h).sum();
+    let total_rows: usize = order
+        .iter()
+        .map(|&i| {
+            if dir == LstmDir::XYTranspose {
+                xs[i].w
+            } else {
+                xs[i].h
+            }
+        })
+        .sum();
     let mut seqs = Vec::with_capacity(total_rows);
     for &i in order {
         let x = xs[i];
         if x.w == 0 || x.h == 0 {
             continue;
         }
-        for y in 0..x.h {
+        let (nrows, len) = if dir == LstmDir::XYTranspose {
+            (x.w, x.h)
+        } else {
+            (x.h, x.w)
+        };
+        for y in 0..nrows {
             seqs.push(Seq {
                 idx: i,
                 y,
-                w: x.w,
+                len,
+                stride_w: x.w,
                 ni: x.c,
             });
         }
@@ -1294,7 +1406,7 @@ fn lstm_multi_f32(
         let ng = (seqs.len() - g0).min(K_GROUP);
         let group = &seqs[g0..g0 + ng];
         let time_tile = if ng >= 32 { 8 } else { K_MAX_TIME_TILE };
-        let max_len = group[0].w;
+        let max_len = group[0].len;
         state.clear();
         state.resize(ng * ns, 0.0);
         outv.clear();
@@ -1307,10 +1419,15 @@ fn lstm_multi_f32(
                 let t = t0 + dt;
                 col_off[dt] = x_ptrs.len();
                 let mut a = 0;
-                while a < ng && group[a].w > t {
+                while a < ng && group[a].len > t {
                     let s = &group[a];
                     let xf = xs[s.idx].f();
-                    x_ptrs.push(unsafe { xf.as_ptr().add((s.y * s.w + t) * s.ni) });
+                    let elem = match dir {
+                        LstmDir::Normal => s.y * s.stride_w + t,
+                        LstmDir::XReversed => s.y * s.stride_w + (s.len - 1 - t),
+                        LstmDir::XYTranspose => t * s.stride_w + s.y,
+                    };
+                    x_ptrs.push(unsafe { xf.as_ptr().add(elem * s.ni) });
                     a += 1;
                 }
                 act_at[dt] = a;
@@ -1351,12 +1468,25 @@ fn lstm_multi_f32(
                         &mut state[s_idx * ns..(s_idx + 1) * ns],
                         &mut outv[s_idx * ns..(s_idx + 1) * ns],
                     );
-                    if summary && t + 1 != seq.w {
+                    if summary && t + 1 != seq.len {
                         continue;
                     }
-                    let ow = if summary { 1 } else { seq.w };
-                    let col = if summary { 0 } else { t };
-                    let d = (seq.y * ow + col) * ns;
+                    let d = match dir {
+                        LstmDir::Normal => {
+                            let ow = if summary { 1 } else { seq.len };
+                            let col = if summary { 0 } else { t };
+                            (seq.y * ow + col) * ns
+                        }
+                        LstmDir::XReversed => {
+                            let ow = if summary { 1 } else { seq.len };
+                            let col = if summary { 0 } else { seq.len - 1 - t };
+                            (seq.y * ow + col) * ns
+                        }
+                        LstmDir::XYTranspose => {
+                            let row = if summary { 0 } else { t };
+                            (row * seq.stride_w + seq.y) * ns
+                        }
+                    };
                     let Data::F(ov) = &mut outs[seq.idx].d else {
                         unreachable!("float LSTM output")
                     };
@@ -1490,50 +1620,183 @@ fn conv3x3_tanh_maxpool(
                 } else {
                     (&src[..0], &src[..0], &src[..0])
                 };
-                for ox in 0..ow {
-                    let x0 = ox * sx;
-                    let rm = unsafe { row_max.as_mut_ptr().add(ox * 16) };
-                    let (mut m0, mut m1, mut m2, mut m3) = (zero, zero, zero, zero);
-                    for px in x0..x0 + sx {
-                        let v = if y_interior && px > 0 && px + 1 < w {
-                            [
-                                rm1[px - 1],
-                                r0[px - 1],
-                                rp1[px - 1],
-                                rm1[px],
-                                r0[px],
-                                rp1[px],
-                                rm1[px + 1],
-                                r0[px + 1],
-                                rp1[px + 1],
-                            ]
+                let interior_end = if y_interior && ow > 2 && w > 2 {
+                    ((w - 2) / sx).min(ow)
+                } else {
+                    0
+                };
+                let interior_start = usize::from(interior_end > 1);
+                if interior_start < interior_end {
+                    let rm1p = rm1.as_ptr();
+                    let r0p = r0.as_ptr();
+                    let rp1p = rp1.as_ptr();
+                    let mut do_wasm_border = |row_max: &mut [f32], ox: usize| {
+                        let x0 = ox * sx;
+                        let rm = unsafe { row_max.as_mut_ptr().add(ox * 16) };
+                        let (mut m0, mut m1, mut m2, mut m3) = (zero, zero, zero, zero);
+                        for px in x0..x0 + sx {
+                            let v = if px > 0 && px + 1 < w {
+                                [
+                                    rm1[px - 1],
+                                    r0[px - 1],
+                                    rp1[px - 1],
+                                    rm1[px],
+                                    r0[px],
+                                    rp1[px],
+                                    rm1[px + 1],
+                                    r0[px + 1],
+                                    rp1[px + 1],
+                                ]
+                            } else {
+                                fill_conv3x3_border(src, h, w, y, px, &mut ctx.rng)
+                            };
+                            let (a0, a1, a2, a3) = eval16(&v);
+                            if px == x0 {
+                                if first_row {
+                                    (m0, m1, m2, m3) = (a0, a1, a2, a3);
+                                } else {
+                                    unsafe {
+                                        m0 = f32x4_pmax(v128_load(rm.cast()), a0);
+                                        m1 = f32x4_pmax(v128_load(rm.add(4).cast()), a1);
+                                        m2 = f32x4_pmax(v128_load(rm.add(8).cast()), a2);
+                                        m3 = f32x4_pmax(v128_load(rm.add(12).cast()), a3);
+                                    }
+                                }
+                            } else {
+                                m0 = f32x4_pmax(m0, a0);
+                                m1 = f32x4_pmax(m1, a1);
+                                m2 = f32x4_pmax(m2, a2);
+                                m3 = f32x4_pmax(m3, a3);
+                            }
+                        }
+                        unsafe {
+                            v128_store(rm.cast(), m0);
+                            v128_store(rm.add(4).cast(), m1);
+                            v128_store(rm.add(8).cast(), m2);
+                            v128_store(rm.add(12).cast(), m3);
+                        }
+                    };
+                    for ox in 0..interior_start {
+                        do_wasm_border(&mut row_max, ox);
+                    }
+                    for ox in interior_start..interior_end {
+                        let x0 = ox * sx;
+                        let rm = unsafe { row_max.as_mut_ptr().add(ox * 16) };
+                        let (mut m0, mut m1, mut m2, mut m3) = if first_row {
+                            (zero, zero, zero, zero)
                         } else {
-                            fill_conv3x3_border(src, h, w, y, px, &mut ctx.rng)
+                            unsafe {
+                                (
+                                    v128_load(rm.cast()),
+                                    v128_load(rm.add(4).cast()),
+                                    v128_load(rm.add(8).cast()),
+                                    v128_load(rm.add(12).cast()),
+                                )
+                            }
                         };
-                        let (a0, a1, a2, a3) = eval16(&v);
-                        if px == x0 {
-                            if first_row {
+                        for px in x0..x0 + sx {
+                            let (mut a0, mut a1, mut a2, mut a3) = (zero, zero, zero, zero);
+                            macro_rules! tap_w {
+                                ($k:expr, $ptr:expr) => {
+                                    let vx = v128_load32_splat($ptr.cast());
+                                    a0 = f32x4_add(
+                                        a0,
+                                        f32x4_mul(v128_load(wp0.add($k * 4).cast()), vx),
+                                    );
+                                    a1 = f32x4_add(
+                                        a1,
+                                        f32x4_mul(v128_load(wp1.add($k * 4).cast()), vx),
+                                    );
+                                    a2 = f32x4_add(
+                                        a2,
+                                        f32x4_mul(v128_load(wp2.add($k * 4).cast()), vx),
+                                    );
+                                    a3 = f32x4_add(
+                                        a3,
+                                        f32x4_mul(v128_load(wp3.add($k * 4).cast()), vx),
+                                    );
+                                };
+                            }
+                            unsafe {
+                                tap_w!(0, rm1p.add(px - 1));
+                                tap_w!(1, r0p.add(px - 1));
+                                tap_w!(2, rp1p.add(px - 1));
+                                tap_w!(3, rm1p.add(px));
+                                tap_w!(4, r0p.add(px));
+                                tap_w!(5, rp1p.add(px));
+                                tap_w!(6, rm1p.add(px + 1));
+                                tap_w!(7, r0p.add(px + 1));
+                                tap_w!(8, rp1p.add(px + 1));
+                            }
+                            a0 = f32x4_add(a0, b0);
+                            a1 = f32x4_add(a1, b1);
+                            a2 = f32x4_add(a2, b2);
+                            a3 = f32x4_add(a3, b3);
+                            if first_row && px == x0 {
                                 (m0, m1, m2, m3) = (a0, a1, a2, a3);
                             } else {
-                                unsafe {
-                                    m0 = f32x4_pmax(v128_load(rm.cast()), a0);
-                                    m1 = f32x4_pmax(v128_load(rm.add(4).cast()), a1);
-                                    m2 = f32x4_pmax(v128_load(rm.add(8).cast()), a2);
-                                    m3 = f32x4_pmax(v128_load(rm.add(12).cast()), a3);
-                                }
+                                m0 = f32x4_pmax(m0, a0);
+                                m1 = f32x4_pmax(m1, a1);
+                                m2 = f32x4_pmax(m2, a2);
+                                m3 = f32x4_pmax(m3, a3);
                             }
-                        } else {
-                            m0 = f32x4_pmax(m0, a0);
-                            m1 = f32x4_pmax(m1, a1);
-                            m2 = f32x4_pmax(m2, a2);
-                            m3 = f32x4_pmax(m3, a3);
+                        }
+                        unsafe {
+                            v128_store(rm.cast(), m0);
+                            v128_store(rm.add(4).cast(), m1);
+                            v128_store(rm.add(8).cast(), m2);
+                            v128_store(rm.add(12).cast(), m3);
                         }
                     }
-                    unsafe {
-                        v128_store(rm.cast(), m0);
-                        v128_store(rm.add(4).cast(), m1);
-                        v128_store(rm.add(8).cast(), m2);
-                        v128_store(rm.add(12).cast(), m3);
+                    for ox in interior_end..ow {
+                        do_wasm_border(&mut row_max, ox);
+                    }
+                } else {
+                    for ox in 0..ow {
+                        let x0 = ox * sx;
+                        let rm = unsafe { row_max.as_mut_ptr().add(ox * 16) };
+                        let (mut m0, mut m1, mut m2, mut m3) = (zero, zero, zero, zero);
+                        for px in x0..x0 + sx {
+                            let v = if y_interior && px > 0 && px + 1 < w {
+                                [
+                                    rm1[px - 1],
+                                    r0[px - 1],
+                                    rp1[px - 1],
+                                    rm1[px],
+                                    r0[px],
+                                    rp1[px],
+                                    rm1[px + 1],
+                                    r0[px + 1],
+                                    rp1[px + 1],
+                                ]
+                            } else {
+                                fill_conv3x3_border(src, h, w, y, px, &mut ctx.rng)
+                            };
+                            let (a0, a1, a2, a3) = eval16(&v);
+                            if px == x0 {
+                                if first_row {
+                                    (m0, m1, m2, m3) = (a0, a1, a2, a3);
+                                } else {
+                                    unsafe {
+                                        m0 = f32x4_pmax(v128_load(rm.cast()), a0);
+                                        m1 = f32x4_pmax(v128_load(rm.add(4).cast()), a1);
+                                        m2 = f32x4_pmax(v128_load(rm.add(8).cast()), a2);
+                                        m3 = f32x4_pmax(v128_load(rm.add(12).cast()), a3);
+                                    }
+                                }
+                            } else {
+                                m0 = f32x4_pmax(m0, a0);
+                                m1 = f32x4_pmax(m1, a1);
+                                m2 = f32x4_pmax(m2, a2);
+                                m3 = f32x4_pmax(m3, a3);
+                            }
+                        }
+                        unsafe {
+                            v128_store(rm.cast(), m0);
+                            v128_store(rm.add(4).cast(), m1);
+                            v128_store(rm.add(8).cast(), m2);
+                            v128_store(rm.add(12).cast(), m3);
+                        }
                     }
                 }
                 for px in ow * sx..w {
@@ -1596,6 +1859,83 @@ fn conv3x3_tanh_maxpool(
             } else {
                 (&src[..0], &src[..0], &src[..0])
             };
+            #[cfg(target_arch = "x86_64")]
+            let x86_interior = if no == 16 && y_interior && ow > 2 && w > 2 {
+                let interior_end = ((w - 2) / sx).min(ow);
+                let interior_start = usize::from(interior_end > 1);
+                if interior_start < interior_end {
+                    Some((interior_start, interior_end))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            #[cfg(target_arch = "x86_64")]
+            if let Some((interior_start, interior_end)) = x86_interior {
+                let mut do_border = |row_max: &mut [f32], ox: usize| {
+                    let x0 = ox * sx;
+                    let rm = &mut row_max[ox * 16..(ox + 1) * 16];
+                    for px in x0..x0 + sx {
+                        let v = if px > 0 && px + 1 < w {
+                            [
+                                rm1[px - 1],
+                                r0[px - 1],
+                                rp1[px - 1],
+                                rm1[px],
+                                r0[px],
+                                rp1[px],
+                                rm1[px + 1],
+                                r0[px + 1],
+                                rp1[px + 1],
+                            ]
+                        } else {
+                            fill_conv3x3_border(src, h, w, y, px, &mut ctx.rng)
+                        };
+                        let mut tmp16 = [0.0f32; 16];
+                        gemm::eval_conv3x3_16_f32(a, bias, &v, &mut tmp16);
+                        if first_row && px == x0 {
+                            rm.copy_from_slice(&tmp16);
+                        } else {
+                            for (m, &val) in rm.iter_mut().zip(&tmp16) {
+                                if *m < val {
+                                    *m = val;
+                                }
+                            }
+                        }
+                    }
+                };
+                for ox in 0..interior_start {
+                    do_border(&mut row_max, ox);
+                }
+                if gemm::conv3x3_16_interior_row_x86(
+                    a,
+                    bias,
+                    rm1,
+                    r0,
+                    rp1,
+                    interior_start,
+                    interior_end,
+                    sx,
+                    first_row,
+                    &mut row_max,
+                ) {
+                    for ox in interior_end..ow {
+                        do_border(&mut row_max, ox);
+                    }
+                    for px in ow * sx..w {
+                        consume_conv3x3_border_rng(h, w, y, px, &mut ctx.rng);
+                    }
+                    continue;
+                }
+                for ox in interior_start..ow {
+                    do_border(&mut row_max, ox);
+                }
+                for px in ow * sx..w {
+                    consume_conv3x3_border_rng(h, w, y, px, &mut ctx.rng);
+                }
+                continue;
+            }
             for ox in 0..ow {
                 let x0 = ox * sx;
                 let rm = &mut row_max[ox * no..(ox + 1) * no];

@@ -18,7 +18,9 @@ use evb_ocr_policy::{
     selection::{self, Policy as PolicySupersession, Request as PolicyPageRequest, Visibility},
 };
 use evb_pdf_page_ops::ocr_job::{write_searchable_pdf, OcrPdfSession, PageVisibility};
-use recognize::{recognize_page_cpu, ModelStore, PageCpuOutcome, PageRecognizeConfig};
+use recognize::{
+    recognize_page_cpu, resume_early_print_page, ModelStore, PageCpuOutcome, PageRecognizeConfig,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -411,88 +413,329 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
         // Group pages stably by engine recipe key so warm recognizers stay hot.
         let ordered = order_pages_by_recipe(pages_to_recognize);
-        let mut cursor = 0usize;
-        while cursor < ordered.len() {
-            host.progress(completed, requested_pages)?;
-            let window_size = host.workers().max(1).min(ordered.len() - cursor);
-            let window = &ordered[cursor..cursor + window_size];
-            cursor += window_size;
+        let workers = host.workers().max(1);
 
-            // Stage 1 (calling thread): prepare owned page rasters/slices from Host.
-            let mut prepared_work = Vec::with_capacity(window.len());
-            for page in window {
-                let page_dpi = policy_raster::page_dpi(
-                    extraction_dpi,
-                    source_dpi_by_page.get(&page.page_number).copied(),
-                );
-                let mut init_diags = Vec::new();
-                if page_dpi < extraction_dpi {
-                    init_diags.push(OcrDiagnostic {
-                        code: OcrDiagnosticCode::SourceDpiLimited,
-                        severity: OcrDiagnosticSeverity::Info,
-                        page_number: Some(page.page_number),
-                        message: format!(
-                            "Used {page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
-                        ),
-                    });
-                }
-                match pdf.prepare_page_raster(page.page_number, page_dpi) {
-                    Ok(prepared) => prepared_work.push((page, page_dpi, init_diags, Ok(prepared))),
-                    Err(err) => {
-                        prepared_work.push((page, page_dpi, init_diags, Err(err.to_string())))
-                    }
-                }
+        // Per-page deterministic diagnostics/errors collected by page order so
+        // streaming completion order never affects report ordering.
+        let mut page_diags: BTreeMap<usize, Vec<OcrDiagnostic>> = BTreeMap::new();
+        let mut page_errors: BTreeMap<usize, String> = BTreeMap::new();
+
+        let prepare_page = |pdf: &mut OcrPdfSession<'_, _>, page: &PolicyPageRequest| {
+            let page_dpi = policy_raster::page_dpi(
+                extraction_dpi,
+                source_dpi_by_page.get(&page.page_number).copied(),
+            );
+            let mut init_diags = Vec::new();
+            if page_dpi < extraction_dpi {
+                init_diags.push(OcrDiagnostic {
+                    code: OcrDiagnosticCode::SourceDpiLimited,
+                    severity: OcrDiagnosticSeverity::Info,
+                    page_number: Some(page.page_number),
+                    message: format!(
+                        "Used {page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
+                    ),
+                });
             }
+            let prepared = pdf
+                .prepare_page_raster(page.page_number, page_dpi)
+                .map_err(|err| err.to_string());
+            (page_dpi, init_diags, prepared)
+        };
 
-            // Stage 2 (CPU workers): run recognition in parallel over owned data.
-            let outcomes = run_window_cpu(prepared_work, &config, &model_store, window_size);
-
-            // Stage 3 (calling thread): handle optional upsample re-renders,
-            // checkpoint completed pages, isolate failures, and report progress.
-            for (page, init_diags, result) in outcomes {
-                let final_result = match result {
-                    Ok(PageCpuOutcome::Done(checkpoint)) => Ok(*checkpoint),
-                    Ok(PageCpuOutcome::NeedsUpsample {
-                        lifted_dpi,
-                        detected_turn,
-                    }) => match pdf.prepare_page_raster(page.page_number, lifted_dpi) {
-                        Ok(prepared) => match recognize_page_cpu(
-                            page,
-                            prepared,
-                            lifted_dpi,
-                            1,
-                            detected_turn,
-                            init_diags,
-                            &config,
-                            &model_store,
-                        ) {
-                            Ok(PageCpuOutcome::Done(checkpoint)) => Ok(*checkpoint),
-                            Ok(PageCpuOutcome::NeedsUpsample { .. }) => {
-                                Err("Unexpected second OCR upsample request".to_owned())
-                            }
-                            Err(err) => Err(err),
-                        },
-                        Err(err) => Err(err.to_string()),
-                    },
-                    Err(err) => Err(err),
-                };
-
-                match final_result {
-                    Ok(checkpoint) => {
+        let mut finish_outcome = |ord_idx: usize,
+                                  page: &PolicyPageRequest,
+                                  init_diags: Vec<OcrDiagnostic>,
+                                  result: std::result::Result<PageCpuOutcome, String>,
+                                  pdf: &mut OcrPdfSession<'_, _>,
+                                  page_threads: usize,
+                                  completed: &mut u32|
+         -> Result<()> {
+            let mut current = result;
+            // Handle rare host-dependent continuations (upsample re-render or lazy early-print model load).
+            loop {
+                match current {
+                    Ok(PageCpuOutcome::Done(checkpoint)) => {
                         let bytes = serde_json::to_vec(&checkpoint)?;
                         host.checkpoint(&checkpoint_name(page.page_number), &bytes)?;
-                        diagnostics.extend(checkpoint.diagnostics);
+                        if !checkpoint.diagnostics.is_empty() {
+                            page_diags.insert(ord_idx, checkpoint.diagnostics);
+                        }
                         if checkpoint.layer.is_some() {
                             accepted_pages.push(page.page_number);
                         }
+                        break;
+                    }
+                    Ok(PageCpuOutcome::NeedsUpsample {
+                        lifted_dpi,
+                        detected_turn,
+                    }) => {
+                        current = match pdf.prepare_page_raster(page.page_number, lifted_dpi) {
+                            Ok(prepared) => recognize_page_cpu(
+                                page,
+                                prepared,
+                                lifted_dpi,
+                                1,
+                                detected_turn,
+                                init_diags.clone(),
+                                &config,
+                                &model_store,
+                                page_threads,
+                            ),
+                            Err(err) => Err(err.to_string()),
+                        };
+                    }
+                    Ok(PageCpuOutcome::NeedsEarlyPrint(resume)) => {
+                        ensure_early_print_loaded(host, &model_store, &resume.languages)?;
+                        current = resume_early_print_page(
+                            page,
+                            *resume,
+                            &config,
+                            &model_store,
+                            page_threads,
+                        );
                     }
                     Err(err) => {
-                        errors.push(format!("Page {}: {err}", page.page_number));
+                        page_errors.insert(ord_idx, format!("Page {}: {err}", page.page_number));
+                        break;
                     }
                 }
-                completed = completed.saturating_add(1);
-                host.progress(completed, requested_pages)?;
             }
+            *completed = completed.saturating_add(1);
+            host.progress(*completed, requested_pages)?;
+            Ok(())
+        };
+
+        #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+        let use_streaming_pool = workers > 1 && ordered.len() > 1;
+        #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
+        let use_streaming_pool = false;
+
+        #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+        if use_streaming_pool {
+            let lane_count = workers.min(ordered.len());
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<(
+                usize,
+                &PolicyPageRequest,
+                Vec<OcrDiagnostic>,
+                std::result::Result<PageCpuOutcome, String>,
+            )>();
+            let cfg_ref = &config;
+            let store_ref = &model_store;
+            let ordered_ref = &ordered;
+            let mut stream_res: Result<()> = Ok(());
+            macro_rules! drive_stream {
+                ($submit:expr) => {{
+                    let submit = $submit;
+                    let mut next_submit = 0usize;
+                    let mut in_flight = 0usize;
+                    while next_submit < ordered_ref.len() || in_flight > 0 {
+                        while let Ok((ord_idx, page, init_diags, result)) = done_rx.try_recv() {
+                            in_flight -= 1;
+                            if let Err(err) = finish_outcome(
+                                ord_idx,
+                                page,
+                                init_diags,
+                                result,
+                                &mut pdf,
+                                1,
+                                &mut completed,
+                            ) {
+                                stream_res = Err(err);
+                                break;
+                            }
+                        }
+                        if stream_res.is_err() {
+                            break;
+                        }
+                        if in_flight < lane_count && next_submit < ordered_ref.len() {
+                            if let Err(err) = host.progress(completed, requested_pages) {
+                                stream_res = Err(Box::new(err));
+                                break;
+                            }
+                            let ord_idx = next_submit;
+                            let page = &ordered_ref[ord_idx];
+                            let (page_dpi, init_diags, prepared) = prepare_page(&mut pdf, page);
+                            submit(ord_idx, page, page_dpi, init_diags, prepared);
+                            next_submit += 1;
+                            in_flight += 1;
+                        } else if in_flight > 0 {
+                            match done_rx.recv() {
+                                Ok((ord_idx, page, init_diags, result)) => {
+                                    in_flight -= 1;
+                                    if let Err(err) = finish_outcome(
+                                        ord_idx,
+                                        page,
+                                        init_diags,
+                                        result,
+                                        &mut pdf,
+                                        1,
+                                        &mut completed,
+                                    ) {
+                                        stream_res = Err(err);
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }};
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                use std::collections::VecDeque;
+                use std::sync::{Condvar, Mutex};
+
+                type QueuedPage<'a> = (
+                    usize,
+                    &'a PolicyPageRequest,
+                    f64,
+                    Vec<OcrDiagnostic>,
+                    std::result::Result<evb_pdf_page_ops::ocr_job::PreparedOcrPageRaster, String>,
+                );
+
+                struct WorkQueue<T> {
+                    items: VecDeque<T>,
+                    closed: bool,
+                }
+
+                // Dedicated OS workers (not a rayon pool) prevent inner `evb-ml`
+                // `into_par_iter()` joins from work-stealing outer page OCR jobs.
+                let queue = (
+                    Mutex::new(WorkQueue::<QueuedPage<'_>> {
+                        items: VecDeque::with_capacity(lane_count),
+                        closed: false,
+                    }),
+                    Condvar::new(),
+                );
+                let queue_ref = &queue;
+
+                std::thread::scope(|scope| {
+                    for _ in 0..lane_count {
+                        let tx = done_tx.clone();
+                        scope.spawn(move || loop {
+                            let item = {
+                                let (lock, cv) = queue_ref;
+                                let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                                loop {
+                                    if let Some(job) = guard.items.pop_front() {
+                                        break Some(job);
+                                    }
+                                    if guard.closed {
+                                        break None;
+                                    }
+                                    guard = cv.wait(guard).expect("ocr queue wait poisoned");
+                                }
+                            };
+                            let Some((ord_idx, page, page_dpi, init_diags, prepared)) = item else {
+                                break;
+                            };
+                            let result = match prepared {
+                                Ok(raster) => recognize_page_cpu(
+                                    page,
+                                    raster,
+                                    page_dpi,
+                                    0,
+                                    None,
+                                    init_diags.clone(),
+                                    cfg_ref,
+                                    store_ref,
+                                    1,
+                                ),
+                                Err(err) => Err(err),
+                            };
+                            let _ = tx.send((ord_idx, page, init_diags, result));
+                        });
+                    }
+
+                    drive_stream!(|ord_idx,
+                                   page,
+                                   page_dpi,
+                                   init_diags: Vec<OcrDiagnostic>,
+                                   prepared| {
+                        let (lock, cv) = queue_ref;
+                        let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                        guard
+                            .items
+                            .push_back((ord_idx, page, page_dpi, init_diags, prepared));
+                        cv.notify_one();
+                    });
+
+                    let (lock, cv) = queue_ref;
+                    let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                    guard.closed = true;
+                    cv.notify_all();
+                });
+            }
+            #[cfg(target_os = "wasi")]
+            {
+                rayon::in_place_scope(|scope| {
+                    drive_stream!(|ord_idx,
+                                   page,
+                                   page_dpi,
+                                   init_diags: Vec<OcrDiagnostic>,
+                                   prepared| {
+                        let tx = done_tx.clone();
+                        scope.spawn(move |_| {
+                            let result = match prepared {
+                                Ok(raster) => recognize_page_cpu(
+                                    page,
+                                    raster,
+                                    page_dpi,
+                                    0,
+                                    None,
+                                    init_diags.clone(),
+                                    cfg_ref,
+                                    store_ref,
+                                    1,
+                                ),
+                                Err(err) => Err(err),
+                            };
+                            let _ = tx.send((ord_idx, page, init_diags, result));
+                        });
+                    });
+                });
+            }
+            stream_res?;
+        }
+
+        if !use_streaming_pool {
+            let page_threads = if ordered.len() == 1 { workers } else { 1 };
+            for (ord_idx, page) in ordered.iter().enumerate() {
+                host.progress(completed, requested_pages)?;
+                let (page_dpi, init_diags, prepared) = prepare_page(&mut pdf, page);
+                let result = match prepared {
+                    Ok(raster) => recognize_page_cpu(
+                        page,
+                        raster,
+                        page_dpi,
+                        0,
+                        None,
+                        init_diags.clone(),
+                        &config,
+                        &model_store,
+                        page_threads,
+                    ),
+                    Err(err) => Err(err),
+                };
+                finish_outcome(
+                    ord_idx,
+                    page,
+                    init_diags,
+                    result,
+                    &mut pdf,
+                    page_threads,
+                    &mut completed,
+                )?;
+            }
+        }
+
+        for (_, diags) in page_diags {
+            diagnostics.extend(diags);
+        }
+        for (_, err) in page_errors {
+            errors.push(err);
         }
     }
 
@@ -874,18 +1117,88 @@ fn load_needed_models(
     model_names: &[String],
     pages: &[PolicyPageRequest],
 ) -> Result<ModelStore> {
-    let (needed, optional) = collect_selection_models(pages);
-    let mut wanted: HashSet<&str> = HashSet::new();
-    for code in needed.iter().chain(optional.iter()) {
-        wanted.insert(code.as_str());
-    }
-    let mut raw = HashMap::new();
-    for (idx, code) in model_names.iter().enumerate() {
-        if wanted.contains(code.as_str()) && !raw.contains_key(code) {
-            raw.insert(code.clone(), Arc::new(host.input(idx + 1)?));
+    let (needed, _optional) = collect_selection_models(pages);
+    let needed_set: HashSet<&str> = needed.iter().map(String::as_str).collect();
+    let mut multi_pass_models: HashSet<String> = HashSet::new();
+    for page in pages {
+        if let Ok(plan) = recognition::plan(&page.languages) {
+            if plan.passes.len() > 1 {
+                for pass in plan.passes {
+                    for code in pass.models {
+                        multi_pass_models.insert(code);
+                    }
+                }
+            }
         }
     }
-    Ok(ModelStore::new(raw))
+    let mut available_inputs = HashMap::new();
+    for (idx, code) in model_names.iter().enumerate() {
+        available_inputs.entry(code.clone()).or_insert(idx + 1);
+    }
+    let store = ModelStore::new(available_inputs);
+    for (idx, code) in model_names.iter().enumerate() {
+        if needed_set.contains(code.as_str()) && !store.has_model(code) {
+            let bytes = host.input(idx + 1)?;
+            let lexicon = multi_pass_models
+                .contains(code)
+                .then(|| evb_ocr::read_lexicon(&bytes).map(Arc::new));
+            // Parse the model and immediately release raw `.traineddata` bytes.
+            if let Ok(model) = evb_ocr::Model::from_bytes(code, &bytes) {
+                store.insert_model(code.clone(), model, lexicon);
+            }
+            drop(bytes);
+        }
+    }
+    Ok(store)
+}
+
+/// Lazily loads optional early-print models (`ita_old`, `fra`) and dictionary word lists
+/// on the calling thread only when `early::signature` triggers on a page, releasing raw
+/// `.traineddata` bytes immediately after parsing.
+fn ensure_early_print_loaded(
+    host: &impl Host,
+    store: &ModelStore,
+    languages: &[String],
+) -> Result<()> {
+    let single_fra = languages.len() == 1 && languages[0] == "fra";
+    let mut model_codes: Vec<&str> = vec!["ita_old"];
+    if !single_fra {
+        model_codes.push("fra");
+    }
+    for code in model_codes {
+        if !store.has_model(code) {
+            if let Some(input_idx) = store.input_index(code) {
+                let bytes = host.input(input_idx)?;
+                if let Ok(model) = evb_ocr::Model::from_bytes(code, &bytes) {
+                    store.insert_model(code.to_owned(), model, None);
+                }
+                drop(bytes);
+            }
+        }
+    }
+    let mut dict_codes: Vec<&str> = languages
+        .iter()
+        .map(|code| {
+            if code == "lat" {
+                "lat_dictionary"
+            } else {
+                code.as_str()
+            }
+        })
+        .collect();
+    dict_codes.sort_unstable();
+    dict_codes.dedup();
+    for dict_code in dict_codes {
+        if !store.has_early_word_list(dict_code) {
+            if let Some(input_idx) = store.input_index(dict_code) {
+                let bytes = host.input(input_idx)?;
+                let words = evb_ocr::read_word_list(&bytes);
+                drop(bytes);
+                store.insert_early_word_list(dict_code.to_owned(), words);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCheckpoint>> {
@@ -928,62 +1241,6 @@ fn order_pages_by_recipe(pages: Vec<PolicyPageRequest>) -> Vec<PolicyPageRequest
         }
     }
     out
-}
-
-type PreparedWindowItem<'a> = (
-    &'a PolicyPageRequest,
-    f64,
-    Vec<OcrDiagnostic>,
-    std::result::Result<evb_pdf_page_ops::ocr_job::PreparedOcrPageRaster, String>,
-);
-
-type WindowOutcome<'a> = (
-    &'a PolicyPageRequest,
-    Vec<OcrDiagnostic>,
-    std::result::Result<PageCpuOutcome, String>,
-);
-
-fn run_window_cpu<'a>(
-    work: Vec<PreparedWindowItem<'a>>,
-    config: &PageRecognizeConfig,
-    models: &ModelStore,
-    workers: usize,
-) -> Vec<WindowOutcome<'a>> {
-    let run_one = |(page, dpi, init_diags, prepared): PreparedWindowItem<'a>| -> WindowOutcome<'a> {
-        let result = match prepared {
-            Ok(raster) => recognize_page_cpu(
-                page,
-                raster,
-                dpi,
-                0,
-                None,
-                init_diags.clone(),
-                config,
-                models,
-            ),
-            Err(err) => Err(err),
-        };
-        (page, init_diags, result)
-    };
-
-    #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
-    if workers > 1 && work.len() > 1 {
-        use rayon::prelude::*;
-        #[cfg(not(target_family = "wasm"))]
-        if let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(workers.min(work.len()))
-            .build()
-        {
-            return pool.install(|| work.into_par_iter().map(run_one).collect());
-        }
-        #[cfg(target_os = "wasi")]
-        {
-            return work.into_par_iter().map(run_one).collect();
-        }
-    }
-
-    let _ = workers;
-    work.into_iter().map(run_one).collect()
 }
 
 fn collect_completion_messages(

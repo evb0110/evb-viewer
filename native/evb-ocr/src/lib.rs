@@ -11,13 +11,14 @@ use evb_ocr_inference::{
     multilang::MultiEngine,
     page::{api::recognize_page_multi, thresh::ThresholdMethod},
     result::iter::Level,
-    Engine, Gray, PageOptions, Pix, Rgb,
+    Engine, ImageRef as InferenceImageRef, PageOptions,
 };
 use evb_ocr_policy::recognition;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
+#[derive(Clone)]
 pub struct Model {
-    engine: Engine,
+    engine: Arc<Engine>,
 }
 
 impl Model {
@@ -25,7 +26,9 @@ impl Model {
     pub fn from_bytes(code: &str, data: &[u8]) -> Result<Self, String> {
         let mut engine = Engine::from_bytes(data, None).map_err(|e| format!("{code}: {e}"))?;
         engine.code = code.to_owned();
-        Ok(Self { engine })
+        Ok(Self {
+            engine: Arc::new(engine),
+        })
     }
     pub fn from_path(code: &str, path: impl AsRef<Path>) -> Result<Self, String> {
         Self::from_bytes(code, &std::fs::read(path).map_err(|e| e.to_string())?)
@@ -71,8 +74,49 @@ pub enum Image {
         data: Vec<u8>,
     },
 }
+
+/// Borrowed view of packed row-major samples, avoiding full-page buffer clones.
+#[derive(Clone, Copy)]
+pub enum ImageRef<'a> {
+    Gray {
+        width: usize,
+        height: usize,
+        data: &'a [u8],
+    },
+    Rgb {
+        width: usize,
+        height: usize,
+        data: &'a [u8],
+    },
+}
+
 impl Image {
-    fn into_pix(self) -> Result<Pix, String> {
+    pub fn as_ref(&self) -> ImageRef<'_> {
+        match self {
+            Self::Gray {
+                width,
+                height,
+                data,
+            } => ImageRef::Gray {
+                width: *width,
+                height: *height,
+                data,
+            },
+            Self::Rgb {
+                width,
+                height,
+                data,
+            } => ImageRef::Rgb {
+                width: *width,
+                height: *height,
+                data,
+            },
+        }
+    }
+}
+
+impl<'a> ImageRef<'a> {
+    fn into_inference_ref(self) -> Result<(InferenceImageRef<'a>, bool), String> {
         let (w, h, data, channels) = match self {
             Self::Gray {
                 width,
@@ -89,9 +133,10 @@ impl Image {
             return Err("invalid OCR raster dimensions or length".into());
         }
         Ok(if channels == 1 {
-            Pix::Gray(Gray { w, h, data })
+            let is_binary = data.iter().all(|&v| v == 0 || v == 255);
+            (InferenceImageRef::from_gray_slice(w, h, data), is_binary)
         } else {
-            Pix::Rgb(Rgb { w, h, data })
+            (InferenceImageRef::from_rgb_slice(w, h, data), false)
         })
     }
 }
@@ -143,8 +188,8 @@ impl Recognizer {
         let codes: Vec<_> = models.iter().map(|m| m.engine.code.clone()).collect();
         let config = recognition::language_config(&codes, options.quality == Quality::Accurate);
         let mut langs = Vec::with_capacity(models.len());
-        for Model { mut engine } in models {
-            let p = &mut engine.params;
+        for Model { engine } in models {
+            let mut p = engine.params.clone();
             // The legacy dictionary flags are distinct from the network's
             // own LSTM system DAWG, which is loaded with the model.
             for &(name, value) in &config.init_variables {
@@ -155,26 +200,34 @@ impl Recognizer {
             if options.characters {
                 p.set("lstm_choice_mode", "2");
             }
-            let params = p.clone();
             let us = engine.us.clone();
-            langs.push((engine.code.clone(), engine, params, us));
+            langs.push((engine.code.clone(), engine, p, us));
         }
-        let mut engine = MultiEngine::from_engines(langs);
+        let mut engine = MultiEngine::from_shared_engines(langs);
         engine.set_page_seg_mode(options.psm);
         Ok(Self { engine, options })
     }
     pub fn recognize(&self, image: Image) -> Result<Vec<Line>, String> {
-        let pix = image.into_pix()?;
+        self.recognize_borrowed_with_threads(image.as_ref(), 1)
+    }
+    pub fn recognize_borrowed(&self, image: ImageRef<'_>) -> Result<Vec<Line>, String> {
+        self.recognize_borrowed_with_threads(image, 1)
+    }
+    pub fn recognize_borrowed_with_threads(
+        &self,
+        image: ImageRef<'_>,
+        threads: usize,
+    ) -> Result<Vec<Line>, String> {
+        let (img_ref, is_binary_gray) = image.into_inference_ref()?;
         let params = self.engine.main_params();
         let mut settings = PageOptions::from_params(params, 0);
         settings.user_dpi = self.options.dpi;
-        if self.options.quality == Quality::PoorScan
-            && !matches!(&pix, Pix::Gray(g) if g.data.iter().all(|&v| v == 0 || v == 255))
-        {
+        settings.threads = threads.max(1);
+        if self.options.quality == Quality::PoorScan && !is_binary_gray {
             settings.threshold.method = ThresholdMethod::Sauvola;
         }
-        let page = recognize_page_multi(&self.engine, (&pix).into(), &settings)
-            .map_err(|e| e.to_string())?;
+        let page =
+            recognize_page_multi(&self.engine, img_ref, &settings).map_err(|e| e.to_string())?;
         let mut it = page.iter();
         it.set_preserve_interword_spaces(params.bool("preserve_interword_spaces"));
         let mut lines = Vec::<Line>::new();

@@ -93,21 +93,6 @@ pub fn textord_page_single_block(
     (h, blocks)
 }
 
-/// `SegmentPage` with UNLV zone blocks (see [`super::uzn`]): `TextordPage` in `PSM_SINGLE_BLOCK` on one
-/// block per zone (`find_components` over the blocks, no AutoPageSeg, no deskew), lines, words, cleanup.
-/// The blocks are left-to-right (`BLOCK::right_to_left` false whatever the language). Returns: the heap and
-/// the remaining BLOCK ids (zone order).
-pub fn textord_page_zones(
-    bin: &Bitmap,
-    zones: &[super::uzn::Zone],
-    lp: &super::lparams::LayoutParams,
-) -> (Heap, Vec<u32>) {
-    let (mut h, _, tbs) = super::tordmain::find_components_zones(bin, zones, lp);
-    let gradient = rows_and_baselines(&mut h, &tbs, psm::SINGLE_BLOCK, FCoord::new(1.0, 0.0));
-    let blocks = words_and_cleanup(&mut h, &tbs, psm::SINGLE_BLOCK, gradient);
-    (h, blocks)
-}
-
 /// The word and cleanup part of `TextordPage`.
 pub fn words_and_cleanup(h: &mut Heap, tbs: &[u32], pageseg_mode: i32, gradient: f32) -> Vec<u32> {
     if psm::word_find_enabled(pageseg_mode) {

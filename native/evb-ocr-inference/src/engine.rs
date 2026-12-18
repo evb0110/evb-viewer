@@ -218,10 +218,11 @@ impl Engine {
     }
 }
 
-/// In a single EVB lane every complete group can use all eight recurrent columns.
-/// Scheduling is owned by the caller.
-pub fn batch_chunk(n: usize, _threads: usize, max: usize) -> usize {
-    n.min(max).max(1)
+/// Choose recognition-unit batch size: single-lane keeps up to `max` lines batched
+/// for weight reuse; multi-lane splits `n` across `threads` so every lane stays busy.
+pub fn batch_chunk(n: usize, threads: usize, max: usize) -> usize {
+    let per_lane = if threads > 1 { n.div_ceil(threads) } else { n };
+    per_lane.min(max).max(1)
 }
 
 /// The traineddata's LSTM unicharset (otherwise the embedded unicharset representations, without features).

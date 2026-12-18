@@ -36,29 +36,80 @@ struct RecognizerKey {
     characters: bool,
 }
 
-/// Thread-safe cache of model bytes, warm `evb_ocr::Recognizer` instances,
-/// fusion lexicons, and early-print dictionaries shared across worker lanes.
+/// Thread-safe cache of parsed `evb_ocr::Model` (`Arc<Engine>`) instances,
+/// lightweight `Recognizer` recipes sharing those models, fusion lexicons, and
+/// lazily-loaded early-print dictionaries. Raw `.traineddata` buffers are never
+/// retained after parsing.
 pub(crate) struct ModelStore {
-    raw: HashMap<String, Arc<Vec<u8>>>,
+    available_inputs: HashMap<String, usize>,
+    models: RwLock<HashMap<String, Model>>,
     recognizers: RwLock<HashMap<RecognizerKey, Arc<Recognizer>>>,
     lexicons: RwLock<HashMap<String, Option<Arc<HashSet<String>>>>>,
+    early_word_lists: RwLock<HashMap<String, Option<Vec<String>>>>,
     early_dicts: RwLock<HashMap<Vec<String>, Arc<early::Dictionary>>>,
 }
 
 impl ModelStore {
-    pub(crate) fn new(raw: HashMap<String, Arc<Vec<u8>>>) -> Self {
+    pub(crate) fn new(available_inputs: HashMap<String, usize>) -> Self {
         Self {
-            raw,
+            available_inputs,
+            models: RwLock::new(HashMap::new()),
             recognizers: RwLock::new(HashMap::new()),
             lexicons: RwLock::new(HashMap::new()),
+            early_word_lists: RwLock::new(HashMap::new()),
             early_dicts: RwLock::new(HashMap::new()),
         }
     }
 
-    fn model_bytes(&self, code: &str) -> Result<&[u8], String> {
-        self.raw
+    pub(crate) fn input_index(&self, code: &str) -> Option<usize> {
+        self.available_inputs.get(code).copied()
+    }
+
+    pub(crate) fn has_model(&self, code: &str) -> bool {
+        self.models
+            .read()
+            .expect("model lock poisoned")
+            .contains_key(code)
+    }
+
+    pub(crate) fn insert_model(
+        &self,
+        code: String,
+        model: Model,
+        lexicon: Option<Option<Arc<HashSet<String>>>>,
+    ) {
+        self.models
+            .write()
+            .expect("model lock poisoned")
+            .insert(code.clone(), model);
+        if let Some(lex) = lexicon {
+            self.lexicons
+                .write()
+                .expect("lexicon lock poisoned")
+                .insert(code, lex);
+        }
+    }
+
+    pub(crate) fn has_early_word_list(&self, code: &str) -> bool {
+        self.early_word_lists
+            .read()
+            .expect("early word list lock poisoned")
+            .contains_key(code)
+    }
+
+    pub(crate) fn insert_early_word_list(&self, code: String, words: Option<Vec<String>>) {
+        self.early_word_lists
+            .write()
+            .expect("early word list lock poisoned")
+            .insert(code, words);
+    }
+
+    fn model_clone(&self, code: &str) -> Result<Model, String> {
+        self.models
+            .read()
+            .expect("model lock poisoned")
             .get(code)
-            .map(|bytes| bytes.as_slice())
+            .cloned()
             .ok_or_else(|| format!("OCR model '{code}' is not available in job inputs"))
     }
 
@@ -102,8 +153,7 @@ impl ModelStore {
 
         let mut loaded = Vec::with_capacity(ordered_models.len());
         for code in ordered_models {
-            let bytes = self.model_bytes(code)?;
-            loaded.push(Model::from_bytes(code, bytes)?);
+            loaded.push(self.model_clone(code)?);
         }
         let recognizer = Arc::new(Recognizer::new(
             loaded,
@@ -122,22 +172,12 @@ impl ModelStore {
     }
 
     fn model_lexicon(&self, code: &str) -> Option<Arc<HashSet<String>>> {
-        if let Some(cached) = self
-            .lexicons
+        self.lexicons
             .read()
             .expect("lexicon lock poisoned")
             .get(code)
             .cloned()
-        {
-            return cached;
-        }
-        let loaded = self
-            .raw
-            .get(code)
-            .and_then(|bytes| evb_ocr::read_lexicon(bytes))
-            .map(Arc::new);
-        let mut cache = self.lexicons.write().expect("lexicon lock poisoned");
-        cache.entry(code.to_owned()).or_insert(loaded).clone()
+            .flatten()
     }
 
     /// Union of all model dictionaries in this pass, absent if any model lacks
@@ -158,6 +198,38 @@ impl ModelStore {
             union.extend(set.iter().cloned());
         }
         Some(Arc::new(union))
+    }
+
+    fn early_print_ready(&self, languages: &[String]) -> bool {
+        if self.input_index("ita_old").is_some() && !self.has_model("ita_old") {
+            return false;
+        }
+        let single_fra = languages.len() == 1 && languages[0] == "fra";
+        if !single_fra && self.input_index("fra").is_some() && !self.has_model("fra") {
+            return false;
+        }
+        let mut key: Vec<String> = languages.to_vec();
+        key.sort();
+        key.dedup();
+        if self
+            .early_dicts
+            .read()
+            .expect("early-print dict lock poisoned")
+            .contains_key(&key)
+        {
+            return true;
+        }
+        for code in &key {
+            let model_code = if code == "lat" {
+                "lat_dictionary"
+            } else {
+                code.as_str()
+            };
+            if self.input_index(model_code).is_some() && !self.has_early_word_list(model_code) {
+                return false;
+            }
+        }
+        true
     }
 
     fn early_print_dictionary(
@@ -183,8 +255,16 @@ impl ModelStore {
             } else {
                 code.as_str()
             };
-            let bytes = self.model_bytes(model_code)?;
-            if let Some(list) = evb_ocr::read_word_list(bytes) {
+            let list = self
+                .early_word_lists
+                .read()
+                .expect("early word list lock poisoned")
+                .get(model_code)
+                .cloned()
+                .ok_or_else(|| {
+                    format!("OCR model '{model_code}' is not available in job inputs")
+                })?;
+            if let Some(list) = list {
                 words.extend(list);
             }
         }
@@ -204,14 +284,25 @@ pub(crate) struct PageRecognizeConfig {
     pub(crate) policy_options: PolicyOptions,
 }
 
+pub(crate) struct EarlyPrintResume {
+    pub(crate) active_raster: OcrRaster,
+    pub(crate) pages: Vec<Page>,
+    pub(crate) dpi: f64,
+    pub(crate) page_diagnostics: Vec<OcrDiagnostic>,
+    pub(crate) languages: Vec<String>,
+    pub(crate) ordered_models: Vec<String>,
+}
+
 pub(crate) enum PageCpuOutcome {
     Done(Box<OcrCheckpoint>),
     NeedsUpsample {
         lifted_dpi: f64,
         detected_turn: Option<u16>,
     },
+    NeedsEarlyPrint(Box<EarlyPrintResume>),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn recognize_page_cpu(
     request: &selection::Request,
     prepared: PreparedOcrPageRaster,
@@ -221,16 +312,18 @@ pub(crate) fn recognize_page_cpu(
     initial_diagnostics: Vec<OcrDiagnostic>,
     config: &PageRecognizeConfig,
     models: &ModelStore,
+    page_threads: usize,
 ) -> Result<PageCpuOutcome, String> {
     let page_number = request.page_number;
     let plan = recognition::plan(&request.languages)?;
     let (raw_w, raw_h, raw_rgb) = prepared.into_rgb().map_err(|e| e.to_string())?;
     let raw = OcrRaster::from_rgb(raw_w, raw_h, raw_rgb);
 
-    let rendered_raster = match config.preprocessing_mode {
+    let mut rendered_raster = match config.preprocessing_mode {
         Some(mode) => preprocess_raster(raw, page_number, dpi, mode),
         None => raw,
     };
+    rendered_raster.compact_grayscale();
 
     let mut page_diagnostics = initial_diagnostics;
     let mut detected_turn: Option<u16> = None;
@@ -268,7 +361,7 @@ pub(crate) fn recognize_page_cpu(
         let active_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
         let mut recognized = vec![
             recognizer
-                .recognize_page(active_raster.to_ocr_image())?
+                .recognize_page_borrowed_with_threads(active_raster.as_ocr_image(), page_threads)?
                 .page,
         ];
 
@@ -278,7 +371,10 @@ pub(crate) fn recognize_page_cpu(
             if !rotated_score.clearly_readable() {
                 let upright = vec![
                     recognizer
-                        .recognize_page(rendered_raster.to_ocr_image())?
+                        .recognize_page_borrowed_with_threads(
+                            rendered_raster.as_ocr_image(),
+                            page_threads,
+                        )?
                         .page,
                 ];
                 let upright_score = raster::readability(&upright);
@@ -305,7 +401,8 @@ pub(crate) fn recognize_page_cpu(
         if pass.script == Script::Syriac && is_syriac_latin {
             if let Some(page) = recognized.first() {
                 if syriac::needs_reread(page) {
-                    syriac_reread = run_syriac_reread(page, active_raster, &recognizer);
+                    syriac_reread =
+                        run_syriac_reread(page, active_raster, &recognizer, page_threads);
                 }
             }
         }
@@ -313,7 +410,7 @@ pub(crate) fn recognize_page_cpu(
         pass_pages.push(recognized);
     }
 
-    let active_raster = rotated_raster.as_ref().unwrap_or(&rendered_raster);
+    let active_raster = rotated_raster.unwrap_or(rendered_raster);
     let mut pages: Vec<Page>;
     let mut edits = Edits::new();
 
@@ -323,14 +420,27 @@ pub(crate) fn recognize_page_cpu(
         if recognition::can_read_early_print(&request.languages)
             && early::signature(pages.iter().flat_map(Page::words).map(|w| w.text.as_str()))
         {
+            if !models.early_print_ready(&pass.languages) {
+                return Ok(PageCpuOutcome::NeedsEarlyPrint(Box::new(
+                    EarlyPrintResume {
+                        active_raster,
+                        pages,
+                        dpi,
+                        page_diagnostics,
+                        languages: pass.languages.clone(),
+                        ordered_models: pass.models.clone(),
+                    },
+                )));
+            }
             match read_early_print(
-                active_raster,
+                &active_raster,
                 dpi,
                 &pass.languages,
                 &pass.models,
                 &pages,
                 config,
                 models,
+                page_threads,
             ) {
                 Ok(Some((early_pages, early_edits))) => {
                     pages = early_pages;
@@ -369,6 +479,86 @@ pub(crate) fn recognize_page_cpu(
         }
     }
 
+    finalize_page_checkpoint(
+        request,
+        &active_raster,
+        &plan,
+        dpi,
+        pages,
+        edits,
+        page_diagnostics,
+        config,
+        models,
+        page_threads,
+    )
+}
+
+pub(crate) fn resume_early_print_page(
+    request: &selection::Request,
+    resume: EarlyPrintResume,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<PageCpuOutcome, String> {
+    let plan = recognition::plan(&request.languages)?;
+    let mut pages = resume.pages;
+    let mut edits = Edits::new();
+    let mut page_diagnostics = resume.page_diagnostics;
+    match read_early_print(
+        &resume.active_raster,
+        resume.dpi,
+        &resume.languages,
+        &resume.ordered_models,
+        &pages,
+        config,
+        models,
+        page_threads,
+    ) {
+        Ok(Some((early_pages, early_edits))) => {
+            pages = early_pages;
+            edits = early_edits;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            page_diagnostics.push(OcrDiagnostic {
+                code: OcrDiagnosticCode::EarlyPrintUnavailable,
+                severity: OcrDiagnosticSeverity::Warning,
+                page_number: Some(request.page_number),
+                message: format!(
+                    "The page looks like early print, but the early-print models could not run: {error}"
+                ),
+            });
+        }
+    }
+    finalize_page_checkpoint(
+        request,
+        &resume.active_raster,
+        &plan,
+        resume.dpi,
+        pages,
+        edits,
+        page_diagnostics,
+        config,
+        models,
+        page_threads,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_page_checkpoint(
+    request: &selection::Request,
+    active_raster: &OcrRaster,
+    plan: &recognition::Plan,
+    dpi: f64,
+    mut pages: Vec<Page>,
+    mut edits: Edits,
+    mut page_diagnostics: Vec<OcrDiagnostic>,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<PageCpuOutcome, String> {
+    let page_number = request.page_number;
+
     if let Some(diagnostic) = &active_raster.diagnostic {
         page_diagnostics.push(diagnostic.clone());
     }
@@ -389,8 +579,24 @@ pub(crate) fn recognize_page_cpu(
             if let Some(gutter) = layout.bridged(&pages) {
                 let [left_box, right_box] = layout.column_crops(gutter);
                 if let (Ok(Some(left_pages)), Ok(Some(right_pages))) = (
-                    recognize_column_crop(active_raster, left_box, &plan, dpi, config, models),
-                    recognize_column_crop(active_raster, right_box, &plan, dpi, config, models),
+                    recognize_column_crop(
+                        active_raster,
+                        left_box,
+                        plan,
+                        dpi,
+                        config,
+                        models,
+                        page_threads,
+                    ),
+                    recognize_column_crop(
+                        active_raster,
+                        right_box,
+                        plan,
+                        dpi,
+                        config,
+                        models,
+                        page_threads,
+                    ),
                 ) {
                     layout::replace_columns(
                         &mut pages,
@@ -481,10 +687,14 @@ fn run_syriac_reread(
     syriac_page: &Page,
     raster: &OcrRaster,
     recognizer: &Recognizer,
+    page_threads: usize,
 ) -> Option<(Page, Option<syriac::Region>)> {
     if let Some(crop_rect) = syriac::crop(syriac_page) {
         if let Some(cropped) = raster.crop(crop_rect) {
-            if let Ok(rec) = recognizer.recognize_page(cropped.raster.reduce_four_fifths()) {
+            let reduced = cropped.raster.reduce_four_fifths();
+            if let Ok(rec) =
+                recognizer.recognize_page_borrowed_with_threads(reduced.as_ref(), page_threads)
+            {
                 return Some((
                     rec.page,
                     Some(syriac::Region {
@@ -497,12 +707,14 @@ fn run_syriac_reread(
             }
         }
     }
+    let reduced = raster.reduce_four_fifths();
     recognizer
-        .recognize_page(raster.reduce_four_fifths())
+        .recognize_page_borrowed_with_threads(reduced.as_ref(), page_threads)
         .ok()
         .map(|rec| (rec.page, None))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_early_print(
     raster: &OcrRaster,
     dpi: f64,
@@ -511,6 +723,7 @@ fn read_early_print(
     initial_pages: &[Page],
     config: &PageRecognizeConfig,
     models: &ModelStore,
+    page_threads: usize,
 ) -> Result<Option<(Vec<Page>, Edits)>, String> {
     let long_s_langs = [String::from("ita_old")];
     let long_s_rec = models.recognizer_for(
@@ -521,7 +734,8 @@ fn read_early_print(
         config.quality,
         true,
     )?;
-    let long_s = long_s_rec.recognize_page(raster.to_ocr_image())?;
+    let long_s =
+        long_s_rec.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
     if !early::confirms(initial_pages, &long_s.glyphs) {
         return Ok(None);
     }
@@ -537,7 +751,8 @@ fn read_early_print(
         config.quality,
         true,
     )?;
-    let base = base_rec.recognize_page(raster.to_ocr_image())?;
+    let base =
+        base_rec.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
 
     // Verify character pass words match page hierarchy word-for-word.
     let glyph_words: Vec<String> = base
@@ -576,7 +791,8 @@ fn read_early_print(
             config.quality,
             false,
         )?;
-        let fra = fra_rec.recognize_page(raster.to_ocr_image())?;
+        let fra =
+            fra_rec.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
         early::project(&[fra.page])
     };
 
@@ -603,6 +819,7 @@ fn recognize_column_crop(
     dpi: f64,
     config: &PageRecognizeConfig,
     models: &ModelStore,
+    page_threads: usize,
 ) -> Result<Option<Vec<Page>>, String> {
     let Some(cropped) = raster.crop(crop_box) else {
         return Ok(None);
@@ -617,7 +834,8 @@ fn recognize_column_crop(
             config.quality,
             false,
         )?;
-        let result = rec.recognize_page(cropped.raster.to_ocr_image())?;
+        let result =
+            rec.recognize_page_borrowed_with_threads(cropped.raster.as_ocr_image(), page_threads)?;
         crop_pass_pages.push(vec![result.page]);
     }
     let mut pages = if crop_pass_pages.len() == 1 {

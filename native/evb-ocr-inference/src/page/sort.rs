@@ -52,12 +52,8 @@ fn selection_sort<T>(v: &mut [T], mut first: usize, last: usize, c: &impl Fn(&T,
     }
 }
 
-/// `std::nth_element(first, first + nth, last, comp)` (libc++ `__nth_element`; if the platform is not libc++,
-/// `crate::cxxsort::nth_element_with` — libstdc++ / MSVC).
+/// `std::nth_element(first, first + nth, last, comp)` (libc++ `__nth_element`).
 pub fn nth_element<T: Copy>(v: &mut [T], nth: usize, c: impl Fn(&T, &T) -> bool) {
-    if crate::cxxsort::STL != crate::cxxsort::Stl::Libcxx {
-        return crate::cxxsort::nth_element_with(crate::cxxsort::STL, v, nth, c);
-    }
     let c = &c;
     let (mut first, mut last) = (0usize, v.len());
     const LIMIT: usize = 7;
