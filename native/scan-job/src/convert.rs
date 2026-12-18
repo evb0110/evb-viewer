@@ -991,9 +991,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             // Bounded page-level parallelism: keep ScanSource and Host on the
             // calling thread while overlapping full-page render + PDF export
             // across pages within a pixel-aware memory budget.
-            let workers = host.workers().clamp(1, 4);
             let mut pos = 0usize;
             while pos < window.len() {
+                let workers = host.workers().clamp(1, 4);
                 let mut batch = Vec::with_capacity(workers);
                 let mut batch_limit = workers;
                 let mut render_count = 0usize;
