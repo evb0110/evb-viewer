@@ -30,6 +30,11 @@ export function createWordBoxOverlays(
     const viewportPageHeight =
         typeof rawDims?.pageHeight === 'number' && rawDims.pageHeight > 0 ? rawDims.pageHeight : (pdfPageHeight ?? 0);
 
+    // Fractions of the page box follow any later layout of the page,
+    // including a discrete zoom that still shows the previous frame.
+    const pageBoxWidth = viewport?.width ?? renderedPageWidth;
+    const pageBoxHeight = viewport?.height ?? renderedPageHeight;
+
     for (const word of words) {
         const box = viewport
             ? transformOcrWordToViewport(
@@ -57,10 +62,10 @@ export function createWordBoxOverlays(
         boxDiv.setAttribute('data-word', word.text);
         boxDiv.style.cssText = `
             position: absolute;
-            left: ${box.x}px;
-            top: ${box.y}px;
-            width: ${box.width}px;
-            height: ${box.height}px;
+            left: ${(box.x / pageBoxWidth) * 100}%;
+            top: ${(box.y / pageBoxHeight) * 100}%;
+            width: ${(box.width / pageBoxWidth) * 100}%;
+            height: ${(box.height / pageBoxHeight) * 100}%;
             background: var(--app-pdf-search-highlight-bg);
             pointer-events: none;
             box-sizing: border-box;

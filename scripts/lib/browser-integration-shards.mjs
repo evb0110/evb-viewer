@@ -76,6 +76,7 @@ export const BROWSER_SPEC_DURATION_SECONDS = new Map(
         documentAnnotationsUi: 31,
         documentCamera: 5,
         documentDamagedPdfRepairUi: 4,
+        documentDetailCoverageUi: 14,
         documentLargeImageImportUi: 7,
         documentLinkedRecoveryUi: 18,
         documentOcrLargeOutputUi: 16,

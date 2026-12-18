@@ -96,7 +96,9 @@ export const usePdfWordBoxes = () => {
                 inset: 0;
                 pointer-events: none;
             `;
-            pageContainer.appendChild(boxContainer);
+            // A discrete zoom transforms the page contents to the previous
+            // frame. The boxes move with the word they mark.
+            (pageContainer.querySelector<HTMLElement>('.page_presentation') ?? pageContainer).appendChild(boxContainer);
         }
 
         boxes.forEach((box) => boxContainer.appendChild(box));

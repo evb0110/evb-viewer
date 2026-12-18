@@ -12,6 +12,7 @@ import {
     keepFileChooserInterceptionEnabled,
     openPdfFromChooser,
 } from './documentLifecycleTestHelpers';
+import { installWorkerReplyHold, noiseJpeg, releaseWorkerReplies, type IWorkerReplyHold } from './workerReplyHold';
 
 async function searchFor(page: Page, term: string) {
     const searchInput = page.locator('.document-search-bar input:visible').first();
@@ -202,6 +203,92 @@ describe('browser document lifecycle UI', () => {
             expect(problems).toEqual([]);
         } finally {
             await page.context().close();
+        }
+    });
+
+    it('keeps the current word box on its word while a discrete zoom holds the previous frame', async () => {
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        const sheet = pdf.addPage([612, 792]);
+        sheet.drawText('Hold the zebra word steady', { font, size: 18, x: 220, y: 600 });
+        // Each zoom level decodes the scan again; held worker replies keep
+        // the new paint outstanding, so the previous frame stays on screen.
+        sheet.drawImage(await pdf.embedJpg(await noiseJpeg(lifecycle.browser, 1024)), { x: 220, y: 300, width: 200, height: 200 });
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 900 } });
+        await installWorkerReplyHold(page);
+        // A fixed zoom keeps the page size when the search panel opens.
+        await page.addInitScript(
+            ({ site }) => {
+                if (location.origin === site && localStorage.getItem('evb-viewer:browser:settings') === null) {
+                    localStorage.setItem(
+                        'evb-viewer:browser:settings',
+                        JSON.stringify({
+                            version: 2,
+                            authorName: 'User',
+                            theme: 'light',
+                            locale: 'en',
+                            defaultZoomPreset: '100',
+                            defaultViewMode: 'single',
+                            defaultContinuousScroll: true,
+                            defaultAnnotationColor: '#ffd400',
+                        }),
+                    );
+                }
+            },
+            { site: lifecycle.origin },
+        );
+        try {
+            await openPdfFromChooser(page, { name: 'zoom-word.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+            const paper = page.locator('.page_container--rendered[data-page="1"]');
+            await paper.locator('canvas').first().waitFor();
+            await searchFor(page, 'zebra');
+            await page.locator('.document-search-result:visible').first().click();
+            await paper.locator('.pdf-word-box--current').waitFor();
+            // Sample every frame: the word's text-layer range and its box, both with the hold transform.
+            await page.evaluate(() => {
+                const samples: Array<{ held: boolean; dx: number; dy: number; dh: number }> = [];
+                Reflect.set(window, '__zoomSamples', samples);
+                const paper = document.querySelector<HTMLElement>('.page_container[data-page="1"]')!;
+                const sample = () => {
+                    const box = paper.querySelector('.pdf-word-box--current')?.getBoundingClientRect();
+                    const span = [...paper.querySelectorAll('.text-layer span')].find((node) => node.textContent?.includes('zebra'));
+                    const text = span?.firstChild;
+                    if (box && text) {
+                        const range = document.createRange();
+                        const start = text.textContent!.indexOf('zebra');
+                        range.setStart(text, start);
+                        range.setEnd(text, start + 'zebra'.length);
+                        const word = range.getBoundingClientRect();
+                        // Centre offset in word sizes, and the height ratio.
+                        samples.push({
+                            held: !!paper.querySelector<HTMLElement>('.page_presentation')!.style.transform,
+                            dx: (box.left + box.width / 2 - (word.left + word.width / 2)) / word.width,
+                            dy: (box.top + box.height / 2 - (word.top + word.height / 2)) / word.height,
+                            dh: box.height / word.height,
+                        });
+                    }
+                    if (samples.length < 60) {
+                        requestAnimationFrame(sample);
+                    }
+                };
+                requestAnimationFrame(sample);
+            });
+            await page.evaluate(() => (Reflect.get(window, '__workerReplyHold') as IWorkerReplyHold).hold());
+            await page.locator('#editor-global-toolbar-host button[aria-label^="Zoom In"]:not([disabled])').first().click();
+            await page.waitForFunction(() => Reflect.get(window, '__zoomSamples').length >= 60);
+            await releaseWorkerReplies(page);
+            const samples: Array<{ held: boolean; dx: number; dy: number; dh: number }> = await page.evaluate(() =>
+                Reflect.get(window, '__zoomSamples'),
+            );
+            expect(samples.some((sample) => sample.held)).toBe(true);
+            for (const sample of samples) {
+                expect(Math.abs(sample.dx), JSON.stringify(sample)).toBeLessThan(0.5);
+                expect(Math.abs(sample.dy), JSON.stringify(sample)).toBeLessThan(0.5);
+                expect(sample.dh, JSON.stringify(sample)).toBeGreaterThan(0.75);
+                expect(sample.dh, JSON.stringify(sample)).toBeLessThan(1.33);
+            }
+        } finally {
+            await page.close();
         }
     });
 
