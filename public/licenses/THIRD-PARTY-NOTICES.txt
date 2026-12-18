@@ -1,5 +1,5 @@
 ==============================================================================
-EVB VIEWER — THIRD-PARTY NOTICES AND LICENSES (WEB / EXTENSION / RUNTIME)
+EVB VIEWER — THIRD-PARTY NOTICES AND LICENSES (WEB / EXTENSION / ANDROID / RUNTIME)
 ==============================================================================
 
 EVB Viewer
@@ -7,21 +7,26 @@ Copyright (c) 2026 Eugene Barsky
 
 EVB Viewer is licensed under the MIT License. See LICENSE for details.
 
-This project bundles third-party open-source components for PDF rendering
-(including Hayro 0.10 with embedded PDFium/Foxit standard fonts, Adobe CMap
-resources, and CC0 ICC profiles; Vello/Linebender; Brotli; and ICU4X Unicode-3.0
-crates), PDF page operations (including PDFium/Foxit
-fallback fonts, Tesseract glyphless pdf.ttf, zune-jpeg, and
-hayro-jpeg2000), adapted Mozilla PDF.js page layer CSS and font tables
-(Apache License 2.0), OCR, DjVu, qpdf, bundled UI/annotation fonts, and
-packaged desktop workflows.
+This project bundles third-party open-source components for PDF reading and
+rendering (including evb0110/evb-pdf-rs v0.1.3 providing evb-pdf-reader.wasm
+and evb-pdf-tile.wasm with Hayro 0.10.0, embedded PDFium/Foxit standard fonts,
+Adobe CMap resources, and CC0 ICC profiles; Vello/Linebender; Brotli; and
+ICU4X Unicode-3.0 crates), the shared pure-Rust document engine evb-engine
+(desktop evb-engine, Android libevb_engine.so, and browser evb-engine.wasm /
+evb-engine-threads.wasm, including PDF page operations, PDFium/Foxit fallback
+fonts, Adobe Glyph List 2.0, Tesseract glyphless pdf.ttf, pure-Rust OCR
+derived from tesseroxide 0.1.0 / Tesseract 5.5.3 / Leptonica 1.87.0,
+zune-jpeg, jpeg-encoder, locally patched hayro-jpeg2000 0.6.0, subsetter, and
+zlib-rs), adapted Mozilla PDF.js page layer CSS and font tables (Apache
+License 2.0), DjVu (djvu-rs 0.46.0), bundled UI/annotation fonts, adapted T3
+Code chat UI and provider handling, and packaged desktop workflows.
 
 This software is based in part on the work of the Independent JPEG Group.
 
 See THIRD_PARTY_NOTICES.md, resources/third-party-notices/ (packaged with
 desktop builds), and public/licenses/THIRD-PARTY-NOTICES.txt (shipped with
-browser and Chrome extension builds) for complete attribution and upstream
-license texts.
+browser, static mirror, Chrome extension, and Android APK builds) for complete
+attribution and upstream license texts.
 
 Bundled font licenses shipped beside their font assets (not duplicated here):
 - /fonts/noto-sans/OFL.txt (Noto Sans UI font, SIL OFL 1.1)
@@ -37,22 +42,26 @@ COMPONENT INDEX
 
 # Third-Party Notices
 
-EVB Viewer bundles the following third-party tools as platform
+EVB Viewer bundles the following third-party components and platform
 resources. Each component remains under its own license; the full license
 texts are included in the `licenses/` directory alongside this file.
 
-## PDF tile rasterizer (Hayro 0.10.0)
+## PDF reader and tile rasterizer (`evb-pdf-rs` v0.1.3 / Hayro 0.10.0)
 
-- Upstream: https://github.com/LaurenzV/hayro (`hayro` 0.10.0, `hayro-interpret` 0.10.0,
+- Upstream: https://github.com/evb0110/evb-pdf-rs (`v0.1.3`, commit
+  `61e4c72312df3b658bb684c1bd3842b1edc64998`, MIT) and
+  https://github.com/LaurenzV/hayro (`hayro` 0.10.0, `hayro-interpret` 0.10.0,
   `hayro-syntax` 0.10.0, `hayro-font` 0.6.0, `hayro-cmap` 0.1.2,
   `hayro-jpeg2000` 0.6.0, `hayro-jbig2` 0.5.0, `hayro-ccitt` 0.6.0,
   `hayro-postscript` 0.2.0)
 - License: Apache License 2.0 or MIT (`licenses/Apache-2.0.txt`,
   `licenses/Hayro-and-Rust-PDF-Crates.txt`)
-- Bundled as: `evb-pdf-tile.wasm` in the application archive, consumed from
-  `evb0110/evb-pdf-rs` (`v0.1.3`, commit `61e4c72312df3b658bb684c1bd3842b1edc64998`)
-  with Hayro features `embed-fonts` and `embed-cmaps`.
-- Embedded third-party assets compiled into `evb-pdf-tile.wasm`:
+- Bundled as: `evb-pdf-reader.wasm` and `evb-pdf-tile.wasm` in the application
+  archive (and statically linked via the `evb-pdf-reader` and `evb-pdf-tile`
+  crates into `evb-engine`), built with Hayro features `embed-fonts` and
+  `embed-cmaps`.
+- Embedded third-party assets compiled into `evb-pdf-tile.wasm`,
+  `evb-pdf-reader.wasm`, and `evb-engine`:
   - **PDFium / Foxit Standard 14 Type 1 fonts** (`hayro-font` 0.6.0 `embed-fonts`:
     `FoxitSans*.pfb`, `FoxitFixed*.pfb`, `FoxitSerif*.pfb`, `FoxitSymbol.pfb`,
     `FoxitDingbats.pfb`): Copyright 2014 PDFium Authors. Original code copyright
@@ -62,14 +71,15 @@ texts are included in the `licenses/` directory alongside this file.
     `assets/cmaps.brotli`, generated from Adobe `cmap-resources` via
     https://github.com/LaurenzV/cmap-resources/tree/hayro): Copyright 1990-2023
     Adobe. Licensed under BSD-3-Clause (`licenses/Adobe-CMap-BSD-3-Clause.txt`).
-  - **ICC color profiles** (`hayro-interpret` 0.10.0 and `hayro-jpeg2000` 0.6.0 /
-    0.3.5: `CGATS001Compat-v2-micro.icc` and `ProPhoto-v2-micro.icc` from
+  - **ICC color profiles** (`hayro-interpret` 0.10.0 and `hayro-jpeg2000` 0.6.0:
+    `CGATS001Compat-v2-micro.icc` and `ProPhoto-v2-micro.icc` from
     https://github.com/saucecontrol/Compact-ICC-Profiles, and `LAB.icc` generated
     with LCMS2): CC0 1.0 Universal (`licenses/CC0-1.0.txt`).
-- Key statically linked transitive Rust crates in `evb-pdf-tile.wasm`:
+- Key statically linked transitive Rust crates in `evb-pdf-rs` `v0.1.3`
+  (`evb-pdf-tile.wasm`, `evb-pdf-reader.wasm`) and `evb-engine`:
   - [zune-jpeg 0.5.16-rc4 and zune-core 0.5.4](https://github.com/etemesi254/zune-image/tree/8fa2e50c31750f50768bd2eb919f4b7fc0c9e745),
-    also used in the PDF tools. Copyright (c) zune-image developers.
-    MIT license (`licenses/Hayro-and-Rust-PDF-Crates.txt`).
+    used by Hayro, `evb-image-codecs`, and `evb-engine`. Copyright (c) zune-image
+    developers. MIT license (`licenses/Hayro-and-Rust-PDF-Crates.txt`).
   - `brotli` 8.0.4 (with `brotli-decompressor` 5.0.3, `alloc-no-stdlib` 2.0.4,
     `alloc-stdlib` 0.2.4): BSD-3-Clause AND MIT (`licenses/Brotli-BSD-3-Clause-MIT.txt`).
   - `yoke` 0.8.4, `yoke-derive` 0.8.4, `zerofrom` 0.1.8, `zerofrom-derive` 0.1.8
@@ -77,29 +87,55 @@ texts are included in the `licenses/` directory alongside this file.
   - `vello_cpu` 0.4.0, `vello_common` 0.4.0, `glifo` 0.5.0, `kurbo` 0.13.1,
     `polycool` 0.4.0, `peniko` 0.6.1, `color` 0.3.3, `fearless_simd` 1.3.0,
     `fearless_simd_macros` 0.1.0, `linebender_resource_handle` 0.1.1 (Apache-2.0 OR MIT);
-    `moxcms` 0.8.2, `pic-scale` 0.7.16, `pxfm` 0.2.1 (BSD-3-Clause OR Apache-2.0);
-    `ab_glyph_rasterizer` 0.1.10 (Apache-2.0); `phf` 0.13.1 crates (MIT);
-    `foldhash` 0.2.0 and `zlib-rs` 0.6.9 (Zlib); `font-types` 0.12.7, `read-fonts` 0.46.0 & 0.47.0,
-    `skrifa` 0.49.0 & 0.50.0, `euclid` 0.22.14, `guillotiere` 0.7.0,
-    `siphasher` 1.0.5, `arrayvec` 0.7.9, `num-traits` 0.2.19, `fastrand` 2.5.0,
-    `stable_deref_trait` 1.2.1 (MIT OR Apache-2.0). Copyright and permission
-    notices: `licenses/Hayro-and-Rust-PDF-Crates.txt` and `licenses/Apache-2.0.txt`.
+    `moxcms` 0.8.2, `pic-scale` 0.7.16 & 0.7.17, `pxfm` 0.2.1 & 0.2.2 (BSD-3-Clause OR Apache-2.0);
+    `ab_glyph_rasterizer` 0.1.10 (Apache-2.0); `phf` 0.13.1 crates and `synstructure` 0.14.0 (MIT);
+    `foldhash` 0.2.0 and `zlib-rs` 0.6.8 & 0.6.9 (Zlib); `font-types` 0.12.7,
+    `read-fonts` 0.46.0 & 0.47.0, `skrifa` 0.49.0 & 0.50.0, `euclid` 0.22.14,
+    `guillotiere` 0.7.0, `siphasher` 1.0.5, `arrayvec` 0.7.9, `num-traits` 0.2.19,
+    `fastrand` 2.5.0, `stable_deref_trait` 1.2.1, `autocfg` 1.5.1 (MIT OR Apache-2.0).
+    Copyright and permission notices: `licenses/Hayro-and-Rust-PDF-Crates.txt` and
+    `licenses/Apache-2.0.txt`.
 
-## Standard fallback fonts and Rust PDF crates (page tool engine)
+## Shared Rust document engine (`evb-engine`)
 
-- Both Rust renderers use the same 14 PDFium / Foxit fonts supplied by
-  `hayro-font` 0.6.0. Copyright 2014 PDFium Authors, original code copyright
-  2014 Foxit Software Inc. See `licenses/Foxit-PDFium-BSD-3-Clause.txt`.
-- The page tool uses multi-character mappings from the Adobe Glyph List 2.0
+EVB Viewer ships a pure-Rust document engine (native desktop `evb-engine`,
+Android `libevb_engine.so`, and browser `evb-engine.wasm` /
+`evb-engine-threads.wasm`) linking `native/pdf-page-ops` and the Rust document
+crates; no C or C++ PDF, OCR, DjVu, or image libraries ship.
+
+- Uses the same 14 PDFium / Foxit fonts supplied by `hayro-font` 0.6.0.
+  Copyright 2014 PDFium Authors, original code copyright 2014 Foxit Software
+  Inc. See `licenses/Foxit-PDFium-BSD-3-Clause.txt`.
+- Uses multi-character mappings from the Adobe Glyph List 2.0
   (https://github.com/adobe-type-tools/agl-aglfn), copyright 2002-2019 Adobe.
   See `licenses/Adobe-Glyph-List.txt` for the BSD-3-Clause license.
-- Both engines embed the Adobe CMap resources described above via
-  `hayro-cmap` 0.1.2. The page tool engine uses them for CJK text extraction.
-- `evb-pdf-page-ops.wasm` also statically links `subsetter` 0.2.6 (MIT OR
-  Apache-2.0; upstream `NOTICE` acknowledges MIT-licensed code adapted from
-  `ttf-parser` and `fonttools`, reproduced in `licenses/Hayro-and-Rust-PDF-Crates.txt`),
-  `hayro-jpeg2000` 0.3.5 (Apache-2.0 OR MIT, with CC0-1.0 ICC profiles),
-  `unicode-linebreak` 0.1.5 (Apache-2.0), and `yoke` / `zerofrom` (Unicode-3.0).
+- Embeds the predefined Adobe CMap resources described above via
+  `hayro-cmap` 0.1.2 for CJK search and text extraction. See
+  `licenses/Adobe-CMap-BSD-3-Clause.txt`.
+- Embeds Tesseract 5.5.3's unmodified glyphless PDF font (`pdf.ttf`,
+  Apache-2.0, Copyright 2020 Google Inc., SHA-256
+  `c7845420925a23d88ed830a63957b8af85a66a8daf8d9fc90e843673b2ef1a59`) together
+  with its 210-byte `CIDToGIDMap` stream for searchable OCR PDF text layers.
+  See `licenses/Apache-2.0.txt`.
+- Statically links:
+  - `subsetter` 0.2.6 (MIT OR Apache-2.0; upstream `NOTICE` attributes
+    MIT-licensed code adapted from `ttf-parser` and `fonttools`, reproduced in
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`).
+  - `hayro-jpeg2000` 0.6.0 (Apache-2.0 OR MIT, Copyright (c) The Hayro Authors,
+    https://github.com/LaurenzV/hayro, with CC0-1.0 ICC profiles), locally
+    patched at `native/hayro-jpeg2000` for Poppler/OpenJPEG 2.5.4 9/7 rounding
+    parity, raw-component Poppler decoding, 64-bit SWAR branchless MQ decoding,
+    and WASM SIMD128 acceleration (`licenses/Apache-2.0.txt`,
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`, `licenses/CC0-1.0.txt`).
+  - `zune-jpeg` 0.5.16-rc4 / `zune-core` 0.5.4 (MIT,
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`).
+  - `jpeg-encoder` 0.7.1 (`https://github.com/vstroebel/jpeg-encoder`,
+    (MIT OR Apache-2.0) AND IJG; Copyright (c) 2021 Volker Ströbel; IJG-derived
+    FDCT portions governed by the IJG terms in `licenses/IJG-libjpeg.txt`).
+    This software is based in part on the work of the Independent JPEG Group.
+  - `unicode-linebreak` 0.1.5 (Apache-2.0), `zlib-rs` 0.6.8 & 0.6.9 (Zlib,
+    `licenses/Hayro-and-Rust-PDF-Crates.txt`), and ICU4X `yoke` / `zerofrom`
+    crates (Unicode-3.0, `licenses/Unicode-3.0.txt`).
 
 ## PDF page layer CSS and font tables (adapted from Mozilla PDF.js)
 
@@ -110,37 +146,61 @@ texts are included in the `licenses/` directory alongside this file.
   Mozilla Foundation. EVB Viewer modified these layer styles for its
   independent Rust/DOM viewer and does not ship the PDF.js worker or runtime
   asset trees.
-- The Rust page engine in `evb-pdf-page-ops.wasm` also uses adapted standard
-  font metrics, encodings and glyph mappings (Copyright 2012 Mozilla
-  Foundation) and standard font aliases (Copyright 2015 Mozilla Foundation)
-  from Mozilla PDF.js under the same Apache License 2.0.
+- `evb-pdf-reader` (shipped in `evb-pdf-reader.wasm` and linked into
+  `evb-engine`) also uses adapted standard font metrics, encodings and glyph
+  mappings (Copyright 2012 Mozilla Foundation) and standard font aliases
+  (Copyright 2015 Mozilla Foundation) from Mozilla PDF.js under the same
+  Apache License 2.0.
 
-## Tesseract OCR
+## OCR engine (`tesseroxide` 0.1.0 / Tesseract 5.5.3 / Leptonica 1.87.0)
 
-- Upstream: https://github.com/tesseract-ocr/tesseract and https://github.com/DanBloomberg/leptonica
-- License: Apache License 2.0 (`licenses/Apache-2.0.txt`); Leptonica (`licenses/Leptonica.txt`)
-- Bundled as: `evb-tesseract.wasm` and `evb-tesseract.mjs` in the application archive, Tesseract 5.5.3 and Leptonica 1.82.0 compiled to WebAssembly with Emscripten (`licenses/Emscripten.txt`), statically including zlib (`licenses/zlib.txt`) and Tesseract's glyphless PDF font.
-- Tesseract 5.5.3's glyphless PDF font (`pdf.ttf`, Apache License 2.0) is also compiled unmodified into the page tool engine `evb-pdf-page-ops.wasm`, which embeds it, with the `CIDToGIDMap` stream Tesseract's PDF renderer writes, in the searchable text layers OCR saves into PDFs.
+- Upstream: https://github.com/cafercangundogdu/tesseroxide/tree/73fcacee1ab95792df9aa6c8bf56deaa6177908f
+  (`tesseroxide` 0.1.0, crates.io archive SHA-256
+  `293c925d4c49f485b8457e3440c280a1e192fecdc155cc5fb8c38392a2e446e3`,
+  Copyright 2026 The tesseroxide Authors), derived from
+  https://github.com/tesseract-ocr/tesseract and
+  https://github.com/DanBloomberg/leptonica.
+- Bundled as: pure-Rust OCR recognizer (`native/evb-ocr` and
+  `native/evb-ocr-inference`) compiled into `evb-engine` (desktop `evb-engine`,
+  Android `libevb_engine.so`, and browser `evb-engine.wasm` /
+  `evb-engine-threads.wasm`). EVB keeps the model reader, page layout analysis,
+  LSTM inference, and result modules (omitting upstream CLI, image file codecs,
+  output renderers, Python bindings, fixtures, and thread pool) and adds
+  float32 weight reading, configurable word-spacing thresholds, consistent
+  `libc++` layout ordering, and WASM SIMD128 kernels.
+- License and retained upstream notices:
+  - **tesseroxide 0.1.0 & Tesseract OCR 5.5.3** (with 5.5.3 to 5.5.4 changes):
+    Apache License 2.0 (`licenses/Apache-2.0.txt`,
+    `licenses/tesseroxide-NOTICE.txt`).
+  - **Leptonica 1.87.0**: BSD-2-Clause; Copyright (C) 2001-2020 Leptonica;
+    Copyright (C) 2017 Milner Technologies, Inc. (`licenses/Leptonica.txt`).
+  - **C++ standard library sorting algorithms** (`cxxsort.rs`, `page/sort.rs`):
+    LLVM `libc++` and Microsoft STL (Apache-2.0 WITH LLVM-exception;
+    Copyright (c) Microsoft Corporation) and HP/SGI STL 3.x (Copyright (c) 1994
+    Hewlett-Packard Company; Copyright (c) 1996, 1997 Silicon Graphics Computer
+    Systems, Inc.). Full retained notices: `licenses/tesseroxide-NOTICE.txt`.
 
-## Tesseract language models (tessdata_best)
+## OCR language models (`tessdata_best`)
 
 - Upstream: https://github.com/tesseract-ocr/tessdata_best
-- Modified: LSTM weights stored as float32; distributed from https://github.com/evb0110/evb-ocr-models
+- Modified: float32 re-encodings of the pinned upstream `tessdata_best` models
+  and EVB's Syriac model, hosted at https://github.com/evb0110/evb-ocr-models
+  (commit `2fa989c591b7ea28b54d956878ab3a995a319912`).
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
-- Bundled as: `tesseract/tessdata/*.traineddata`.
-
-## qpdf
-
-- Upstream: https://github.com/qpdf/qpdf
-- License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
-- Bundled as: `evb-qpdf.wasm` and `evb-qpdf.mjs` in the application archive.
+- Bundled as: default languages (`eng`, `rus`) under `tesseract/tessdata/` in
+  packaged desktop builds; additional languages download on demand (browser and
+  Android download all verified models on demand).
 
 ## djvu-rs 0.46.0
 
-The application bundles djvu-rs and its BZZ, IFF, IW44 and JB2 codecs
-in `evb-djvu.wasm`. EVB Viewer adjusts the IW44 grayscale plane limit.
-Upstream https://github.com/matyushkin/djvu-rs
+The application bundles `djvu-rs` 0.46.0 and its BZZ, IFF, IW44, and JB2 codecs
+in `evb-djvu.wasm` and `evb-engine`. The local `djvu-iw44` 0.46.0 patch at
+`native/evb-djvu/vendor/djvu-iw44` (upstream commit
+`c8e86c93214f9f10093c2c696945cfef0c9e500d`) adjusts the grayscale plane
+admission check for large grayscale images.
+Upstream: https://github.com/matyushkin/djvu-rs
 MIT license, Copyright (c) 2026 Lev Matyushkin.
+See `licenses/djvu-rs-MIT.txt`.
 
 ## Microsoft Visual C++ runtime (Windows)
 
@@ -148,14 +208,29 @@ MIT license, Copyright (c) 2026 Lev Matyushkin.
 - License: Microsoft Visual C++ Redistributable terms; redistributed
   unmodified as permitted for application-local deployment.
 - Bundled as: `msvcp140*.dll`, `vcruntime140*.dll`, and `concrt140.dll` beside
-  each Windows native tool that imports them.
+  each Windows native executable (`evb-engine.exe`,
+  `evb-windows-job-launcher.exe`) that imports them.
 
-## DejaVu Sans 2.37
+## Annotation and UI fonts
 
-- Upstream: https://github.com/dejavu-fonts/dejavu-fonts
-- License: Bitstream Vera font license and DejaVu public-domain changes.
-  The complete notice is in `licenses/DejaVu.txt`.
-- Bundled as: the annotation editor font and font bytes in the native PDF writer.
+The annotation editor and native PDF writer embed unchanged font programs from
+`public/fonts/annotation/`:
+
+- **DejaVu Sans 2.37**
+  (https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37):
+  Bitstream Vera font license and DejaVu public-domain changes. The complete
+  notice is in `licenses/DejaVu.txt` (and `public/fonts/annotation/LICENSE.txt`);
+  source receipt in `DejaVu-source.txt`.
+- **Noto Sans Hebrew Regular 3.001** (Copyright 2022 The Noto Project Authors):
+  SIL Open Font License 1.1 (`public/fonts/annotation/NotoSansHebrew-OFL.txt`
+  and `public/fonts/annotation/NotoSansHebrew-NOTICE.txt`).
+- **Noto Sans Syriac Regular** (Copyright 2018 Google Inc.): SIL Open Font
+  License 1.1 (`public/fonts/annotation/NotoSansSyriac-OFL.txt` and
+  `public/fonts/annotation/NotoSansSyriac-NOTICE.txt`).
+
+The UI also bundles Noto Sans variable WOFF2 webfonts under
+`public/fonts/noto-sans/` (SIL Open Font License 1.1,
+`public/fonts/noto-sans/OFL.txt`).
 
 ## T3 Code provider handling and chat UI
 
@@ -202,7 +277,7 @@ THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRE
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-LICENSE: Apache License 2.0 (Mozilla PDF.js adapted CSS and font tables, Hayro, Vello/Linebender, ab_glyph_rasterizer, unicode-linebreak, Tesseract 5.5.3 & pdf.ttf, qpdf 12.3.2, Rust crates)
+LICENSE: Apache License 2.0 (Mozilla PDF.js adapted CSS and font tables, Hayro, Vello/Linebender, ab_glyph_rasterizer, unicode-linebreak, tesseroxide 0.1.0, Tesseract 5.5.3 & pdf.ttf, tessdata_best models, hayro-jpeg2000 0.6.0, jpeg-encoder 0.7.1, Rust crates)
 ==============================================================================
 
 Apache License
@@ -408,7 +483,7 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-LICENSE: PDFium / Foxit Standard Fonts (BSD-3-Clause; embedded in evb-pdf-tile.wasm and evb-pdf-page-ops.wasm)
+LICENSE: PDFium / Foxit Standard Fonts (BSD-3-Clause; embedded in evb-pdf-tile.wasm, evb-pdf-reader.wasm, and evb-engine)
 ==============================================================================
 
 Original copyright notice (hayro-font 0.6.0 / PDFium):
@@ -444,7 +519,7 @@ Original code copyright 2014 Foxit Software Inc. http://www.foxitsoftware.com
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-LICENSE: Adobe Glyph List 2.0 (BSD-3-Clause, evb-pdf-page-ops.wasm)
+LICENSE: Adobe Glyph List 2.0 (BSD-3-Clause; evb-pdf-reader.wasm and evb-engine)
 ==============================================================================
 
 Copyright 2002-2019 Adobe (http://www.adobe.com/).
@@ -481,7 +556,7 @@ OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-LICENSE: Adobe CMap Resources (BSD-3-Clause; embedded in evb-pdf-tile.wasm and evb-pdf-page-ops.wasm via hayro-cmap 0.1.2)
+LICENSE: Adobe CMap Resources (BSD-3-Clause; embedded in evb-pdf-tile.wasm, evb-pdf-reader.wasm, and evb-engine via hayro-cmap 0.1.2)
 ==============================================================================
 
 Copyright 1990-2023 Adobe. All rights reserved.
@@ -642,13 +717,16 @@ LICENSE: Hayro 0.10.0 & Rust PDF Crates (MIT, BSD-3-Clause, Zlib, subsetter NOTI
 Rust PDF Viewer Crates — Copyright and License Notices
 ======================================================
 
-The Rust/WASM PDF rendering engine (`evb-pdf-tile.wasm`) and PDF page tool
-engine (`evb-pdf-page-ops.wasm`) statically link the following third-party
-Rust crates from `native/Cargo.lock`.
+The Rust/WASM PDF reader and rendering modules (`evb-pdf-reader.wasm` and
+`evb-pdf-tile.wasm`, from `evb0110/evb-pdf-rs` v0.1.3) and the shared Rust
+document engine (`evb-engine`, linking `native/pdf-page-ops`, `evb-pdf-reader`,
+`evb-pdf-tile`, `evb-image-codecs`, and `evb-djvu`) statically link the
+following third-party Rust crates from `evb-pdf-rs` `Cargo.lock` and
+`native/Cargo.lock`.
 
 See `Apache-2.0.txt`, `Brotli-BSD-3-Clause-MIT.txt`, `Unicode-3.0.txt`,
 `Foxit-PDFium-BSD-3-Clause.txt`, `Adobe-CMap-BSD-3-Clause.txt`,
-and `CC0-1.0.txt` in this directory for
+`CC0-1.0.txt`, and `IJG-libjpeg.txt` in this directory for
 standalone full license texts.
 
 zune-jpeg 0.5.16-rc4 and zune-core 0.5.4
@@ -680,7 +758,8 @@ SOFTWARE.
 ------------------------------------------------------------------------------
 
 - hayro 0.10.0, hayro-interpret 0.10.0, hayro-syntax 0.10.0, hayro-font 0.6.0,
-  hayro-cmap 0.1.2, hayro-jpeg2000 0.6.0 & 0.3.5, hayro-jbig2 0.5.0,
+  hayro-cmap 0.1.2, hayro-jpeg2000 0.6.0 (locally patched at
+  `native/hayro-jpeg2000`), hayro-jbig2 0.5.0,
   hayro-ccitt 0.6.0, hayro-postscript 0.2.0
   Upstream: https://github.com/LaurenzV/hayro
   License: Apache-2.0 OR MIT
@@ -767,7 +846,12 @@ SOFTWARE.
   Upstream: https://github.com/smol-rs/fastrand
   License: Apache-2.0 OR MIT
 
-- subsetter 0.2.6 (in evb-pdf-page-ops; MIT OR Apache-2.0) — upstream NOTICE
+- jpeg-encoder 0.7.1 (in evb-engine and evb-djvu)
+  Upstream: https://github.com/vstroebel/jpeg-encoder
+  License: (MIT OR Apache-2.0) AND IJG (see `IJG-libjpeg.txt` for IJG terms)
+  Copyright (c) 2021 Volker Ströbel <volkerstroebel@mysurdity.de>
+
+- subsetter 0.2.6 (in native/pdf-page-ops / evb-engine; MIT OR Apache-2.0) — upstream NOTICE
   code attributions:
   * ttf-parser (MIT): Copyright (c) 2018 Yevhenii Reizner
   * fonttools (MIT): Copyright (c) 2017 Just van Rossum
@@ -800,10 +884,10 @@ SOFTWARE.
   Upstream: https://github.com/alexheretic/ab-glyph
   License: Apache-2.0
 
-- unicode-linebreak 0.1.5 (in evb-pdf-page-ops)
+- unicode-linebreak 0.1.5 (in native/pdf-page-ops / evb-engine)
   License: Apache-2.0
 
-- self_cell 1.3.0 (in evb-pdf-tile)
+- self_cell 1.3.0 (in evb-pdf-tile / evb-engine)
   Upstream: https://github.com/Voultapher/self_cell
   Author: Lukas Bergdoll
   License: Apache-2.0 OR GPL-2.0-only, distributed under Apache-2.0
@@ -813,8 +897,8 @@ SOFTWARE.
 ------------------------------------------------------------------------------
 
 - moxcms 0.8.2 (https://github.com/awxkee/moxcms)
-- pic-scale 0.7.16 (https://github.com/awxkee/pic-scale)
-- pxfm 0.2.1 (https://github.com/awxkee/pxfm)
+- pic-scale 0.7.16 & 0.7.17 (https://github.com/awxkee/pic-scale)
+- pxfm 0.2.1 & 0.2.2 (https://github.com/awxkee/pxfm)
 
 Copyright (c) Radzivon Bartoshyk. All rights reserved.
 
@@ -844,7 +928,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-4. Zlib-Licensed Crate
+4. Zlib-Licensed Crates
 ------------------------------------------------------------------------------
 
 - foldhash 0.2.0
@@ -865,6 +949,30 @@ the following restrictions:
    that you wrote the original software. If you use this software in a product,
    an acknowledgment in the product documentation would be appreciated but is
    not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+
+- zlib-rs 0.6.8 & 0.6.9
+  Upstream: https://github.com/trifectatechfoundation/zlib-rs
+  License: Zlib
+
+(C) 2024 Trifecta Tech Foundation
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
 
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
@@ -993,21 +1101,44 @@ For more information, please see
 http://creativecommons.org/publicdomain/zero/1.0/
 
 ==============================================================================
-LICENSE: Independent JPEG Group libjpeg (Emscripten libjpeg 9f in evb-qpdf.wasm)
+LICENSE: Independent JPEG Group (IJG; jpeg-encoder 0.7.1 in evb-engine and evb-djvu)
 ==============================================================================
 
-Independent JPEG Group's libjpeg 9f: legal notice from its README
-(the Emscripten 6.0.12 port, jpegsrc.v9f.tar.gz).
+jpeg-encoder 0.7.1 — Upstream LICENSE-IJG
+Upstream: https://github.com/vstroebel/jpeg-encoder
+(Statically linked into evb-engine and evb-djvu; license "(MIT OR Apache-2.0) AND IJG".
+See Apache-2.0.txt and Hayro-and-Rust-PDF-Crates.txt for the MIT / Apache-2.0 terms.)
 
-LEGAL ISSUES
-============
+jpeg-encoder IJG License
+========================
+
+The jpeg-encoder crate declares license "(MIT OR Apache-2.0) AND IJG".
+The published crate includes MIT and Apache license files, but it does not
+currently include a top-level IJG license file. This Chromium-local file
+documents the IJG terms for the IJG-derived portions of jpeg-encoder until the
+crate publishes the missing license file upstream.
+
+The IJG-derived portions include, at least:
+
+- src/fdct.rs, which is ported from mozjpeg to Rust and states that it was part
+  of the Independent JPEG Group's software.
+- src/avx2/fdct.rs, which is ported from mozjpeg / jfdctint-avx2.asm to Rust
+  and states that it is based on the x86 SIMD extension for the IJG JPEG
+  library.
+
+In the IJG terms below, "this software" refers to the IJG-derived portions of
+jpeg-encoder listed above, not to the jpeg-encoder crate as a whole. The rest
+of jpeg-encoder remains covered by the crate's MIT OR Apache-2.0 terms.
+
+Conditions of distribution and use
+==================================
 
 In plain English:
 
 1. We don't promise that this software works.  (But if you find any bugs,
    please let us know!)
 2. You can use this software for whatever you want.  You don't have to pay us.
-3. You may not pretend that you wrote this software.  If you use it in a
+3. You may not pretend that you wrote this software. If you use it in a
    program, you must acknowledge somewhere in your documentation that
    you've used the IJG code.
 
@@ -1018,7 +1149,7 @@ with respect to this software, its quality, accuracy, merchantability, or
 fitness for a particular purpose.  This software is provided "AS IS", and you,
 its user, assume the entire risk as to its quality and accuracy.
 
-This software is copyright (C) 1991-2024, Thomas G. Lane, Guido Vollbeding.
+This software is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding.
 All Rights Reserved except as specified below.
 
 Permission is hereby granted to use, copy, modify, and distribute this
@@ -1041,182 +1172,159 @@ acknowledge us.
 
 Permission is NOT granted for the use of any IJG author's name or company name
 in advertising or publicity relating to this software or products derived from
-it.  This software may be referred to only as "the Independent JPEG Group's
+it. This software may be referred to only as "the Independent JPEG Group's
 software".
 
 We specifically permit and encourage the use of this software as the basis of
 commercial products, provided that all warranty or liability claims are
 assumed by the product vendor.
 
-
-The Unix configuration script "configure" was produced with GNU Autoconf.
-It is copyright by the Free Software Foundation but is freely distributable.
-The same holds for its supporting scripts (config.guess, config.sub,
-ltmain.sh).  Another support script, install-sh, is copyright by X Consortium
-but is also freely distributable.
-
 ==============================================================================
-LICENSE: Emscripten 6.0.12 (MIT / NCSA; evb-tesseract.wasm, evb-qpdf.wasm)
+LICENSE: Leptonica 1.87.0 (BSD-2-Clause; native/evb-ocr-inference in evb-engine)
 ==============================================================================
 
-Emscripten is available under 2 licenses, the MIT license and the
-University of Illinois/NCSA Open Source License.
+Leptonica 1.87.0 (BSD-2-Clause)
+Upstream: http://www.leptonica.org/  https://github.com/DanBloomberg/leptonica
+(Retained from native/evb-ocr-inference/NOTICE, section 2, for the Leptonica-derived
+modules compiled into evb-engine.)
 
-Both are permissive open source licenses, with little if any
-practical difference between them.
+Copyright (C) 2001-2020 Leptonica.  All rights reserved.
+Copyright (C) 2017 Milner Technologies, Inc.  (pngio.c)
 
-The reason for offering both is that (1) the MIT license is
-well-known, while (2) the University of Illinois/NCSA Open Source
-License allows Emscripten's code to be integrated upstream into
-LLVM, which uses that license, should the opportunity arise.
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above
+   copyright notice, this list of conditions and the following
+   disclaimer in the documentation and/or other materials
+   provided with the distribution.
 
-The full text of both licenses follows.
-
-==============================================================================
-
-Copyright (c) 2010-2014 Emscripten authors, see AUTHORS file.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL ANY
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-
-Copyright (c) 2010-2014 Emscripten authors, see AUTHORS file.
-All rights reserved.
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal with the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-    Redistributions of source code must retain the above copyright
-    notice, this list of conditions and the following disclaimers.
-
-    Redistributions in binary form must reproduce the above
-    copyright notice, this list of conditions and the following disclaimers
-    in the documentation and/or other materials provided with the
-    distribution.
-
-    Neither the names of Mozilla,
-    nor the names of its contributors may be used to endorse
-    or promote products derived from this Software without specific prior
-    written permission.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR
-ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE SOFTWARE.
-
+LICENSE: tesseroxide 0.1.0 & OCR Inference Retained Upstream Notices (Apache-2.0, Apache-2.0 WITH LLVM-exception, HP/SGI STL 3.x)
 ==============================================================================
 
-This program uses portions of Node.js source code located in src/library_path.js,
-in accordance with the terms of the MIT license. Node's license follows:
+tesseroxide 0.1.0 — Retained Upstream Attribution Notices for native/evb-ocr-inference
+======================================================================================
 
-    """
-        Copyright Joyent, Inc. and other Node contributors. All rights reserved.
-        Permission is hereby granted, free of charge, to any person obtaining a copy
-        of this software and associated documentation files (the "Software"), to
-        deal in the Software without restriction, including without limitation the
-        rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
-        sell copies of the Software, and to permit persons to whom the Software is
-        furnished to do so, subject to the following conditions:
+tesseroxide
+Copyright 2026 The tesseroxide Authors
+Upstream: https://github.com/cafercangundogdu/tesseroxide/tree/73fcacee1ab95792df9aa6c8bf56deaa6177908f
+(crates.io archive SHA-256: 293c925d4c49f485b8457e3440c280a1e192fecdc155cc5fb8c38392a2e446e3)
 
-        The above copyright notice and this permission notice shall be included in
-        all copies or substantial portions of the Software.
+This product is licensed under the Apache License, Version 2.0 (see Apache-2.0.txt).
 
-        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-        FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
-        IN THE SOFTWARE.
-    """
+EVB Viewer includes a reduced fork of tesseroxide 0.1.0 at native/evb-ocr-inference
+(compiled into evb-engine), keeping the model reader, page layout analysis, LSTM
+inference, and result modules, and adding float32 weight reading, configurable
+word-spacing thresholds, consistent libc++ layout ordering, and WASM SIMD128 kernels.
+Upstream CLI, image file codecs (libjpeg-turbo, libtiff, zlib, OpenJPEG ports),
+output renderers (including pagexml), Python bindings (pytesseract), fixtures, and
+thread pool modules are omitted. The full verbatim upstream archive notices remain
+in native/evb-ocr-inference/LICENSE, native/evb-ocr-inference/NOTICE, and
+native/evb-ocr-inference/licenses/README.ijg in the source repository.
 
-The musl libc project is bundled in this repo, and it has the MIT license, see
-system/lib/libc/musl/COPYRIGHT
+The upstream attribution and license notices from native/evb-ocr-inference/NOTICE
+pertaining to the kept modules follow:
 
-The third_party/ subdirectory contains code with other licenses. None of it is
-used by default, but certain options use it (e.g., the optional closure compiler
-flag will run closure compiler from third_party/).
+===============================================================================
+1. Tesseract OCR
+https://github.com/tesseract-ocr/tesseract
+Licensed under the Apache License, Version 2.0 (see Apache-2.0.txt).
 
-==============================================================================
-LICENSE: Leptonica 1.82.0 (BSD-2-Clause; evb-tesseract.wasm)
-==============================================================================
+Upstream version translated: Tesseract 5.5.3 (db0ec62f81b0737fbbe184d8fea40af5738f8eef),
+with the 5.5.3 -> 5.5.4 changes to the ported code applied.
 
-/*====================================================================*
- -  Copyright (C) 2001-2020 Leptonica.  All rights reserved.
- -
- -  Redistribution and use in source and binary forms, with or without
- -  modification, are permitted provided that the following conditions
- -  are met:
- -  1. Redistributions of source code must retain the above copyright
- -     notice, this list of conditions and the following disclaimer.
- -  2. Redistributions in binary form must reproduce the above
- -     copyright notice, this list of conditions and the following
- -     disclaimer in the documentation and/or other materials
- -     provided with the distribution.
- -
- -  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- -  ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- -  LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
- -  A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL ANY
- -  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
- -  EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
- -  PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
- -  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
- -  OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
- -  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
- -  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *====================================================================*/
+  (c) Copyright 1987, Hewlett-Packard Company.
+  (c) Copyright Hewlett-Packard Company, 1988.
+  (c) Copyright Hewlett-Packard Company, 1988-1996.
+  (c) Copyright 1989, Hewlett-Packard Company.
+  (c) Copyright 1990, Hewlett-Packard Company.
+  (c) Copyright 1991, Hewlett-Packard Company.
+  (C) Copyright 1991, Hewlett-Packard Ltd.
+  (C) Copyright 1992, Hewlett-Packard Ltd.
+  (C) Copyright 1993, Hewlett-Packard Ltd.
+  (C) Copyright 1994, Hewlett-Packard Ltd.
+  (C) Copyright 1995, Hewlett-Packard Ltd.
+  (C) Copyright 2006-2020, Google Inc.
+  (C) Copyright 2020, Artifex Software Inc. (src/arch/intsimdmatrixneon.cpp)
+  and the Tesseract contributors.
 
-==============================================================================
-LICENSE: zlib (evb-tesseract.wasm, evb-qpdf.wasm)
-==============================================================================
+===============================================================================
+2. Leptonica 1.87.0
+http://www.leptonica.org/  https://github.com/DanBloomberg/leptonica
+Upstream version translated: Leptonica 1.87.0 (13275a278eb55b5746e33f95fbf5a2c8f604b3ab).
+Licensed under BSD-2-Clause; see Leptonica.txt for the full copyright and
+license notice (Copyright (C) 2001-2020 Leptonica; Copyright (C) 2017 Milner
+Technologies, Inc.).
 
-Copyright notice:
+===============================================================================
+3. C++ standard library sorting algorithms (src/cxxsort.rs, src/page/sort.rs)
 
- (C) 1995-2026 Jean-loup Gailly and Mark Adler
+3a. LLVM libc++ (https://libcxx.llvm.org/) and Microsoft STL (https://github.com/microsoft/STL)
+    Both are licensed under the Apache License v2.0 with LLVM Exceptions
+    (SPDX: Apache-2.0 WITH LLVM-exception; llvm-project LICENSE.TXT, microsoft/STL
+    LICENSE.txt). libc++ is part of the LLVM Project; its contributors are listed in
+    libcxx/CREDITS.TXT. Microsoft STL (microsoft/STL NOTICE.txt):
 
-  This software is provided 'as-is', without any express or implied
-  warranty.  In no event will the authors be held liable for any damages
-  arising from the use of this software.
+      Microsoft C++ Standard Library
+      Copyright (c) Microsoft Corporation
 
-  Permission is granted to anyone to use this software for any purpose,
-  including commercial applications, and to alter it and redistribute it
-  freely, subject to the following restrictions:
+    The Apache License 2.0 text is in Apache-2.0.txt; the LLVM exceptions read:
 
-  1. The origin of this software must not be misrepresented; you must not
-     claim that you wrote the original software. If you use this software
-     in a product, an acknowledgment in the product documentation would be
-     appreciated but is not required.
-  2. Altered source versions must be plainly marked as such, and must not be
-     misrepresented as being the original software.
-  3. This notice may not be removed or altered from any source distribution.
+    ---- LLVM Exceptions to the Apache 2.0 License ----
 
-  Jean-loup Gailly        Mark Adler
-  jloup@gzip.org          madler@alumni.caltech.edu
+    As an exception, if, as a result of your compiling your source code, portions
+    of this Software are embedded into an Object form of such source code, you
+    may redistribute such embedded portions in such Object form without complying
+    with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+    In addition, if you combine or link compiled forms of this Software with
+    software that is licensed under the GPLv2 ("Combined Software") and if a
+    court of competent jurisdiction determines that the patent provision (Section
+    3), the indemnity provision (Section 9) or other Section of the License
+    conflicts with the conditions of the GPLv2, you may retroactively and
+    prospectively choose to deem waived or otherwise exclude such Section(s) of
+    the License, but only in their entirety and only with respect to the Combined
+    Software.
+
+3b. HP/SGI Standard Template Library 3.x (stl_algo.h, stl_heap.h)
+    src/cxxsort.rs (module libstdcxx) is derived from these algorithms.
+
+      Copyright (c) 1994
+      Hewlett-Packard Company
+
+      Permission to use, copy, modify, distribute and sell this software
+      and its documentation for any purpose is hereby granted without fee,
+      provided that the above copyright notice appear in all copies and
+      that both that copyright notice and this permission notice appear
+      in supporting documentation.  Hewlett-Packard Company makes no
+      representations about the suitability of this software for any
+      purpose.  It is provided "as is" without express or implied warranty.
+
+      Copyright (c) 1996, 1997
+      Silicon Graphics Computer Systems, Inc.
+
+      Permission to use, copy, modify, distribute and sell this software
+      and its documentation for any purpose is hereby granted without fee,
+      provided that the above copyright notice appear in all copies and
+      that both that copyright notice and this permission notice appear
+      in supporting documentation.  Silicon Graphics makes no
+      representations about the suitability of this software for any
+      purpose.  It is provided "as is" without express or implied warranty.
 
 ==============================================================================
 LICENSE: T3 Code (MIT; adapted chat UI and provider handling)
