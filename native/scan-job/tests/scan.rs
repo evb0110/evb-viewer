@@ -1175,24 +1175,25 @@ fn b3_forced_single_uses_measured_content_boxes_and_rejects_stale_rotation(
     Ok(())
 }
 
+fn make_lined_pgm(w_px: usize, h_px: usize) -> Vec<u8> {
+    let mut pixels = vec![255u8; w_px * h_px];
+    for row_idx in [h_px / 3, h_px / 2, (2 * h_px) / 3] {
+        for dy in 0..3 {
+            let y = (row_idx + dy).min(h_px - 1);
+            for x in (w_px / 6)..((5 * w_px) / 6) {
+                pixels[y * w_px + x] = 24;
+            }
+        }
+    }
+    let mut pgm = format!("P5\n{w_px} {h_px}\n255\n").into_bytes();
+    pgm.extend_from_slice(&pixels);
+    pgm
+}
+
 #[test]
 fn b4_matched_size_review_emitted_for_detection_and_base_preview(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
-    let make_lined_pgm = |w_px: usize, h_px: usize| {
-        let mut pixels = vec![255u8; w_px * h_px];
-        for row_idx in [h_px / 3, h_px / 2, (2 * h_px) / 3] {
-            for dy in 0..3 {
-                let y = (row_idx + dy).min(h_px - 1);
-                for x in (w_px / 6)..((5 * w_px) / 6) {
-                    pixels[y * w_px + x] = 24;
-                }
-            }
-        }
-        let mut pgm = format!("P5\n{w_px} {h_px}\n255\n").into_bytes();
-        pgm.extend_from_slice(&pixels);
-        pgm
-    };
     let ordinary_pgm = make_lined_pgm(140, 210);
     let wide_pgm = make_lined_pgm(182, 210);
     let mut page_overrides = serde_json::Map::new();
@@ -1374,105 +1375,79 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
 }
 
 #[test]
-fn convert_requeries_worker_budget_before_each_batch() -> Result<(), Box<dyn std::error::Error>> {
+fn convert_honors_a_lowered_worker_limit_after_the_current_batch(
+) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     use std::cell::{Cell, RefCell};
 
     struct ThrottledHost {
-        dir: PathBuf,
-        src: PathBuf,
-        workers: Cell<usize>,
-        worker_queries: Cell<usize>,
-        receipts: Cell<usize>,
-        events: RefCell<Vec<String>>,
+        files: Files,
+        completed: Cell<u32>,
+        admissions: RefCell<Vec<(u32, u32)>>,
     }
 
     impl Host for ThrottledHost {
-        fn input_len(&self, _i: usize) -> io::Result<u64> {
-            Ok(fs::metadata(&self.src)?.len())
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            self.files.input_len(i)
         }
-        fn read_at(&self, _i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
-            let mut f = File::open(&self.src)?;
-            f.seek(SeekFrom::Start(o))?;
-            f.read_exact(b)
+        fn read_at(&self, i: usize, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.files.read_at(i, offset, buf)
         }
-        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
-            Ok(Box::new(File::create(self.dir.join(n))?))
+        fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+            self.files.create(name)
         }
-        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
-            if n.starts_with("page-") {
-                self.events.borrow_mut().push(format!("admit:{n}"));
+        fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+            if let Some(page) = name.strip_prefix("page-") {
+                self.admissions
+                    .borrow_mut()
+                    .push((page.parse().unwrap(), self.completed.get()));
             }
-            self.dir
-                .join(n)
-                .exists()
-                .then(|| fs::read(self.dir.join(n)))
-                .transpose()
+            self.files.scratch(name)
         }
-        fn checkpoint(&self, n: &str, bytes: &[u8]) -> io::Result<()> {
-            let staging = format!("{n}.part");
-            {
-                let mut file = self.create(&staging)?;
-                file.write_all(bytes)?;
-                file.flush()?;
-            }
-            self.rename(&staging, n)?;
-            if n.starts_with("page-") {
-                self.events.borrow_mut().push(format!("checkpoint:{n}"));
-                let count = self.receipts.get() + 1;
-                self.receipts.set(count);
-                if count == 4 {
-                    self.workers.set(1);
-                }
+        fn checkpoint(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+            self.files.checkpoint(name, bytes)?;
+            if name.starts_with("page-") {
+                self.completed.set(self.completed.get() + 1);
             }
             Ok(())
         }
         fn rename(&self, a: &str, b: &str) -> io::Result<()> {
-            fs::rename(self.dir.join(a), self.dir.join(b))
+            self.files.rename(a, b)
         }
-        fn remove(&self, n: &str) -> io::Result<()> {
-            fs::remove_file(self.dir.join(n))
+        fn remove(&self, name: &str) -> io::Result<()> {
+            self.files.remove(name)
         }
-        fn progress(&self, _c: u32, _t: u32) -> io::Result<()> {
-            Ok(())
+        fn progress(&self, c: u32, t: u32) -> io::Result<()> {
+            self.files.progress(c, t)
         }
         fn workers(&self) -> usize {
-            self.worker_queries.set(self.worker_queries.get() + 1);
-            self.workers.get()
-        }
-    }
-
-    let (w_px, h_px) = (70usize, 105usize);
-    let mut pixels = vec![248u8; w_px * h_px];
-    for row in [h_px / 3, h_px / 2, (2 * h_px) / 3] {
-        for y in row..(row + 2).min(h_px) {
-            for x in (w_px / 5)..((4 * w_px) / 5) {
-                pixels[y * w_px + x] = 28;
+            if self.completed.get() < 4 {
+                4
+            } else {
+                1
             }
         }
     }
-    let mut pgm = format!("P5\n{w_px} {h_px}\n255\n").into_bytes();
-    pgm.extend_from_slice(&pixels);
-    let specs: Vec<_> = (0..8)
-        .map(|_| PageSpec::Image {
-            page_size: Some(PdfPageSize {
-                width_points: 140.0,
-                height_points: 210.0,
-            }),
-            placement: None,
-            rotation_degrees: 0,
-            image: ImageSpec {
-                source: InputSource::Bytes {
-                    file_name: "page.pgm",
-                    data: &pgm,
-                },
-                compression: ImageCompression::Auto,
-                processing: ImageProcessing::None,
-                size_guardrail: None,
+
+    let pgm = make_lined_pgm(70, 105);
+    let specs = (0..8).map(|_| PageSpec::Image {
+        page_size: Some(PdfPageSize {
+            width_points: 140.0,
+            height_points: 210.0,
+        }),
+        placement: None,
+        rotation_degrees: 0,
+        image: ImageSpec {
+            source: InputSource::Bytes {
+                file_name: "page.pgm",
+                data: &pgm,
             },
-            frames: FramePolicy::ExactlyOne,
-        })
-        .collect();
+            compression: ImageCompression::Auto,
+            processing: ImageProcessing::None,
+            size_guardrail: None,
+        },
+        frames: FramePolicy::ExactlyOne,
+    });
     let pdf_bytes = write_pdf(Vec::new(), specs, &PdfBuildOptions::default(), |_| {})?;
 
     let dir = std::env::temp_dir().join(format!("scan-r10-live-budget-{}", std::process::id()));
@@ -1482,12 +1457,12 @@ fn convert_requeries_worker_budget_before_each_batch() -> Result<(), Box<dyn std
     fs::write(&src, &pdf_bytes)?;
 
     let host = ThrottledHost {
-        dir: dir.clone(),
-        src,
-        workers: Cell::new(4),
-        worker_queries: Cell::new(0),
-        receipts: Cell::new(0),
-        events: RefCell::new(Vec::new()),
+        files: Files {
+            dir: dir.clone(),
+            src,
+        },
+        completed: Cell::new(0),
+        admissions: RefCell::new(Vec::new()),
     };
     let settings = serde_json::json!({
         "layoutMode": "force-single",
@@ -1505,28 +1480,25 @@ fn convert_requeries_worker_budget_before_each_batch() -> Result<(), Box<dyn std
         },
     )?;
 
-    let events = host.events.borrow();
-    let pos = |needle: &str| {
-        events
-            .iter()
-            .position(|e| e == needle)
-            .unwrap_or_else(|| panic!("missing event {needle} in {events:?}"))
-    };
+    fs::remove_dir_all(dir)?;
     assert_eq!(report.summary.unwrap().output_pages, 8);
     assert_eq!(report.output_mappings.len(), 8);
+    // Record how many pages were on disk at the first lookup of each fresh page.
+    // The first four can overlap. From page five onwards the preceding page must be saved.
+    let admissions = host.admissions.into_inner();
     assert_eq!(
-        host.worker_queries.get(),
-        5,
-        "expected one worker query per batch (4 then 1,1,1,1): {events:?}"
+        admissions,
+        [
+            (1, 0),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 4),
+            (6, 5),
+            (7, 6),
+            (8, 7)
+        ]
     );
-    for page in 5..8 {
-        assert!(
-            pos(&format!("checkpoint:page-{page}")) < pos(&format!("admit:page-{}", page + 1)),
-            "page {page} must checkpoint before page {} is admitted after throttle drops to 1: {events:?}",
-            page + 1
-        );
-    }
-    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
 
