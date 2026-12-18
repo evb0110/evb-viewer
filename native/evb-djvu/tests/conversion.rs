@@ -362,3 +362,222 @@ fn rotated_compact_photo_keeps_upright_dimensions_and_ink() {
         .sum::<u64>();
     assert!(error < 5 * pixels.len() as u64);
 }
+
+fn append_anta(djvu: &[u8], sexp: &str) -> Vec<u8> {
+    let mut out = djvu.to_vec();
+    let payload = sexp.as_bytes();
+    if !out.len().is_multiple_of(2) {
+        out.push(0);
+    }
+    out.extend_from_slice(b"ANTa");
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    let len = (out.len() - 12) as u32;
+    out[8..12].copy_from_slice(&len.to_be_bytes());
+    out
+}
+
+fn build_shared_anno_djvi(sexp: &str) -> Vec<u8> {
+    let payload = sexp.as_bytes();
+    let pad = payload.len() & 1;
+    let body_len = 4 + 8 + payload.len() + pad;
+    let mut out = Vec::with_capacity(12 + body_len);
+    out.extend_from_slice(b"AT&TFORM");
+    out.extend_from_slice(&(body_len as u32).to_be_bytes());
+    out.extend_from_slice(b"DJVI");
+    out.extend_from_slice(b"ANTa");
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    if pad != 0 {
+        out.push(0);
+    }
+    out
+}
+
+fn build_djvm_with_shared_anno(shared: &[u8], page1: &[u8], bundled: bool) -> Vec<u8> {
+    let shared_form = &shared[4..];
+    let page_form = &page1[4..];
+    let mut dirm_plain = Vec::new();
+    for size in [shared_form.len(), page_form.len()] {
+        dirm_plain.extend_from_slice(&[
+            ((size >> 16) & 0xFF) as u8,
+            ((size >> 8) & 0xFF) as u8,
+            (size & 0xFF) as u8,
+        ]);
+    }
+    dirm_plain.push(3); // shared-anno
+    dirm_plain.push(1); // page
+    dirm_plain.extend_from_slice(b"shared.djvi\0page1.djvu\0");
+    let dirm_bzz = djvu_rs::bzz_encode::bzz_encode(&dirm_plain);
+
+    let dirm_payload_len = 3 + if bundled { 8 } else { 0 } + dirm_bzz.len();
+    let dirm_padded = dirm_payload_len + (dirm_payload_len & 1);
+    let mut dirm = Vec::with_capacity(dirm_payload_len);
+    dirm.push(if bundled { 0x81 } else { 0x01 });
+    dirm.extend_from_slice(&2u16.to_be_bytes());
+    if bundled {
+        let shared_off = 16 + 8 + dirm_padded;
+        let page_off = shared_off + shared_form.len() + (shared_form.len() & 1);
+        dirm.extend_from_slice(&(shared_off as u32).to_be_bytes());
+        dirm.extend_from_slice(&(page_off as u32).to_be_bytes());
+    }
+    dirm.extend_from_slice(&dirm_bzz);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(b"DIRM");
+    body.extend_from_slice(&(dirm.len() as u32).to_be_bytes());
+    body.extend_from_slice(&dirm);
+    if dirm.len() & 1 != 0 {
+        body.push(0);
+    }
+    if bundled {
+        body.extend_from_slice(shared_form);
+        if shared_form.len() & 1 != 0 {
+            body.push(0);
+        }
+        body.extend_from_slice(page_form);
+        if page_form.len() & 1 != 0 {
+            body.push(0);
+        }
+    }
+    let mut out = Vec::with_capacity(16 + body.len());
+    out.extend_from_slice(b"AT&TFORM");
+    out.extend_from_slice(&((4 + body.len()) as u32).to_be_bytes());
+    out.extend_from_slice(b"DJVM");
+    out.extend_from_slice(&body);
+    out
+}
+
+#[test]
+fn distinct_bibliographic_fields_stay_separate_and_subject_wins_in_pdf() {
+    for sexp in [
+        r#"(metadata (Subject "Historical print") (Description "Notes on edition") (Publisher "Acme") (Creator "Tool") (Producer "Orig") (Language "en"))"#,
+        r#"(metadata (Description "Notes on edition") (Subject "Historical print") (Publisher "Acme") (Creator "Tool") (Producer "Orig") (Language "en"))"#,
+    ] {
+        let input = append_anta(PHOTO, sexp);
+        let mut doc = evb_djvu::Document::open(&input).unwrap();
+        let meta = doc.metadata(|_| unreachable!()).unwrap();
+        assert_eq!(
+            meta.get("Subject").map(String::as_str),
+            Some("Historical print")
+        );
+        assert_eq!(
+            meta.get("Description").map(String::as_str),
+            Some("Notes on edition")
+        );
+        assert_eq!(meta.get("Publisher").map(String::as_str), Some("Acme"));
+        assert_eq!(meta.get("Creator").map(String::as_str), Some("Tool"));
+        assert_eq!(meta.get("Producer").map(String::as_str), Some("Orig"));
+        assert_eq!(meta.get("Language").map(String::as_str), Some("en"));
+
+        let converted = convert(&input, &Default::default(), |_, _| true).unwrap();
+        let pdf = read(&converted.pdf);
+        let info = dictionary(&pdf, reference(&pdf.trailer, b"Info"));
+        assert_eq!(
+            decode_text_string(info.get(b"Subject").unwrap()).unwrap(),
+            "Historical print"
+        );
+        assert_eq!(
+            decode_text_string(info.get(b"Description").unwrap()).unwrap(),
+            "Notes on edition"
+        );
+        assert_eq!(
+            decode_text_string(info.get(b"Publisher").unwrap()).unwrap(),
+            "Acme"
+        );
+        assert_eq!(
+            decode_text_string(info.get(b"Creator").unwrap()).unwrap(),
+            "Tool"
+        );
+        assert_eq!(
+            decode_text_string(info.get(b"Language").unwrap()).unwrap(),
+            "en"
+        );
+        assert_eq!(
+            decode_text_string(info.get(b"Producer").unwrap()).unwrap(),
+            "EVB Viewer"
+        );
+    }
+
+    // Description acts as PDF Subject fallback only when Subject is absent.
+    let desc_only = append_anta(PHOTO, r#"(metadata (Description "Notes on edition"))"#);
+    let desc_pdf = read(
+        &convert(&desc_only, &Default::default(), |_, _| true)
+            .unwrap()
+            .pdf,
+    );
+    let desc_info = dictionary(&desc_pdf, reference(&desc_pdf.trailer, b"Info"));
+    assert_eq!(
+        decode_text_string(desc_info.get(b"Subject").unwrap()).unwrap(),
+        "Notes on edition"
+    );
+    assert_eq!(
+        decode_text_string(desc_info.get(b"Description").unwrap()).unwrap(),
+        "Notes on edition"
+    );
+
+    // Distinct year and date stay separate with original keys in both orders.
+    for sexp in [
+        r#"(metadata (year "1898") (date "2025-03-07"))"#,
+        r#"(metadata (date "2025-03-07") (year "1898"))"#,
+    ] {
+        let input = append_anta(PHOTO, sexp);
+        let mut doc = evb_djvu::Document::open(&input).unwrap();
+        let meta = doc.metadata(|_| unreachable!()).unwrap();
+        assert_eq!(meta.get("year").map(String::as_str), Some("1898"));
+        assert_eq!(meta.get("date").map(String::as_str), Some("2025-03-07"));
+        assert!(!meta.contains_key("Year"));
+    }
+
+    // Merged shared-annotation + page-1 annotations in both indirect and bundled DJVM.
+    for (shared_sexp, page_sexp, expected_subject, expected_description) in [
+        (
+            r#"(metadata (Subject "Shared subject") (year "1898"))"#,
+            r#"(metadata (Description "Page notes") (date "2025-03-07"))"#,
+            "Shared subject",
+            "Page notes",
+        ),
+        (
+            r#"(metadata (Description "Shared notes") (date "2025-03-07"))"#,
+            r#"(metadata (Subject "Page subject") (year "1898"))"#,
+            "Page subject",
+            "Shared notes",
+        ),
+    ] {
+        let shared = build_shared_anno_djvi(shared_sexp);
+        let page1 = append_anta(PHOTO, page_sexp);
+        for bundled in [false, true] {
+            let djvm = build_djvm_with_shared_anno(&shared, &page1, bundled);
+            let resolver = |id: &str| match id {
+                "shared.djvi" => Ok(shared.clone()),
+                "page1.djvu" => Ok(page1.clone()),
+                other => Err(Error::Missing(other.to_owned())),
+            };
+            let mut doc = evb_djvu::Document::open(&djvm).unwrap();
+            let meta = doc.metadata(resolver).unwrap();
+            assert_eq!(
+                meta.get("Subject").map(String::as_str),
+                Some(expected_subject)
+            );
+            assert_eq!(
+                meta.get("Description").map(String::as_str),
+                Some(expected_description)
+            );
+            assert_eq!(meta.get("year").map(String::as_str), Some("1898"));
+            assert_eq!(meta.get("date").map(String::as_str), Some("2025-03-07"));
+
+            let converted =
+                convert_with_resolver(&djvm, &Default::default(), resolver, |_, _| true).unwrap();
+            let pdf = read(&converted.pdf);
+            let info = dictionary(&pdf, reference(&pdf.trailer, b"Info"));
+            assert_eq!(
+                decode_text_string(info.get(b"Subject").unwrap()).unwrap(),
+                expected_subject
+            );
+            assert_eq!(
+                decode_text_string(info.get(b"Description").unwrap()).unwrap(),
+                expected_description
+            );
+        }
+    }
+}

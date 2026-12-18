@@ -367,6 +367,24 @@ pub(crate) fn open_page_structure_sources<S: ByteSource>(
         .collect()
 }
 
+/// Merges PDF sources in order with full catalog preservation (outlines,
+/// AcroForm fields, optional-content defaults, structure trees, and page
+/// labels), matching `FileOperation::MergePages`.
+pub fn merge_sources<S: ByteSource, W: Write>(inputs: &[(S, u64)], output: W) -> Result<u32> {
+    let sources = open_page_structure_sources(inputs.iter().map(|(source, len)| {
+        Ok((
+            evb_pdf_reader::pdf_source::RangeCacheSource::new(source),
+            *len,
+        ))
+    }))?;
+    let subset = edit_page_structure(PageStructureEdit::Merge, &sources)?;
+    subset
+        .write(&sources, std::io::BufWriter::with_capacity(1 << 20, output))?
+        .into_inner()
+        .map_err(|error| io_domain_error(error.into_error()))?;
+    Ok(subset.page_count)
+}
+
 /// Every page of every input in order, each input's outline remapped directly
 /// through the shared PDF outline graph builder and appended in source order.
 fn merge_pages<S: ByteSource>(

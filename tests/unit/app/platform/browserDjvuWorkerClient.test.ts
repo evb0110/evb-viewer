@@ -51,14 +51,14 @@ describe('DjVu compiled module handoff', () => {
             await client.open(reopen().initBytes, false);
             const first = RecordingWorker.instances[0]!;
             const terminate = vi.spyOn(first, 'terminate');
-            const combine = await admission.acquireLane({
-                category: 'pdf-image-combine',
+            const pressureLane = await admission.acquireLane({
+                category: 'djvu',
                 estimateBytes: 480 * 1024 ** 2,
                 priority: 'interactive',
             });
             expect(terminate).toHaveBeenCalledOnce();
             expect(admission.snapshot().parkedResidentBytes).toBe(0);
-            combine.release();
+            pressureLane.release();
             await expect(client.getOutline()).resolves.toEqual([]);
             const second = RecordingWorker.instances[1]!;
             expect(second.messages.filter((message) => typeof message.id === 'number')).toMatchObject([

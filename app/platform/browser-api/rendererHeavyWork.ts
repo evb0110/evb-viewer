@@ -1,5 +1,4 @@
 import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
-import { isAbortError } from '@contracts/isAbortError';
 import type {
     IAcquireRendererHeavyWorkOptions,
     IAcquireRendererHeavyWorkRequest,
@@ -55,18 +54,10 @@ export interface IRendererHeavyWorkClientSnapshot {
     readonly retainedDjvuDecoders: number;
 }
 
-interface IWorkloadSyncState {
-    tail: Promise<void>;
-    pendingCount: number;
-}
-
 interface IActiveCycle {
     readonly cycleId: string;
     readonly leaseId: string;
     readonly generation: number;
-    readonly workloadHolds: Map<TRendererHeavyWorkload, number>;
-    readonly announcedWorkloads: Set<TRendererHeavyWorkload>;
-    readonly workloadSync: IWorkloadSyncState;
     fenced: boolean;
     readonly retired: PromiseWithResolvers<void>;
 }
@@ -82,10 +73,6 @@ interface IReleasingCycle {
 interface IPendingAcquireState {
     readonly cycleId: string;
     readonly bridge: IDesktopRendererHeavyWorkBridge;
-    readonly workloadWaiters: Map<TRendererHeavyWorkload, number>;
-    readonly announcedWorkloads: Set<TRendererHeavyWorkload>;
-    readonly pendingWorkloadAnnouncements: Map<TRendererHeavyWorkload, AbortController>;
-    readonly workloadSync: IWorkloadSyncState;
     readonly controller: AbortController;
     promise: Promise<IAcquireRendererHeavyWorkResult>;
     waiters: number;
@@ -240,7 +227,7 @@ export class RendererHeavyWorkClient {
         }
     }
 
-    private createHold(cycle: IActiveCycle, workload: TRendererHeavyWorkload): IRendererHeavyWorkHold {
+    private createHold(cycle: IActiveCycle): IRendererHeavyWorkHold {
         let released = false;
         return {
             isDesktopLeased: true,
@@ -252,123 +239,9 @@ export class RendererHeavyWorkClient {
                     return Promise.resolve();
                 }
                 released = true;
-                return this.releaseHold(cycle, workload);
+                return this.releaseHold(cycle);
             },
         };
-    }
-
-    private enqueueWorkloadSync(sync: IWorkloadSyncState, work: () => Promise<unknown>): Promise<void> {
-        sync.pendingCount += 1;
-        const next = sync.tail
-            .catch(() => undefined)
-            .then(work)
-            .then(
-                () => undefined,
-                () => undefined,
-            )
-            .finally(() => {
-                sync.pendingCount = Math.max(0, sync.pendingCount - 1);
-            });
-        sync.tail = next;
-        return next;
-    }
-
-    private abortPendingWorkloadAnnouncements(pending: IPendingAcquireState, reason: Error) {
-        for (const announcement of pending.pendingWorkloadAnnouncements.values()) {
-            if (!announcement.signal.aborted) {
-                announcement.abort(reason);
-            }
-        }
-        pending.pendingWorkloadAnnouncements.clear();
-    }
-
-    private notifyPendingAdditionalWorkload(pending: IPendingAcquireState, workload: TRendererHeavyWorkload) {
-        // Detect All's yield hint checks for queued/active scan-cleanup-preview
-        // work; report that classification when preview joins an existing pending cycle
-        // without blocking workloadSync behind the unresolved broker-grant acquire reply.
-        if (workload !== 'scan-cleanup-preview') {
-            return;
-        }
-        const previous = pending.pendingWorkloadAnnouncements.get(workload);
-        if (previous !== undefined && !previous.signal.aborted) {
-            previous.abort(createAbortError());
-        }
-        const announcementController = new AbortController();
-        pending.pendingWorkloadAnnouncements.set(workload, announcementController);
-        const startAnnouncement = () => {
-            if (
-                announcementController.signal.aborted ||
-                pending.controller.signal.aborted ||
-                pending.settled ||
-                pending.pendingWorkloadAnnouncements.get(workload) !== announcementController
-            ) {
-                return;
-            }
-            void pending.bridge
-                .acquireRendererHeavyWork({ cycleId: pending.cycleId, workload }, { signal: announcementController.signal })
-                .catch(() => undefined);
-        };
-        if (pending.workloadSync.pendingCount > 0) {
-            void pending.workloadSync.tail.then(startAnnouncement);
-        } else {
-            startAnnouncement();
-        }
-    }
-
-    private notifyAdditionalWorkload(
-        bridge: IDesktopRendererHeavyWorkBridge,
-        cycleId: string,
-        workload: TRendererHeavyWorkload,
-        sync: IWorkloadSyncState,
-    ) {
-        // Detect All's yield hint checks for queued/active scan-cleanup-preview
-        // work; report that classification when preview joins an existing cycle.
-        if (workload === 'scan-cleanup-preview') {
-            void this.enqueueWorkloadSync(sync, () =>
-                bridge.acquireRendererHeavyWork({ cycleId, workload }).catch((error: unknown) => {
-                    if (isAbortError(error) && this.currentCycle?.cycleId === cycleId) {
-                        this.currentCycle.fenced = true;
-                    }
-                    throw error;
-                }),
-            );
-        }
-    }
-
-    private notifyWorkloadRetired(
-        bridge: IDesktopRendererHeavyWorkBridge | null,
-        cycleId: string,
-        leaseId: string | undefined,
-        workload: TRendererHeavyWorkload,
-        sync: IWorkloadSyncState,
-    ): Promise<void> {
-        if (bridge === null || workload !== 'scan-cleanup-preview') {
-            return Promise.resolve();
-        }
-        return this.enqueueWorkloadSync(sync, () =>
-            bridge.releaseRendererHeavyWork({
-                cycleId,
-                ...(leaseId === undefined ? {} : { leaseId }),
-                retainDjvuDecoder: this.retainedDjvuDecoders.size > 0,
-                workload,
-            }),
-        );
-    }
-
-    private incrementCount(map: Map<TRendererHeavyWorkload, number>, workload: TRendererHeavyWorkload): number {
-        const next = (map.get(workload) ?? 0) + 1;
-        map.set(workload, next);
-        return next;
-    }
-
-    private decrementCount(map: Map<TRendererHeavyWorkload, number>, workload: TRendererHeavyWorkload): number {
-        const next = Math.max(0, (map.get(workload) ?? 0) - 1);
-        if (next === 0) {
-            map.delete(workload);
-        } else {
-            map.set(workload, next);
-        }
-        return next;
     }
 
     /**
@@ -376,7 +249,7 @@ export class RendererHeavyWorkClient {
      * lease, or returns a no-op hold in browser mode. Returns `null` when
      * asynchronous main-broker acquisition is required.
      */
-    public tryAcquireSync(workload: TRendererHeavyWorkload): IRendererHeavyWorkHold | null {
+    public tryAcquireSync(_workload: TRendererHeavyWorkload): IRendererHeavyWorkHold | null {
         const bridge = this.getBridge();
         if (bridge === null) {
             return NOOP_HOLD;
@@ -385,12 +258,7 @@ export class RendererHeavyWorkClient {
             return null;
         }
         this.activeHolds += 1;
-        this.incrementCount(this.currentCycle.workloadHolds, workload);
-        if (!this.currentCycle.announcedWorkloads.has(workload)) {
-            this.currentCycle.announcedWorkloads.add(workload);
-            this.notifyAdditionalWorkload(bridge, this.currentCycle.cycleId, workload, this.currentCycle.workloadSync);
-        }
-        return this.createHold(this.currentCycle, workload);
+        return this.createHold(this.currentCycle);
     }
 
     public async acquire(
@@ -426,23 +294,11 @@ export class RendererHeavyWorkClient {
                     continue;
                 }
                 this.activeHolds += 1;
-                this.incrementCount(this.currentCycle.workloadHolds, workload);
-                if (!this.currentCycle.announcedWorkloads.has(workload)) {
-                    this.currentCycle.announcedWorkloads.add(workload);
-                    this.notifyAdditionalWorkload(bridge, this.currentCycle.cycleId, workload, this.currentCycle.workloadSync);
-                }
-                return this.createHold(this.currentCycle, workload);
+                return this.createHold(this.currentCycle);
             }
 
-            let pending = this.pendingAcquire;
-            if (pending === null) {
-                pending = this.startPendingAcquire(bridge, workload);
-            } else if (!pending.announcedWorkloads.has(workload)) {
-                pending.announcedWorkloads.add(workload);
-                this.notifyPendingAdditionalWorkload(pending, workload);
-            }
-
-            const hold = await this.joinPendingAcquire(pending, workload, signal, makeAbortError);
+            const pending = this.pendingAcquire ?? this.startPendingAcquire(bridge, workload);
+            const hold = await this.joinPendingAcquire(pending, signal, makeAbortError);
             if (hold === null) {
                 // Another transition settled this cycle before our continuation ran.
                 continue;
@@ -454,8 +310,6 @@ export class RendererHeavyWorkClient {
     private startPendingAcquire(bridge: IDesktopRendererHeavyWorkBridge, workload: TRendererHeavyWorkload): IPendingAcquireState {
         const cycleId = createCycleId();
         const controller = new AbortController();
-        const announcedWorkloads = new Set<TRendererHeavyWorkload>([workload]);
-        const workloadSync: IWorkloadSyncState = { tail: Promise.resolve(), pendingCount: 0 };
         const capturedResetGeneration = this.resetGeneration;
         const rawAcquirePromise = bridge.acquireRendererHeavyWork({ cycleId, workload }, { signal: controller.signal });
         // If a slow transport ignores `options.signal` and resolves after local abort cleanup
@@ -481,7 +335,6 @@ export class RendererHeavyWorkClient {
         const promise = awaitWithSignal(rawAcquirePromise, controller.signal)
             .then((granted) => {
                 pending.settled = true;
-                pending.pendingWorkloadAnnouncements.clear();
                 if (this.pendingAcquire === pending) {
                     this.pendingAcquire = null;
                 }
@@ -495,9 +348,6 @@ export class RendererHeavyWorkClient {
                         cycleId: granted.cycleId,
                         leaseId: granted.leaseId,
                         generation: granted.generation,
-                        workloadHolds: new Map(),
-                        announcedWorkloads: new Set(announcedWorkloads),
-                        workloadSync,
                         fenced: false,
                         retired: Promise.withResolvers<void>(),
                     };
@@ -515,9 +365,6 @@ export class RendererHeavyWorkClient {
                     cycleId: granted.cycleId,
                     leaseId: granted.leaseId,
                     generation: granted.generation,
-                    workloadHolds: new Map(),
-                    announcedWorkloads: new Set(announcedWorkloads),
-                    workloadSync,
                     fenced: false,
                     retired: Promise.withResolvers<void>(),
                 };
@@ -525,7 +372,6 @@ export class RendererHeavyWorkClient {
             })
             .catch((error: unknown) => {
                 pending.settled = true;
-                this.abortPendingWorkloadAnnouncements(pending, error instanceof Error ? error : createAbortError(controller.signal));
                 if (this.pendingAcquire === pending) {
                     this.pendingAcquire = null;
                 }
@@ -546,10 +392,6 @@ export class RendererHeavyWorkClient {
         const pending: IPendingAcquireState = {
             cycleId,
             bridge,
-            workloadWaiters: new Map(),
-            announcedWorkloads,
-            pendingWorkloadAnnouncements: new Map(),
-            workloadSync,
             controller,
             promise,
             waiters: 0,
@@ -574,8 +416,7 @@ export class RendererHeavyWorkClient {
         resolvers?.resolve();
     }
 
-    private handleWaiterAbandoned(pending: IPendingAcquireState, workload: TRendererHeavyWorkload, abortError: Error) {
-        const remainingForWorkload = this.decrementCount(pending.workloadWaiters, workload);
+    private handleWaiterAbandoned(pending: IPendingAcquireState, abortError: Error) {
         if (!pending.settled) {
             if (pending.waiters === 0) {
                 if (this.pendingAcquire === pending) {
@@ -592,21 +433,9 @@ export class RendererHeavyWorkClient {
                     pending.cleanupPromise = cleanupPromise;
                     this.pendingRelease = cleanupPromise;
                 }
-                this.abortPendingWorkloadAnnouncements(pending, abortError);
                 if (!pending.controller.signal.aborted) {
                     pending.controller.abort(abortError);
                 }
-                return;
-            }
-            if (remainingForWorkload === 0 && pending.announcedWorkloads.delete(workload)) {
-                const announcement = pending.pendingWorkloadAnnouncements.get(workload);
-                if (announcement !== undefined) {
-                    pending.pendingWorkloadAnnouncements.delete(workload);
-                    if (!announcement.signal.aborted) {
-                        announcement.abort(abortError);
-                    }
-                }
-                void this.notifyWorkloadRetired(pending.bridge, pending.cycleId, undefined, workload, pending.workloadSync);
             }
             return;
         }
@@ -621,22 +450,11 @@ export class RendererHeavyWorkClient {
             this.currentCycle = null;
             void this.beginIdleRelease(active);
             active.retired.resolve();
-            return;
-        }
-        if (remainingForWorkload === 0 && (active.workloadHolds.get(workload) ?? 0) === 0 && active.announcedWorkloads.delete(workload)) {
-            void this.notifyWorkloadRetired(
-                this.currentBridge ?? pending.bridge,
-                active.cycleId,
-                active.leaseId,
-                workload,
-                active.workloadSync,
-            );
         }
     }
 
     private joinPendingAcquire(
         pending: IPendingAcquireState,
-        workload: TRendererHeavyWorkload,
         signal: AbortSignal | undefined,
         makeAbortError?: () => Error,
     ): Promise<IRendererHeavyWorkHold | null> {
@@ -644,7 +462,6 @@ export class RendererHeavyWorkClient {
             return Promise.reject(createAbortError(signal, makeAbortError));
         }
         pending.waiters += 1;
-        this.incrementCount(pending.workloadWaiters, workload);
         return new Promise<IRendererHeavyWorkHold | null>((resolve, reject) => {
             let done = false;
             const onAbort = () => {
@@ -654,7 +471,7 @@ export class RendererHeavyWorkClient {
                 done = true;
                 pending.waiters = Math.max(0, pending.waiters - 1);
                 const abortError = createAbortError(signal, makeAbortError);
-                this.handleWaiterAbandoned(pending, workload, abortError);
+                this.handleWaiterAbandoned(pending, abortError);
                 reject(abortError);
             };
             signal?.addEventListener('abort', onAbort, { once: true });
@@ -668,27 +485,16 @@ export class RendererHeavyWorkClient {
                     pending.waiters = Math.max(0, pending.waiters - 1);
                     if (signal?.aborted) {
                         const abortError = createAbortError(signal, makeAbortError);
-                        this.handleWaiterAbandoned(pending, workload, abortError);
+                        this.handleWaiterAbandoned(pending, abortError);
                         reject(abortError);
                         return;
                     }
-                    this.decrementCount(pending.workloadWaiters, workload);
                     if (this.currentCycle?.leaseId !== granted.leaseId) {
                         resolve(null);
                         return;
                     }
                     this.activeHolds += 1;
-                    this.incrementCount(this.currentCycle.workloadHolds, workload);
-                    if (!this.currentCycle.announcedWorkloads.has(workload)) {
-                        this.currentCycle.announcedWorkloads.add(workload);
-                        this.notifyAdditionalWorkload(
-                            this.currentBridge ?? pending.bridge,
-                            this.currentCycle.cycleId,
-                            workload,
-                            this.currentCycle.workloadSync,
-                        );
-                    }
-                    resolve(this.createHold(this.currentCycle, workload));
+                    resolve(this.createHold(this.currentCycle));
                 },
                 (error: unknown) => {
                     signal?.removeEventListener('abort', onAbort);
@@ -697,29 +503,15 @@ export class RendererHeavyWorkClient {
                     }
                     done = true;
                     pending.waiters = Math.max(0, pending.waiters - 1);
-                    this.decrementCount(pending.workloadWaiters, workload);
                     reject(signal?.aborted ? createAbortError(signal, makeAbortError) : error);
                 },
             );
         });
     }
 
-    private releaseHold(cycle: IActiveCycle, workload: TRendererHeavyWorkload): Promise<void> {
+    private releaseHold(cycle: IActiveCycle): Promise<void> {
         this.activeHolds = Math.max(0, this.activeHolds - 1);
-        const remainingForWorkload = this.decrementCount(cycle.workloadHolds, workload);
-        if (this.currentCycle !== cycle) {
-            return Promise.resolve();
-        }
-        if (this.activeHolds > 0) {
-            if (remainingForWorkload === 0 && cycle.announcedWorkloads.delete(workload)) {
-                return this.notifyWorkloadRetired(
-                    this.currentBridge ?? this.getBridge(),
-                    cycle.cycleId,
-                    cycle.leaseId,
-                    workload,
-                    cycle.workloadSync,
-                );
-            }
+        if (this.currentCycle !== cycle || this.activeHolds > 0) {
             return Promise.resolve();
         }
         this.currentCycle = null;
@@ -811,9 +603,6 @@ export class RendererHeavyWorkClient {
         releasePromise = (async () => {
             let releasedOnMain = false;
             try {
-                if (cycle.workloadSync.pendingCount > 0) {
-                    await cycle.workloadSync.tail;
-                }
                 const result = await bridge.releaseRendererHeavyWork({
                     cycleId: cycle.cycleId,
                     leaseId: cycle.leaseId,
@@ -1077,7 +866,6 @@ export class RendererHeavyWorkClient {
         if (this.pendingAcquire !== null) {
             this.finishPendingCleanup(this.pendingAcquire);
             const resetAbort = createAbortError();
-            this.abortPendingWorkloadAnnouncements(this.pendingAcquire, resetAbort);
             if (!this.pendingAcquire.controller.signal.aborted) {
                 this.pendingAcquire.controller.abort(resetAbort);
             }

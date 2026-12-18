@@ -169,12 +169,18 @@ const androidJobs: readonly string[] = ['images-to-pdf', 'optimize', 'scan-detec
 
 async function runService(job: Exclude<Job, { kind: 'fingerprint' }>, inputs: readonly Blob[], options: IBrowserOptions) {
     const { runAndroidEngine } = await import('@app/platform/android/androidEngine');
-    const result = await runAndroidEngine(job, inputs, options);
-    if (!options.outputPath || !result.output) {
-        return result;
+    const outputPath = options.outputPath;
+    if (!outputPath) {
+        return runAndroidEngine(job, inputs, options);
     }
-    const file = await opfsFileHandle(options.outputPath, true);
-    await result.output.stream().pipeTo(await file.createWritable(), options.signal ? { signal: options.signal } : {});
+    const result = await runAndroidEngine(job, inputs, {
+        ...options,
+        async accept(output) {
+            options.signal?.throwIfAborted();
+            const file = await opfsFileHandle(outputPath, true);
+            await output.stream().pipeTo(await file.createWritable(), options.signal ? { signal: options.signal } : {});
+        },
+    });
     return { report: result.report, output: null };
 }
 

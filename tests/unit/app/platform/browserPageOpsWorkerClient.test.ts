@@ -13,13 +13,7 @@ import {
     runBrowserFingerprint,
     runBrowserPdfOperation,
 } from '@app/platform/browser-api/browserPdfOperation';
-import {
-    createOrderedPdfMerge,
-    layoutPdfForPrint,
-    preparePdfPrintAppearances,
-    readPdfPageCount,
-    sha256PdfSourceFile,
-} from '@app/platform/browser-api/browserPageOpsCore';
+import { layoutPdfForPrint, preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
 import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import { createBrowserPageOpsCapability } from '@app/platform/browser-api/createBrowserPageOpsCapability';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
@@ -306,31 +300,6 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
     it('routes core PDF helpers and page-ops capability reads through evb-engine', async () => {
         const pdfBytes = new TextEncoder().encode('%PDF-1.7\n%%EOF\n');
         const outBytes = new TextEncoder().encode('%PDF-1.7\n%out\n%%EOF\n');
-        const sha = createHash('sha256').update(pdfBytes).digest('hex');
-
-        engineRun.mockResolvedValueOnce({
-            output: null,
-            report: {
-                pageCount: 3,
-                bytes: 0,
-                data: {
-                    pageCount: 3,
-                    pages: [
-                        { pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0, userUnit: 1 },
-                        { pageNumber: 2, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0, userUnit: 1 },
-                        { pageNumber: 3, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0, userUnit: 1 },
-                    ],
-                },
-                appended: false,
-            },
-        });
-        await expect(readPdfPageCount(new Blob([pdfBytes]))).resolves.toBe(3);
-
-        engineRun.mockResolvedValueOnce({ output: null, report: { bytes: pdfBytes.byteLength, sha256: sha } });
-        await expect(sha256PdfSourceFile(new Blob([pdfBytes]))).resolves.toEqual({
-            sha256: sha,
-            byteLength: pdfBytes.byteLength,
-        });
 
         engineRun.mockResolvedValueOnce({
             output: new Blob([outBytes], { type: 'application/pdf' }),
@@ -353,18 +322,6 @@ describe('browserPdfOperation, browserPageOpsCore, and workspace print', () => {
             report: { omittedAnnotationCount: 0, warnings: [] },
         });
         expect(new Uint8Array(await preparedAppearances.blob.arrayBuffer())).toEqual(outBytes);
-
-        engineRun.mockResolvedValueOnce({
-            output: new Blob([outBytes], { type: 'application/pdf' }),
-            report: { pageCount: 2, bytes: outBytes.byteLength, data: null, appended: false },
-        });
-        const merger = createOrderedPdfMerge({
-            signal: new AbortController().signal,
-            createError: (reason) => new Error(reason),
-        });
-        merger.append(pdfBytes);
-        merger.append(pdfBytes);
-        await expect(merger.merge()).resolves.toEqual(outBytes);
 
         // textBoxAppearance passes [] inputs and object payload.
         const pageOps = createBrowserPageOpsCapability({

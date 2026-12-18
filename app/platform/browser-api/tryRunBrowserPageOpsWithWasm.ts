@@ -4,11 +4,8 @@ import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUi
 import {
     blobToUint8Array,
     createBrowserPageOpsFailure,
-    readBrowserPdfPageCropStatuses,
-    runBrowserFingerprint,
     runBrowserPdfOperation,
     toBrowserPageOpsFailure,
-    toPdfBlob,
 } from '@app/platform/browser-api/browserPdfOperation';
 import { loadPdfTileWasm } from '@app/platform/browser-api/loadPdfTileWasm';
 import { getErrorMessage } from '@app/utils/error';
@@ -19,12 +16,9 @@ import {
     type IBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWorkerRequestMap,
     type IBrowserPageOpsWorkerResultMap,
-    type IBrowserPdfCombineCatalog,
-    type IBrowserPdfConformanceFacts,
 } from '@contracts/browserPageOpsWorker';
 import { decodeBrowserPdfCatalog } from '@contracts/browserPdfCatalog';
 import { normalizePdfNativeTextBoxAppearanceRequest, PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfMutations';
-import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
 import {
     PDF_PAGE_IMAGE_REPORT_SCHEMA,
     PDF_PAGE_IMAGE_REQUEST_SCHEMA,
@@ -47,14 +41,7 @@ import * as v from 'valibot';
 
 export { isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 
-export type THostFileWriterType =
-    | 'pageStructure'
-    | 'printAppearances'
-    | 'printLayoutFile'
-    | 'splitPagesFile'
-    | 'overlayTextFile'
-    | 'recompressImages'
-    | 'replacePageImages';
+export type THostFileWriterType = 'pageStructure' | 'printLayoutFile';
 
 type IBrowserPageOpsWasmRequestMap = Omit<IBrowserPageOpsWorkerRequestMap, THostFileWriterType>;
 type IBrowserPageOpsWasmResultMap = {
@@ -356,9 +343,6 @@ async function executeOperation(
             const { report } = await runBrowserPdfOperation({ operation: 'readPageSizes' }, [request.payload.source], runOpts);
             return parseSchemaResult('readPageSizes', report.data);
         }
-        case 'readPageCropStatuses': {
-            return readBrowserPdfPageCropStatuses(request.payload.source, request.payload.pages, signal);
-        }
         case 'appendAdmission': {
             const { report } = await runBrowserPdfOperation(
                 { operation: 'appendAdmission', afterPage: 0 },
@@ -427,23 +411,6 @@ async function executeOperation(
                 data: await blobToUint8Array(output),
             });
         }
-        case 'printLayout': {
-            const source = toPdfBlob(request.payload.data);
-            const { output, report } = await runBrowserPdfOperation(
-                {
-                    operation: 'printLayoutFile',
-                    pages: request.payload.pageNumbers,
-                    payload: `${request.payload.viewMode} ${request.payload.orientation}`,
-                },
-                [source],
-                runOpts,
-            );
-            const data = output ? await blobToUint8Array(output) : new Uint8Array(request.payload.data);
-            return parseSchemaResult('printLayout', { data, pageCount: report.pageCount, report: report.data });
-        }
-        case 'sha256SourceFile': {
-            return runBrowserFingerprint(request.payload.source, signal);
-        }
         case 'ocrTextVisibility': {
             const flag = ocrVisibilityFlag(request.payload);
             const { report } = await runBrowserPdfOperation(
@@ -458,93 +425,13 @@ async function executeOperation(
             );
             return parseSchemaResult('ocrTextVisibility', report.data);
         }
-        case 'classifyPageImages': {
-            const { report } = await runBrowserPdfOperation(
-                { operation: 'classifyPageImages', pages: request.payload.pages },
-                [request.payload.source],
-                runOpts,
-            );
-            return parseSchemaResult('classifyPageImages', report.data);
-        }
-        case 'inspectPdfOptimize': {
-            const { report } = await runBrowserPdfOperation({ operation: 'inspectPdfOptimize' }, [request.payload.source], runOpts);
-            return parseSchemaResult('inspectPdfOptimize', report.data);
-        }
-        case 'inspectScanCleanupPdf': {
-            if (request.payload.closeSession !== undefined) {
-                return { pageCount: 0, pages: [] };
-            }
-            const source = request.payload.source ?? toPdfBlob(request.payload.data);
-            const rangePayload = request.payload.pageRange
-                ? `range:${request.payload.pageRange.firstPage}:${request.payload.pageRange.lastPage}`
-                : undefined;
-            const { report } = await runBrowserPdfOperation(
-                {
-                    operation: 'inspectScanCleanupPdfFile',
-                    afterPage: 0,
-                    ...(request.payload.pages.length > 0 ? { pages: request.payload.pages } : {}),
-                    ...(rangePayload ? { payload: rangePayload } : {}),
-                },
-                [source],
-                runOpts,
-            );
-            return parseSchemaResult('inspectScanCleanupPdf', report.data);
-        }
-        case 'renderScanCleanupRaster': {
-            const { output, report } = await runBrowserPdfOperation(
-                { operation: 'renderScanCleanupRasterFile', afterPage: 0, payload: request.payload.request },
-                [request.payload.source],
-                runOpts,
-            );
-            const data = output ? await blobToUint8Array(output) : new Uint8Array(0);
-            return parseSchemaResult('renderScanCleanupRaster', { data, report: report.data });
-        }
-        case 'extractMrcLayer': {
-            const { output, report } = await runBrowserPdfOperation(
-                { operation: 'extractMrcLayerFile', payload: request.payload.request },
-                [request.payload.source],
-                runOpts,
-            );
-            const data = output ? await blobToUint8Array(output) : new Uint8Array(0);
-            return parseSchemaResult('extractMrcLayer', { data, report: report.data });
-        }
-        case 'extractMrcDecoded': {
-            const { output, report } = await runBrowserPdfOperation(
-                { operation: 'extractMrcDecodedFile', afterPage: 0, payload: request.payload.request },
-                [request.payload.source],
-                runOpts,
-            );
-            const data = output ? await blobToUint8Array(output) : new Uint8Array(0);
-            return parseSchemaResult('extractMrcDecoded', { data, report: report.data });
-        }
-        case 'splitPages': {
-            const source = toPdfBlob(request.payload.data);
-            const { output, report } = await runBrowserPdfOperation(
-                { operation: 'splitPagesFile', payload: request.payload.instructions },
-                [source],
-                runOpts,
-            );
-            const data = output ? await blobToUint8Array(output) : new Uint8Array(request.payload.data);
-            return parseSchemaResult('splitPages', { data, pageCount: report.pageCount, report: report.data });
-        }
-        case 'overlayText': {
-            const target = toPdfBlob(request.payload.data);
-            const source = toPdfBlob(request.payload.sourceData);
-            const { output, report } = await runBrowserPdfOperation(
-                { operation: 'overlayTextFile', payload: request.payload.instructions },
-                [target, source],
-                runOpts,
-            );
-            const data = output ? await blobToUint8Array(output) : new Uint8Array(request.payload.data);
-            return parseSchemaResult('overlayText', { data, pageCount: report.pageCount, report: report.data });
-        }
         default:
             return assertNever(request);
     }
 }
 
 /**
- * Runs a browser page operation through `runBrowserEngine` (`pdf-operation` / `fingerprint`).
+ * Runs a browser page operation through `runBrowserEngine` (`pdf-operation`).
  * Native engine errors are returned as `IBrowserPageOpsWasmFailure`; aborts and host errors throw.
  */
 export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasmRequestType>(
@@ -571,27 +458,4 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         }
         throw error;
     }
-}
-
-/** Runs a page-ops request and throws any structured failure as `PdfPageOpsCapabilityError`. */
-export async function requireBrowserPageOpsWasmResult<T>(operation: string, run: () => Promise<unknown>): Promise<T> {
-    const result = await run();
-    if (!isBrowserPageOpsWasmFailure(result)) {
-        return result as T;
-    }
-    throw new PdfPageOpsCapabilityError(result.error.code === 'too-large' ? 'too-large' : 'native-failure', result.error.message, {
-        operation,
-    });
-}
-
-export function readPdfCatalog(source: Blob, observeIdentity?: TObserveWasmIdentity): Promise<IBrowserPdfCombineCatalog> {
-    return requireBrowserPageOpsWasmResult('catalog inspection', () =>
-        tryRunBrowserPageOpsWithWasm('readCatalog', { source }, undefined, observeIdentity),
-    );
-}
-
-export function readPdfConformance(source: Blob, observeIdentity?: TObserveWasmIdentity): Promise<IBrowserPdfConformanceFacts> {
-    return requireBrowserPageOpsWasmResult('conformance inspection', () =>
-        tryRunBrowserPageOpsWithWasm('conformance', { source }, undefined, observeIdentity),
-    );
 }

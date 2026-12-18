@@ -9246,6 +9246,26 @@ impl<'a> ScanSource<'a> {
             self.data, self.len, page, max,
         )
     }
+    pub fn slice_view(&self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
+        let mut bytes = self.slice(page, max)?;
+        if media {
+            let mut revision = Vec::new();
+            crate::page_geometry::remove_crop_from_pages_to_source(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                &[1],
+                |appended| {
+                    revision.extend_from_slice(appended);
+                    Ok(revision.clone())
+                },
+            )?;
+            bytes.extend_from_slice(&revision);
+            if bytes.len() > max {
+                return Err("Uncropped page slice exceeds admission limit".into());
+            }
+        }
+        Ok(bytes)
+    }
     pub fn raster(
         &mut self,
         page: u32,

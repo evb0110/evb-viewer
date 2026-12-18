@@ -2,6 +2,8 @@ package com.evbviewer.app.engine
 
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -16,9 +18,9 @@ class EngineJobsTest {
     private val runtime = object : IEngineRuntime {
         var onProgress: () -> Unit = {}
         var output: String? = "nested/output.pdf"
-        override fun cancel() = Unit
+        override fun cancel(attempt: Long) = Unit
         override fun setConcurrency(limit: Int) = Unit
-        override fun execute(request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
+        override fun execute(attempt: Long, request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
             val inputs = request.getJSONArray("inputs")
             val scratch = File(request.getString("scratch"))
             val result = scratch.resolve("nested/output.pdf")
@@ -120,9 +122,9 @@ class EngineJobsTest {
         val codes = listOf("ell", "grc")
         codes.forEach { store.resolve(it).writeText(it) }
         val ocr = object : IEngineRuntime {
-            override fun cancel() = Unit
+            override fun cancel(attempt: Long) = Unit
             override fun setConcurrency(limit: Int) = Unit
-            override fun execute(request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
+            override fun execute(attempt: Long, request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
                 val inputs = request.getJSONArray("inputs")
                 assertEquals(3, inputs.length())
                 assertEquals("first", File(inputs.getString(0)).readText())
@@ -157,5 +159,60 @@ class EngineJobsTest {
         assertThrows(IllegalArgumentException::class.java) { store.verified("../eng") }
         store.verified("eng").writeText("xyz")
         assertThrows(IllegalArgumentException::class.java) { store.verified("eng") }
+    }
+
+    @Test fun pauseDuringOcrModelVerificationSkipsRuntimeAndAllowsFreshResume() {
+        val store = tmp.newFolder("ocr-models-pause")
+        store.resolve("eng").writeText("model-bytes")
+        val enteredVerification = CountDownLatch(1)
+        val releaseVerification = CountDownLatch(1)
+        val executedAttempts = mutableListOf<Long>()
+        val cancelledAttempts = mutableListOf<Long>()
+        val ocr = object : IEngineRuntime {
+            override fun cancel(attempt: Long) { synchronized(cancelledAttempts) { cancelledAttempts.add(attempt) } }
+            override fun setConcurrency(limit: Int) = Unit
+            override fun execute(attempt: Long, request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
+                synchronized(executedAttempts) { executedAttempts.add(attempt) }
+                return JSONObject("""{"type":"result","result":{"output":null,"report":{"recognizedPages":1}}}""")
+            }
+        }
+        var blockVerification = true
+        val jobs = EngineJobs(root, ocr) { code ->
+            if (blockVerification) {
+                enteredVerification.countDown()
+                assertTrue(releaseVerification.await(5, TimeUnit.SECONDS))
+            }
+            store.resolve(code).also { require(it.isFile) }
+        }
+        val staging = tmp.root.resolve("staging/$id")
+        staging.mkdirs()
+        staging.resolve("input-0").writeText("pdf-bytes")
+        staging.resolve("job.json").writeText("""{"kind":"ocr","options":{"models":["eng"]},"count":1}""")
+        jobs.submit(id)
+
+        val worker = Thread { jobs.execute(id) { _, _ -> } }
+        worker.start()
+        assertTrue(enteredVerification.await(5, TimeUnit.SECONDS))
+        assertEquals("running", JSONObject(jobs.status()).getString("phase"))
+        assertTrue(jobs.pause(id, "saver"))
+        releaseVerification.countDown()
+        worker.join(5_000)
+        assertFalse(worker.isAlive)
+
+        assertEquals(1, cancelledAttempts.size)
+        assertTrue(cancelledAttempts[0] > 0L)
+        assertTrue(executedAttempts.isEmpty())
+        assertEquals("paused", JSONObject(jobs.status()).getString("phase"))
+        assertEquals("saver", JSONObject(jobs.status()).getString("reason"))
+        assertTrue(dir.resolve("input-0").isFile)
+
+        blockVerification = false
+        jobs.resume(id)
+        jobs.execute(id) { _, _ -> }
+        assertEquals(1, executedAttempts.size)
+        assertTrue(executedAttempts[0] > cancelledAttempts[0])
+        assertEquals("complete", JSONObject(jobs.status()).getString("phase"))
+        jobs.acknowledge(id)
+        assertFalse(dir.exists())
     }
 }

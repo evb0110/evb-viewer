@@ -133,7 +133,7 @@ export type RasterSize = { width: number, height: number, dpiX: number, dpiY: nu
 
 export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, };
 
-export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, placementAnchorSummary?: JsonValue, placementAnchors?: JsonValue, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
+export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, placementAnchorSummary?: JsonValue, placementAnchors?: JsonValue, matchedSizeReview?: JsonValue, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
 
 export type ScanSummary = { sourceTextOmission?: JsonValue, inputPages: number, outputPages: number, spreadsSplit: number, offcutsDiscarded: number, deskewSkipped: number, cropSkipped: number, excludedPages: number, blankPagesSkipped: number, accessibilityTagsRemoved?: boolean, warnings: Array<string>, warningEvents: Array<JsonValue>, };
 

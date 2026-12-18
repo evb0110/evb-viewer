@@ -452,6 +452,803 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn write_pdf_objects(objects: &[(u32, Vec<u8>)], root_id: u32) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let max_id = objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
+    let mut offsets = vec![0usize; max_id as usize + 1];
+    for (id, body) in objects {
+        offsets[*id as usize] = pdf.len();
+        pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_start = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", max_id + 1).as_bytes());
+    for offset in offsets.iter().skip(1) {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root {root_id} 0 R >>\nstartxref\n{xref_start}\n%%EOF\n",
+            max_id + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+fn build_image_and_text_pdf(
+    rgb: &[u8],
+    width_px: u32,
+    height_px: u32,
+    width_pt: f64,
+    height_pt: f64,
+    crop_box: Option<[f64; 4]>,
+    text_label: Option<(f64, f64, &str)>,
+) -> Vec<u8> {
+    let mut img_obj = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width_px} /Height {height_px} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+        rgb.len()
+    )
+    .into_bytes();
+    img_obj.extend_from_slice(rgb);
+    img_obj.extend_from_slice(b"\nendstream");
+
+    let mut content = format!("q {width_pt:.4} 0 0 {height_pt:.4} 0 0 cm /Im0 Do Q\n");
+    if let Some((x, y, label)) = text_label {
+        content.push_str(&format!(
+            "BT /F1 10 Tf 0 0 0 rg {x:.4} {y:.4} Td ({label}) Tj ET\n"
+        ));
+    }
+    let content_obj = format!(
+        "<< /Length {} >>\nstream\n{content}endstream",
+        content.len()
+    )
+    .into_bytes();
+
+    let crop_entry = crop_box
+        .map(|[x0, y0, x1, y1]| format!(" /CropBox [{x0:.4} {y0:.4} {x1:.4} {y1:.4}]"))
+        .unwrap_or_default();
+    let page_obj = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width_pt:.4} {height_pt:.4}]{crop_entry} /Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"
+    )
+    .into_bytes();
+
+    write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, page_obj),
+            (4, img_obj),
+            (
+                5,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            ),
+            (6, content_obj),
+        ],
+        1,
+    )
+}
+
+fn build_vector_pages_pdf(pages: &[(f64, f64, String)]) -> Vec<u8> {
+    let mut objects: Vec<(u32, Vec<u8>)> = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, Vec::new()),
+        (
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ),
+    ];
+    let mut kids = Vec::new();
+    let mut next_id = 4u32;
+    for (w, h, stream) in pages {
+        let page_id = next_id;
+        let content_id = next_id + 1;
+        next_id += 2;
+        kids.push(format!("{page_id} 0 R"));
+        objects.push((
+            page_id,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>"
+            )
+            .into_bytes(),
+        ));
+        objects.push((
+            content_id,
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            )
+            .into_bytes(),
+        ));
+    }
+    objects[1].1 = format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        pages.len()
+    )
+    .into_bytes();
+    write_pdf_objects(&objects, 1)
+}
+
+fn count_dark_pixels_in_png(bytes: &[u8]) -> Result<(u32, u32, usize), Box<dyn std::error::Error>> {
+    let decoded = evb_scan_cleanup::io::raster::decode_image_bytes(bytes, 45_000_000, 40_000)?;
+    let rgb = &decoded.rgb;
+    let dark = rgb
+        .data()
+        .chunks_exact(3)
+        .filter(|px| {
+            let gray =
+                (u16::from(px[0]) * 77 + u16::from(px[1]) * 150 + u16::from(px[2]) * 29) >> 8;
+            gray < 200
+        })
+        .count();
+    Ok((rgb.width() as u32, rgb.height() as u32, dark))
+}
+
+struct PagePixelStats {
+    dark: usize,
+    min_gray: u8,
+    max_gray: u8,
+}
+
+fn render_pdf_page_dark_pixels(
+    pdf: &[u8],
+    page_number: u32,
+    dpi: u32,
+) -> Result<PagePixelStats, Box<dyn std::error::Error>> {
+    let mut src = evb_pdf_page_ops::ScanSource::open(pdf)?;
+    let info: serde_json::Value = serde_json::from_slice(&src.inspect(page_number, page_number)?)?;
+    let p = &info["pages"][0];
+    let w_pt = p["widthPoints"].as_f64().unwrap();
+    let h_pt = p["heightPoints"].as_f64().unwrap();
+    let x_pt = p["xPoints"].as_f64().unwrap_or(0.);
+    let y_pt = p["yPoints"].as_f64().unwrap_or(0.);
+    let w_px = (w_pt * f64::from(dpi) / 72.).round().max(1.) as u32;
+    let h_px = (h_pt * f64::from(dpi) / 72.).round().max(1.) as u32;
+    let slice_bytes = src.slice(page_number, evb_pdf_tile::MAX_PDF_BYTES)?;
+    let mut slice = evb_pdf_tile::SinglePageSlice::open(slice_bytes).map_err(|e| e.to_string())?;
+    let sx = f64::from(w_px) / w_pt;
+    let sy = f64::from(h_px) / h_pt;
+    let matrix = [sx, 0., 0., -sy, -x_pt * sx, (y_pt + h_pt) * sy];
+    let rgba = slice
+        .render_tile(
+            w_px,
+            h_px,
+            evb_pdf_tile::TileBackground::OpaqueWhite,
+            matrix,
+        )
+        .map_err(|e| e.to_string())?;
+    let mut dark = 0usize;
+    let mut min_gray = 255u8;
+    let mut max_gray = 0u8;
+    for px in rgba.chunks_exact(4) {
+        let gray =
+            ((u16::from(px[0]) * 77 + u16::from(px[1]) * 150 + u16::from(px[2]) * 29) >> 8) as u8;
+        min_gray = min_gray.min(gray);
+        max_gray = max_gray.max(gray);
+        if gray < 200 {
+            dark += 1;
+        }
+    }
+    Ok(PagePixelStats {
+        dark,
+        min_gray,
+        max_gray,
+    })
+}
+
+#[test]
+fn b1_mediabox_fallback_render_preserves_right_leaf_and_keeps_cropbox_clipped(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let png_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../scan-cleanup/tests/fixtures/split/spread-soft-gutter-01.png");
+    let png_bytes = fs::read(&png_path)?;
+    let decoded = evb_scan_cleanup::io::raster::decode_image_bytes(&png_bytes, 45_000_000, 40_000)?;
+    let w_px = decoded.rgb.width() as u32;
+    let h_px = decoded.rgb.height() as u32;
+    let w_pt = 288.0;
+    let h_pt = 223.92;
+    let text_x = 0.72 * w_pt;
+    let text_y = (1.0 - 0.88) * h_pt;
+
+    let cropped_pdf = build_image_and_text_pdf(
+        decoded.rgb.data(),
+        w_px,
+        h_px,
+        w_pt,
+        h_pt,
+        Some([0.0, 0.0, w_pt / 2.0, h_pt]),
+        Some((text_x, text_y, "Right leaf")),
+    );
+
+    let dir = std::env::temp_dir().join(format!("scan-b1-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("half-cropped.pdf");
+    fs::write(&src, &cropped_pdf)?;
+    let host = Files {
+        dir: dir.clone(),
+        src: src.clone(),
+    };
+
+    let settings = serde_json::json!({
+        "layoutMode": "auto",
+        "outputMode": "color",
+        "crop": false,
+        "matchPageSize": false,
+        "normalizeIllumination": false,
+        "pageOverrides": {}
+    });
+
+    // Crop-only control (no detection / alternateView=false) must stay clipped to the left half.
+    let crop_only_preview = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "color",
+                "crop": false,
+                "matchPageSize": false,
+                "normalizeIllumination": false,
+                "pageOverrides": {}
+            }),
+            preview: Some(1),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .unwrap();
+    let crop_raw_w = crop_only_preview["rawWidthPx"].as_u64().unwrap();
+    let crop_raw_h = crop_only_preview["rawHeightPx"].as_u64().unwrap();
+    assert!(
+        crop_raw_w < crop_raw_h,
+        "crop-only render must remain portrait/half-sheet clipped, got {crop_raw_w}x{crop_raw_h}"
+    );
+    let _ = fs::remove_file(dir.join("output"));
+
+    // Auto detection must pick the wider MediaBox spread.
+    let _det = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let record_bytes = host.input(1)?;
+    let offset = u64::from_le_bytes(record_bytes[..8].try_into()?) as usize;
+    let record: serde_json::Value = serde_json::from_slice(&record_bytes[offset..])?;
+    assert_eq!(record["classification"], "two-page-spread");
+    assert_eq!(record["alternateView"], true);
+    assert_eq!(record["sourcePageMetadata"]["renderBox"], "mediabox");
+
+    // Base preview right leaf must contain substantial printed ink (not white).
+    let base_preview = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            preview: Some(1),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .unwrap();
+    let preview_blob = host.scratch("output")?.unwrap();
+    let raw_len = base_preview["rawLength"].as_u64().unwrap() as usize;
+    let left_len = base_preview["outputs"][0]["length"].as_u64().unwrap() as usize;
+    let right_len = base_preview["outputs"][1]["length"].as_u64().unwrap() as usize;
+    let right_png = &preview_blob[raw_len + left_len..raw_len + left_len + right_len];
+    let (_, _, right_preview_dark) = count_dark_pixels_in_png(right_png)?;
+    assert!(
+        right_preview_dark > 10_000,
+        "right preview leaf must retain printed ink, got {right_preview_dark} dark pixels"
+    );
+
+    // Detail preview tile on the right leaf must also retain printed ink.
+    let detail_preview = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            preview: Some(1),
+            preview_dpi: Some(75),
+            review: Some(serde_json::json!({
+                "detail": {
+                    "outputMode": "color",
+                    "viewports": {
+                        "right": {
+                            "rotationDegrees": 0,
+                            "xNormalized": 0.1,
+                            "yNormalized": 0.1,
+                            "widthNormalized": 0.8,
+                            "heightNormalized": 0.8
+                        }
+                    }
+                }
+            })),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .unwrap();
+    let detail_blob = host.scratch("output")?.unwrap();
+    let d_raw = detail_preview["rawLength"].as_u64().unwrap() as usize;
+    let d_left = detail_preview["outputs"][0]["length"].as_u64().unwrap() as usize;
+    let d_right = detail_preview["outputs"][1]["length"].as_u64().unwrap() as usize;
+    let detail_right_png = &detail_blob[d_raw + d_left..d_raw + d_left + d_right];
+    let (_, _, detail_right_dark) = count_dark_pixels_in_png(detail_right_png)?;
+    assert!(
+        detail_right_dark > 10_000,
+        "detail tile on right leaf must retain printed ink, got {detail_right_dark} dark pixels"
+    );
+
+    // Final PDF export must have 2 pages, and page 2 (right leaf) must retain ink independently.
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.unwrap();
+    assert_eq!(summary.output_pages, 2);
+    assert_eq!(summary.spreads_split, 1);
+    assert_eq!(summary.blank_pages_skipped, 0);
+    let out_pdf = host.scratch("output")?.unwrap();
+    let stats = render_pdf_page_dark_pixels(&out_pdf, 2, 300)?;
+    assert!(
+        stats.dark > 50_000,
+        "saved PDF right leaf must retain printed ink, got {} dark pixels (min={}, max={})",
+        stats.dark,
+        stats.min_gray,
+        stats.max_gray
+    );
+    // Independent external reader check when Poppler pdftoppm is installed.
+    let out_pdf_path = dir.join("saved.pdf");
+    fs::write(&out_pdf_path, &out_pdf)?;
+    let poppler_prefix = dir.join("poppler-p2");
+    if let Ok(status) = std::process::Command::new("pdftoppm")
+        .args(["-png", "-r", "300", "-f", "2", "-l", "2"])
+        .arg(&out_pdf_path)
+        .arg(&poppler_prefix)
+        .status()
+    {
+        if status.success() {
+            let poppler_png = fs::read_dir(&dir)?
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("poppler-p2") && n.ends_with(".png"))
+                })
+                .ok_or("pdftoppm did not write page 2 PNG")?;
+            let (_, _, poppler_dark) = count_dark_pixels_in_png(&fs::read(poppler_png)?)?;
+            assert!(
+                poppler_dark > 50_000,
+                "independent Poppler render of saved page 2 must retain ink, got {poppler_dark}"
+            );
+        }
+    }
+
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn b2_discarded_leaf_manual_box_cannot_size_kept_leaf() -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let png_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../scan-cleanup/tests/fixtures/split/spread-grammar-01.png");
+    let png_bytes = fs::read(&png_path)?;
+    let w_pt = 1200.0 * 72.0 / 300.0;
+    let h_pt = 884.0 * 72.0 / 300.0;
+    let pdf_bytes = write_pdf(
+        Vec::new(),
+        [PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points: w_pt,
+                height_points: h_pt,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "spread-grammar-01.png",
+                    data: &png_bytes,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        }],
+        &PdfBuildOptions::default(),
+        |_| {},
+    )?;
+
+    let run_case = |label: &str,
+                    layout_override: &str,
+                    manual_boxes: serde_json::Value|
+     -> std::result::Result<(f64, f64), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("scan-b2-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("grammar.pdf");
+        fs::write(&src, &pdf_bytes)?;
+        let host = Files {
+            dir: dir.clone(),
+            src,
+        };
+        let settings = serde_json::json!({
+            "layoutMode": "auto",
+            "outputMode": "color",
+            "crop": true,
+            "matchPageSize": true,
+            "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+            "pageOverrides": {
+                "1": {
+                    "layoutOverride": layout_override,
+                    "manualSkewDegrees": 0,
+                    "manualContentBoxes": manual_boxes
+                }
+            }
+        });
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(report.summary.unwrap().output_pages, 1);
+        let out_pdf = host.scratch("output")?.unwrap();
+        let mut out_src = evb_pdf_page_ops::ScanSource::open(&out_pdf)?;
+        let info: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 1)?)?;
+        let p = &info["pages"][0];
+        let dims = (
+            p["widthPoints"].as_f64().unwrap(),
+            p["heightPoints"].as_f64().unwrap(),
+        );
+        fs::remove_dir_all(dir)?;
+        Ok(dims)
+    };
+
+    let left_box = serde_json::json!({
+        "xNormalized": 0.05, "yNormalized": 0.30,
+        "widthNormalized": 0.22, "heightNormalized": 0.30,
+        "rotationDegrees": 0
+    });
+    let big_right_box = serde_json::json!({
+        "xNormalized": 0.01, "yNormalized": 0.02,
+        "widthNormalized": 0.46, "heightNormalized": 0.90,
+        "rotationDegrees": 0
+    });
+    let keep_left_only = run_case(
+        "kl-only",
+        "keep-left",
+        serde_json::json!({ "left": left_box }),
+    )?;
+    let keep_left_with_discarded = run_case(
+        "kl-both",
+        "keep-left",
+        serde_json::json!({ "left": left_box, "right": big_right_box }),
+    )?;
+    assert!(
+        (keep_left_only.0 - keep_left_with_discarded.0).abs() < 0.1
+            && (keep_left_only.1 - keep_left_with_discarded.1).abs() < 0.1,
+        "discarded right box must not change keep-left page size: only={keep_left_only:?} vs both={keep_left_with_discarded:?}"
+    );
+
+    let keep_right_only = run_case(
+        "kr-only",
+        "keep-right",
+        serde_json::json!({ "right": left_box }),
+    )?;
+    let keep_right_with_discarded = run_case(
+        "kr-both",
+        "keep-right",
+        serde_json::json!({ "left": big_right_box, "right": left_box }),
+    )?;
+    assert!(
+        (keep_right_only.0 - keep_right_with_discarded.0).abs() < 0.1
+            && (keep_right_only.1 - keep_right_with_discarded.1).abs() < 0.1,
+        "discarded left box must not change keep-right page size: only={keep_right_only:?} vs both={keep_right_with_discarded:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn b3_forced_single_uses_measured_content_boxes_and_rejects_stale_rotation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pages: Vec<(f64, f64, String)> = (1..=3)
+        .map(|n| {
+            let stream = format!(
+                "0 0 0 rg\n\
+                 BT /F1 12 Tf 10 144 Td (Page {n}: Hello world) Tj ET\n\
+                 12 60 120 70 re f\n\
+                 BT /F1 10 Tf 10 40 Td (Caption line for page {n}) Tj ET"
+            );
+            (200.0, 180.0, stream)
+        })
+        .collect();
+    let pdf_bytes = build_vector_pages_pdf(&pages);
+
+    let run_mode = |label: &str,
+                    layout_mode: &str,
+                    rotate_after_detect: bool|
+     -> Result<(f64, f64), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("scan-b3-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("three-pages.pdf");
+        fs::write(&src, &pdf_bytes)?;
+        let host = Files {
+            dir: dir.clone(),
+            src,
+        };
+        let mut settings = serde_json::json!({
+            "layoutMode": layout_mode,
+            "outputMode": "color",
+            "crop": true,
+            "matchPageSize": true,
+            "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+            "pageOverrides": {}
+        });
+        detect(
+            &host,
+            &DetectOptions {
+                settings: settings.clone(),
+            },
+        )?;
+        host.rename("output", "records")?;
+        if rotate_after_detect {
+            settings["pageOverrides"] = serde_json::json!({
+                "1": { "rotationDegrees": 90 },
+                "2": { "rotationDegrees": 90 },
+                "3": { "rotationDegrees": 90 }
+            });
+        }
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                detection: Some(true),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(report.summary.unwrap().output_pages, 3);
+        let out_pdf = host.scratch("output")?.unwrap();
+        let mut out_src = evb_pdf_page_ops::ScanSource::open(&out_pdf)?;
+        let info: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 1)?)?;
+        let p = &info["pages"][0];
+        let dims = (
+            p["widthPoints"].as_f64().unwrap(),
+            p["heightPoints"].as_f64().unwrap(),
+        );
+        fs::remove_dir_all(dir)?;
+        Ok(dims)
+    };
+
+    let auto_dims = run_mode("auto", "auto", false)?;
+    let single_dims = run_mode("single", "force-single", false)?;
+    let stale_rot_dims = run_mode("stale-rot", "force-single", true)?;
+    assert!(
+        auto_dims.0 < 170.0 && auto_dims.1 < 150.0,
+        "auto should crop well below 200x180, got {auto_dims:?}"
+    );
+    assert!(
+        (auto_dims.0 - single_dims.0).abs() < 0.5 && (auto_dims.1 - single_dims.1).abs() < 0.5,
+        "force-single must match auto cropped matched size: auto={auto_dims:?} vs single={single_dims:?}"
+    );
+    // Stale 0-deg detection evidence must not be reused for 90-deg rotated pages; falls back to rotated sheet 180x200.
+    assert!(
+        (stale_rot_dims.0 - 180.0).abs() < 0.5 && (stale_rot_dims.1 - 200.0).abs() < 0.5,
+        "stale rotation evidence must be ignored (fallback to 180x200), got {stale_rot_dims:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn b4_matched_size_review_emitted_for_detection_and_base_preview(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let make_lined_pgm = |w_px: usize, h_px: usize| {
+        let mut pixels = vec![255u8; w_px * h_px];
+        for row_idx in [h_px / 3, h_px / 2, (2 * h_px) / 3] {
+            for dy in 0..3 {
+                let y = (row_idx + dy).min(h_px - 1);
+                for x in (w_px / 6)..((5 * w_px) / 6) {
+                    pixels[y * w_px + x] = 24;
+                }
+            }
+        }
+        let mut pgm = format!("P5\n{w_px} {h_px}\n255\n").into_bytes();
+        pgm.extend_from_slice(&pixels);
+        pgm
+    };
+    let ordinary_pgm = make_lined_pgm(140, 210);
+    let wide_pgm = make_lined_pgm(182, 210);
+    let mut page_overrides = serde_json::Map::new();
+    let mut specs = Vec::with_capacity(20);
+    for n in 1..=20u32 {
+        let minority = n == 20;
+        let w = if minority { 260.0 } else { 200.0 };
+        let h = 300.0;
+        specs.push(PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points: w,
+                height_points: h,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: if minority { "wide.pgm" } else { "ordinary.pgm" },
+                    data: if minority { &wide_pgm } else { &ordinary_pgm },
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        });
+        let (bw, bh) = if minority {
+            (130.0 / w, 125.0 / h)
+        } else if n == 1 {
+            (115.0 / w, 135.0 / h)
+        } else {
+            (100.0 / w, 99.0 / h)
+        };
+        page_overrides.insert(
+            n.to_string(),
+            serde_json::json!({
+                "manualContentBoxes": {
+                    "full": {
+                        "xNormalized": 0.05,
+                        "yNormalized": 0.05,
+                        "widthNormalized": bw,
+                        "heightNormalized": bh,
+                        "rotationDegrees": 0
+                    }
+                }
+            }),
+        );
+    }
+    let pdf_bytes = write_pdf(Vec::new(), specs, &PdfBuildOptions::default(), |_| {})?;
+    let dir = std::env::temp_dir().join(format!("scan-b4-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("mixed-20.pdf");
+    fs::write(&src, &pdf_bytes)?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "color",
+        "crop": true,
+        "matchPageSize": true,
+        "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+        "pageOverrides": page_overrides
+    });
+
+    let det_report = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let det_json = serde_json::to_value(&det_report)?;
+    let det_review = &det_json["matchedSizeReview"];
+    assert_eq!(det_review["appliedPolicy"], "cropped-matched");
+    assert_eq!(det_review["settled"], true);
+    assert!((det_review["targetWidthPoints"].as_f64().unwrap() - 130.0).abs() < 0.01);
+    assert!((det_review["targetHeightPoints"].as_f64().unwrap() - 135.0).abs() < 0.01);
+    assert_eq!(det_review["totalCount"], 2);
+    let entries = det_review["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["pageNumber"], 1);
+    assert_eq!(entries[0]["half"], "whole");
+    assert_eq!(entries[0]["axes"], "height");
+    assert_eq!(entries[0]["role"], "sets-size");
+    assert_eq!(entries[1]["pageNumber"], 20);
+    assert_eq!(entries[1]["half"], "whole");
+    assert_eq!(entries[1]["axes"], "width");
+    assert_eq!(entries[1]["role"], "sets-size");
+
+    // Base preview on page 1 must emit the matching review; detail tile must omit it.
+    let preview_report = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            preview: Some(1),
+            ..Default::default()
+        },
+    )?;
+    let preview_review = serde_json::to_value(&preview_report)?["matchedSizeReview"].clone();
+    assert_eq!(preview_review["entries"], det_review["entries"]);
+
+    let detail_report = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            preview: Some(1),
+            preview_dpi: Some(36),
+            review: Some(serde_json::json!({
+                "detail": {
+                    "outputMode": "color",
+                    "viewports": {
+                        "full": {
+                            "rotationDegrees": 0,
+                            "xNormalized": 0.1,
+                            "yNormalized": 0.1,
+                            "widthNormalized": 0.5,
+                            "heightNormalized": 0.5
+                        }
+                    }
+                }
+            })),
+            ..Default::default()
+        },
+    )?;
+    assert!(serde_json::to_value(&detail_report)?["matchedSizeReview"].is_null());
+
+    // After editing p.20's manual box down to ordinary 100x99, revised base preview drops p.20.
+    let mut edited = settings.clone();
+    edited["pageOverrides"]["20"]["manualContentBoxes"]["full"]["widthNormalized"] =
+        serde_json::json!(100.0 / 260.0);
+    edited["pageOverrides"]["20"]["manualContentBoxes"]["full"]["heightNormalized"] =
+        serde_json::json!(99.0 / 300.0);
+    let edited_preview = convert(
+        &host,
+        &ConvertOptions {
+            settings: edited,
+            detection: Some(true),
+            preview: Some(20),
+            ..Default::default()
+        },
+    )?;
+    let edited_review = serde_json::to_value(&edited_preview)?["matchedSizeReview"].clone();
+    assert!((edited_review["targetWidthPoints"].as_f64().unwrap() - 115.0).abs() < 0.01);
+    assert!((edited_review["targetHeightPoints"].as_f64().unwrap() - 135.0).abs() < 0.01);
+    let edited_entries = edited_review["entries"].as_array().unwrap();
+    assert_eq!(edited_entries.len(), 1);
+    assert_eq!(edited_entries[0]["pageNumber"], 1);
+    assert_eq!(edited_entries[0]["axes"], "height");
+    assert_eq!(edited_entries[0]["role"], "sets-size");
+
+    // Minority crop exceeding 1.2x the dominant target is fitted-to-canvas without widening canvas.
+    let mut oversized_minority = settings.clone();
+    oversized_minority["pageOverrides"]["20"]["manualContentBoxes"]["full"]["widthNormalized"] =
+        serde_json::json!(200.0 / 260.0);
+    let fitted_preview = convert(
+        &host,
+        &ConvertOptions {
+            settings: oversized_minority,
+            detection: Some(true),
+            preview: Some(20),
+            ..Default::default()
+        },
+    )?;
+    let fitted_review = serde_json::to_value(&fitted_preview)?["matchedSizeReview"].clone();
+    assert!((fitted_review["targetWidthPoints"].as_f64().unwrap() - 115.0).abs() < 0.01);
+    let fitted_entries = fitted_review["entries"].as_array().unwrap();
+    assert_eq!(fitted_entries.len(), 2);
+    assert_eq!(fitted_entries[1]["pageNumber"], 20);
+    assert_eq!(fitted_entries[1]["axes"], "width");
+    assert_eq!(fitted_entries[1]["role"], "fitted-to-canvas");
+
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 #[test]
 fn lossless_scan_convert_emits_source_preserved_per_page_diagnostics(
 ) -> Result<(), Box<dyn std::error::Error>> {

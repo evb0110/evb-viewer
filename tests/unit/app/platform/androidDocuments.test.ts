@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runAndroidEngine } from '@app/platform/android/androidEngine';
+import { observeAndroidEngine, runAndroidEngine } from '@app/platform/android/androidEngine';
+import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import {
     androidDownloadsDestination,
     androidDownloadsNewDestination,
@@ -18,7 +21,9 @@ import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapt
 import { onDocumentNotice, onPdfSaved, type ISavedPdf, type TDocumentNotice } from '@app/utils/managedDocuments';
 
 const shell = vi.hoisted(() => ({
-    onEngineJob: vi.fn(async () => ({ remove: vi.fn() })),
+    onEngineJob: vi.fn<(listener: (event: { route: string }) => void) => Promise<{ remove: ReturnType<typeof vi.fn> }>>(async () => ({
+        remove: vi.fn(),
+    })),
     engineStatus: vi.fn<() => Promise<unknown>>(async () => ({ visible: true })),
     submitEngine: vi.fn(),
     promptEngine: vi.fn(),
@@ -111,6 +116,177 @@ describe('Android SAF publication', () => {
         });
         expect(shell.cancelEngine).toHaveBeenCalledWith('job');
         expect(shell.resumeEngine).not.toHaveBeenCalled();
+    });
+    it('keeps orphan scan-detect records out of PDF recovery while still recovering completed PDFs', async () => {
+        const recordJson = new TextEncoder().encode(JSON.stringify({ pageNumber: 1, recommendedOutputMode: 'bw' }));
+        const recordBytes = new Uint8Array(16 + recordJson.byteLength);
+        const header = new DataView(recordBytes.buffer);
+        header.setBigUint64(0, 16n, true);
+        header.setBigUint64(8, BigInt(recordBytes.byteLength), true);
+        recordBytes.set(recordJson, 16);
+
+        let onJobEvent: ((event: { route: string }) => void) | undefined;
+        shell.onEngineJob.mockImplementation(async (listener: (event: { route: string }) => void) => {
+            onJobEvent = listener;
+            return { remove: vi.fn() };
+        });
+
+        // 1. Orphan scan-detect after renderer replacement: must never fetch/relabel as PDF or import as EVB.pdf.
+        shell.engineStatus.mockResolvedValue({
+            visible: true,
+            job: { id: 'detect-job', kind: 'scan-detect', phase: 'complete', size: recordBytes.byteLength },
+            report: { pageCount: 1 },
+        });
+        const fetchMock = vi.fn(async () => new Response(recordBytes));
+        vi.stubGlobal('fetch', fetchMock);
+        const recovered: Blob[] = [];
+        const open = vi.fn(async (output: Blob) => {
+            recovered.push(output);
+        });
+        shell.promptEngine.mockResolvedValueOnce({ action: 'later' }).mockResolvedValueOnce({ action: 'ok' });
+
+        const stop = observeAndroidEngine(open);
+        try {
+            await vi.waitFor(() => expect(shell.promptEngine).toHaveBeenCalledTimes(1));
+            expect(shell.promptEngine).toHaveBeenLastCalledWith('review');
+            expect(open).not.toHaveBeenCalled();
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(shell.acknowledgeEngine).not.toHaveBeenCalled();
+
+            // User explicitly acknowledges the review prompt: still never opens as PDF, then acknowledges.
+            onJobEvent?.({ route: 'job' });
+            await vi.waitFor(() => expect(shell.acknowledgeEngine).toHaveBeenCalledWith('detect-job'));
+            expect(open).not.toHaveBeenCalled();
+            expect(fetchMock).not.toHaveBeenCalled();
+        } finally {
+            stop();
+        }
+
+        // 2. Live scan-detect caller: output must keep binary MIME, never application/pdf.
+        channel(() => {});
+        shell.submitEngine.mockResolvedValueOnce({ id: 'live-detect' });
+        shell.engineStatus.mockResolvedValueOnce({
+            visible: true,
+            job: { id: 'live-detect', kind: 'scan-detect', phase: 'complete', size: recordBytes.byteLength },
+            report: { pageCount: 1 },
+        });
+        const live = await runAndroidEngine({ kind: 'scan-detect', options: {} }, [new Blob(['%PDF-'])]);
+        expect(live.output?.type).toBe('application/octet-stream');
+        expect(new Uint8Array(await live.output!.arrayBuffer())).toEqual(recordBytes);
+
+        // 3. Positive control: orphan PDF-producing job still recovers as application/pdf before acknowledge.
+        const pdfBytes = new Uint8Array(readFileSync(resolve(process.cwd(), 'tests/fixtures/release/packaged-core-smoke.pdf')));
+        shell.engineStatus.mockResolvedValue({
+            visible: true,
+            job: { id: 'pdf-job', kind: 'images-to-pdf', phase: 'complete', size: pdfBytes.byteLength },
+            report: { pageCount: 1 },
+        });
+        fetchMock.mockReset().mockResolvedValueOnce(new Response(pdfBytes));
+        shell.promptEngine.mockClear();
+        shell.acknowledgeEngine.mockClear();
+        const events: string[] = [];
+        const openPdf = vi.fn(async (output: Blob) => {
+            events.push(`open:${output.type}:${output.size}`);
+            expect(shell.acknowledgeEngine).not.toHaveBeenCalled();
+            expect(new Uint8Array(await output.arrayBuffer())).toEqual(pdfBytes);
+        });
+        shell.acknowledgeEngine.mockImplementation(async (id: string) => {
+            events.push(`ack:${id}`);
+        });
+
+        const stopPdf = observeAndroidEngine(openPdf);
+        try {
+            await vi.waitFor(() => expect(shell.acknowledgeEngine).toHaveBeenCalledWith('pdf-job'));
+            expect(openPdf).toHaveBeenCalledOnce();
+            expect(shell.promptEngine).not.toHaveBeenCalled();
+            expect(events).toEqual([`open:application/pdf:${pdfBytes.byteLength}`, 'ack:pdf-job']);
+        } finally {
+            stopPdf();
+        }
+    });
+    it('preserves the completed native job when OPFS import fails and acknowledges once after durable write', async () => {
+        vi.stubGlobal('__EVB_ANDROID_SHELL__', true);
+        const pdfBytes = new Uint8Array(readFileSync(resolve(process.cwd(), 'tests/fixtures/release/packaged-core-smoke.pdf')));
+        channel(() => {});
+
+        const events: string[] = [];
+        let nativeJob: { id: string; kind: string; phase: 'complete'; size: number } | undefined;
+        shell.submitEngine.mockImplementation(async ({ kind }: { kind: string }) => {
+            nativeJob = { id: 'combine-job', kind, phase: 'complete', size: pdfBytes.byteLength };
+            return { id: 'combine-job' };
+        });
+        shell.engineStatus.mockImplementation(async () => ({
+            visible: true,
+            ...(nativeJob ? { job: nativeJob, report: { pageCount: 1 } } : {}),
+        }));
+        shell.acknowledgeEngine.mockImplementation(async (id: string) => {
+            events.push(`native-ack:${id}`);
+            if (nativeJob?.id === id) {
+                nativeJob = undefined;
+            }
+        });
+        vi.stubGlobal('fetch', async (url: string) => {
+            expect(url).toBe('/_evb/engine/out/combine-job/output');
+            return new Response(pdfBytes);
+        });
+
+        let failQuota = true;
+        const writtenChunks: Uint8Array<ArrayBuffer>[] = [];
+        const opfsRoot = {
+            getDirectoryHandle: vi.fn(async () => opfsRoot),
+            getFileHandle: vi.fn(async () => ({
+                createWritable: vi.fn(async () => {
+                    if (failQuota) {
+                        events.push('opfs-quota');
+                        throw new DOMException('The document store is full', 'QuotaExceededError');
+                    }
+                    return new WritableStream<Uint8Array>({
+                        write(chunk) {
+                            writtenChunks.push(new Uint8Array(chunk));
+                        },
+                        close() {
+                            events.push('opfs-write-complete');
+                        },
+                    });
+                }),
+            })),
+        };
+        const originalStorage = navigator.storage;
+        Object.defineProperty(navigator, 'storage', {
+            configurable: true,
+            value: { getDirectory: vi.fn(async () => opfsRoot) },
+        });
+        try {
+            // 1. Failing OPFS write must NOT acknowledge or discard the native job.
+            await expect(
+                runBrowserEngine({ kind: 'images-to-pdf', options: { names: ['page.png'] } }, [new Blob(['image-bytes'])], {
+                    outputPath: 'documents/combined.pdf',
+                }),
+            ).rejects.toMatchObject({ name: 'QuotaExceededError' });
+            expect(events).toEqual(['opfs-quota']);
+            expect(shell.acknowledgeEngine).not.toHaveBeenCalled();
+            expect(await shell.engineStatus()).toMatchObject({
+                visible: true,
+                job: { id: 'combine-job', kind: 'images-to-pdf', phase: 'complete', size: pdfBytes.byteLength },
+            });
+
+            // 2. Once space is freed, durable OPFS import completes strictly before native acknowledge.
+            failQuota = false;
+            events.length = 0;
+            const result = await runBrowserEngine(
+                { kind: 'images-to-pdf', options: { names: ['page.png'] } },
+                [new Blob(['image-bytes'])],
+                { outputPath: 'documents/combined.pdf' },
+            );
+            expect(result).toEqual({ report: { pageCount: 1 }, output: null });
+            expect(events).toEqual(['opfs-write-complete', 'native-ack:combine-job']);
+            expect(shell.acknowledgeEngine).toHaveBeenCalledExactlyOnceWith('combine-job');
+            const combined = new Uint8Array(await new Blob(writtenChunks).arrayBuffer());
+            expect(combined).toEqual(pdfBytes);
+            expect(await shell.engineStatus()).toEqual({ visible: true });
+        } finally {
+            Object.defineProperty(navigator, 'storage', { configurable: true, value: originalStorage });
+        }
     });
     it('streams the current PDF with its display name and PDF type, without opening a save picker', async () => {
         installAndroidDocuments();

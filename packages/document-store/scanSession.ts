@@ -19,8 +19,13 @@ import { SCAN_CLEANUP_SUMMARY_SCHEMA } from '@contracts/scan-cleanup/ipc';
 import { SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA } from '@contracts/scan-cleanup/ipcRequestCodecs';
 import {
     createScanCleanupDetectionSignature,
+    createScanCleanupMatchedSizeSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import {
+    SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA,
+    type IScanCleanupMatchedSizeReview,
+} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import { selectScanCleanupPageReviewEvidence } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 import { createJobId } from '@contracts/shared';
 import { createEpochMs } from '@contracts/timestamps';
@@ -63,6 +68,7 @@ interface IScanPort<T> {
             preview?: unknown;
             placementAnchorSummary?: unknown;
             placementAnchors?: unknown;
+            matchedSizeReview?: unknown;
         };
     }>;
     read(input: T, start: number, end: number): Promise<Uint8Array>;
@@ -93,6 +99,21 @@ function parseCalibrationSummary(raw: unknown, request: TRequest): IScanCleanupP
             documentRevision: request.documentRevision,
             detectionSignature: createScanCleanupDetectionSignature(request.options),
             calibrationSignature: createScanCleanupPlacementAnchorCalibrationSignature(request.options),
+        },
+    });
+}
+function parseMatchedSizeReview(raw: unknown, request: TRequest, settled: boolean): IScanCleanupMatchedSizeReview | undefined {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    const payload = v.parse(rawObjectSchema, raw);
+    return v.parse(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA, {
+        ...payload,
+        settled,
+        identity: {
+            ownerId: request.ownerId,
+            documentRevision: request.documentRevision,
+            matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
         },
     });
 }
@@ -201,7 +222,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
     async function execute(request: TRequest, job: TScanJob, entry: IRecords<T> | undefined, signal: AbortSignal, notify: TProgress) {
         let artifact: T | null = null;
         try {
-            return await port.withInput(request, signal, async (input) => {
+            const result = await port.withInput(request, signal, async (input) => {
                 signal.throwIfAborted();
                 const { output, report } = await port.run(job, entry ? [input, entry.file] : [input], signal, notify);
                 if (output === null) {
@@ -211,6 +232,8 @@ export function createScanSession<T>(port: IScanPort<T>) {
                 signal.throwIfAborted();
                 return { file: output, report };
             });
+            signal.throwIfAborted();
+            return result;
         } catch (error) {
             if (artifact !== null) {
                 await port.release(artifact);
@@ -329,6 +352,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                 try {
                     const count = report.pageCount;
                     const placementAnchorSummary = parseCalibrationSummary(report.placementAnchorSummary, request);
+                    const matchedSizeReview = parseMatchedSizeReview(report.matchedSizeReview, request, true);
                     const entry: IRecords<T> = {
                         file,
                         count,
@@ -368,6 +392,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                         resultCount: count,
                         blankPageCount,
                         reviewEvidence,
+                        ...(matchedSizeReview === undefined ? {} : { matchedSizeReview }),
                         placementAnchorSummary,
                         detectionResultStoreId: jobId,
                         updatedAtMs: createEpochMs(),
@@ -462,6 +487,7 @@ export function createScanSession<T>(port: IScanPort<T>) {
                     entry?.calibration && entry.calibration.signature === calibrationSignature ? entry.calibration.summary : undefined;
                 const review = {
                     detail,
+                    layoutDetectionComplete: original.layoutDetectionComplete ?? Boolean(entry),
                     documentPrior: original.documentPrior,
                     sourcePageMetadataByPage: { [n]: original.sourcePageMetadata },
                     layoutByPage: original.layoutByPage,
@@ -560,8 +586,19 @@ export function createScanSession<T>(port: IScanPort<T>) {
                     if (detail) {
                         return { ...raw, outputs, pageMetadata: preview.pageMetadata };
                     }
+                    const matchedSizeReview = parseMatchedSizeReview(
+                        report.matchedSizeReview,
+                        original,
+                        original.layoutDetectionComplete ?? Boolean(entry),
+                    );
                     bases.set(lifecycleKey(request), request);
-                    return { ...raw, outputs, pageMetadata: preview.pageMetadata, basePreviewId: request.requestId };
+                    return {
+                        ...raw,
+                        outputs,
+                        pageMetadata: preview.pageMetadata,
+                        basePreviewId: request.requestId,
+                        ...(matchedSizeReview === undefined ? {} : { matchedSizeReview }),
+                    };
                 } finally {
                     await port.release(file);
                 }
@@ -642,8 +679,10 @@ export function createScanSession<T>(port: IScanPort<T>) {
                         emit({ jobId, status: 'running', progress: progress('rendering', done, total), updatedAtMs: createEpochMs() }),
                 );
                 try {
+                    signal.throwIfAborted();
                     const summary = v.parse(SCAN_CLEANUP_SUMMARY_SCHEMA, report.summary);
                     const finished = progress('handoff', summary.inputPages, summary.inputPages);
+                    signal.throwIfAborted();
                     emit({ jobId, status: 'committing', progress: finished, updatedAtMs: createEpochMs() });
                     await port.publish(file, outputPdfPath);
                     emit({

@@ -1,10 +1,3 @@
-import type { IOverlayTextInstructions } from '@contracts/browserPageOpsWriters';
-
-export const SCAN_CLEANUP_LOAD_BUDGET = 512 * 1024 ** 2;
-export const SCAN_CLEANUP_OVERLAY: IOverlayTextInstructions = {
-    pages: [{ sourcePageIndex: 0, outputPageIndex: 0, matrix: [1, 0, 0, 1, 0, 0] }],
-};
-
 /** A classic-xref PDF with real text. Padding lives in a sparse stream that is outside the page tree. */
 export function scanCleanupLosslessFixture({ padding = 0, pageStream = 0, withText = true } = {}) {
     const segments: { at: number; bytes: Uint8Array<ArrayBuffer> }[] = [];

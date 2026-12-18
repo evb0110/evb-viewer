@@ -183,6 +183,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                                         r.width_px as u64,
                                         r.height_px as u64,
                                     ),
+                                    media && s.media.is_some(),
                                 )
                             })?
                         {
@@ -638,7 +639,16 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             pages.push(page);
         }
     }
-    let mut canvas = canvas_acc.finish();
+    let is_detail_preview = options.preview.is_some() && !review["detail"].is_null();
+    let review_settled = review["layoutDetectionComplete"]
+        .as_bool()
+        .unwrap_or(options.detection == Some(true));
+    let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
+    let preview_matched_size_review = if options.preview.is_some() && !is_detail_preview {
+        matched_size_review
+    } else {
+        None
+    };
     if options.preview.is_some() {
         let mut page = pages.remove(0);
         let s = &sheets[page.index];
@@ -801,6 +811,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 return Ok(Report {
                     page_count: count,
                     preview: Some(receipt),
+                    matched_size_review: preview_matched_size_review,
                     ..Default::default()
                 });
             }

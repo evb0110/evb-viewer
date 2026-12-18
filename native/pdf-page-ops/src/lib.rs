@@ -155,6 +155,7 @@ pub(crate) use text_layer::*;
 pub(crate) use types::*;
 
 pub use incremental::{fuzz_parse_incremental_xref_stream, fuzz_parse_incremental_xref_table};
+pub use page_structure_edit::merge_sources;
 pub use types::Result;
 
 #[cfg(test)]
