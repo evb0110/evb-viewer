@@ -113,7 +113,7 @@
     "android:build": "node scripts/build-android-web.mjs && node scripts/android/gradle.mjs :app:assembleDebug"
   },
   "lint-staged": {
-    "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue}": "oxlint --fix --deny-warnings --report-unused-disable-directives",
+    "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue}": "oxlint --fix --deny-warnings --report-unused-disable-directives --no-error-on-unmatched-pattern",
     "{app,landing/app}/**/*.{vue,css}": "stylelint --fix",
     "*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,vue,css,json,jsonc}": "prettier --write"
   },

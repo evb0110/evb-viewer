@@ -203,7 +203,11 @@ mod tests {
         let mut generated =
             String::from("// Generated from evb-engine by the generated_typescript test.\n");
         for decl in declarations.1.values() {
-            generated.push_str(&format!("\nexport {decl}\n"));
+            generated.push_str("\nexport ");
+            for line in decl.lines() {
+                generated.push_str(line.trim_end());
+                generated.push('\n');
+            }
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../packages/contracts/engine.generated.ts");

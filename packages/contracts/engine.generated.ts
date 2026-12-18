@@ -72,16 +72,16 @@ export type OcrDiagnosticCode = "OCR_PREPROCESSING_UNAVAILABLE" | "OCR_PREPROCES
 
 export type OcrDiagnosticSeverity = "info" | "warning";
 
-export type OcrOptions = { pages: OcrPageSelection, 
+export type OcrOptions = { pages: OcrPageSelection,
 /**
  * Model codes corresponding 1-to-1 with `request.inputs[1..]`.
  */
-models: Array<string>, renderDpi?: number, qualityProfile?: OcrQualityProfile, 
+models: Array<string>, renderDpi?: number, qualityProfile?: OcrQualityProfile,
 /**
  * Omitted skips scan-cleanup preprocessing; `off` runs polarity-only;
  * `clean` runs full OCR scan cleanup.
  */
-preprocessingMode?: OcrPreprocessingMode, pageSegmentationMode?: number, supersessionPolicy?: OcrSupersessionPolicy, replaceAllAcknowledged?: boolean, 
+preprocessingMode?: OcrPreprocessingMode, pageSegmentationMode?: number, supersessionPolicy?: OcrSupersessionPolicy, replaceAllAcknowledged?: boolean,
 /**
  * Preflight mode: runs existing-text selection only (using `models: []`)
  * and reports `outcome: "selected"` with `neededModels` and `optionalModels`
