@@ -6,6 +6,7 @@ import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,6 +44,7 @@ internal class EngineJobs(
     private val model: (String) -> File,
 ) {
     private var state: JSONObject? = null
+    private var activeAttempt = 0L
     private val id get() = state?.getString("id")
     private val phase get() = state?.getString("phase")
     private fun save(next: JSONObject) {
@@ -92,15 +94,18 @@ internal class EngineJobs(
 
     @Synchronized fun pause(key: String, reason: String): Boolean {
         if (key != id || phase !in setOf("running", "queued")) return false
-        val running = phase == "running"
+        val attempt = if (phase == "running") activeAttempt else 0L
+        activeAttempt = 0L
         save(JSONObject(status()).put("phase", "paused").put("reason", reason))
-        if (running) runtime.cancel()
+        if (attempt > 0L) runtime.cancel(attempt)
         return true
     }
 
     @Synchronized fun cancel(key: String): Boolean {
         if (key != id || phase !in setOf("running", "queued", "paused")) return false
-        if (phase == "running") runtime.cancel()
+        val attempt = if (phase == "running") activeAttempt else 0L
+        activeAttempt = 0L
+        if (attempt > 0L) runtime.cancel(attempt)
         remove(key)
         return true
     }
@@ -120,9 +125,11 @@ internal class EngineJobs(
 
     fun execute(key: String, notify: (Int, Int) -> Unit) {
         val dir = root.jobDirectory(key)
-        val run = synchronized(this) {
+        val (run, attempt) = synchronized(this) {
             if (key != id || phase != "queued") return
-            JSONObject(status()).put("phase", "running").also(::save)
+            val next = attempts.incrementAndGet()
+            activeAttempt = next
+            JSONObject(status()).put("phase", "running").also(::save) to next
         }
         try {
             val job = JSONObject(dir.resolve("job.json").readText())
@@ -132,12 +139,16 @@ internal class EngineJobs(
             if (run.getString("kind") == "ocr") {
                 require(snapshots == 1)
                 val models = job.getJSONObject("options").getJSONArray("models")
-                repeat(models.length()) { inputs.put(model(models.getString(it)).absolutePath) }
+                repeat(models.length()) {
+                    synchronized(this) { if (state !== run) return }
+                    inputs.put(model(models.getString(it)).absolutePath)
+                }
             }
             val scratch = dir.resolve("scratch").apply { mkdirs() }
             val request = JSONObject().put("inputs", inputs).put("scratch", scratch.absolutePath)
                 .put("job", JSONObject().put("kind", run.getString("kind")).put("options", job.get("options")))
-            val response = runtime.execute(request) { completed, total ->
+            synchronized(this) { if (state !== run) return }
+            val response = runtime.execute(attempt, request) { completed, total ->
                 synchronized(this) {
                     if (state === run) {
                         run.put("completed", completed).put("total", total)
@@ -147,6 +158,7 @@ internal class EngineJobs(
             }
             synchronized(this) {
                 if (state !== run) return
+                activeAttempt = 0L
                 val next = JSONObject(status())
                 if (response.getString("type") == "error") {
                     save(next.put("phase", "failed").put("code", response.getString("code"))
@@ -163,14 +175,22 @@ internal class EngineJobs(
             }
         } catch (_: Exception) {
             synchronized(this) {
-                if (state === run) save(JSONObject(status()).put("phase", "failed"))
+                if (state === run) {
+                    activeAttempt = 0L
+                    save(JSONObject(status()).put("phase", "failed"))
+                }
             }
         } finally {
-            synchronized(this) { if (id != key) dir.deleteRecursively() }
+            synchronized(this) {
+                if (state === run && activeAttempt == attempt) activeAttempt = 0L
+                if (id != key) dir.deleteRecursively()
+            }
         }
     }
 
     companion object {
+        private val attempts = AtomicLong(0L)
+
         fun result(root: File, id: String): JSONObject {
             val dir = root.jobDirectory(id)
             check(JSONObject(dir.resolve("state.json").readText()).getString("phase") == "complete")
