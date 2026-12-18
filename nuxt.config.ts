@@ -161,6 +161,7 @@ export default defineNuxtConfig({
             htmlAttrs: {
                 lang: DEFAULT_LOCALE,
                 dir: 'ltr',
+                ...(isAndroidBuild ? { 'data-android-app': '' } : {}),
             },
             meta: [
                 { charset: 'utf-8' },

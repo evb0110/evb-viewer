@@ -88,6 +88,11 @@ async function runShellSmoke() {
         });
         console.log('Android WebView connected; waiting for the browser shell.');
         const page = await waitForMountedShellPage(webview, initialPage, SHELL_SELECTOR, 60_000);
+        assert.equal(
+            await page.evaluate(() => getComputedStyle(document.documentElement).touchAction),
+            'pan-x pan-y',
+            'Android must allow scrolling without letting menu pinches magnify the WebView',
+        );
         const state = await page.evaluate(async () => {
             const directory = await navigator.storage.getDirectory();
             const handle = await directory.getFileHandle('android-smoke-opfs', { create: true });
