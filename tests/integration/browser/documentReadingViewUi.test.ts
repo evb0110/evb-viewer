@@ -646,6 +646,114 @@ it('keeps the PDF point between moving fingers through successive mobile pinches
     }
 });
 
+it('keeps a short PDF on screen during pinch and hands cancellation back to the viewer', async () => {
+    const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
+    try {
+        const pdf = await PDFDocument.create();
+        pdf.addPage([612, 320]).drawText('A short page', { x: 32, y: 170 });
+        await openPdfFromChooser(page, { name: 'short-page.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const sheet = page.locator('.page_container--rendered[data-page="1"]');
+        const initial = (await sheet.boundingBox())!;
+        const y = Math.round(initial.y + initial.height / 2);
+        const cdp = await page.context().newCDPSession(page);
+        const touches = (radius: number) => [
+            { x: 195 - radius, y, id: 1 },
+            { x: 195 + radius, y, id: 2 },
+        ];
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: touches(40) });
+        for (const radius of [60, 80, 100]) {
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: touches(radius) });
+        }
+        const preview = (await sheet.boundingBox())!;
+        expect(preview.width / initial.width).toBeCloseTo(2.5, 1);
+        expect(Math.abs(preview.y - initial.y)).toBeLessThan(2);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+        const released = (await sheet.boundingBox())!;
+        expect(Math.abs(released.y - preview.y)).toBeLessThan(2);
+        expect(Math.abs(released.width - preview.width)).toBeLessThan(2);
+        expect(await sheet.evaluate((el: HTMLElement) => el.offsetWidth)).toEqual(Math.round(released.width));
+    } finally {
+        await page.close();
+    }
+});
+
+it('keeps a pinch that starts during a one-finger scroll on the document', async () => {
+    const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
+    try {
+        const pdf = await PDFDocument.create();
+        pdf.addPage([612, 2000]).drawText('Pinch during a scroll', { x: 48, y: 1200 });
+        await openPdfFromChooser(page, { name: 'scroll.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const viewport = page.locator('[data-document-viewer-chassis-viewport]');
+        const sheet = viewport.locator('.page_container--rendered[data-page="1"]');
+        const originalWidth = await sheet.evaluate((el: HTMLElement) => el.offsetWidth);
+        const cdp = await page.context().newCDPSession(page);
+        const drag = async () => {
+            const start = await viewport.evaluate((el) => el.scrollTop);
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 145, y: 500, id: 1 }] });
+            for (let y = 490; y >= 450; y -= 10) {
+                await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 145, y, id: 1 }] });
+            }
+            await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(start);
+        };
+        await drag();
+        // Native scroll is already underway. Touch moves can no longer be cancelled.
+        for (let step = 0; step <= 10; step += 1) {
+            const y = 450 - 7 * step;
+            await cdp.send('Input.dispatchTouchEvent', {
+                type: step === 0 ? 'touchStart' : 'touchMove',
+                touchPoints: [
+                    { x: 145 - 6 * step, y, id: 1 },
+                    { x: 245 + 6 * step, y, id: 2 },
+                ],
+            });
+        }
+        await expect.poll(async () => (await sheet.boundingBox())!.width / originalWidth).toBeCloseTo(2.2, 1);
+        expect(await sheet.evaluate((el: HTMLElement) => el.offsetWidth)).toBe(originalWidth);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect
+            .poll(() => sheet.evaluate((el: HTMLElement) => el.offsetWidth).then((width) => width / originalWidth))
+            .toBeCloseTo(2.2, 1);
+        expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
+        await drag();
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+        await page.close();
+    }
+});
+
+it('allows an already magnified browser to pinch back out over a document', async () => {
+    const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
+    try {
+        const pdf = await PDFDocument.create();
+        pdf.addPage([612, 1400]).drawText('Browser', { x: 48, y: 1100 });
+        await openPdfFromChooser(page, { name: 'magnified.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const sheet = page.locator('.page_container--rendered[data-page="1"]');
+        const initial = (await sheet.boundingBox())!;
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
+        await expect.poll(() => page.evaluate(() => window.visualViewport?.scale)).toBe(2);
+        await waitForAnimationFrames(page, 2);
+        for (let step = 0; step <= 12; step += 1) {
+            const radius = 80 - step * 5;
+            await cdp.send('Input.dispatchTouchEvent', {
+                type: step === 0 ? 'touchStart' : 'touchMove',
+                touchPoints: [
+                    { x: 95 - radius, y: 230, id: 1 },
+                    { x: 95 + radius, y: 230, id: 2 },
+                ],
+            });
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeLessThan(1.1);
+        expect((await sheet.boundingBox())!.width).toBe(initial.width);
+    } finally {
+        await page.close();
+    }
+});
+
 it('keeps the Android app menu at normal scale and allows browser Start pinch magnification', async () => {
     const context = await lifecycle.browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
     try {

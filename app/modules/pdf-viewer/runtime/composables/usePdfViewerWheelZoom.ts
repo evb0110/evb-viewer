@@ -22,6 +22,7 @@ interface IUsePdfViewerWheelZoomOptions {
     readZoom: () => IZoomStateAccess;
     handlePagedWheel: (event: IDocumentWheelSourceEvent, deltaPx?: number) => boolean;
     cancelPendingSearchScroll: () => void;
+    previewPinch?: (interaction: IDocumentWheelInteraction) => boolean;
     markUserViewportInteraction: (scrollDeltaY?: number) => void;
     markZoomGestureActivity?: ((writeZoom?: () => void) => void) | undefined;
     captureRelayoutAnchor: (point: { x: number; y: number }) => IPdfSemanticAnchor | null;
@@ -30,8 +31,8 @@ interface IUsePdfViewerWheelZoomOptions {
 }
 
 /**
- * Ctrl+wheel and pinch zoom through the shared document wheel policy. Each
- * zoom step is one relayout anchored at the pointer.
+ * Ctrl+wheel and touch share the document zoom policy. A touch sequence
+ * has an explicit end, so it can place its anchor once on release.
  */
 export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) => {
     let lastZoomPacketAt = Number.NEGATIVE_INFINITY;
@@ -113,6 +114,10 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
             lastZoomPacketAt = performance.now();
             pdfViewportScrollActivity.markMotion(options.viewerContainer.value);
             if (options.isReady()) {
+                if (interaction.pinch && options.previewPinch?.(interaction)) {
+                    handleWheelZoom.reset();
+                    return;
+                }
                 // A pinch is the reader taking the view even at a zoom limit,
                 // where it changes no scale.
                 options.markUserViewportInteraction();

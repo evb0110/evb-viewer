@@ -26,7 +26,11 @@ import {
     type TDocumentNavigationTarget,
 } from '@app/modules/document-viewer/public/navigation';
 import { hasCommittedDocumentOpeningLayout } from '@app/modules/document-viewer/public/openSurface';
-import { DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS, type IDocumentViewerRuntime } from '@app/modules/document-viewer/public/viewerRuntime';
+import {
+    DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
+    type IDocumentViewerRuntime,
+    type IDocumentWheelInteraction,
+} from '@app/modules/document-viewer/public/viewerRuntime';
 import { consumeDocumentViewportPaneRelocationScrollFence } from '@app/modules/document-viewer/public/viewportWritePort';
 import { areNumberArraysEqual } from '@app/utils/areNumberArraysEqual';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -43,6 +47,7 @@ import { usePdfScroll } from '@app/modules/pdf-viewer/runtime/composables/pdf/us
 import { usePdfSkeletonInsets } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
 import { usePdfViewerReloadTransition } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerReloadTransition';
 import { summarizeViewerMetrics } from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
+import { createPdfPinchPreview } from '@app/modules/pdf-viewer/runtime/viewport/createPdfPinchPreview';
 import { usePdfViewportViewModel } from '@app/modules/pdf-viewer/runtime/viewport/usePdfViewportViewModel';
 import { usePdfOpenVirtualSurfaceGeometry } from '@app/modules/pdf-viewer/runtime/viewport/usePdfOpenVirtualSurfaceGeometry';
 import { usePdfSinglePageNavigationController } from '@app/modules/pdf-viewer/runtime/navigation/usePdfSinglePageNavigationController';
@@ -238,6 +243,11 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         },
     });
     const isZoomGestureActive = ref(false);
+    let pinchPreview: ReturnType<typeof createPdfPinchPreview> = null;
+    function clearPinchPreview() {
+        pinchPreview?.clear();
+        pinchPreview = null;
+    }
     let zoomGestureSettleTimer: ReturnType<typeof setTimeout> | null = null;
     let acceptingZoomGestureStep = false;
     function clearZoomGestureSettleTimer() {
@@ -247,6 +257,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
     }
     function endZoomGesture() {
+        clearPinchPreview();
         clearZoomGestureSettleTimer();
         acceptingZoomGestureStep = false;
         if (isZoomGestureActive.value) {
@@ -611,6 +622,52 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         const anchor = singlePageScroll.captureRelayoutAnchor(point);
         const anchorPage = clampPageNumber(anchor?.page ?? currentPage.value, numPages.value);
         return viewModel.getPageLayoutScale(anchorPage);
+    }
+    function previewPinch(interaction: IDocumentWheelInteraction) {
+        const { pinch, event } = interaction;
+        const container = options.viewerContainer.value;
+        const layout = getPageLayout();
+        if (!pinch || !container || !layout || options.isResizing.value) {
+            return false;
+        }
+        if (!pinchPreview) {
+            markUserViewportInteraction();
+            const preview = createPdfPinchPreview({
+                container,
+                layout,
+                continuous: options.continuousScroll.value,
+                clientX: event.clientX + pinch.panBy.x,
+                clientY: event.clientY + pinch.panBy.y,
+                captureAnchor: singlePageScroll.captureRelayoutAnchor,
+                getPageScale: viewModel.getPageLayoutScale,
+            });
+            if (!preview) {
+                return false;
+            }
+            pinchPreview = preview;
+            clearZoomGestureSettleTimer();
+            isZoomGestureActive.value = true;
+            pinch.signal.addEventListener(
+                'abort',
+                () => {
+                    if (pinchPreview !== preview) {
+                        return;
+                    }
+                    const { anchor, zoom } = preview;
+                    clearPinchPreview();
+                    void singlePageScroll.relayout(() => {
+                        if (zoom !== null) {
+                            markZoomGestureActivity(() => options.emitZoomState({ kind: 'custom', scale: zoom }));
+                        } else {
+                            endZoomGesture();
+                        }
+                    }, anchor);
+                },
+                { once: true },
+            );
+        }
+        pinchPreview.update(interaction);
+        return true;
     }
     const displayEffectiveScale = computed(() => {
         void scrollClipRevision.value;
@@ -1429,6 +1486,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     }
 
     function beginResizePreview(container: HTMLElement): boolean {
+        endZoomGesture();
         clearResizePreview();
         if (numPages.value <= 0 || isLoading.value || viewportAuthority.activeIntent.value !== null) {
             return false;
@@ -1842,6 +1900,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         getProtectedVisibleRange,
         setupPagePlaceholders,
         markUserViewportInteraction,
+        previewPinch,
         markZoomGestureActivity,
         endZoomGesture,
         admitReload,

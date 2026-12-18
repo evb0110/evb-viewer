@@ -191,7 +191,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         }
         unsubscribeSchedulerHeadroom =
             scheduler.subscribeHeadroomChange?.(() => {
-                if (disposed || !options.isActive.value || budgetDowngradedWatermarkByPage.size === 0) {
+                if (disposed || !options.isActive.value || budgetDowngradedWatermarkByPage.size === 0 || isStretchAndSettleActive()) {
                     return;
                 }
                 const availableBytes = readAvailableSurfaceBytes();
@@ -402,6 +402,20 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     function isStretchAndSettleActive() {
         return options.isResizing.value || viewport.isZoomGestureActive?.value === true;
     }
+    // While resizing or pinching, keep already-painted pages on screen and let
+    // blank required pages finish first paint; suspend replacement and buffer
+    // rasters so they never commit, evict neighbors, or churn DOM mid-gesture.
+    function isForegroundRaster(job: IPdfRasterJob) {
+        return Boolean(job.renderOptions.annotationCommit) || job.demand.lane === 'navigation-target';
+    }
+    function isStretchSuspendedJob(pageNumber: TPageNumber, job: IPdfRasterJob) {
+        return (
+            isStretchAndSettleActive() &&
+            viewport.demand.value.mandatoryRaster === null &&
+            !isForegroundRaster(job) &&
+            (isPagePainted(pageNumber) || !viewport.demand.value.requiredPages.includes(pageNumber))
+        );
+    }
     function isSameSchedulerDocumentFence(left: IPdfRasterDemand['documentFence'], right: IPdfRasterDemand['documentFence']) {
         return (
             left.loadToken === right.loadToken &&
@@ -575,6 +589,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         return (
             !prepared.signal.aborted &&
             job === prepared.job &&
+            !isStretchSuspendedJob(pageNumber, prepared.job) &&
             // A reused canvas must still be that raster, unturned by a rotation preview.
             (!prepared.reusedRender ||
                 ((shown?.render === prepared.reusedRender || shown?.render === prepared.render) &&
@@ -611,6 +626,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             const shouldContinue = () =>
                 !signal.aborted &&
                 pageResources.get(demand.pageNumber).job === job &&
+                !isStretchSuspendedJob(demand.pageNumber, job) &&
                 (isRasterTargetCurrent(job, demand.pageNumber) || isStretchFirstPaintReusable(demand.pageNumber, job)) &&
                 (job.renderOptions.annotationCommit?.isCurrent() ?? true) &&
                 isViewportRasterDemanded(demand.pageNumber, job.demand.lane);
@@ -895,13 +911,20 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             }
         },
         release(pageNumber, reason) {
-            if (reason === 'surface-budget-eviction' || !isViewportRasterDemanded(pageNumber)) {
+            if (
+                reason === 'surface-budget-eviction' ||
+                reason === 'source-released' ||
+                reason === 'scheduler-disposed' ||
+                (!isStretchAndSettleActive() && !isViewportRasterDemanded(pageNumber))
+            ) {
                 clearAuthoritativePage(pageNumber, false, {
                     captureSnapshot: reason !== 'surface-budget-eviction',
                 });
             }
         },
-        retains: isViewportRasterDemanded,
+        retains: (pageNumber) =>
+            isViewportRasterDemanded(pageNumber) ||
+            (isStretchAndSettleActive() && viewport.demand.value.operational && pageResources.get(pageNumber).shown !== null),
     };
     function buildViewportRasterJobs(
         range: PdfUi.IPageRange,
@@ -1703,10 +1726,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             const scheduledKind = pendingFrameKind;
             pendingFrameKind = 'none';
             frameId = null;
-            if (scheduledKind === 'demand') {
-                reconcileDemand();
-            } else if (scheduledKind === 'detail') {
-                reconcileDetailOnly();
+            if (scheduledKind !== 'none') {
+                reconcileDemand(scheduledKind);
             }
         });
     }
@@ -1716,90 +1737,85 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     function queueDetailReconcileFrame() {
         scheduleReconcileFrame('detail');
     }
-    function reconcileDetailOnly() {
-        qualityRefineGate.synchronizeViewportInteractionEpoch();
-        const demand = viewport.demand.value;
-        if (!demand.operational || demand.mandatoryRaster) {
-            return;
-        }
-        const requiredPages = demand.requiredPages.map(toPageNumber);
-        const requiredPageSet = new Set(requiredPages);
-        const searchMatch = toValue(options.currentSearchMatch);
-        const currentMatchPage = searchMatch ? searchMatch.pageIndex + 1 : null;
+    function abortSuspendedHydrations(requiredPageSet: ReadonlySet<TPageNumber>, currentMatchPage: number | null, stretchActive: boolean) {
         for (const [pageNumber, resource] of pageResources.resources) {
-            if (resource.hydration && !resource.textFirst && !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage) {
+            if (
+                resource.hydration &&
+                !resource.textFirst &&
+                (stretchActive
+                    ? !resource.job || !isForegroundRaster(resource.job)
+                    : !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage)
+            ) {
                 resource.hydration.controller.abort();
             }
         }
-        pruneOutOfScopeTextLayers(demand.visibleRange);
-        for (const page of requiredPages) {
-            if (!isPagePainted(page)) {
-                tryRestorePageSnapshotPreview(page);
-            }
-        }
-        const requiredStates = requiredPages.map(getPageRasterState);
-        const stretchAndSettleActive = isStretchAndSettleActive();
-        detailRaster.reconcile(
-            requiredPages,
-            !stretchAndSettleActive && requiredStates.every((state) => state === 'current' || state === 'failed'),
-        );
     }
-    function buildProtectedShownRequiredDemands(
+    function reconcileStretchSchedulerDemand(
         requiredPages: readonly TPageNumber[],
         scheduler: IPdfPageRasterScheduler,
-        excludedPages: ReadonlySet<TPageNumber>,
+        firstPaints: readonly IPdfRasterJob[] = [],
     ) {
-        const residentPages = new Set(
-            scheduler
-                .snapshot()
-                .residentPages.filter((entry) => entry.sourceId === viewportRasterSourceId && entry.targetId === viewportRasterSourceId)
-                .map((entry) => entry.pageNumber),
-        );
-        const demands: IPdfRasterDemand[] = [];
-        requiredPages.forEach((pageNumber, index) => {
-            if (excludedPages.has(pageNumber) || !isPagePainted(pageNumber) || !residentPages.has(pageNumber)) {
-                return;
-            }
-            const shownDemand = pageResources.get(pageNumber).shown?.demand;
-            if (!shownDemand || !isSameSchedulerDocumentFence(shownDemand.documentFence, scheduler.documentFence)) {
-                return;
-            }
-            demands.push({
-                ...shownDemand,
-                lane: 'viewport-visible',
-                ordinal: index,
-            });
-        });
-        return demands;
-    }
-    function promoteShownRequiredResidentsDuringStretch(requiredPages: readonly TPageNumber[], scheduler: IPdfPageRasterScheduler) {
         const requiredSet = new Set(requiredPages);
-        const needsVisiblePromotion = scheduler
-            .snapshot()
-            .residentPages.some(
-                (entry) =>
-                    entry.sourceId === viewportRasterSourceId &&
-                    entry.targetId === viewportRasterSourceId &&
-                    requiredSet.has(entry.pageNumber) &&
-                    entry.lane !== 'viewport-visible' &&
-                    entry.lane !== 'navigation-target',
-            );
-        if (!needsVisiblePromotion) {
+        const keep = new Set(firstPaints);
+        const scheduled = firstPaints.filter((job) => job.rasterState !== 'failed');
+        let hasSuspendedActiveJobs = false;
+        for (const [pageNumber, resource] of pageResources.resources) {
+            const job = resource.job;
+            if (!job || keep.has(job)) {
+                continue;
+            }
+            if (job.rasterState === 'failed' || job.rasterState === 'current') {
+                keep.add(job);
+                continue;
+            }
+            if (isForegroundRaster(job) || (requiredSet.has(pageNumber) && isStretchFirstPaintReusable(pageNumber, job))) {
+                keep.add(job);
+                scheduled.push(job);
+                continue;
+            }
+            hasSuspendedActiveJobs = true;
+        }
+        const keptPages = new Set(scheduled.map((job) => job.demand.pageNumber));
+        const snapshot = scheduler.snapshot();
+        const residents = snapshot.residentPages.filter(
+            (entry) => entry.sourceId === viewportRasterSourceId && entry.targetId === viewportRasterSourceId,
+        );
+        const needsVisiblePromotion = residents.some(
+            (entry) => requiredSet.has(entry.pageNumber) && entry.lane !== 'viewport-visible' && entry.lane !== 'navigation-target',
+        );
+        const hasSuspendedInFlight = snapshot.inFlightPages.some(
+            (entry) =>
+                entry.sourceId === viewportRasterSourceId &&
+                entry.targetId === viewportRasterSourceId &&
+                entry.lane !== 'navigation-target' &&
+                !keptPages.has(entry.pageNumber),
+        );
+        if (!firstPaints.length && !hasSuspendedActiveJobs && !needsVisiblePromotion && !hasSuspendedInFlight) {
             return;
         }
-        const protectedShownDemands = buildProtectedShownRequiredDemands(requiredPages, scheduler, new Set());
-        if (protectedShownDemands.length === 0) {
-            return;
+        // Keep budget protection for shown pages that have no new paint job.
+        const residentPages = new Set(residents.map((entry) => entry.pageNumber));
+        const protectedShownDemands: IPdfRasterDemand[] = [];
+        requiredPages.forEach((pageNumber, ordinal) => {
+            if (keptPages.has(pageNumber) || !residentPages.has(pageNumber) || !isPagePainted(pageNumber)) {
+                return;
+            }
+            const demand = pageResources.get(pageNumber).shown?.demand;
+            if (demand && isSameSchedulerDocumentFence(demand.documentFence, scheduler.documentFence)) {
+                protectedShownDemands.push({ ...demand, lane: 'viewport-visible', ordinal });
+            }
+        });
+        dropJobs(keep);
+        for (const job of scheduled) {
+            if (job.rasterState === 'absent' || job.rasterState === 'stale-scale') {
+                pageResources.setJobState(job.demand.pageNumber, job, 'in-flight');
+            }
         }
-        const reusableInFlightDemands = requiredPages
-            .map((page) => pageResources.get(page).job)
-            .filter((job) => job !== null && isStretchFirstPaintReusable(job.demand.pageNumber, job))
-            .map((job) => job.demand);
         activeRasterScheduler = scheduler;
         syncHeadroomSubscription(scheduler);
         scheduler.setDemand({
             sourceId: viewportRasterSourceId,
-            input: [...protectedShownDemands, ...reusableInFlightDemands],
+            input: [...protectedShownDemands, ...scheduled.map((job) => job.demand)],
             policy: {
                 expand: (input: readonly IPdfRasterDemand[]) => input,
                 compareWithinLane: (left: IPdfRasterDemand, right: IPdfRasterDemand) => left.ordinal - right.ordinal,
@@ -1807,12 +1823,30 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             target: viewportRasterTarget,
         });
     }
+    function pauseBackgroundRendering() {
+        const demand = viewport.demand.value;
+        if (!demand.operational || demand.mandatoryRaster !== null) {
+            return;
+        }
+        cancelPromotionScrollSettleWait();
+        qualityRefineGate.clearIdleTimer();
+        const requiredPages = demand.requiredPages.map(toPageNumber);
+        const searchMatch = toValue(options.currentSearchMatch);
+        const currentMatchPage = searchMatch ? searchMatch.pageIndex + 1 : null;
+        abortSuspendedHydrations(new Set(requiredPages), currentMatchPage, true);
+        detailRaster.reconcile(requiredPages, false);
+        const scheduler = documentSession.rasterScheduler;
+        if (scheduler) {
+            reconcileStretchSchedulerDemand(requiredPages, scheduler);
+        }
+    }
     async function reconcileStretchDemand(initialRequiredPages: readonly TPageNumber[]) {
         const currentScheduler = documentSession.rasterScheduler;
-        // Promote newly visible shown buffer pages synchronously before any await
-        // so another pane cannot evict them while sparse metrics hydrate.
+        // Promote newly visible shown buffer pages and cancel superseded
+        // replacement/buffer work synchronously before any await so live
+        // gestures never contend with stale rasters or evictions.
         if (currentScheduler) {
-            promoteShownRequiredResidentsDuringStretch(initialRequiredPages, currentScheduler);
+            reconcileStretchSchedulerDemand(initialRequiredPages, currentScheduler);
         }
         const initialMissing = initialRequiredPages.filter((page) => !isPagePainted(page) && getPageRasterState(page) !== 'failed');
         if (initialMissing.length === 0) {
@@ -1855,8 +1889,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         if (!scheduler || document !== documentSession.pdfDocument.value) {
             return;
         }
-        activeRasterScheduler = scheduler;
-        syncHeadroomSubscription(scheduler);
         const liveRequiredPages = viewport.demand.value.requiredPages.map(toPageNumber);
         const liveMissing = liveRequiredPages.filter((page) => !isPagePainted(page) && getPageRasterState(page) !== 'failed');
         const liveMissingRange =
@@ -1885,26 +1917,14 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                   true,
               )
             : [];
-        const requestedPages = new Set(requestedJobs.map((job) => job.demand.pageNumber));
-        const protectedShownDemands = buildProtectedShownRequiredDemands(liveRequiredPages, scheduler, requestedPages);
-        dropJobs(new Set(requestedJobs));
-        const schedulableJobs = requestedJobs.filter((job) => job.rasterState !== 'failed');
-        schedulableJobs
-            .filter((job) => job.rasterState === 'absent' || job.rasterState === 'stale-scale')
-            .forEach((job) => pageResources.setJobState(job.demand.pageNumber, job, 'in-flight'));
-        scheduler.setDemand({
-            sourceId: viewportRasterSourceId,
-            input: [...protectedShownDemands, ...schedulableJobs.map((job) => job.demand)],
-            policy: {
-                expand: (input: readonly IPdfRasterDemand[]) => input,
-                compareWithinLane: (left: IPdfRasterDemand, right: IPdfRasterDemand) => left.ordinal - right.ordinal,
-            },
-            target: viewportRasterTarget,
-        });
+        reconcileStretchSchedulerDemand(liveRequiredPages, scheduler, requestedJobs);
     }
-    function reconcileDemand() {
+    function reconcileDemand(kind: 'demand' | 'detail' = 'demand') {
         qualityRefineGate.synchronizeViewportInteractionEpoch();
         const demand = viewport.demand.value;
+        if (kind === 'detail' && (!demand.operational || demand.mandatoryRaster)) {
+            return;
+        }
         if (!demand.operational) {
             if (options.isActive.value) {
                 detailRaster.reconcile([], false);
@@ -1928,28 +1948,29 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         const requiredPageSet = new Set(requiredPages);
         const searchMatch = toValue(options.currentSearchMatch);
         const currentMatchPage = searchMatch ? searchMatch.pageIndex + 1 : null;
-        for (const [pageNumber, resource] of pageResources.resources) {
-            if (resource.hydration && !resource.textFirst && !requiredPageSet.has(pageNumber) && pageNumber !== currentMatchPage) {
-                resource.hydration.controller.abort();
-            }
+        const stretchAndSettleActive = isStretchAndSettleActive();
+        abortSuspendedHydrations(requiredPageSet, currentMatchPage, stretchAndSettleActive);
+        if (!stretchAndSettleActive) {
+            pruneOutOfScopeTextLayers(demand.visibleRange);
         }
-        pruneOutOfScopeTextLayers(demand.visibleRange);
         for (const page of requiredPages) {
             if (!isPagePainted(page)) {
                 tryRestorePageSnapshotPreview(page);
             }
         }
         const requiredStates = requiredPages.map(getPageRasterState);
-        const stretchAndSettleActive = isStretchAndSettleActive();
         detailRaster.reconcile(
             requiredPages,
             !stretchAndSettleActive && requiredStates.every((state) => state === 'current' || state === 'failed'),
         );
-        // While a pane edge is dragged or a pinch/Ctrl+wheel zoom gesture is
-        // live, the scale changes every frame. Stretch the actually shown
-        // canvases and raster the settled scale once, while keeping shown
-        // required pages protected and painting any newly exposed blank page.
+        if (kind === 'detail') {
+            return;
+        }
+        // Resize and zoom stretch the shown canvases. Only newly visible
+        // blank pages need a first paint before the gesture settles.
         if (stretchAndSettleActive) {
+            cancelPromotionScrollSettleWait();
+            qualityRefineGate.clearIdleTimer();
             void reconcileStretchDemand(requiredPages);
             return;
         }
@@ -2050,7 +2071,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 return;
             }
             cancelPromotionScrollSettleWait();
-            void renderVisiblePages(promotion.range, promotion.options);
+            void runVisiblePageRender(promotion.range, promotion.options, true);
         }
     }
     const stopPointerTextPromotionWatch = watch(
@@ -2074,7 +2095,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 }
                 pointerInteractedPage = pageNumber;
                 const resource = pageResources.get(pageNumber);
-                if (resource.shown && resource.layers === 'canvas-only') {
+                if (resource.shown && resource.layers === 'canvas-only' && !isStretchAndSettleActive()) {
                     queueFrame();
                 }
             };
@@ -2088,6 +2109,20 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             });
         },
         { immediate: true },
+    );
+    const stopStretchSuspensionWatch = watch(
+        isStretchAndSettleActive,
+        (active, wasActive) => {
+            if (disposed || active === wasActive) {
+                return;
+            }
+            if (active) {
+                pauseBackgroundRendering();
+            } else {
+                queueFrame();
+            }
+        },
+        { flush: 'sync' },
     );
     const stopDemandWatch = watch(
         viewport.demand,
@@ -2345,6 +2380,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         }
         unsubscribeDocumentTransitions();
         syncHeadroomSubscription(null);
+        stopStretchSuspensionWatch();
         stopDemandWatch();
         stopPointerTextPromotionWatch();
         stopScrollClipWatch();

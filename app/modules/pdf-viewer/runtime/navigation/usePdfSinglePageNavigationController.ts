@@ -166,8 +166,6 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         anchor: IPdfSemanticAnchor;
         left: number;
         top: number;
-        width: number;
-        height: number;
     } | null = null;
     function isNavigationTicketCurrent(ticket: IDocumentNavigationTicket) {
         return navigationRuntime?.openSurface.isNavigationCurrent(ticket) ?? false;
@@ -750,19 +748,6 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         ) {
             return held.anchor;
         }
-        // The chassis has already panned by the opposite of the fingers'
-        // motion. A matching pan keeps the same PDF point, but changes
-        // where to place it. Allow half a pixel for scroll position rounding.
-        if (
-            held &&
-            point &&
-            held.width === container.clientWidth &&
-            held.height === container.clientHeight &&
-            Math.abs(container.scrollLeft - held.left + x - held.width * held.anchor.viewportXFraction) <= 0.5 &&
-            Math.abs(container.scrollTop - held.top + y - held.height * held.anchor.viewportYFraction) <= 0.5
-        ) {
-            return { ...held.anchor, viewportXFraction, viewportYFraction };
-        }
         const anchor = captureCurrentSemanticAnchor({
             x,
             y,
@@ -965,8 +950,6 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 anchor,
                 left: container.scrollLeft,
                 top: container.scrollTop,
-                width: snapshot.viewportWidth,
-                height: snapshot.viewportHeight,
             };
             // A pointer anchor keeps its point under the pointer, and a held
             // page edge can move the anchor off the centre; the committed

@@ -65,17 +65,23 @@ vi.mock('@app/utils/browserLogger', () => ({
 vi.mock('@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer', async (importOriginal) => {
     const original = await importOriginal<typeof PdfPageRendererModule>();
     return {
-        usePdfPageRenderer: (...args: Parameters<typeof original.usePdfPageRenderer>) => ({
-            ...original.usePdfPageRenderer(...args),
-            // These canvas behavior fixtures do not acquire pages for optional DOM layers.
-            renderLayerPromotions: async () => {},
-            renderCommittedPageLayers: async (
-                _commit: Parameters<ReturnType<typeof original.usePdfPageRenderer>['renderCommittedPageLayers']>[0],
-                publishRaster?: (layers: 'canvas-only') => boolean,
-            ) => {
-                publishRaster?.('canvas-only');
-            },
-        }),
+        usePdfPageRenderer: (...args: Parameters<typeof original.usePdfPageRenderer>) => {
+            const renderer = original.usePdfPageRenderer(...args);
+            if (typeof args[0].document.leasePage === 'function') {
+                return renderer;
+            }
+            return {
+                ...renderer,
+                // These canvas behavior fixtures do not acquire pages for optional DOM layers.
+                renderLayerPromotions: async () => {},
+                renderCommittedPageLayers: async (
+                    _commit: Parameters<ReturnType<typeof original.usePdfPageRenderer>['renderCommittedPageLayers']>[0],
+                    publishRaster?: (layers: 'canvas-only') => boolean,
+                ) => {
+                    publishRaster?.('canvas-only');
+                },
+            };
+        },
     };
 });
 
@@ -258,6 +264,8 @@ function createViewportFixture(
         /** Attaches a rendering session whose rasters go through this scheduler. */
         rasterScheduler?: IPdfPageRasterScheduler;
         rasterDemand?: Ref<IPdfViewportDemand>;
+        zoomGesture?: Ref<boolean>;
+        leasePage?: TPdfDocumentView['leasePage'];
         /** The view's real write port, for sequences whose verdict the port owns. */
         viewportWritePort?: IPdfViewportWritePort;
         viewMode?: 'single' | 'facing' | 'facing-first-single';
@@ -275,6 +283,9 @@ function createViewportFixture(
     container.scrollTop = 0;
     const viewerContainer = ref<HTMLElement | null>(container);
     const documentSession = createDocumentFixture(input.pageCount);
+    if (input.leasePage) {
+        documentSession.leasePage = input.leasePage;
+    }
     if (input.pageMetrics) {
         documentSession.pageMetrics.value = input.pageMetrics;
     }
@@ -355,6 +366,7 @@ function createViewportFixture(
                         viewport: {
                             ...viewport,
                             demand: input.rasterDemand ?? viewport.demand,
+                            isZoomGestureActive: input.zoomGesture ?? viewport.isZoomGestureActive,
                         },
                         chassisAuthority: null,
                         openSurfaceRenderOwner: undefined,
@@ -409,6 +421,110 @@ function createViewportFixture(
         viewMode,
         zoom,
         zoomMode,
+    };
+}
+
+/** Two real text layers on canvases whose replacement or text read we can hold in flight. */
+function createZoomLayerFixture(options: {
+    visible: number[];
+    render?: (page: number) => { promise: Promise<void>; cancel: () => void };
+    beforeText?: (page: number) => Promise<void>;
+}) {
+    const zoom = ref(1);
+    const active = ref(false);
+    const demand = shallowRef<IPdfViewportDemand>({
+        revision: 1,
+        visibleRange: { start: 1, end: options.visible.length },
+        requiredPages: options.visible,
+        nearbyPages: [],
+        residentPages: options.visible,
+        mountedPages: [1, 2],
+        currentPage: 1,
+        destinationPage: null,
+        operational: true,
+        mandatoryRaster: null,
+    });
+    const pages = [1, 2].map((pageNumber) =>
+        cast<IPdfPage>({
+            pageNumber,
+            rotate: 0,
+            getViewport: ({ scale }: { scale: number }) => ({
+                width: 400 * scale,
+                height: 500 * scale,
+                scale,
+                userUnit: 1,
+                transform: [scale, 0, 0, -scale, 0, 500 * scale],
+                rawDims: { pageWidth: 400, pageHeight: 500 },
+            }),
+            getAnnotations: async () => [],
+            getTextContent: async () => {
+                await options.beforeText?.(pageNumber);
+                return {
+                    items: [{ str: `Page ${pageNumber}`, transform: [12, 0, 0, 12, 10, 20], width: 40, height: 12, fontName: 'f1' }],
+                    styles: { f1: { fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2, vertical: false } },
+                };
+            },
+            render: () => options.render?.(pageNumber) ?? { cancel() {}, promise: Promise.resolve() },
+        }),
+    );
+    const leasePage = async (pageNumber: number) => ({ page: pages[pageNumber - 1]!, release() {} });
+    const scheduler = createPdfPageRasterScheduler({
+        documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'revision-1' },
+        surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
+        leasePage,
+    });
+    const fixture = createViewportFixture({
+        pageCount: 2,
+        pageMetrics: pages.map(() => ({ width: 400, height: 500 })),
+        zoomMode: 'custom',
+        zoom,
+        rasterScheduler: scheduler,
+        rasterDemand: demand,
+        zoomGesture: active,
+        leasePage,
+    });
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() =>
+        cast<CanvasRenderingContext2D>({
+            drawImage: vi.fn(),
+            isContextLost: () => false,
+            measureText: () => ({ width: 20, fontBoundingBoxAscent: 10, fontBoundingBoxDescent: 2 }),
+        }),
+    );
+    document.body.append(fixture.container);
+    function mountPage(page: number) {
+        const box = appendPageBox(fixture.container, page, { width: 400, height: 500, top: (page - 1) * 520 });
+        for (const name of ['page_canvas__render-layer', 'text-layer', 'annotation-layer']) {
+            const layer = document.createElement('div');
+            layer.className = name;
+            box.append(layer);
+        }
+        return box.querySelector<HTMLElement>('.text-layer')!;
+    }
+    const first = mountPage(1);
+    const second = mountPage(2);
+    function show(visible: number[]) {
+        demand.value = {
+            ...demand.value,
+            revision: demand.value.revision + 1,
+            visibleRange: { start: 1, end: visible.length },
+            requiredPages: visible,
+            residentPages: visible,
+        };
+    }
+    show(options.visible);
+    return {
+        active,
+        first,
+        second,
+        show,
+        zoom,
+        rendering: fixture.rendering!,
+        async dispose() {
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+        },
     };
 }
 
@@ -4084,6 +4200,78 @@ describe('PdfViewportSession layout placement receipt', () => {
             await scheduler.dispose();
             fixture.container.remove();
             context.mockRestore();
+        }
+    });
+
+    it('cancels a replacement raster and keeps the neighboring scan and text intact through a quick zoom reversal', async () => {
+        const replacement = Promise.withResolvers<void>();
+        const cancel = vi.fn();
+        let firstPageRenders = 0;
+        const fixture = createZoomLayerFixture({
+            visible: [1, 2],
+            render: (page) =>
+                page === 1 && ++firstPageRenders === 2
+                    ? { cancel, promise: replacement.promise }
+                    : { cancel() {}, promise: Promise.resolve() },
+        });
+        try {
+            const { first, second, zoom, active, show, rendering } = fixture;
+            await expect.poll(() => first.dataset.pdfTextLayerReady).toBe('true');
+            await expect.poll(() => second.dataset.pdfTextLayerReady).toBe('true');
+            const word = second.querySelector('span');
+            expect(word).not.toBeNull();
+            zoom.value = 2;
+            show([1, 2]);
+            await expect.poll(() => firstPageRenders).toBe(2);
+
+            active.value = true;
+            show([1]);
+            expect(cancel).toHaveBeenCalledOnce();
+            replacement.resolve();
+            await yieldToBrowser();
+            expect(rendering.getCommittedPageScale(requirePageNumber(1))).toBeCloseTo(1, 6);
+            expect(rendering.isPagePainted(requirePageNumber(2))).toBe(true);
+            expect(second.dataset.pdfTextLayerReady).toBe('true');
+            expect(second.querySelector('span')).toBe(word);
+
+            // No new scroll or demand event is needed to finish the release.
+            active.value = false;
+            await expect.poll(() => rendering.getCommittedPageScale(requirePageNumber(1))).toBeCloseTo(2, 6);
+            await expect.poll(() => second.dataset.pdfTextLayerReady).toBeUndefined();
+        } finally {
+            replacement.resolve();
+            await fixture.dispose();
+        }
+    });
+
+    it('pauses a pending text build during pinch but paints a newly visible page and fills in both text layers on release', async () => {
+        const textGate = Promise.withResolvers<void>();
+        const started = Promise.withResolvers<void>();
+        const fixture = createZoomLayerFixture({
+            visible: [1],
+            beforeText: async (page) => {
+                if (page === 1) {
+                    started.resolve();
+                    await textGate.promise;
+                }
+            },
+        });
+        try {
+            const { first, second, active, show, rendering } = fixture;
+            await started.promise;
+            active.value = true;
+            show([1, 2]);
+            textGate.resolve();
+            await expect.poll(() => rendering.isPagePainted(requirePageNumber(2))).toBe(true);
+            expect(first.dataset.pdfTextLayerReady).toBeUndefined();
+            expect(second.dataset.pdfTextLayerReady).toBeUndefined();
+
+            active.value = false;
+            await expect.poll(() => first.dataset.pdfTextLayerReady).toBe('true');
+            await expect.poll(() => second.dataset.pdfTextLayerReady).toBe('true');
+        } finally {
+            textGate.resolve();
+            await fixture.dispose();
         }
     });
 

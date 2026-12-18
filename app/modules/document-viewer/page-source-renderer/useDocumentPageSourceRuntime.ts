@@ -1033,7 +1033,7 @@ export const useDocumentPageSourceRuntime = (options: {
         },
     );
     function handleWheel(interaction: IDocumentWheelInteraction) {
-        if (interaction.intent === 'zoom' && interaction.panBy && viewerContainer.value) {
+        if (interaction.intent === 'zoom' && interaction.pinch && viewerContainer.value) {
             viewportScrollTop.value = physicalScroll.origin.value + viewerContainer.value.scrollTop;
             layoutLifecycle.commitReadingPoint();
             syncCurrentPageFromViewport();

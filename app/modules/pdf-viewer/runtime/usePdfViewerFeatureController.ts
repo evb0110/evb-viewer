@@ -221,6 +221,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         handlePagedWheel: viewportSession.singlePageScroll.handleWheel,
         cancelPendingSearchScroll: renderingSession.cancelPendingSearchScroll,
         markUserViewportInteraction: viewportSession.markUserViewportInteraction,
+        previewPinch: viewportSession.previewPinch,
         markZoomGestureActivity: viewportSession.markZoomGestureActivity,
         captureRelayoutAnchor: viewportSession.singlePageScroll.captureRelayoutAnchor,
         relayout: viewportSession.singlePageScroll.relayout,

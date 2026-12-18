@@ -2,7 +2,7 @@
 
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computed, ref, render } from 'vue';
+import { computed, ref, render, type Ref } from 'vue';
 import {
     createPdfPageResources,
     type IPdfPublicationReceipt,
@@ -13,6 +13,7 @@ import type { TPdfViewRotation } from '@contracts/shared';
 import type { IPdfLayerRenderResult, IUsePdfPageRendererOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 import { createPdfDocumentProxy } from '@tests/helpers/createPdfDocumentProxy';
 import {
     ensurePdfPageIdentityScope,
@@ -111,10 +112,11 @@ function createDocumentFixture(page: TPdfLeasedPage, release: () => void): TPdfD
     return Object.assign(Object.create(null), fixture);
 }
 
-function createViewportFixture(): TPdfViewportSession {
+function createViewportFixture(isZoomGestureActive = ref(false)): TPdfViewportSession {
     const fixture = {
         scale: { effectiveScale: ref(1) },
         currentPage: ref(1),
+        isZoomGestureActive,
         handleLinkDestination: vi.fn(),
         singlePageScroll: {
             viewportAuthority: {
@@ -130,7 +132,7 @@ function createViewportFixture(): TPdfViewportSession {
     return Object.assign(Object.create(null), fixture);
 }
 
-function createHarness() {
+function createHarness(options: { isZoomGestureActive?: Ref<boolean>; currentSearchMatch?: Ref<{ pageIndex: number } | null> } = {}) {
     const root = document.createElement('div');
     const pageContainer = document.createElement('div');
     pageContainer.className = 'page_container';
@@ -150,11 +152,13 @@ function createHarness() {
     const pageResources = createPdfPageResources();
     const onRenderedPageStateChanged = vi.fn();
     const onPageLayersCommitted = vi.fn(() => textLayer.textContent);
+    const isZoomGestureActive = options.isZoomGestureActive ?? ref(false);
     const rendererOptions: IUsePdfPageRendererOptions = {
         container: ref(root),
         document: documentSession,
-        viewport: createViewportFixture(),
+        viewport: createViewportFixture(isZoomGestureActive),
         pageResources,
+        ...(options.currentSearchMatch ? { currentSearchMatch: cast(options.currentSearchMatch) } : {}),
         getCommittedRender: () => committedRender,
         onRenderedPageStateChanged,
         onPageLayersCommitted,
@@ -182,6 +186,7 @@ function createHarness() {
         canvas,
         containerRef: rendererOptions.container,
         document: documentSession,
+        isZoomGestureActive,
         onRenderedPageStateChanged,
         onPageLayersCommitted,
         pageContainer,
@@ -505,6 +510,85 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
         } finally {
             unregisterClear();
             rendererFixture.canReuseTextLayer.mockReturnValue(false);
+            harness.root.remove();
+        }
+    });
+
+    it('keeps the scroll deferral bounded when a reader keeps scrolling over the same page', async () => {
+        const harness = createHarness();
+        rendererFixture.renderTextLayer.mockResolvedValue(undefined);
+        vi.useFakeTimers();
+        try {
+            showRaster(harness);
+            pdfViewportScrollActivity.markMotion(harness.root);
+            const pending = harness.renderer.promoteTextLayers([1]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(harness.pageResources.get(page1).text?.dataset.pdfTextLayerReady).toBe('true');
+            expect(annotationLayerFixture.render).not.toHaveBeenCalled();
+            for (let i = 0; i < 21; i += 1) {
+                await vi.advanceTimersByTimeAsync(100);
+                pdfViewportScrollActivity.markMotion(harness.root);
+            }
+            expect(harness.pageResources.get(page1).layers).toBe('ready');
+            await pending;
+        } finally {
+            pdfViewportScrollActivity.releaseViewport(harness.root);
+            harness.renderer.dispose();
+            harness.root.remove();
+            vi.useRealTimers();
+        }
+    });
+
+    it('defers background promotion, search-match fresh hydration, and annotation hydration while a zoom gesture is active', async () => {
+        const isZoomGestureActive = ref(true);
+        const currentSearchMatch = ref<{ pageIndex: number } | null>({ pageIndex: 0 });
+        const harness = createHarness({ isZoomGestureActive, currentSearchMatch });
+        rendererFixture.renderTextLayer.mockResolvedValue(undefined);
+        try {
+            // 1. Fresh raster commit on the active search-match page publishes canvas-only immediately during a zoom gesture.
+            const firstJob = createJob();
+            harness.pageResources.want(page1, firstJob);
+            harness.pageResources.beginRaster(page1, firstJob, harness.pageContainer);
+            const publishSpy = vi.fn((layers: IPdfPublicationReceipt['layers']) =>
+                harness.pageResources.publish(page1, firstJob, publication(harness, layers)),
+            );
+            await harness.renderer.renderCommittedPageLayers(
+                {
+                    pageNumber: page1,
+                    container: harness.pageContainer,
+                    renderResult: harness.renderResult,
+                    renderOptions: {},
+                },
+                publishSpy,
+            );
+            expect(publishSpy).toHaveBeenCalledWith('canvas-only');
+            expect(harness.document.leasePage).not.toHaveBeenCalled();
+            expect(rendererFixture.renderTextLayer).not.toHaveBeenCalled();
+
+            // 2. Non-prioritized background layer promotion skips starting while the zoom gesture is active.
+            await harness.renderer.renderLayerPromotions(
+                { start: 1, end: 1 },
+                { contentIntent: 'layers-only-promotion', rasterDemandPages: [1] },
+            );
+            expect(harness.document.leasePage).not.toHaveBeenCalled();
+            expect(rendererFixture.renderTextLayer).not.toHaveBeenCalled();
+
+            // 3. Prioritized text hydration still builds text immediately, but waits for zoom settle before rendering annotations.
+            const prioritized = harness.renderer.renderLayerPromotions(
+                { start: 1, end: 1 },
+                { contentIntent: 'layers-only-promotion', rasterDemandPages: [1], prioritizeTextLayer: true },
+            );
+            await vi.waitFor(() => expect(rendererFixture.renderTextLayer).toHaveBeenCalledOnce());
+            expect(harness.pageResources.get(page1).text?.dataset.pdfTextLayerReady).toBe('true');
+            expect(annotationLayerFixture.render).not.toHaveBeenCalled();
+
+            // 4. Settling the zoom gesture resumes annotation hydration cleanly.
+            isZoomGestureActive.value = false;
+            await prioritized;
+            expect(annotationLayerFixture.render).toHaveBeenCalledOnce();
+            expect(harness.pageResources.get(page1).layers).toBe('ready');
+        } finally {
+            harness.renderer.dispose();
             harness.root.remove();
         }
     });
