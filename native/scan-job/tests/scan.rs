@@ -451,3 +451,126 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn lossless_scan_convert_emits_source_preserved_per_page_diagnostics(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-lossless-diag-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        dir: dir.clone(),
+        src: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/electron/generated-text.pdf"),
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "color",
+        "crop": false,
+        "matchPageSize": false,
+        "preserveOriginalQuality": true,
+        "normalizeIllumination": false,
+        "readingOrder": "ltr",
+        "binarization": "auto",
+        "thickness": 0,
+        "despeckleLevel": "off",
+        "autoDewarp": false,
+        "skipBlankPages": false,
+        "pageOverrides": {}
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            diagnostics: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.expect("expected summary");
+    assert_eq!(summary.output_pages, 1);
+    assert_eq!(report.per_page_stream_sizes.len(), 1);
+    let row = &report.per_page_stream_sizes[0];
+    assert_eq!(row["sourcePageNumber"], 1);
+    assert_eq!(row["outputPageNumber"], 1);
+    assert_eq!(row["outputOrdinal"], 1);
+    assert_eq!(row["representation"], "source-preserved");
+    assert_eq!(row["preservationReason"], "source-preserved");
+    assert_eq!(row["half"], "full");
+    assert_eq!(row["excluded"], false);
+    assert_eq!(row["blank"], false);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn preview_stage_raw_emits_original_png_and_cleaned_stage_omits_duplicate_raw(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-preview-stages-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let host = Files {
+        dir: dir.clone(),
+        src: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/electron/test-scanned.pdf"),
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "bw",
+        "matchPageSize": false,
+        "crop": false,
+        "pageOverrides": {}
+    });
+    let raw_report = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            preview: Some(1),
+            preview_stage: Some(PreviewStage::Raw),
+            preview_dpi: Some(36),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .expect("expected raw preview report");
+    let raw_len = raw_report["rawLength"].as_u64().unwrap() as usize;
+    assert!(raw_len > 8);
+    assert_eq!(raw_report["outputs"].as_array().unwrap().len(), 0);
+    let raw_bytes = host.scratch("output")?.unwrap();
+    assert_eq!(raw_bytes.len(), raw_len);
+    assert_eq!(&raw_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+    let cleaned_report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            preview: Some(1),
+            preview_stage: Some(PreviewStage::Cleaned),
+            preview_dpi: Some(36),
+            ..Default::default()
+        },
+    )?
+    .preview
+    .expect("expected cleaned preview report");
+    assert_eq!(cleaned_report["rawLength"], 0);
+    assert_eq!(cleaned_report["rawWidthPx"], raw_report["rawWidthPx"]);
+    assert_eq!(cleaned_report["rawHeightPx"], raw_report["rawHeightPx"]);
+    let outputs = cleaned_report["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 1);
+    let cleaned_bytes = host.scratch("output")?.unwrap();
+    assert_eq!(
+        cleaned_bytes.len(),
+        outputs[0]["length"].as_u64().unwrap() as usize
+    );
+    assert_eq!(&cleaned_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

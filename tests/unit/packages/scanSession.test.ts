@@ -199,10 +199,21 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         previewBlob.set(rawBytes, 0);
         previewBlob.set(cleanedBytes, rawBytes.byteLength);
 
-        const runSpy = vi.fn(async () => ({
-            output: previewBlob,
-            report: { pageCount: 2, preview: makePreviewReport(rawBytes.byteLength, cleanedBytes.byteLength) },
-        }));
+        const runSpy = vi.fn<Parameters<typeof createScanSession<Uint8Array>>[0]['run']>(async (job) => {
+            if (job.kind === 'scan-convert' && job.options.previewStage === 'raw') {
+                return {
+                    output: rawBytes,
+                    report: {
+                        pageCount: 2,
+                        preview: { totalPages: 2, rawLength: rawBytes.byteLength, rawWidthPx: 10, rawHeightPx: 20, outputs: [] },
+                    },
+                };
+            }
+            return {
+                output: cleanedBytes,
+                report: { pageCount: 2, preview: makePreviewReport(0, cleanedBytes.byteLength) },
+            };
+        });
         const released: Uint8Array[] = [];
         const session = createScanSession<Uint8Array>({
             async withInput(_request, _signal, use) {
@@ -279,21 +290,21 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
                 }),
             ),
         ).resolves.toEqual(stale);
-        expect(runSpy).toHaveBeenCalledTimes(1);
+        expect(runSpy).toHaveBeenCalledTimes(2);
 
         // Matching detail request runs and omits rawImageData.
         const detail = await session.api.preview(makeReq({ detail: { basePreviewId, viewports: HALF_VIEWPORT, outputMode: 'bw' } }));
         expect(detail.canceled).not.toBe(true);
-        expect(runSpy).toHaveBeenCalledTimes(2);
+        expect(runSpy).toHaveBeenCalledTimes(3);
         expect(rawEvents).toHaveLength(1);
-        expect(released).toHaveLength(2);
+        expect(released).toHaveLength(3);
 
         // Another lifecycle's base does not evict this lifecycle's current base.
         const otherBase = await session.api.preview(makeReq({ ownerId: 'owner-2', sourcePdfPath: requireDocumentRef('/docs/other.pdf') }));
         expect(otherBase.canceled).not.toBe(true);
         const stillCurrent = await session.api.preview(makeReq({ detail: { basePreviewId, viewports: HALF_VIEWPORT, outputMode: 'bw' } }));
         expect(stillCurrent.canceled).not.toBe(true);
-        expect(runSpy).toHaveBeenCalledTimes(4);
+        expect(runSpy).toHaveBeenCalledTimes(6);
 
         // A newer base in the same lifecycle replaces the previous base, making old detail ids stale.
         const replacedBase = await session.api.preview(makeReq({ options: { ...DEFAULT_OPTIONS, pageAlignment: 'center' } }));
@@ -307,7 +318,7 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
             makeReq({ detail: { basePreviewId: replacedBaseId, viewports: HALF_VIEWPORT, outputMode: 'bw' } }),
         );
         expect(detailOnReplacement.canceled).not.toBe(true);
-        expect(runSpy).toHaveBeenCalledTimes(6);
+        expect(runSpy).toHaveBeenCalledTimes(9);
 
         // Soft cancel keeps the current base; invalidating raw cache clears it for that lifecycle only.
         await session.api.cancelPreview({
@@ -424,5 +435,83 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         await expect(session.api.cancel(second.jobId, { ownerId: 'owner-1', documentRevision: 'rev-1' })).resolves.toBe(true);
         await vi.waitFor(() => expect(states.findLast((s) => s.jobId === second.jobId)?.status).toBe('canceled'));
         gate.resolve();
+    });
+
+    it('emits onPreviewRaw before cleaned rendering completes and drops canceled cleaned output', async () => {
+        const rawBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+        const cleanedBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+        const cleanedGate = Promise.withResolvers<void>();
+        const cleanedStarted = Promise.withResolvers<void>();
+        const events: string[] = [];
+
+        const session = createScanSession<Uint8Array>({
+            async withInput(_request, _signal, use) {
+                return use(new Uint8Array([1]));
+            },
+            async run(job, _inputs, signal) {
+                if (job.kind === 'scan-convert' && job.options.previewStage === 'raw') {
+                    events.push('raw-run');
+                    return {
+                        output: rawBytes,
+                        report: {
+                            pageCount: 2,
+                            preview: { totalPages: 2, rawLength: rawBytes.byteLength, rawWidthPx: 10, rawHeightPx: 20, outputs: [] },
+                        },
+                    };
+                }
+                events.push('cleaned-start');
+                cleanedStarted.resolve();
+                await new Promise<void>((resolve, reject) => {
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                    void cleanedGate.promise.then(resolve);
+                });
+                events.push('cleaned-finish');
+                return {
+                    output: cleanedBytes,
+                    report: { pageCount: 2, preview: makePreviewReport(0, cleanedBytes.byteLength) },
+                };
+            },
+            async read(file, start, end) {
+                return file.subarray(start, end);
+            },
+            async release() {},
+            async reserve() {
+                return '/out.pdf';
+            },
+            async publish() {},
+        });
+
+        const rawEvents: Uint8Array[] = [];
+        session.api.onPreviewRaw((event) => {
+            events.push('raw-emitted');
+            rawEvents.push(event.rawImageData);
+        });
+
+        const req: IScanCleanupPreviewRequest = {
+            requestId: requireRequestId('req-held'),
+            sourcePdfPath: requireDocumentRef('/docs/scan.pdf'),
+            ownerId: 'owner-1',
+            documentRevision: 'rev-1',
+            pageNumber: requirePageNumber(1),
+            options: DEFAULT_OPTIONS,
+            visible: true,
+        };
+        const previewPromise = session.api.preview(req);
+        await cleanedStarted.promise;
+
+        // Original preview must already be emitted while cleaned rendering is held.
+        expect(rawEvents).toEqual([rawBytes]);
+        expect(events).toEqual(['raw-run', 'raw-emitted', 'cleaned-start']);
+
+        // Canceling while cleaned rendering is held drops the cleaned result.
+        await expect(
+            session.api.cancelPreview({
+                sourcePdfPath: req.sourcePdfPath,
+                ownerId: req.ownerId,
+                documentRevision: req.documentRevision,
+            }),
+        ).resolves.toBe(true);
+        await expect(previewPromise).resolves.toEqual({ canceled: true });
+        cleanedGate.resolve();
     });
 });

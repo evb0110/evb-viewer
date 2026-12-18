@@ -5,7 +5,7 @@ use crate::{
     parse_complete_content_with_inline_images, ByteSource, NativeError, NativeErrorCode,
     PageTreeResolver, Reader, Result, SourcePdf, TargetedLoader,
 };
-use evb_pdf_reader::pdf_source::RangeCacheSource;
+use evb_pdf_reader::{pdf_source::RangeCacheSource, types::PdfObjectSource};
 use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
 use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
@@ -504,10 +504,13 @@ fn execute_mutating<S: ByteSource>(
         return Err("PDF object id overflow".into());
     }
     if matches!(operation, Operation::OptimizeRewrite { recompress: true }) {
-        for object in doc.objects.values_mut() {
-            if let Object::Stream(stream) = object {
-                recompress(stream)?;
-            }
+        let stream_ids: Vec<ObjectId> = doc
+            .objects
+            .iter()
+            .filter_map(|(&id, obj)| matches!(obj, Object::Stream(_)).then_some(id))
+            .collect();
+        for id in stream_ids {
+            recompress(&mut doc, id)?;
         }
     }
     write::save(
@@ -720,27 +723,251 @@ fn check_streams<'d>(
     Ok(())
 }
 
-fn recompress(stream: &mut Stream) -> Result<()> {
-    // Rewrap the predicted bytes, leaving DecodeParms (including predictors)
-    // intact. Image codecs and compound filter chains stay byte-for-byte.
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    match stream.dict.get(b"Filter") {
-        Err(_) | Ok(Object::Null) => {
-            if stream.dict.has_type(b"Metadata") || stream.dict.has(b"F") {
-                return Ok(());
-            }
-            encoder.write_all(&stream.content)?;
-            stream.dict.set("Filter", "FlateDecode");
-        }
-        _ if stream
-            .filters()
-            .is_ok_and(|f| f == [b"FlateDecode".as_slice()]) =>
-        {
-            inflate(&stream.content, &mut encoder)?;
-        }
-        _ => return Ok(()),
+fn canonical_filter_name(name: &[u8]) -> &[u8] {
+    match name {
+        b"A85" => b"ASCII85Decode",
+        b"AHx" => b"ASCIIHexDecode",
+        b"Fl" => b"FlateDecode",
+        other => other,
     }
-    stream.set_content(encoder.finish()?);
+}
+
+fn is_ascii_wrapper_filter(name: &[u8]) -> bool {
+    matches!(
+        canonical_filter_name(name),
+        b"ASCII85Decode" | b"ASCIIHexDecode"
+    )
+}
+
+fn resolve_stream_filters(doc: &Document, dict: &Dictionary) -> Option<Vec<Vec<u8>>> {
+    let Ok(raw) = dict.get(b"Filter") else {
+        return Some(Vec::new());
+    };
+    match doc.resolved(raw).ok()? {
+        Object::Null => Some(Vec::new()),
+        Object::Name(name) => Some(vec![name.clone()]),
+        Object::Array(values) => {
+            let mut names = Vec::with_capacity(values.len());
+            for value in values {
+                let Object::Name(name) = doc.resolved(value).ok()? else {
+                    return None;
+                };
+                names.push(name.clone());
+            }
+            Some(names)
+        }
+        _ => None,
+    }
+}
+
+fn resolve_aligned_decode_parms(
+    doc: &Document,
+    dict: &Dictionary,
+    filter_count: usize,
+) -> Option<Vec<Option<Object>>> {
+    let Ok(raw) = dict.get(b"DecodeParms") else {
+        return Some(vec![None; filter_count]);
+    };
+    match doc.resolved(raw).ok()? {
+        Object::Null => Some(vec![None; filter_count]),
+        Object::Dictionary(_) if filter_count == 1 => Some(vec![Some(raw.clone())]),
+        Object::Array(values) if values.len() == filter_count => {
+            let mut entries = Vec::with_capacity(filter_count);
+            for value in values {
+                match doc.resolved(value).ok()? {
+                    Object::Null => entries.push(None),
+                    Object::Dictionary(_) => entries.push(Some(value.clone())),
+                    _ => return None,
+                }
+            }
+            Some(entries)
+        }
+        _ => None,
+    }
+}
+
+fn is_empty_decode_parms(doc: &Document, entry: &Option<Object>) -> bool {
+    match entry {
+        None => true,
+        Some(obj) => {
+            matches!(doc.resolved(obj), Ok(Object::Null))
+                || matches!(doc.resolved(obj), Ok(Object::Dictionary(d)) if d.is_empty())
+        }
+    }
+}
+
+fn apply_remaining_filters(dict: &mut Dictionary, filters: &[Vec<u8>], parms: &[Option<Object>]) {
+    match filters {
+        [] => {
+            dict.remove(b"Filter");
+            dict.remove(b"DecodeParms");
+        }
+        [single] => {
+            dict.set("Filter", Object::Name(single.clone()));
+            match &parms[0] {
+                Some(entry) => dict.set("DecodeParms", entry.clone()),
+                None => {
+                    dict.remove(b"DecodeParms");
+                }
+            }
+        }
+        many => {
+            dict.set(
+                "Filter",
+                Object::Array(many.iter().map(|n| Object::Name(n.clone())).collect()),
+            );
+            if parms.iter().all(Option::is_none) {
+                dict.remove(b"DecodeParms");
+            } else {
+                dict.set(
+                    "DecodeParms",
+                    Object::Array(
+                        parms
+                            .iter()
+                            .map(|entry| entry.clone().unwrap_or(Object::Null))
+                            .collect(),
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn recompress(doc: &mut Document, id: ObjectId) -> Result<()> {
+    // Rewrap predicted Flate bytes and strip redundant leading ASCII wrappers
+    // (such as ReportLab's [/ASCII85Decode /FlateDecode]) while keeping
+    // DecodeParms aligned and leaving specialized image codecs untouched.
+    let (filters, is_metadata, has_external_file, original_len) = {
+        let Some(Object::Stream(stream)) = doc.objects.get(&id) else {
+            return Ok(());
+        };
+        let Some(filters) = resolve_stream_filters(doc, &stream.dict) else {
+            return Ok(());
+        };
+        (
+            filters,
+            stream.dict.has_type(b"Metadata"),
+            stream.dict.has(b"F"),
+            stream.content.len(),
+        )
+    };
+    if has_external_file {
+        return Ok(());
+    }
+
+    if filters.is_empty() {
+        if is_metadata {
+            return Ok(());
+        }
+        let Some(Object::Stream(stream)) = doc.objects.get_mut(&id) else {
+            return Ok(());
+        };
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&stream.content)?;
+        stream.dict.set("Filter", "FlateDecode");
+        stream.set_content(encoder.finish()?);
+        return Ok(());
+    }
+
+    if filters.len() == 1 && canonical_filter_name(&filters[0]) == b"FlateDecode" {
+        let Some(Object::Stream(stream)) = doc.objects.get_mut(&id) else {
+            return Ok(());
+        };
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        inflate(&stream.content, &mut encoder)?;
+        stream.set_content(encoder.finish()?);
+        return Ok(());
+    }
+
+    let ascii_prefix = filters
+        .iter()
+        .take_while(|name| is_ascii_wrapper_filter(name))
+        .count();
+    if ascii_prefix == 0 || ascii_prefix > 4 {
+        return Ok(());
+    }
+
+    let (parms, content) = {
+        let Some(Object::Stream(stream)) = doc.objects.get(&id) else {
+            return Ok(());
+        };
+        let Some(parms) = resolve_aligned_decode_parms(doc, &stream.dict, filters.len()) else {
+            return Ok(());
+        };
+        if !parms[..ascii_prefix]
+            .iter()
+            .all(|entry| is_empty_decode_parms(doc, entry))
+        {
+            return Ok(());
+        }
+        (parms, stream.content.clone())
+    };
+
+    let mut stripped = content;
+    for filter in &filters[..ascii_prefix] {
+        let mut stage_dict = Dictionary::new();
+        stage_dict.set(
+            "Filter",
+            Object::Name(canonical_filter_name(filter).to_vec()),
+        );
+        let stage = Stream::new(stage_dict, stripped);
+        let Ok(decoded) = decompressed_stream_with_limit(&stage, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
+        else {
+            return Ok(());
+        };
+        stripped = decoded;
+    }
+
+    let remaining_filters = &filters[ascii_prefix..];
+    let remaining_parms = &parms[ascii_prefix..];
+
+    let (new_content, new_filters, new_parms) = if remaining_filters.is_empty() {
+        if is_metadata {
+            return Ok(());
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&stripped)?;
+        let recompressed = encoder.finish()?;
+        if recompressed.len() >= original_len {
+            return Ok(());
+        }
+        (recompressed, vec![b"FlateDecode".to_vec()], vec![None])
+    } else if remaining_filters.len() == 1
+        && canonical_filter_name(&remaining_filters[0]) == b"FlateDecode"
+    {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        if inflate(&stripped, &mut encoder).is_err() {
+            return Ok(());
+        }
+        let recompressed = encoder.finish()?;
+        let best = if recompressed.len() < stripped.len() {
+            recompressed
+        } else {
+            stripped
+        };
+        if best.len() >= original_len {
+            return Ok(());
+        }
+        (
+            best,
+            vec![b"FlateDecode".to_vec()],
+            remaining_parms.to_vec(),
+        )
+    } else {
+        if stripped.len() >= original_len {
+            return Ok(());
+        }
+        (
+            stripped,
+            remaining_filters.to_vec(),
+            remaining_parms.to_vec(),
+        )
+    };
+
+    if let Some(Object::Stream(stream)) = doc.objects.get_mut(&id) {
+        apply_remaining_filters(&mut stream.dict, &new_filters, &new_parms);
+        stream.set_content(new_content);
+    }
     Ok(())
 }
 

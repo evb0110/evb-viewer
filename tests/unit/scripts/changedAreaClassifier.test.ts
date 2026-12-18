@@ -386,11 +386,52 @@ describe('changed-area classifier', () => {
             'packages/wasm-runtime/verified.ts',
             'android/app/src/main/AndroidManifest.xml',
             'native/evb-engine/src/android.rs',
+            'native/evb-ocr-inference/src/gemm_neon.rs',
+            'native/scan-job/src/lib.rs',
+            'native/pdf-page-ops/src/incremental.rs',
             'nuxt.config.ts',
         ]) {
             const result = classifyChangedFiles([file], pr);
             expect(result.selected, file).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
             expect(result.fallback_reasons, file).not.toContainEqual(expect.objectContaining({ pattern: 'unmatched_path' }));
+        }
+        const cargoMeta = JSON.parse(
+            execFileSync('cargo', ['metadata', '--manifest-path', 'native/Cargo.toml', '--locked', '--offline', '--format-version', '1'], {
+                encoding: 'utf8',
+            }),
+        ) as {
+            packages: { id: string; name: string; manifest_path: string; source: string | null }[];
+            resolve: { nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null; target: string | null }[] }[] }[] };
+        };
+        const pkgById = new Map(cargoMeta.packages.map((pkg) => [pkg.id, pkg]));
+        const nodeById = new Map(cargoMeta.resolve.nodes.map((node) => [node.id, node]));
+        const enginePkg = cargoMeta.packages.find((pkg) => pkg.name === 'evb-engine')!;
+        const seen = new Set<string>();
+        const linkedDirs = new Set<string>();
+        const walk = (id: string) => {
+            if (seen.has(id)) {
+                return;
+            }
+            seen.add(id);
+            const pkg = pkgById.get(id)!;
+            if (pkg.source === null) {
+                linkedDirs.add(dirname(pkg.manifest_path).replace(`${process.cwd()}/`, '').replaceAll('\\', '/'));
+            }
+            for (const dep of nodeById.get(id)?.deps ?? []) {
+                const androidNormal = dep.dep_kinds.some(
+                    (entry) =>
+                        entry.kind === null &&
+                        (!entry.target || !entry.target.includes('android') || entry.target === 'cfg(target_os = "android")'),
+                );
+                if (androidNormal) {
+                    walk(dep.pkg);
+                }
+            }
+        };
+        walk(enginePkg.id);
+        for (const dir of linkedDirs) {
+            const probe = `${dir}/src/lib.rs`;
+            expect(classifyChangedFiles([probe], pr).selected, probe).toEqual(expect.arrayContaining(['android_build', 'android_e2e']));
         }
         expect(classifyChangedFiles(['android/app/build.gradle'], pr).lanes).toEqual([]);
         expect(selectLocalPrelandChecks(['android/app/build.gradle']).commands).toContain('pnpm run android:test');
@@ -449,8 +490,9 @@ describe('changed-area classifier', () => {
 
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
         const fullNativeJobs = NATIVE_RUNTIME_JOBS.toSpliced(BASE_JOBS.length + 1, 0, 'scan_cleanup_catastrophe');
+        const androidNativeJobs = [...NATIVE_RUNTIME_JOBS, 'android_build', 'android_e2e'];
         for (const [file, jobs] of [
-            ['native/pdf-page-ops/src/incremental.rs', NATIVE_RUNTIME_JOBS],
+            ['native/pdf-page-ops/src/incremental.rs', androidNativeJobs],
             ['native/pdf-search/src/lib.rs', NATIVE_RUNTIME_JOBS],
             ['.cargo/config.toml', fullNativeJobs],
             ['rust-toolchain.toml', fullNativeJobs],
@@ -2988,9 +3030,26 @@ exit 1
             expect(parsed.commands).toEqual(
                 expect.arrayContaining([
                     'pnpm run lint && pnpm run typecheck',
+                    'pnpm run build:fixture-codec',
                     'bash scripts/test-electron-e2e-headless.sh --no-build e2e-save',
                 ]),
             );
+        });
+
+        it('builds fixture-codec before dependent unit and browser suites in local preland plans', () => {
+            const tiffPlan = selectLocalPrelandChecks(['tests/unit/contracts/tiffEncoding.test.ts']);
+            const buildIndex = tiffPlan.commands.indexOf('pnpm run build:fixture-codec');
+            const unitIndex = tiffPlan.commands.findIndex((cmd) => cmd.includes('--project unit-core'));
+            expect(buildIndex).toBeGreaterThan(-1);
+            expect(unitIndex).toBeGreaterThan(buildIndex);
+
+            const browserPlan = selectLocalPrelandChecks(['tests/integration/browser/browserDjvuPngExportAcceptance.test.ts']);
+            const browserBuildIndex = browserPlan.commands.indexOf('pnpm run build:fixture-codec');
+            const browserRunIndex = browserPlan.commands.findIndex((cmd) =>
+                cmd.includes('tests/integration/browser/browserDjvuPngExportAcceptance.test.ts'),
+            );
+            expect(browserBuildIndex).toBeGreaterThan(-1);
+            expect(browserRunIndex).toBeGreaterThan(browserBuildIndex);
         });
 
         it('records fallback_reasons when broad patterns or unknown paths widen selection', () => {

@@ -19,9 +19,11 @@ if (consumeTransfer) {
     assertTransferredWasmOutput(root, nuxtPublic);
 }
 
-// Keep the current browser cohorts for interactive work. Gradle packages
-// the JNI engine separately, outside the web assets and OTA payload.
-const keys = assertBrowserWasmMap(root).flatMap(({ members }) => members.map(({ key }) => key));
+// Keep the interactive browser cohorts used by Android WebView (omitting the
+// unreachable threaded scan engine; Gradle packages libevb_engine.so separately).
+const keys = assertBrowserWasmMap(root)
+    .filter(({ android }) => android)
+    .flatMap(({ members }) => members.map(({ key }) => key));
 rmSync(publicDir, { recursive: true, force: true });
 copyWorkspaceOutput(nuxtPublic, publicDir, new Set(keys));
 const files = assertAndroidBundle(publicDir);

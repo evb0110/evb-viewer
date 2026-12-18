@@ -43,6 +43,7 @@ type TScanJob =
               calibrate?: boolean;
               review?: object;
               preview?: number;
+              previewStage?: 'raw' | 'cleaned';
               pages?: number[];
               range?: [number, number];
           };
@@ -96,9 +97,16 @@ function parseCalibrationSummary(raw: unknown, request: TRequest): IScanCleanupP
     });
 }
 const lengthSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
-const previewSchema = v.object({
+const nonNegativeLengthSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const rawPreviewSchema = v.object({
     totalPages: lengthSchema,
     rawLength: lengthSchema,
+    rawWidthPx: lengthSchema,
+    rawHeightPx: lengthSchema,
+});
+const previewSchema = v.object({
+    totalPages: lengthSchema,
+    rawLength: nonNegativeLengthSchema,
     rawWidthPx: lengthSchema,
     rawHeightPx: lengthSchema,
     pageMetadata: v.pipe(
@@ -465,32 +473,72 @@ export function createScanSession<T>(port: IScanPort<T>) {
                     ...(placementAnchorSummary ? { placementAnchorSummary } : {}),
                     softAlphaForegroundRecommendations: { [n]: original.softAlphaForegroundRecommendation },
                 };
+                let streamedRaw:
+                    | {
+                          ownerId: string;
+                          documentRevision: string;
+                          requestId: IScanCleanupPreviewRequest['requestId'];
+                          pageNumber: IScanCleanupPreviewRequest['pageNumber'];
+                          totalPages: number;
+                          rawImageData: Uint8Array;
+                          rawWidthPx: number;
+                          rawHeightPx: number;
+                      }
+                    | undefined;
+                if (!detail) {
+                    const { file: rawFile, report: rawReport } = await execute(
+                        request,
+                        {
+                            kind: 'scan-convert',
+                            options: { settings: original.options, preview: n, previewStage: 'raw', detection: !!entry, review },
+                        },
+                        entry,
+                        signal,
+                        () => {},
+                    );
+                    try {
+                        const rawPreview = v.parse(rawPreviewSchema, rawReport.preview);
+                        const rawImageData = await port.read(rawFile, 0, rawPreview.rawLength);
+                        signal.throwIfAborted();
+                        streamedRaw = {
+                            ownerId: request.ownerId,
+                            documentRevision: request.documentRevision,
+                            requestId: request.requestId,
+                            pageNumber: n,
+                            totalPages: rawPreview.totalPages,
+                            rawImageData,
+                            rawWidthPx: rawPreview.rawWidthPx,
+                            rawHeightPx: rawPreview.rawHeightPx,
+                        };
+                        for (const listener of onRaw) {
+                            listener(streamedRaw);
+                        }
+                    } finally {
+                        await port.release(rawFile);
+                    }
+                }
                 const { file, report } = await execute(
                     request,
-                    { kind: 'scan-convert', options: { settings: original.options, preview: n, detection: !!entry, review } },
+                    {
+                        kind: 'scan-convert',
+                        options: { settings: original.options, preview: n, previewStage: 'cleaned', detection: !!entry, review },
+                    },
                     entry,
                     signal,
                     () => {},
                 );
                 try {
                     const preview = v.parse(previewSchema, report.preview);
-                    const rawImageData = detail ? undefined : await port.read(file, 0, preview.rawLength);
-                    const raw = {
+                    const raw = streamedRaw ?? {
                         ownerId: request.ownerId,
                         documentRevision: request.documentRevision,
                         requestId: request.requestId,
                         pageNumber: n,
                         totalPages: preview.totalPages,
-                        ...(rawImageData ? { rawImageData } : {}),
                         rawWidthPx: preview.rawWidthPx,
                         rawHeightPx: preview.rawHeightPx,
                     };
                     signal.throwIfAborted();
-                    if (rawImageData) {
-                        for (const listener of onRaw) {
-                            listener({ ...raw, rawImageData });
-                        }
-                    }
                     let start = preview.rawLength;
                     const outputs = [];
                     for (const { metadata, length } of preview.outputs) {

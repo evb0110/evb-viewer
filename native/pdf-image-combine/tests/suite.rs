@@ -12,3 +12,6 @@ mod recompress_jpeg;
 
 #[path = "suite/tiff_planar_tiled.rs"]
 mod tiff_planar_tiled;
+
+#[path = "suite/bmp_icc.rs"]
+mod bmp_icc;

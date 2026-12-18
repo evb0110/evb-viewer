@@ -136,8 +136,31 @@ const ANDROID_PATTERNS = Object.freeze([
     'tests/integration/android/**',
 ]);
 
-const ANDROID_SHARED_RUNTIME_PATTERNS = Object.freeze([
+export const ANDROID_ENGINE_RUST_PATTERNS = Object.freeze([
+    'native/Cargo.toml',
+    'native/Cargo.lock',
+    'native/rust-toolchain.toml',
+    'native/evb-djvu/**',
     'native/evb-engine/**',
+    'native/evb-image-codecs/**',
+    'native/evb-ml/**',
+    'native/evb-native-support/**',
+    'native/evb-ocr/**',
+    'native/evb-ocr-inference/**',
+    'native/evb-raster-io/**',
+    'native/hayro-jpeg2000/**',
+    'native/jbig2-codec/**',
+    'native/jpeg-decoder-compat/**',
+    'native/ocr-policy/**',
+    'native/pdf-image-combine/**',
+    'native/pdf-page-ops/**',
+    'native/scan-cleanup/**',
+    'native/scan-job/**',
+    'native/scan-primitives/**',
+]);
+
+const ANDROID_SHARED_RUNTIME_PATTERNS = Object.freeze([
+    ...ANDROID_ENGINE_RUST_PATTERNS,
     'app/platform/browser*/**',
     'app/utils/platform.ts',
     'packages/document-store/**',
@@ -1621,6 +1644,15 @@ export function selectLocalPrelandChecks(files, options = {}) {
     const commands = [];
     if (normalizedFiles.length > 0 || files === null) {
         commands.push('pnpm run lint && pnpm run typecheck');
+    }
+    const needsFixtureCodec =
+        sortedUnitProjects.some((project) => project !== 'unit-policy') ||
+        needsNativeIntegration ||
+        needsScanCleanupOracles ||
+        sortedBrowserSpecs.length > 0 ||
+        sortedElectronLanes.length > 0;
+    if (needsFixtureCodec) {
+        commands.push('pnpm run build:fixture-codec');
     }
     if (sortedUnitProjects.length > 0) {
         const projectFlags = sortedUnitProjects.map((project) => `--project ${project}`).join(' ');

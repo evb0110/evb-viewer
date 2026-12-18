@@ -21,7 +21,9 @@ function listPublicFiles(root) {
  * @param {string} bundle Android APK or its staged public directory
  */
 export function assertAndroidBundle(bundle) {
-    const members = assertBrowserWasmMap(projectRoot).flatMap(({ members }) => members);
+    const members = assertBrowserWasmMap(projectRoot)
+        .filter(({ android }) => android)
+        .flatMap(({ members }) => members);
     const isDirectory = statSync(bundle).isDirectory();
     const files = isDirectory
         ? listPublicFiles(bundle)

@@ -128,11 +128,18 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
                     resolve({ output: data.output, report: data.result.report, staged: data.staged === true });
                 }
             };
-            postPrecompiledWasmModules(worker, [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]);
+            const allowThreads = !isInstalledAndroidApp();
+            postPrecompiledWasmModules(
+                worker,
+                allowThreads
+                    ? [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]
+                    : [browserWasmPath('evb-engine.wasm')],
+            );
             worker.postMessage({
                 job,
                 inputs,
                 scratch: options.scratch ?? '',
+                ...(allowThreads ? {} : { allowThreads: false }),
                 ...(options.outputPath && stageName ? { output: { path: options.outputPath, stageDir: ENGINE_STAGE_DIR, stageName } } : {}),
             } satisfies IEngineWorkerRequest);
             settled = await promise;

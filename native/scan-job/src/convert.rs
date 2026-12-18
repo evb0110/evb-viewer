@@ -1,5 +1,6 @@
 use crate::{
-    detect, export, policy::*, source::*, ConvertOptions, Report, Result, Summary, WINDOW,
+    detect, export, policy::*, source::*, ConvertOptions, PreviewStage, Report, Result, Summary,
+    WINDOW,
 };
 use evb_native_support::job::Host;
 use evb_pdf_page_ops::ScanSource;
@@ -101,6 +102,22 @@ impl<H: Host> Conversion<'_, '_, H> {
                 media,
                 p.options.max_pixels,
             )?;
+            let preview = self.options.preview.is_some();
+            if preview && self.options.preview_stage == Some(PreviewStage::Raw) {
+                let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
+                let bytes = png::encode_rgb(&raw.rgb)?;
+                let mut file = self.host.create("output")?;
+                file.write_all(&bytes)?;
+                file.flush()?;
+                return Ok(json!({
+                    "pageNumber": n,
+                    "totalPages": self.sheets.len(),
+                    "rawWidthPx": raw.rgb.width(),
+                    "rawHeightPx": raw.rgb.height(),
+                    "rawLength": bytes.len(),
+                    "outputs": [],
+                }));
+            }
             let canonical = if p.options.dpi != a as f64 {
                 Some(raster(&mut self.source, s, n as u32, a, media, ANALYSIS)?)
             } else {
@@ -120,7 +137,6 @@ impl<H: Host> Conversion<'_, '_, H> {
                 mask: layers.as_ref().map(|l| l.0.as_slice()),
                 background: layers.as_ref().map(|l| l.1.as_slice()),
             };
-            let preview = self.options.preview.is_some();
             let (page, mut outputs) = job::render(
                 p,
                 rasters,
@@ -175,9 +191,14 @@ impl<H: Host> Conversion<'_, '_, H> {
                     }
                 }
                 let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
-                let bytes = png::encode_rgb(&raw.rgb)?;
                 let mut file = self.host.create("output")?;
-                file.write_all(&bytes)?;
+                let raw_len = if self.options.preview_stage == Some(PreviewStage::Cleaned) {
+                    0
+                } else {
+                    let bytes = png::encode_rgb(&raw.rgb)?;
+                    file.write_all(&bytes)?;
+                    bytes.len()
+                };
                 let mut descriptors = vec![];
                 for output in outputs {
                     let data = output.planes.get("path").ok_or("Missing preview image")?;
@@ -186,7 +207,7 @@ impl<H: Host> Conversion<'_, '_, H> {
                 }
                 file.flush()?;
                 return Ok(
-                    json!({"pageNumber":n,"totalPages":self.sheets.len(),"rawWidthPx":raw.rgb.width(),"rawHeightPx":raw.rgb.height(),"rawLength":bytes.len(),"pageMetadata":page,"outputs":descriptors}),
+                    json!({"pageNumber":n,"totalPages":self.sheets.len(),"rawWidthPx":raw.rgb.width(),"rawHeightPx":raw.rgb.height(),"rawLength":raw_len,"pageMetadata":page,"outputs":descriptors}),
                 );
             }
             if settings["readingOrder"] == "rtl" {
@@ -707,9 +728,12 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         } else {
             vec![]
         };
+        let raw_only =
+            options.preview.is_some() && options.preview_stage == Some(PreviewStage::Raw);
         let mut samples = vec![];
         for p in window {
             let sample = if !lossless
+                && !raw_only
                 && p.options.output_mode == evb_scan_cleanup::OutputMode::Bw
                 && p.options.thickness == 0
             {
@@ -733,7 +757,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 let mut outputs = vec![];
                 for out in plan["outputs"].as_array().into_iter().flatten() {
                     let placement = &out["pdfPlacement"];
-                    outputs.push(json!({
+                    let mut leaf = json!({
                         "half": out["half"],
                         "rotationDegrees": plan["rotationDegrees"],
                         "split": export::split(p.index, &plan["rotationDegrees"], placement)?,
@@ -741,7 +765,29 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         "lossless": true,
                         "scaledRaster": placement["contentScaled"] == true && conversion.sheets[p.index].detected,
                         "warningEvents": placement["warningEvents"],
-                    }));
+                    });
+                    if options.diagnostics == Some(true) {
+                        let sheet = &conversion.sheets[p.index];
+                        leaf["diagnostics"] = json!({
+                            "sourcePageNumber": p.index + 1,
+                            "semanticMode": "color",
+                            "representation": "source-preserved",
+                            "preservationReason": "source-preserved",
+                            "sourceDpi": sheet.dpi,
+                            "sourceBackgroundDpi": sheet.background,
+                            "renderDpi": sheet.dpi,
+                            "illuminationNormalized": false,
+                            "textToneApplied": false,
+                            "binarizationMode": V::Null,
+                            "half": out["half"],
+                            "rotationDegrees": plan["rotationDegrees"],
+                            "excluded": false,
+                            "blank": false,
+                            "renderGeometry": {},
+                            "streamBytes": {},
+                        });
+                    }
+                    outputs.push(leaf);
                 }
                 if options.settings["readingOrder"] == "rtl" {
                     outputs.reverse();

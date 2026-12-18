@@ -41,7 +41,7 @@ function printUsage() {
             '  --auto-dewarp [--auto-dewarp-depth <number>]',
             '  --skip-blank-pages',
             '  --parity (accepted for compatibility, desktop assembly is now the default)',
-            `  --detection-cache [<directory-or-json-path>] (default: ${DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH})`,
+            `  --detection-cache [<directory>] (default: ${DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH})`,
             '  --refresh-detection',
             '  --diagnostic-evidence-dir <directory>',
             '  --diagnostic-mask-pages <output-page-list-or-ranges>',

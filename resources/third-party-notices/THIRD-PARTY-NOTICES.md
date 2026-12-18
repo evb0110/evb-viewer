@@ -94,6 +94,13 @@ crates; no C or C++ PDF, OCR, DjVu, or image libraries ship.
   - `unicode-linebreak` 0.1.5 (Apache-2.0), `zlib-rs` 0.6.8 & 0.6.9 (Zlib,
     `licenses/Hayro-and-Rust-PDF-Crates.txt`), and ICU4X `yoke` / `zerofrom`
     crates (Unicode-3.0, `licenses/Unicode-3.0.txt`).
+  - **wasi-libc and musl** (`https://github.com/WebAssembly/wasi-libc`,
+    `crt1-reactor.o` and `libc.a` from the pinned Rust `wasm32-wasip1-threads`
+    sysroot, statically linked into the threaded browser module
+    `evb-engine-threads.wasm` for reactor initialization and WASI thread
+    support): Apache-2.0 WITH LLVM-exception, Apache-2.0, and MIT
+    (`licenses/wasi-libc.txt`, `licenses/Apache-2.0.txt`), with `musl`
+    portions under MIT (`licenses/musl.txt`).
 
 ## PDF page layer CSS and font tables (adapted from Mozilla PDF.js)
 
