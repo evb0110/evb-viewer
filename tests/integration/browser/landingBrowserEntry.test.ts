@@ -480,8 +480,9 @@ it.each([
     { width: 1440, platform: 'macOS', extension: '.dmg' },
 ])('exposes current Nightly builds only on demand at $width px', async ({ width, platform, extension }) => {
     const context = await browser.newContext({
-        userAgent:
-            width === 360 ? 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36' : undefined,
+        ...(width === 360
+            ? { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36' }
+            : {}),
         viewport: { width, height: 850 },
         isMobile: width === 360,
         hasTouch: width === 360,
