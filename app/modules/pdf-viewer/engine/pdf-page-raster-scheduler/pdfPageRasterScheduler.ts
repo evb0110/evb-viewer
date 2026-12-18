@@ -135,6 +135,7 @@ export interface IPdfRasterSchedulerSnapshot {
 }
 
 export interface IPdfPageRasterScheduler {
+    readonly surfaceBudget?: IWorkspaceSurfaceBudgetController;
     readonly documentFence: IPdfRasterDocumentFence;
     setDemand<TInput, TPrepared>(request: {
         sourceId: string;
@@ -1096,6 +1097,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
 
     return {
         documentFence: options.documentFence,
+        surfaceBudget,
         setDemand,
         request,
         invalidate,
