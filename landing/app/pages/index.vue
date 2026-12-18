@@ -114,14 +114,7 @@
             >
           </p>
           <div
-            v-if="status === 'pending' || status === 'idle'"
-            class="installer-state"
-          >
-            <p>{{ t('home.installers.loading') }}</p>
-          </div>
-
-          <div
-            v-else-if="error"
+            v-if="error && !loadingInstallers"
             class="installer-state"
           >
             <p>{{ t('home.installers.error') }}</p>
@@ -134,10 +127,19 @@
           </div>
 
           <div
-            v-else-if="selectedInstallerTab === 'chrome' || installersForSelectedPlatform.length"
+            v-else-if="loadingInstallers || selectedInstallerTab === 'chrome' || installersForSelectedPlatform.length"
             class="installer-content"
           >
-            <div class="installer-platforms">
+            <span
+              v-if="loadingInstallers"
+              role="status"
+              class="landing-visually-hidden"
+              >{{ t('home.installers.loading') }}</span
+            >
+            <div
+              class="installer-platforms"
+              :inert="loadingInstallers"
+            >
               <LandingButton
                 v-for="tab in installerTabs"
                 :key="tab"
@@ -153,8 +155,21 @@
 
             <div
               class="installer-list"
-              :class="{ 'installer-list-mirrored': hasMirrorForSelectedPlatform }"
+              :class="{
+                'installer-list-mirrored': hasMirrorForSelectedPlatform || (loadingInstallers && selectedInstallerTab !== 'chrome'),
+              }"
+              :aria-busy="loadingInstallers"
             >
+              <template v-if="loadingInstallers && selectedInstallerTab !== 'chrome'">
+                <div
+                  v-for="row in pendingRowCount"
+                  :key="row"
+                  aria-hidden="true"
+                  class="installer-row installer-placeholder"
+                >
+                  <span class="installer-item-info"><span /><span /><span /></span>
+                </div>
+              </template>
               <div
                 v-for="installer in installersForSelectedPlatform"
                 :key="installer.id"
@@ -282,7 +297,10 @@
               </div>
             </div>
 
-            <p class="installer-hint">
+            <p
+              class="installer-hint"
+              :class="{ 'installer-hint-pending': loadingInstallers && !isMounted }"
+            >
               {{ installerPlatformHint }}
             </p>
             <template v-if="selectedInstallerTab === 'android'">
@@ -583,7 +601,13 @@ const { canonicalUrl, ogImage } = useLandingPageSeo({
   ogTitle: () => t('home.seo.ogTitle'),
 });
 
-const installerTabs = computed<TInstallerTab[]>(() => [...selectablePlatforms.value, 'chrome']);
+const loadingInstallers = computed(() => !releaseData.value && (status.value === 'pending' || status.value === 'idle'));
+const installerTabs = computed<TInstallerTab[]>(() => {
+  const platforms = loadingInstallers.value
+    ? INSTALLER_PLATFORM_ORDER.filter((platform) => platform !== 'unknown')
+    : selectablePlatforms.value;
+  return [...platforms, 'chrome'];
+});
 
 const recommendedInstaller = computed<IReleaseInstaller | null>(() => {
   if (!installers.value.length || clientProfile.value.platform === 'unknown') {
@@ -604,6 +628,10 @@ const selectedInstallerTab = computed<TInstallerTab>(() => {
     return 'chrome';
   }
 
+  if (loadingInstallers.value) {
+    return clientProfile.value.platform === 'unknown' ? 'macos' : clientProfile.value.platform;
+  }
+
   const recPlatform = recommendedInstaller.value?.platform ?? 'unknown';
   if (selectablePlatforms.value.includes(recPlatform)) {
     return recPlatform;
@@ -611,6 +639,9 @@ const selectedInstallerTab = computed<TInstallerTab>(() => {
 
   return selectablePlatforms.value[0] ?? 'chrome';
 });
+
+// Reserve x64 and ARM64 rows where usual. The Windows Store link is rendered separately.
+const pendingRowCount = computed(() => (selectedInstallerTab.value === 'windows' || selectedInstallerTab.value === 'linux' ? 2 : 1));
 
 const installersForSelectedPlatform = computed(() =>
   selectedInstallerTab.value === 'chrome' ? [] : selectInstallersForPlatform(installers.value, selectedInstallerTab.value),

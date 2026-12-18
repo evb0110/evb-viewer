@@ -340,6 +340,42 @@ it.each([
     }
 });
 
+it('keeps the Russian Mac installer and browse link in place while release data loads', async () => {
+    const context = await browser.newContext({
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
+        viewport: { width: 1440, height: 960 },
+    });
+    const release = Promise.withResolvers<void>();
+    try {
+        const page = await context.newPage();
+        await page.route('**/api/releases/latest', async (route) => {
+            await release.promise;
+            await route.continue();
+        });
+        const request = page.waitForRequest('**/api/releases/latest');
+        await page.goto(origin + '/ru', { waitUntil: 'domcontentloaded' });
+        await request;
+        await page.evaluate(() => document.fonts.ready.then(() => true));
+        const panel = page.locator('#installers');
+        const positions = () =>
+            panel.evaluate((element) => {
+                const top = element.getBoundingClientRect().top;
+                return ['.installer-platforms', '.installer-list', '.installer-browse'].map((selector) => {
+                    const box = element.querySelector(selector)?.getBoundingClientRect();
+                    return box && [box.top - top, box.height];
+                });
+            });
+        const pending = await positions();
+        expect(await panel.locator('a[download]').count()).toBe(0);
+        release.resolve();
+        await panel.locator('a[download$=".dmg"]').waitFor();
+        expect(pending).toEqual(await positions());
+    } finally {
+        release.resolve();
+        await context.close();
+    }
+});
+
 it('downloads the Android APK through the same-origin redirect without shifting the mobile viewport', async () => {
     const context = await browser.newContext({
         userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
