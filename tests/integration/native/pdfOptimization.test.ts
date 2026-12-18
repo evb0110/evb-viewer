@@ -213,29 +213,29 @@ describe('desktop PDF optimization through the native engine', () => {
         return (await readdir(state.tempRoot)).filter((name) => name.startsWith('engine-'));
     }
 
-    it.each([false, true])('publishes the same Optimize result on repeat runs (linearize %s)', async (linearize) => {
+    it.each([false, true])('publishes the same Optimize result on repeat runs (stripThumbnails %s)', async (stripThumbnails) => {
         const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
-        const inputPath = join(state.tempRoot, `repeat-${String(linearize)}.pdf`);
+        const inputPath = join(state.tempRoot, `repeat-${String(stripThumbnails)}.pdf`);
         await writeFile(inputPath, mixedScanPhotoPdf);
         const input = await readFile(inputPath);
         const run = (attempt: 'first' | 'repeat') =>
             optimizePdfToFile(
                 inputPath,
-                join(state.tempRoot, `repeat-${String(linearize)}-${attempt}.pdf`),
-                { preset: 'blackAndWhite', settings: { linearize } },
+                join(state.tempRoot, `repeat-${String(stripThumbnails)}-${attempt}.pdf`),
+                { preset: 'blackAndWhite', settings: { stripThumbnails } },
                 { requestId: createRequestId(`opt-repeat-${attempt}`) },
             );
         const control = await run('first');
         const repeat = await run('repeat');
         expect(repeat).toEqual({ ...control, path: expect.anything() });
         expect(repeat.outcome).toBe('saved');
-        expect(repeat.diagnostics?.linearizeRequested).toBe(linearize);
+        expect(repeat.diagnostics?.changedPageNumbers.length).toBeGreaterThan(0);
         const [controlBytes, repeatBytes] = await Promise.all([
-            readFile(join(state.tempRoot, `repeat-${String(linearize)}-first.pdf`)),
-            readFile(join(state.tempRoot, `repeat-${String(linearize)}-repeat.pdf`)),
+            readFile(join(state.tempRoot, `repeat-${String(stripThumbnails)}-first.pdf`)),
+            readFile(join(state.tempRoot, `repeat-${String(stripThumbnails)}-repeat.pdf`)),
         ]);
         expect(withoutIds(repeatBytes)).toEqual(withoutIds(controlBytes));
-        expect(await extractText(join(state.tempRoot, `repeat-${String(linearize)}-repeat.pdf`))).toContain(
+        expect(await extractText(join(state.tempRoot, `repeat-${String(stripThumbnails)}-repeat.pdf`))).toContain(
             'Synthetic searchable scan page 2',
         );
         expect(await readFile(inputPath)).toEqual(input);

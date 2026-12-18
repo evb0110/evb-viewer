@@ -318,7 +318,6 @@ const DIAGNOSTICS = {
     losslessJpegStripped: 0,
     losslessBilevelReencoded: 0,
     thumbnailsStripped: 0,
-    linearizeRequested: false,
     changedPageNumbers: [1],
 };
 

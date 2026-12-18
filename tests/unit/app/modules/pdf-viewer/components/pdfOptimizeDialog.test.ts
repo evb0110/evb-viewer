@@ -228,7 +228,6 @@ const READY_CANDIDATE: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }
         losslessJpegStripped: 1,
         losslessBilevelReencoded: 0,
         thumbnailsStripped: 0,
-        linearizeRequested: false,
         changedPageNumbers: [1, 2, 3],
     },
 };
@@ -534,7 +533,6 @@ describe('PdfOptimizeDialog', () => {
                 recompressFlateImages: true,
                 losslessImageOptimization: true,
                 stripThumbnails: false,
-                linearize: false,
             },
         });
 

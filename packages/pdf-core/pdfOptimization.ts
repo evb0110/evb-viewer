@@ -15,7 +15,6 @@ const highQuality = {
     recompressFlateImages: true,
     losslessImageOptimization: true,
     stripThumbnails: false,
-    linearize: false,
 } as const satisfies Readonly<IPdfOptimizeSettings>;
 
 export const PDF_OPTIMIZE_PRESET_SETTINGS = {

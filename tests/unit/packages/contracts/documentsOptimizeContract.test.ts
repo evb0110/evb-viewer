@@ -37,7 +37,6 @@ const diagnostics = {
     losslessJpegStripped: 0,
     losslessBilevelReencoded: 4,
     thumbnailsStripped: 0,
-    linearizeRequested: true,
     changedPageNumbers: [1, 4],
 };
 const sizes = {
@@ -57,7 +56,8 @@ describe('optimize options across IPC', () => {
         { preset: 'custom', settings: { maxDpi: Number.NaN } },
         { preset: 'custom', settings: { imageScale: '0.5' } },
         { preset: 'custom', settings: { jpegQuality: '80' } },
-        { preset: 'custom', settings: { linearize: 1 } },
+        { preset: 'custom', settings: { stripThumbnails: 1 } },
+        { preset: 'custom', settings: { linearize: true } },
         { preset: 'custom', settings: { maxDpi: undefined } },
         { preset: 'custom', settings: { unexpected: true } },
         { preset: 'custom', settings: null },

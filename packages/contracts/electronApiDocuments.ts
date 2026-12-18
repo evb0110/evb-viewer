@@ -247,7 +247,6 @@ export interface IPdfOptimizeSettings {
     losslessImageOptimization: boolean;
     /** Remove pages' embedded `/Thumb` thumbnails. */
     stripThumbnails: boolean;
-    linearize: boolean;
 }
 
 /**
@@ -264,7 +263,6 @@ export const PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA: v.GenericSchema<unknown, Pa
     recompressFlateImages: v.exactOptional(v.boolean()),
     losslessImageOptimization: v.exactOptional(v.boolean()),
     stripThumbnails: v.exactOptional(v.boolean()),
-    linearize: v.exactOptional(v.boolean()),
 });
 
 /** An optimized candidate reports at most this many of its changed pages, for choosing a preview page. */

@@ -48,7 +48,6 @@ pub struct OptimizeOverrides {
     pub recompress_flate_images: Option<bool>,
     pub lossless_image_optimization: Option<bool>,
     pub strip_thumbnails: Option<bool>,
-    pub linearize: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -73,7 +72,6 @@ pub(super) struct Settings {
     pub recompress_flate_images: bool,
     pub lossless_image_optimization: bool,
     pub strip_thumbnails: bool,
-    pub linearize: bool,
 }
 
 impl OptimizeOptions {
@@ -124,7 +122,6 @@ impl OptimizeOptions {
                 && overrides.recompress_flate_images.unwrap_or(!base_lossless),
             lossless_image_optimization: overrides.lossless_image_optimization.unwrap_or(true),
             strip_thumbnails: overrides.strip_thumbnails.unwrap_or(false),
-            linearize: overrides.linearize.unwrap_or(false),
         }
     }
 }

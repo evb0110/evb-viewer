@@ -107,7 +107,7 @@ export type OcrSupersessionPolicy = "missing-only" | "replace-evb" | "replace-al
 
 export type OptimizeColor = "original" | "grayscale" | "blackAndWhite";
 
-export type OptimizeDiagnostics = { replacedPages: number, recompressedImages: number, flateConvertedImages: number, losslessJpegStripped: number, losslessBilevelReencoded: number, thumbnailsStripped: number, linearizeRequested: boolean, changedPageNumbers: Array<number>, };
+export type OptimizeDiagnostics = { replacedPages: number, recompressedImages: number, flateConvertedImages: number, losslessJpegStripped: number, losslessBilevelReencoded: number, thumbnailsStripped: number, changedPageNumbers: Array<number>, };
 
 export type OptimizeMode = "lossless" | "lossy";
 
@@ -115,7 +115,7 @@ export type OptimizeOptions = { preset: OptimizePreset, settings?: OptimizeOverr
 
 export type OptimizeOutcome = "ready" | "not-smaller" | "invalid";
 
-export type OptimizeOverrides = { mode?: OptimizeMode, maxDpi?: number | null, jpegQuality?: number, imageScale?: number, colorMode?: OptimizeColor, scope?: OptimizeScope, recompressFlateImages?: boolean, losslessImageOptimization?: boolean, stripThumbnails?: boolean, linearize?: boolean, };
+export type OptimizeOverrides = { mode?: OptimizeMode, maxDpi?: number | null, jpegQuality?: number, imageScale?: number, colorMode?: OptimizeColor, scope?: OptimizeScope, recompressFlateImages?: boolean, losslessImageOptimization?: boolean, stripThumbnails?: boolean, };
 
 export type OptimizePreset = "lossless" | "highQuality" | "balancedScanned" | "smallScanned" | "blackAndWhite" | "custom";
 

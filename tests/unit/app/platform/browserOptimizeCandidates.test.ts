@@ -212,7 +212,6 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
                     losslessJpegStripped: 3,
                     losslessBilevelReencoded: 1,
                     thumbnailsStripped: 0,
-                    linearizeRequested: false,
                     changedPageNumbers: [2],
                 },
             },
@@ -301,7 +300,6 @@ describe('browser Optimize PDF candidates', () => {
             diagnostics: {
                 losslessJpegStripped: 3,
                 losslessBilevelReencoded: 1,
-                linearizeRequested: false,
                 changedPageNumbers: [2],
             },
         });

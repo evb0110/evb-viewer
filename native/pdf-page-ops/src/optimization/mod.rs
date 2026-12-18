@@ -28,7 +28,6 @@ pub struct OptimizeDiagnostics {
     pub lossless_jpeg_stripped: u32,
     pub lossless_bilevel_reencoded: u32,
     pub thumbnails_stripped: u32,
-    pub linearize_requested: bool,
     pub changed_page_numbers: Vec<u32>,
 }
 
@@ -132,7 +131,6 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     host.progress(total - 3, total)?;
     let mut diagnostics = OptimizeDiagnostics {
         replaced_pages: replaced.len() as u32,
-        linearize_requested: settings.linearize,
         ..Default::default()
     };
     let mut changed = BTreeSet::from_iter(replaced.iter().copied());
