@@ -499,6 +499,14 @@ export async function usingEngineCheckpoint<T>(
                 throw new Error(`Engine checkpoint path is not a private directory: ${directory}`);
             }
         }
+        // Refresh the slot and namespace root on entry (and on interruption) so a
+        // retried job survives an abrupt host exit and a young checkpoint survives
+        // another profile's startup sweep.
+        const refreshTimestamps = async () => {
+            const now = new Date();
+            await Promise.all([utimes(slot, now, now).catch(() => undefined), utimes(tempDir, now, now).catch(() => undefined)]);
+        };
+        await refreshTimestamps();
 
         let completed = false;
         try {
@@ -513,8 +521,7 @@ export async function usingEngineCheckpoint<T>(
                 await rmdir(root).catch(() => undefined);
             } else {
                 // Leave interrupted jobs available for a retry.
-                const now = new Date();
-                await utimes(slot, now, now).catch(() => undefined);
+                await refreshTimestamps();
             }
         }
     } finally {

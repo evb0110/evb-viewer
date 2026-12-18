@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -186,6 +186,66 @@ describe('desktop persistent engine checkpoints (D1 / R02-4 / R05-2)', () => {
         activeRelease.resolve();
         await liveRun;
         expect(existsSync(liveSlot)).toBe(false);
+    });
+
+    it('keeps freshly written retry checkpoints when the host exits before cleanup of a previously aged slot', async () => {
+        let slot = '';
+        let nestedDir = '';
+        await expect(
+            withResumableEngineScratch(
+                djvuJob,
+                [inputA],
+                async (scratch) => {
+                    slot = scratch;
+                    // Rust stores page checkpoints inside an identity-named subdirectory,
+                    // so writing new pages there does not update the outer slot mtime.
+                    nestedDir = join(scratch, 'engine-identity');
+                    await mkdir(nestedDir, { recursive: true });
+                    await writeFile(join(nestedDir, 'page-1'), 'page-1-checkpoint');
+                    throw new Error('interrupted before retry');
+                },
+                { baseDir: root },
+            ),
+        ).rejects.toThrow('interrupted before retry');
+
+        const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000);
+        await utimes(slot, oldDate, oldDate);
+
+        const wroteRetryCheckpoint = Promise.withResolvers<void>();
+        const releaseAbortedHost = Promise.withResolvers<void>();
+        const page4Path = join(nestedDir, 'page-4');
+
+        // Simulate a retry that writes a new checkpoint and then stops before finally runs.
+        const retryRun = withResumableEngineScratch(
+            djvuJob,
+            [inputA],
+            async (scratch) => {
+                expect(scratch).toBe(slot);
+                await writeFile(page4Path, 'page-4-checkpoint');
+                wroteRetryCheckpoint.resolve();
+                await releaseAbortedHost.promise;
+                throw new Error('host stopped before cleanup');
+            },
+            { baseDir: root },
+        );
+
+        await wroteRetryCheckpoint.promise;
+        let deleted = -1;
+        let page4Survived = false;
+        try {
+            // A fresh module instance models a restarted main process with an empty activeSlots set.
+            vi.resetModules();
+            const { sweepStaleManagedScratchTempDirs: freshSweep } = await import('@electron/utils/managedScratchTemp');
+            deleted = await freshSweep(root);
+            page4Survived = existsSync(page4Path);
+        } finally {
+            releaseAbortedHost.resolve();
+            await retryRun.catch(() => undefined);
+            vi.resetModules();
+        }
+
+        expect(deleted).toBe(0);
+        expect(page4Survived).toBe(true);
     });
 
     it('wires convertDjvuPagesToPdf to pass stable resumable scratch separate from outputPath', async () => {
