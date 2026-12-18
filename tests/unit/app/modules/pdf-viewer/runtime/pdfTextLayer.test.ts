@@ -944,6 +944,46 @@ describe('createPdfTextLayer', () => {
         }
     });
 
+    it('fits repeated OCR baselines between rows and reserves space for descenders even after a tall line', async () => {
+        const { container } = createTextLayerContainer();
+        const rows = [
+            { baseline: 90, height: 6 },
+            { baseline: 80, height: 9 },
+            { baseline: 70, height: 6 },
+        ];
+        const textContent: IPdfTextContent = {
+            lang: 'en',
+            styles: { scan: { fontFamily: 'monospace', ascent: 1, descent: -0.001, charWidths: { g: 500, y: 500 } } },
+            items: rows.flatMap(({ baseline, height }) =>
+                [10, 30].map((x) => ({
+                    str: 'gy',
+                    dir: 'ltr',
+                    transform: [10, 0, 0, height, x, baseline],
+                    width: 10,
+                    height,
+                    fontName: 'scan',
+                    hasEOL: x === 30,
+                })),
+            ),
+        };
+        const layer = createPdfTextLayer({
+            textContentSource: textContent,
+            container,
+            viewport: createViewport({ viewBox: [0, 0, 100, 100] }),
+        });
+        await layer.render();
+        for (const [index, span] of layer.textDivs.entries()) {
+            const baseline = 100 - rows[Math.floor(index / 2)]!.baseline;
+            const top = Number.parseFloat(span.style.top);
+            const bottom = top + Number.parseFloat(span.style.getPropertyValue('--font-height'));
+            expect(top).toBeGreaterThan(baseline - 7.5);
+            expect(top).toBeLessThanOrEqual(baseline - 6);
+            expect(bottom).toBeGreaterThan(baseline + 1.5);
+            expect(bottom).toBeLessThan(baseline + 2.5);
+        }
+        layer.cancel();
+    });
+
     it('uses proportional sub-word charWidths for uniform-500 GlyphlessFont OCR layers without altering real monospace fonts', async () => {
         const { container } = createTextLayerContainer();
         const seenSpecs: Array<{ ascent: number; descent: number; charWidths: Readonly<Record<string, number>> }> = [];

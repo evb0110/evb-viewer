@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import type { Page } from 'playwright';
@@ -25,6 +26,51 @@ async function searchFor(page: Page, term: string) {
 }
 
 describe('browser document lifecycle UI', () => {
+    it('anchors a search hit to the saved OCR word on a cropped scan', async () => {
+        const pdf = await PDFDocument.load(await readFile('native/pdf-page-ops/tests/fixtures/ocr/legacy-tesseract-layer.pdf'));
+        // Exercise small print and force visible-text extraction with a crop.
+        const first = pdf.getPage(0);
+        const scale = 0.4;
+        first.scaleContent(scale, scale);
+        first.setCropBox(0, 0, first.getWidth() - 1, first.getHeight() - 1);
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 900 } });
+        try {
+            await openPdfFromChooser(page, {
+                name: 'cropped-scan.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await pdf.save()),
+            });
+            await page.locator('.page_container--rendered canvas').first().waitFor();
+            await searchFor(page, 'line');
+            await page.locator('.document-search-result:visible').first().click();
+            const sheet = page.locator('.page_container[data-page="1"]');
+            const hit = sheet.locator('.pdf-word-box--current, .pdf-search-highlight--current').first();
+            await hit.waitFor({ state: 'visible' });
+            // Independent pdftotext -bbox coordinates for "line" in "Second line of the legacy page".
+            const bounds = await hit.evaluate((element, crop) => {
+                const layer = element.closest('.page_container')!.querySelector('.text-layer')!.getBoundingClientRect();
+                const rect = element.getBoundingClientRect();
+                return {
+                    left: ((rect.left - layer.left) * crop.width) / layer.width,
+                    right: ((rect.right - layer.left) * crop.width) / layer.width,
+                    top: ((layer.bottom - rect.top) * crop.height) / layer.height,
+                    bottom: ((layer.bottom - rect.bottom) * crop.height) / layer.height,
+                };
+            }, first.getCropBox());
+            expect(bounds.left).toBeCloseTo(68.64 * scale, 1);
+            expect(bounds.right).toBeCloseTo(92.16 * scale, 1);
+            // The 14pt line sits on a baseline 31.96pt above the page bottom.
+            // Cover the capitals and leave room for descenders in the same row.
+            const baseline = 31.96 * scale;
+            expect(bounds.top - baseline).toBeGreaterThan(13 * scale);
+            expect(bounds.top - baseline).toBeLessThan(16 * scale);
+            expect(baseline - bounds.bottom).toBeGreaterThan(3 * scale);
+            expect(baseline - bounds.bottom).toBeLessThan(6 * scale);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('distinguishes the selected sidebar tab in forced colors after focus moves into search', async () => {
         const page = await lifecycle.browser.newPage({ forcedColors: 'active', viewport: { width: 1440, height: 900 } });
         try {

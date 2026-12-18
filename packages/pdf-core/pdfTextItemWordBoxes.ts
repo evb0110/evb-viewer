@@ -1,6 +1,7 @@
 import type { IOcrWord } from '@contracts/shared';
 import { hasRightToLeftSearchText } from '@pdf-core/pdfSearchAlgorithms';
 import { canAttachWordsToCanonicalText, type IPdfPageViewBox } from '@pdf-core/pdfTextGeometry';
+import { isUniformGlyphlessOcrStyle, type IPdfTextRunStyle } from '@pdf-core/pdfTextItems';
 
 export interface IPdfPositionedTextItem {
     readonly str: string;
@@ -12,11 +13,6 @@ export interface IPdfPositionedTextItem {
     readonly hasEOL?: boolean | undefined;
 }
 
-export interface IPdfPositionedTextStyle {
-    readonly fontFamily?: string | undefined;
-    readonly vertical?: boolean | undefined;
-}
-
 export interface IPdfTextItemWordBoxResult {
     readonly words: IOcrWord[];
     readonly pageWidth: number;
@@ -25,7 +21,7 @@ export interface IPdfTextItemWordBoxResult {
 }
 
 export interface IPdfTextItemWordBoxBuilder {
-    push(item: IPdfPositionedTextItem, style?: IPdfPositionedTextStyle): void;
+    push(item: IPdfPositionedTextItem, style?: IPdfTextRunStyle): void;
     carryRejectedLineBreak(): void;
     finish(canonicalText: string): IPdfTextItemWordBoxResult | undefined;
 }
@@ -219,7 +215,9 @@ export function createPdfTextItemWordBoxBuilder(pageBox: IPdfPageViewBox): IPdfT
                 flushPendingGlyphRun();
                 return;
             }
-            if (hasRightToLeftSearchText(str)) {
+            // Search can receive a whole OCR line with one width. Splitting it
+            // by character count would override the text layer's per-word positions.
+            if (hasRightToLeftSearchText(str) || isUniformGlyphlessOcrStyle(style)) {
                 disable();
                 return;
             }
