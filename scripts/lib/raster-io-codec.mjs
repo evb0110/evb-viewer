@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
 const FIXTURE_CODEC_BINARY = process.platform === 'win32' ? 'fixture-codec.exe' : 'fixture-codec';
@@ -67,12 +68,27 @@ function copyToOwnedBytes(bytes) {
  */
 function runFixtureCodec(op, input) {
     const binaryPath = resolveFixtureCodecPath();
-    const result = spawnSync(binaryPath, [op], {
-        input,
-        maxBuffer: MAX_CODEC_STDIO_BYTES,
-        timeout: CODEC_TIMEOUT_MS,
-        windowsHide: true,
-    });
+    // macOS can leave a large spawnSync stdin pipe open after the last byte.
+    // A regular file gives the codec a definite EOF on every platform.
+    const directory = mkdtempSync(resolve(tmpdir(), 'evb-fixture-codec-'));
+    let result;
+    try {
+        const path = resolve(directory, 'input');
+        writeFileSync(path, input);
+        const fd = openSync(path, 'r');
+        try {
+            result = spawnSync(binaryPath, [op], {
+                stdio: [fd, 'pipe', 'pipe'],
+                maxBuffer: MAX_CODEC_STDIO_BYTES,
+                timeout: CODEC_TIMEOUT_MS,
+                windowsHide: true,
+            });
+        } finally {
+            closeSync(fd);
+        }
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
     if (result.error) {
         const errno = /** @type {NodeJS.ErrnoException} */ (result.error);
         if (errno.code === 'ENOENT') {
@@ -100,10 +116,10 @@ function parseDecodedPngResponse(raw) {
     const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
     const width = view.getUint32(0, true);
     const height = view.getUint32(4, true);
-    const depth = raw[8];
-    const channels = raw[9];
-    const flags = raw[10];
-    const resUnit = raw[11];
+    const depth = view.getUint8(8);
+    const channels = view.getUint8(9);
+    const flags = view.getUint8(10);
+    const resUnit = view.getUint8(11);
     const resX = view.getUint32(12, true);
     const resY = view.getUint32(16, true);
     const paletteEntries = view.getUint16(20, true);
@@ -121,10 +137,7 @@ function parseDecodedPngResponse(raw) {
         const stride = paletteHasAlpha ? 4 : 3;
         palette = [];
         for (let index = 0; index < paletteEntries; index += 1) {
-            const entry = paletteHasAlpha
-                ? [raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3]]
-                : [raw[offset], raw[offset + 1], raw[offset + 2]];
-            palette.push(entry);
+            palette.push(Array.from(raw.subarray(offset, offset + stride)));
             offset += stride;
         }
     }
@@ -184,8 +197,7 @@ function buildEncodePngPayload(image, options) {
     const paletteStride = paletteHasAlpha ? 4 : 3;
     const paletteBytes = new Uint8Array(paletteEntries * paletteStride);
     if (palette) {
-        for (let index = 0; index < paletteEntries; index += 1) {
-            const entry = palette[index];
+        for (const [index, entry] of palette.entries()) {
             const dst = index * paletteStride;
             paletteBytes[dst] = entry[0] ?? 0;
             paletteBytes[dst + 1] = entry[1] ?? 0;
@@ -205,8 +217,8 @@ function buildEncodePngPayload(image, options) {
         } else {
             pixelBytes = new Uint8Array(samples.byteLength);
             const sampleView = new DataView(pixelBytes.buffer);
-            for (let index = 0; index < samples.length; index += 1) {
-                sampleView.setUint16(index * 2, samples[index], true);
+            for (const [index, sample] of samples.entries()) {
+                sampleView.setUint16(index * 2, sample, true);
             }
         }
     } else if (image.data instanceof Uint8Array) {
@@ -217,6 +229,7 @@ function buildEncodePngPayload(image, options) {
         pixelBytes = Uint8Array.from(image.data);
     }
 
+    /** @type {Array<[Uint8Array, Uint8Array]>} */
     const textEntries = image.text
         ? Object.entries(image.text).map(([key, val]) => [textEncoder.encode(key), textEncoder.encode(val)])
         : [];
@@ -279,7 +292,7 @@ function parseDecodedTiffResponse(raw) {
         const resolutionUnit = view.getUint16(offset + 12, true);
         const predictor = view.getUint16(offset + 14, true);
         const rowsPerStrip = view.getUint32(offset + 16, true);
-        const hasDpi = raw[offset + 20];
+        const hasDpi = view.getUint8(offset + 20);
         const xNum = view.getUint32(offset + 21, true);
         const xDen = view.getUint32(offset + 25, true);
         const yNum = view.getUint32(offset + 29, true);
@@ -351,7 +364,10 @@ function buildEncodeTiffPayload(pixels, width, height, options = {}) {
     const hasDpi = options.dpiX !== undefined || options.dpiY !== undefined || options.resolutionUnit !== undefined;
     const unit = options.resolutionUnit ?? (hasDpi ? 2 : 0);
     const dpiScale = 10_000;
-    /** @param {number | undefined} value */
+    /**
+     * @param {number | undefined} value
+     * @returns {[number, number]}
+     */
     const encodeRational = (value) => {
         if (value === undefined) {
             return [0, 0];
