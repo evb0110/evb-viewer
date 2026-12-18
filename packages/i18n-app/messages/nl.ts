@@ -619,6 +619,8 @@ export default {
         alertChannel: 'Documenten en updates',
         engineFinished: 'Document verwerkt',
         engineReview: 'Scan klaar voor controle',
+        engineReviewUnavailable:
+            'De controle van de scanopschoning kon niet worden hersteld. Uw PDF is ongewijzigd. Open Scanopschoning om deze opnieuw te analyseren.',
         engineFailed: 'Verwerking mislukt',
         enginePaused: 'Verwerking gepauzeerd',
         engineInterrupted: 'Verwerking onderbroken. Controleer bij herhaling de batterijbeperkingen voor EVB Viewer in Android.',

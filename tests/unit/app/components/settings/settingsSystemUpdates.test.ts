@@ -98,10 +98,14 @@ it('checks beyond a staged web update and leaves the system install retry under 
     expect(install).not.toHaveBeenCalled();
     await push({ phase: 'checking' });
     expect(button('updates.checkingAction').disabled).toBe(true);
+    button('updates.checkingAction').click();
+    await push({ phase: 'checking', origin: 'auto', requestedHere: false });
+    button('settings.checkForUpdates').click();
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
     await push({ phase: 'downloading', origin: 'auto', androidPayload: 'web', percent: 12 });
     expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('12');
     button('settings.checkForUpdates').click();
-    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(3));
     await push({ phase: 'available' });
     button('updates.downloadAction').click();
     expect(download).toHaveBeenCalledOnce();

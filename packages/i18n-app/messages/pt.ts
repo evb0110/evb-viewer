@@ -621,6 +621,8 @@ export default {
         alertChannel: 'Documentos e atualizações',
         engineFinished: 'Processamento concluído',
         engineReview: 'Digitalização pronta para revisão',
+        engineReviewUnavailable:
+            'Não foi possível restaurar a revisão da limpeza de digitalizações. O PDF não foi alterado. Abra a Limpeza de digitalizações para o analisar novamente.',
         engineFailed: 'Falha ao processar o documento',
         enginePaused: 'Processamento em pausa',
         engineInterrupted:

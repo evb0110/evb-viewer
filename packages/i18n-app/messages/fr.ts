@@ -617,6 +617,8 @@ export default {
         alertChannel: 'Documents et mises à jour',
         engineFinished: 'Traitement terminé',
         engineReview: 'Numérisation à vérifier',
+        engineReviewUnavailable:
+            'Impossible de restaurer la vérification du nettoyage des scans. Votre PDF n’a pas été modifié. Ouvrez le Nettoyage des scans pour l’analyser à nouveau.',
         engineFailed: 'Échec du traitement',
         enginePaused: 'Traitement suspendu',
         engineInterrupted:

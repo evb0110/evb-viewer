@@ -616,6 +616,8 @@ export default {
         alertChannel: 'Documentos y actualizaciones',
         engineFinished: 'Procesamiento completado',
         engineReview: 'Escaneo listo para revisar',
+        engineReviewUnavailable:
+            'No se pudo restaurar la revisión de la limpieza de escaneos. Tu PDF no ha cambiado. Abre Limpieza de escaneos para analizarlo de nuevo.',
         engineFailed: 'Error al procesar el documento',
         enginePaused: 'Procesamiento en pausa',
         engineInterrupted: 'Se interrumpió el proceso. Si vuelve a ocurrir, revisa las restricciones de batería de EVB Viewer en Android.',

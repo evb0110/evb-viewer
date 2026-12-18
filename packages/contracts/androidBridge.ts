@@ -122,7 +122,7 @@ export const ANDROID_BRIDGE_METHODS = {
     cancelEngine: { input: jobKey, output: empty },
     acknowledgeEngine: { input: jobKey, output: empty },
     promptEngine: {
-        input: v.strictObject({ reason: v.picklist([...pauseReasons, 'complete', 'failed', 'review']) }),
+        input: v.strictObject({ reason: v.picklist([...pauseReasons, 'complete', 'failed', 'review-unavailable']) }),
         output: v.strictObject({ action: v.picklist(['resume', 'discard', 'ok', 'later']) }),
     },
     getUpdateChannel: { input: empty, output: v.strictObject(updateChannelStateSchema.entries) },

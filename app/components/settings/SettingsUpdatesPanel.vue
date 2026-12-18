@@ -9,7 +9,9 @@
                 :group-label="t('updates.channel')"
                 :model-value="channelState.channel"
                 :items="channelOptions"
-                :disabled="isChangingChannel || isCheckInProgress || status.phase === 'downloading' || status.phase === 'installing'"
+                :disabled="
+                    isChangingChannel || status.phase === 'checking' || status.phase === 'downloading' || status.phase === 'installing'
+                "
                 @update:model-value="selectChannel"
             />
         </SettingsFormField>
