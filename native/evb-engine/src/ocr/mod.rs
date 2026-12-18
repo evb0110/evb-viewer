@@ -36,6 +36,35 @@ const MAX_RENDER_DPI: u32 = 1_200;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// Thread budget of one page recognized on the calling thread. `evb-ml`
+/// data-parallel loops would otherwise fan out on the process-wide Rayon pool,
+/// so one worker would still run a recognition thread per core.
+struct PageThreads {
+    count: usize,
+    #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+    pool: rayon::ThreadPool,
+}
+
+impl PageThreads {
+    fn new(count: usize) -> Result<Self> {
+        Ok(Self {
+            count,
+            #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+            pool: rayon::ThreadPoolBuilder::new()
+                .num_threads(count)
+                .thread_name(|index| format!("evb-ocr-page-{index}"))
+                .build()?,
+        })
+    }
+
+    fn run<R: Send>(&self, recognize: impl FnOnce(usize) -> R + Send) -> R {
+        #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+        return self.pool.install(|| recognize(self.count));
+        #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
+        recognize(self.count)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
@@ -447,7 +476,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                   init_diags: Vec<OcrDiagnostic>,
                                   result: std::result::Result<PageCpuOutcome, String>,
                                   pdf: &mut OcrPdfSession<'_, _>,
-                                  page_threads: usize,
+                                  page_threads: &PageThreads,
                                   completed: &mut u32|
          -> Result<()> {
             let mut current = result;
@@ -470,29 +499,27 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         detected_turn,
                     }) => {
                         current = match pdf.prepare_page_raster(page.page_number, lifted_dpi) {
-                            Ok(prepared) => recognize_page_cpu(
-                                page,
-                                prepared,
-                                lifted_dpi,
-                                1,
-                                detected_turn,
-                                init_diags.clone(),
-                                &config,
-                                &model_store,
-                                page_threads,
-                            ),
+                            Ok(prepared) => page_threads.run(|threads| {
+                                recognize_page_cpu(
+                                    page,
+                                    prepared,
+                                    lifted_dpi,
+                                    1,
+                                    detected_turn,
+                                    init_diags.clone(),
+                                    &config,
+                                    &model_store,
+                                    threads,
+                                )
+                            }),
                             Err(err) => Err(err.to_string()),
                         };
                     }
                     Ok(PageCpuOutcome::NeedsEarlyPrint(resume)) => {
                         ensure_early_print_loaded(host, &model_store, &resume.languages)?;
-                        current = resume_early_print_page(
-                            page,
-                            *resume,
-                            &config,
-                            &model_store,
-                            page_threads,
-                        );
+                        current = page_threads.run(|threads| {
+                            resume_early_print_page(page, *resume, &config, &model_store, threads)
+                        });
                     }
                     Err(err) => {
                         page_errors.insert(ord_idx, format!("Page {}: {err}", page.page_number));
@@ -513,6 +540,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
         if use_streaming_pool {
             let lane_count = workers.min(ordered.len());
+            let continuation_threads = PageThreads::new(1)?;
             let (done_tx, done_rx) = std::sync::mpsc::channel::<(
                 usize,
                 &PolicyPageRequest,
@@ -537,7 +565,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                 init_diags,
                                 result,
                                 &mut pdf,
-                                1,
+                                &continuation_threads,
                                 &mut completed,
                             ) {
                                 stream_res = Err(err);
@@ -547,7 +575,11 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         if stream_res.is_err() {
                             break;
                         }
-                        if in_flight < lane_count && next_submit < ordered_ref.len() {
+                        // Re-read the host allowance on every admission: Android lowers it
+                        // mid-job under thermal pressure. Pages already admitted drain;
+                        // new pages wait until the in-flight count is under the current cap.
+                        let admit_cap = host.workers().clamp(1, lane_count);
+                        if in_flight < admit_cap && next_submit < ordered_ref.len() {
                             if let Err(err) = host.progress(completed, requested_pages) {
                                 stream_res = Err(Box::new(err));
                                 break;
@@ -568,7 +600,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                                         init_diags,
                                         result,
                                         &mut pdf,
-                                        1,
+                                        &continuation_threads,
                                         &mut completed,
                                     ) {
                                         stream_res = Err(err);
@@ -704,22 +736,24 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         }
 
         if !use_streaming_pool {
-            let page_threads = if ordered.len() == 1 { workers } else { 1 };
+            let page_threads = PageThreads::new(if ordered.len() == 1 { workers } else { 1 })?;
             for (ord_idx, page) in ordered.iter().enumerate() {
                 host.progress(completed, requested_pages)?;
                 let (page_dpi, init_diags, prepared) = prepare_page(&mut pdf, page);
                 let result = match prepared {
-                    Ok(raster) => recognize_page_cpu(
-                        page,
-                        raster,
-                        page_dpi,
-                        0,
-                        None,
-                        init_diags.clone(),
-                        &config,
-                        &model_store,
-                        page_threads,
-                    ),
+                    Ok(raster) => page_threads.run(|threads| {
+                        recognize_page_cpu(
+                            page,
+                            raster,
+                            page_dpi,
+                            0,
+                            None,
+                            init_diags.clone(),
+                            &config,
+                            &model_store,
+                            threads,
+                        )
+                    }),
                     Err(err) => Err(err),
                 };
                 finish_outcome(
@@ -728,7 +762,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     init_diags,
                     result,
                     &mut pdf,
-                    page_threads,
+                    &page_threads,
                     &mut completed,
                 )?;
             }
