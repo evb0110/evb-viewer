@@ -122,6 +122,130 @@ fn scan_and_resume() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn detect_reuses_preserved_checkpoints_without_reanalyzing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+
+    struct TrackingHost {
+        dir: PathBuf,
+        src: PathBuf,
+        cancel_after_progress: Option<u32>,
+        writes: RefCell<Vec<String>>,
+        progress_events: RefCell<Vec<(u32, u32)>>,
+    }
+
+    impl Host for TrackingHost {
+        fn input_len(&self, _i: usize) -> io::Result<u64> {
+            Ok(fs::metadata(&self.src)?.len())
+        }
+        fn read_at(&self, _i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            let mut f = File::open(&self.src)?;
+            f.seek(SeekFrom::Start(o))?;
+            f.read_exact(b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            self.writes.borrow_mut().push(n.to_owned());
+            Ok(Box::new(File::create(self.dir.join(n))?))
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.dir
+                .join(n)
+                .exists()
+                .then(|| fs::read(self.dir.join(n)))
+                .transpose()
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            fs::rename(self.dir.join(a), self.dir.join(b))
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            fs::remove_file(self.dir.join(n))
+        }
+        fn progress(&self, c: u32, t: u32) -> io::Result<()> {
+            self.progress_events.borrow_mut().push((c, t));
+            if self.cancel_after_progress == Some(c) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("scan-detect-resume-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir)?;
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/electron/document-ops-cleanup-two.pdf");
+    let settings = serde_json::json!({"layoutMode":"auto","outputMode":"auto","crop":true,"matchPageSize":true,"pageAlignment":"ink","marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+    let opts = DetectOptions { settings };
+
+    // 1. Interrupt after page 1 finishes analysis.
+    let first = TrackingHost {
+        dir: dir.clone(),
+        src: src.clone(),
+        cancel_after_progress: Some(1),
+        writes: RefCell::new(Vec::new()),
+        progress_events: RefCell::new(Vec::new()),
+    };
+    assert!(detect(&first, &opts).is_err());
+    assert!(first
+        .writes
+        .borrow()
+        .iter()
+        .any(|w| w.starts_with("analysis-false-0-")));
+
+    // 2. Resume to completion: page 0 analysis is reused without recomputing it.
+    let resumed = TrackingHost {
+        dir: dir.clone(),
+        src: src.clone(),
+        cancel_after_progress: None,
+        writes: RefCell::new(Vec::new()),
+        progress_events: RefCell::new(Vec::new()),
+    };
+    let report_resumed = detect(&resumed, &opts)?;
+    assert_eq!(report_resumed.page_count, 2);
+    assert!(
+        !resumed
+            .writes
+            .borrow()
+            .iter()
+            .any(|w| w.starts_with("analysis-false-0-")),
+        "resumed run must not re-analyze page 0: {:?}",
+        resumed.writes.borrow()
+    );
+    let record0_before = fs::read(dir.join("record-0"))?;
+    let record1_before = fs::read(dir.join("record-1"))?;
+    let output_before = fs::read(dir.join("output"))?;
+
+    // 3. Replay with all record-* preserved: zero analysis or record-* overwrites.
+    let replay = TrackingHost {
+        dir: dir.clone(),
+        src: src.clone(),
+        cancel_after_progress: None,
+        writes: RefCell::new(Vec::new()),
+        progress_events: RefCell::new(Vec::new()),
+    };
+    let report_replay = detect(&replay, &opts)?;
+    assert_eq!(report_replay.page_count, 2);
+    assert_eq!(
+        report_replay.placement_anchor_summary,
+        report_resumed.placement_anchor_summary
+    );
+    assert_eq!(
+        replay.writes.borrow().as_slice(),
+        ["output"],
+        "preserved window records must not be re-analyzed or overwritten"
+    );
+    assert_eq!(fs::read(dir.join("record-0"))?, record0_before);
+    assert_eq!(fs::read(dir.join("record-1"))?, record1_before);
+    assert_eq!(fs::read(dir.join("output"))?, output_before);
+
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[test]
 fn zoom_replays_one_viewport_on_the_source_grid() -> Result<(), Box<dyn std::error::Error>> {
     let host = Files {
         dir: std::env::temp_dir().join(format!("scan-tile-{}", std::process::id())),

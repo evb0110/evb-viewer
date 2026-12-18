@@ -63,6 +63,18 @@ describe('browser document lifecycle UI', () => {
                 },
             });
             const page = await context.newPage();
+            const prefetch = Promise.withResolvers<void>();
+            const awayLoaded = Promise.withResolvers<void>();
+            if (historyBrowser) {
+                // Finish the real engine response after pagehide. A frozen page
+                // cannot consume it and would be evicted from the history cache.
+                await context.route('**/evb-engine.wasm', async (route) => {
+                    const response = await route.fetch();
+                    prefetch.resolve();
+                    await awayLoaded.promise;
+                    await route.fulfill({ response });
+                });
+            }
             const settingsKey = 'evb-viewer:browser:settings';
             const cookieKey = 'evb_viewer_settings';
             const supported = JSON.stringify(
@@ -223,7 +235,9 @@ describe('browser document lifecycle UI', () => {
                     // Resume the original page from the history cache after another
                     // page writes newer settings. A reload would lose this listener
                     // and cannot satisfy the persisted pageshow assertion.
+                    await prefetch.promise;
                     await page.goto(away);
+                    awayLoaded.resolve();
                     await second.evaluate(({ key, value }) => localStorage.setItem(key, value), {
                         key: settingsKey,
                         value: future,
@@ -293,6 +307,7 @@ describe('browser document lifecycle UI', () => {
                 }
                 expect((await capture('passed')).diagnosticsRequests).toEqual([]);
             } finally {
+                awayLoaded.resolve();
                 try {
                     await capture('final');
                 } finally {
