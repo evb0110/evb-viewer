@@ -41,6 +41,7 @@ private fun File.resultFile(relative: String): File {
 internal class EngineJobs(
     private val root: File,
     private val runtime: IEngineRuntime,
+    private val availableMemoryBytes: () -> Long,
     private val model: (String) -> File,
 ) {
     private var state: JSONObject? = null
@@ -146,6 +147,7 @@ internal class EngineJobs(
             }
             val scratch = dir.resolve("scratch").apply { mkdirs() }
             val request = JSONObject().put("inputs", inputs).put("scratch", scratch.absolutePath)
+                .put("memoryMb", availableMemoryBytes() / (1024 * 1024))
                 .put("job", JSONObject().put("kind", run.getString("kind")).put("options", job.get("options")))
             synchronized(this) { if (state !== run) return }
             val response = runtime.execute(attempt, request) { completed, total ->

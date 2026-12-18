@@ -1,5 +1,6 @@
 package com.evbviewer.app.engine
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -27,7 +28,7 @@ import org.json.JSONObject
 class EngineService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val runtime by lazy { NativeEngine() }
-    private val jobs by lazy { EngineJobs(jobRoot, runtime, models()::verified) }
+    private val jobs by lazy { EngineJobs(jobRoot, runtime, ::availableMemoryBytes, models()::verified) }
     private val notifications by lazy { requireNotNull(getSystemService(NotificationManager::class.java)) }
     private val power by lazy { requireNotNull(getSystemService(PowerManager::class.java)) }
     private val wake by lazy { power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EVB:DocumentJob") }
@@ -56,6 +57,12 @@ class EngineService : Service() {
             addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED)
             addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    private fun availableMemoryBytes(): Long {
+        val info = ActivityManager.MemoryInfo()
+        requireNotNull(getSystemService(ActivityManager::class.java)).getMemoryInfo(info)
+        return info.availMem
     }
 
     private fun changed() = sendBroadcast(Intent(CHANGED).setPackage(packageName))

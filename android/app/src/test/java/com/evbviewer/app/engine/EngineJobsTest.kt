@@ -15,9 +15,11 @@ class EngineJobsTest {
     private val id = UUID.randomUUID().toString()
     private val root get() = tmp.root.resolve("jobs")
     private val dir get() = root.resolve(id)
+    private val availableMemoryBytes = { 731L * 1024 * 1024 + 512 }
     private val runtime = object : IEngineRuntime {
         var onProgress: () -> Unit = {}
         var output: String? = "nested/output.pdf"
+        var memoryMb = 0L
         override fun cancel(attempt: Long) = Unit
         override fun setConcurrency(limit: Int) = Unit
         override fun execute(attempt: Long, request: JSONObject, progress: (Int, Int) -> Unit): JSONObject {
@@ -27,6 +29,7 @@ class EngineJobsTest {
             result.parentFile!!.mkdirs()
             assertEquals("images-to-pdf", request.getJSONObject("job").getString("kind"))
             assertEquals(2, request.getJSONObject("job").getJSONObject("options").getInt("pages"))
+            memoryMb = request.optLong("memoryMb")
             result.writeText(File(inputs.getString(0)).readText())
             progress(1, 2)
             onProgress()
@@ -36,7 +39,7 @@ class EngineJobsTest {
                 JSONObject().put("output", output ?: JSONObject.NULL).put("report", "done"))
         }
     }
-    private fun service() = EngineJobs(root, runtime) { error("Unexpected model") }.also { it.recover() }
+    private fun service() = EngineJobs(root, runtime, availableMemoryBytes) { error("Unexpected model") }.also { it.recover() }
     private fun stage(kind: String = "images-to-pdf") {
         val staging = tmp.root.resolve("staging/$id")
         staging.mkdirs()
@@ -64,6 +67,7 @@ class EngineJobsTest {
         restarted.resume(id)
         val progress = mutableListOf<Int>()
         restarted.execute(id) { completed, total -> progress.add(100 * completed / total) }
+        assertEquals(731L, runtime.memoryMb)
         assertEquals(listOf(50, 100), progress)
         val reconnected = service()
         assertEquals("complete", JSONObject(reconnected.status()).getString("phase"))
@@ -134,7 +138,7 @@ class EngineJobsTest {
                 return JSONObject("""{"type":"result","result":{"output":null,"report":{"recognizedPages":0}}}""")
             }
         }
-        val jobs = EngineJobs(root, ocr) { code -> store.resolve(code).also { require(it.isFile) } }
+        val jobs = EngineJobs(root, ocr, availableMemoryBytes) { code -> store.resolve(code).also { require(it.isFile) } }
         val staging = tmp.root.resolve("staging/$id")
         staging.mkdirs()
         staging.resolve("input-0").writeText("first")
@@ -177,7 +181,7 @@ class EngineJobsTest {
             }
         }
         var blockVerification = true
-        val jobs = EngineJobs(root, ocr) { code ->
+        val jobs = EngineJobs(root, ocr, availableMemoryBytes) { code ->
             if (blockVerification) {
                 enteredVerification.countDown()
                 assertTrue(releaseVerification.await(5, TimeUnit.SECONDS))

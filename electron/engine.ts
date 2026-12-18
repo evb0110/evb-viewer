@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants, copyFile, rename, rm } from 'node:fs/promises';
-import { availableParallelism, freemem } from 'node:os';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Job, JobResult, Request } from '@contracts/engine.generated';
@@ -164,7 +164,7 @@ function createRunner(getProcess: typeof processFor) {
                     inputs: [...inputs],
                     scratch,
                     cores: availableParallelism(),
-                    memoryMb: Math.floor(freemem() / (1024 * 1024)),
+                    memoryMb: Math.floor(process.availableMemory() / (1024 * 1024)),
                 },
                 options,
             );
