@@ -719,7 +719,9 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         });
         assertPdfHasBytes(size);
 
-        if (size > maxInMemoryPdfBytes) {
+        // Desktop viewer queries use the native engine and the working copy's
+        // revision. A Blob would send even a tiny PDF to the web-only engine.
+        if (state.isElectron.value || size > maxInMemoryPdfBytes) {
             logPdfRenderTrace('pdf-open-source-ready', {
                 sourceId,
                 ...traceContext,
@@ -885,7 +887,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             });
             return null;
         }
-        // On a large path-backed (>512 MiB) open into an empty tab there is no active
+        // On a large document open into an empty tab there is no active
         // validated document to preserve, so launch opening validation concurrently with
         // publishLoadedPdfState so document initialization overlaps the single shared
         // native opening geometry walk while commitPdfLoadedOpeningPageGeometry keeps
@@ -893,7 +895,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         const hasValidatedActiveDocument =
             (state.workingCopyPath.value !== null && state.workingCopyPath.value !== unvalidatedPublishedWorkingPath) ||
             (state.pdfSrc.value !== null && unvalidatedPublishedWorkingPath === null);
-        const overlapValidationWithPageLoad = nextState.pdfData === null && !hasValidatedActiveDocument;
+        const overlapValidationWithPageLoad = !hasValidatedActiveDocument && (getLoadedPdfFileSize(nextState) ?? 0) > maxInMemoryPdfBytes;
         const validationPromise = validatePdfRevision(
             validationRevision,
             () => getDocumentPdfCapability().validatePdfPath(path, { purpose: 'opening' }),
