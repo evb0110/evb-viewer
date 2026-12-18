@@ -123,6 +123,13 @@ export default {
             selectLabel: 'Installer selecteren',
             details: '{name} · {size}',
             downloadSelected: 'Geselecteerde installer downloaden',
+            stableRelease: 'Stabiele versie op GitHub',
+            nightly: {
+                title: 'Nightly-downloads',
+                hint: 'Testversies kunnen fouten bevatten. Kies voor dagelijks gebruik de reguliere download hierboven.',
+                androidHint: 'Op Android kun je pas weer een stabiele versie installeren als die nieuwer is dan de geïnstalleerde Nightly.',
+                all: 'Alle Nightly-downloads en versienotities op GitHub',
+            },
             noArtifacts: 'Geen installerartefacten gevonden in de nieuwste release.',
             recommended: 'Aanbevolen',
             mirror: 'Mirror',

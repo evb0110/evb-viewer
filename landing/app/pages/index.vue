@@ -323,13 +323,56 @@
             <p>{{ t('home.installers.noArtifacts') }}</p>
           </div>
 
+          <details
+            class="nightly-downloads"
+            @toggle="onNightlyToggle"
+          >
+            <summary>{{ t('home.installers.nightly.title') }}</summary>
+            <p>{{ t('home.installers.nightly.hint') }}</p>
+            <p v-if="selectedInstallerTab === 'android'">{{ t('home.installers.nightly.androidHint') }}</p>
+            <div aria-live="polite">
+              <p v-if="nightlyStatus === 'pending'">{{ t('home.installers.loading') }}</p>
+              <template v-else-if="nightlyStatus === 'error'">
+                <p>{{ t('home.installers.error') }}</p>
+                <button
+                  type="button"
+                  @click="refreshNightly()"
+                  >{{ t('home.installers.retry') }}</button
+                >
+              </template>
+              <template v-else-if="nightlyStatus === 'success' && nightly">
+                <ul v-if="nightlyInstallers.length">
+                  <li
+                    v-for="installer in nightlyInstallers"
+                    :key="installer.id"
+                  >
+                    <a
+                      :href="installerDownloadHref(installer)"
+                      :download="installer.name"
+                      :aria-label="`Nightly: ${downloadAriaLabel(installer)}`"
+                    >
+                      {{ downloadAriaLabel(installer) }} · {{ formatFileSize(installer.size) }}
+                    </a>
+                  </li>
+                </ul>
+                <a
+                  :href="nightly.release.htmlUrl"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {{ t('home.installers.nightly.all') }} ({{ nightly.release.tag }})
+                </a>
+              </template>
+            </div>
+          </details>
+
           <NuxtLink
             class="installer-browse"
-            :to="fallbackReleaseUrl"
+            :to="releaseData?.release.htmlUrl ?? `${GITHUB_REPOSITORY_URL}/releases/latest`"
             target="_blank"
             rel="noreferrer"
           >
-            {{ t('home.hero.browseInstallers') }}
+            {{ t('home.installers.stableRelease') }}
             <AppIcon
               name="i-ph-arrow-right"
               class="installer-browse-icon"
@@ -469,6 +512,7 @@ import {
   parsePlatformHint,
   recommendInstaller,
   detectBrowserOnlyPlatform,
+  type ILatestReleaseResponse,
   type IReleaseInstaller,
   type TReleaseArch,
   type IUserAgentProfile,
@@ -590,6 +634,22 @@ const browserOnlyWebAppHint = computed(() => {
 
 const { data: releaseData, error, refresh, status } = await useLandingRelease();
 
+// Nightly is an explicit opt-in: never use its response for Stable downloads or prefetch it on page load.
+const {
+  data: nightly,
+  status: nightlyStatus,
+  refresh: refreshNightly,
+} = useAsyncData(
+  'landing-nightly-downloads',
+  () => $fetch<ILatestReleaseResponse>('/api/releases/latest', { query: { channel: 'nightly' }, retry: 0 }),
+  { server: false, immediate: false },
+);
+function onNightlyToggle(event: Event) {
+  if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open && nightlyStatus.value === 'idle') {
+    void refreshNightly();
+  }
+}
+
 // Paint only labels before hydration. The live response alone supplies download targets.
 const versionKey = 'evb-landing-version';
 useHead({
@@ -692,6 +752,10 @@ const pendingRowCount = computed(() => (selectedInstallerTab.value === 'windows'
 
 const installersForSelectedPlatform = computed(() =>
   selectedInstallerTab.value === 'chrome' ? [] : selectInstallersForPlatform(installers.value, selectedInstallerTab.value),
+);
+
+const nightlyInstallers = computed(() =>
+  selectedInstallerTab.value === 'chrome' ? [] : selectInstallersForPlatform(nightly.value?.assets ?? [], selectedInstallerTab.value),
 );
 
 // The mirror column is reserved for the whole list so every download chip lands
@@ -955,6 +1019,41 @@ async function refreshReleaseData() {
 </script>
 
 <style scoped>
+.nightly-downloads {
+  border-top: 1px solid var(--landing-border);
+  margin-top: 1rem;
+  padding-top: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.nightly-downloads summary {
+  width: fit-content;
+  padding: 0.75rem 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nightly-downloads p {
+  margin: 0.25rem 0 0.5rem;
+}
+
+.nightly-downloads ul {
+  margin: 0.25rem 0;
+  padding-inline-start: 1.25rem;
+}
+
+.nightly-downloads a,
+.nightly-downloads button {
+  display: inline-block;
+  padding-block: 0.5rem;
+}
+
+.nightly-downloads a {
+  color: var(--landing-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 /* Narrow windows keep the browser and Chrome actions as icons. */
 @media (width < 50rem) {
   .home-action-browser :deep([data-slot='label']) {
