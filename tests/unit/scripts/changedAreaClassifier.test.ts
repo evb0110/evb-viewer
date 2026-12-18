@@ -13,12 +13,13 @@ import {
 } from 'node:fs';
 import { cp, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { removeTemporaryDirectory, removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as v from 'valibot';
 import { parse as parseYaml } from 'yaml';
 import { vitestProjects } from '../../../vitest.shared.config';
 
@@ -387,6 +388,8 @@ describe('changed-area classifier', () => {
             'android/app/src/main/AndroidManifest.xml',
             'native/evb-engine/src/android.rs',
             'native/evb-ocr-inference/src/gemm_neon.rs',
+            'native/hayro-jpeg2000/src/lib.rs',
+            'native/jpeg-decoder-compat/src/lib.rs',
             'native/scan-job/src/lib.rs',
             'native/pdf-page-ops/src/incremental.rs',
             'nuxt.config.ts',
@@ -395,43 +398,26 @@ describe('changed-area classifier', () => {
             expect(result.selected, file).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
             expect(result.fallback_reasons, file).not.toContainEqual(expect.objectContaining({ pattern: 'unmatched_path' }));
         }
-        const cargoMeta = JSON.parse(
-            execFileSync('cargo', ['metadata', '--manifest-path', 'native/Cargo.toml', '--locked', '--offline', '--format-version', '1'], {
-                encoding: 'utf8',
-            }),
-        ) as {
-            packages: { id: string; name: string; manifest_path: string; source: string | null }[];
-            resolve: { nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null; target: string | null }[] }[] }[] };
-        };
-        const pkgById = new Map(cargoMeta.packages.map((pkg) => [pkg.id, pkg]));
-        const nodeById = new Map(cargoMeta.resolve.nodes.map((node) => [node.id, node]));
-        const enginePkg = cargoMeta.packages.find((pkg) => pkg.name === 'evb-engine')!;
-        const seen = new Set<string>();
-        const linkedDirs = new Set<string>();
-        const walk = (id: string) => {
-            if (seen.has(id)) {
-                return;
-            }
-            seen.add(id);
-            const pkg = pkgById.get(id)!;
-            if (pkg.source === null) {
-                linkedDirs.add(dirname(pkg.manifest_path).replace(`${process.cwd()}/`, '').replaceAll('\\', '/'));
-            }
-            for (const dep of nodeById.get(id)?.deps ?? []) {
-                const androidNormal = dep.dep_kinds.some(
-                    (entry) =>
-                        entry.kind === null &&
-                        (!entry.target || !entry.target.includes('android') || entry.target === 'cfg(target_os = "android")'),
-                );
-                if (androidNormal) {
-                    walk(dep.pkg);
+        // Only local paths affect this classifier. The unit lane has no registry
+        // cache, and patched external crates have explicit probes above.
+        const metadata = execFileSync(
+            'cargo',
+            ['metadata', '--manifest-path', 'native/Cargo.toml', '--locked', '--offline', '--no-deps', '--format-version', '1'],
+            { encoding: 'utf8' },
+        );
+        const dependency = v.object({ path: v.optional(v.string()), kind: v.nullable(v.string()), target: v.nullable(v.string()) });
+        const member = v.object({ manifest_path: v.string(), dependencies: v.array(dependency) });
+        const { packages } = v.parse(v.object({ packages: v.array(member) }), JSON.parse(metadata));
+        const members = new Map(packages.map((pkg) => [dirname(pkg.manifest_path), pkg.dependencies]));
+        const linked = new Set([resolve('native/evb-engine')]);
+        for (const dir of linked) {
+            const probe = relative(process.cwd(), join(dir, 'src/lib.rs')).replaceAll('\\', '/');
+            expect(classifyChangedFiles([probe], pr).selected, probe).toEqual(expect.arrayContaining(['android_build', 'android_e2e']));
+            for (const dep of members.get(dir) ?? []) {
+                if (dep.path && dep.kind === null && (!dep.target?.includes('android') || dep.target === 'cfg(target_os = "android")')) {
+                    linked.add(dep.path);
                 }
             }
-        };
-        walk(enginePkg.id);
-        for (const dir of linkedDirs) {
-            const probe = `${dir}/src/lib.rs`;
-            expect(classifyChangedFiles([probe], pr).selected, probe).toEqual(expect.arrayContaining(['android_build', 'android_e2e']));
         }
         expect(classifyChangedFiles(['android/app/build.gradle'], pr).lanes).toEqual([]);
         expect(selectLocalPrelandChecks(['android/app/build.gradle']).commands).toContain('pnpm run android:test');
