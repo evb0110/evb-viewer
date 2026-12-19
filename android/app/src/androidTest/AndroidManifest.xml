@@ -12,5 +12,22 @@
                 <data android:mimeType="application/pdf" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="com.evbviewer.app.ForResultCallerActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:label="EVB Caller">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="evb-probe" android:host="open" />
+            </intent-filter>
+        </activity>
+        <provider
+            android:name="com.evbviewer.app.ProbeDocumentProvider"
+            android:authorities="${applicationId}.probe"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

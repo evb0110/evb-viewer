@@ -34,6 +34,7 @@ class MainActivity : BridgeActivity() {
     internal var healthy = false
         private set
     private var retired = false
+    private var redirected = false
     private var activeFontScale: Float? = null
     private var cameraRequest: PermissionRequest? = null
     private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -61,11 +62,33 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Callers like Telegram use startActivityForResult without NEW_TASK, which makes Android
+        // ignore singleTask and stack a second viewer in the caller's task. Re-enter our own task
+        // before creating a WebView/bridge, preserving URI read grants and ClipData.
+        redirected = savedInstanceState == null && !isTaskRoot && isDocumentIntent(intent)
+        if (redirected) {
+            super.onCreate(savedInstanceState)
+            startActivity(forwardedDocumentIntent(intent))
+            finish()
+            return
+        }
         super.onCreate(savedInstanceState)
         if (::documents.isInitialized && savedInstanceState == null) documents.acceptIntent(intent)
     }
 
+    private fun isDocumentIntent(candidate: Intent?): Boolean =
+        candidate?.action in setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)
+
+    private fun forwardedDocumentIntent(source: Intent): Intent = Intent(source.action).apply {
+        setClass(this@MainActivity, MainActivity::class.java)
+        setDataAndType(source.data, source.type)
+        source.clipData?.let { clipData = it }
+        source.extras?.let { putExtras(it) }
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
     override fun load() {
+        if (redirected) return
         val major = WebViewCompat.getCurrentWebViewPackage(this)?.versionName
             ?.substringBefore('.')?.toIntOrNull() ?: 0
         if (major < BridgeAbi.MIN_WEBVIEW_MAJOR) {
