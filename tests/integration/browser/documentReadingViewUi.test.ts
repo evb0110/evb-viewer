@@ -2002,6 +2002,15 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         const labelDetails = await readLabels();
         const searchTools = page.getByRole('textbox', { name: 'Search tools', exact: true });
         expect((await searchTools.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+        await searchTools.fill('Find');
+        await page.getByRole('menuitem', { name: 'Find...', exact: true }).tap();
+        const find = page.getByRole('searchbox', { name: 'Find...', exact: true });
+        await find.waitFor();
+        // Typing should reach the document search without a second tap to focus it.
+        await page.keyboard.type('folio');
+        expect(await find.inputValue()).toBe('folio');
+        await page.getByRole('button', { name: 'Close search', exact: true }).tap();
+        await page.getByRole('button', { name: 'More tools', exact: true }).tap();
         await searchTools.fill('view zoom in');
         const zoom = page.getByRole('menuitem', { name: 'Zoom In', exact: true });
         await zoom.waitFor();

@@ -527,7 +527,8 @@ const groups = computed(() => ({
     edit: [
         command(t('toolbar.undo'), getReaderCommandMenuIcon('undo'), () => emit('undo'), { disabled: locked.value || !info.canUndo }),
         command(t('toolbar.redo'), getReaderCommandMenuIcon('redo'), () => emit('redo'), { disabled: locked.value || !info.canRedo }),
-        command(t('menu.find'), 'i-ph-magnifying-glass', () => emit('open-search'), { disabled: !interactive.value }),
+        // The directory must release its focus trap before the reader focuses Find.
+        command(t('menu.find'), 'i-ph-magnifying-glass', () => void nextTick(() => emit('open-search')), { disabled: !interactive.value }),
         ...(isCompactViewport.value ? imageItems.value : []),
     ],
     pages: pageItems(),

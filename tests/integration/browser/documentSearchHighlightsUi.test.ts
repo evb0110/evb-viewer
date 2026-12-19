@@ -397,14 +397,9 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
         await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
         await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
         const dialog = page.getByRole('dialog');
-        await dialog
-            .getByText(/^Current page/u)
-            .first()
-            .click();
-        await dialog
-            .getByRole('button', { name: /start OCR/u })
-            .first()
-            .click();
+        await dialog.getByRole('combobox', { name: 'Pages', exact: true }).click();
+        await page.getByRole('option', { name: /^Current page/u }).click();
+        await dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
         await dialog.waitFor({ state: 'hidden' });
         await page.waitForFunction(
             () =>
