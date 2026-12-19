@@ -768,22 +768,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let review_settled = review["layoutDetectionComplete"]
         .as_bool()
         .unwrap_or(options.detection == Some(true));
-    let (mut canvas, matched_size_review) =
-        canvas_acc.finish_with_review(review_settled, |visit| {
-            let mut keep_idx = 0usize;
-            for n in 1..=count {
-                let index = n as usize - 1;
-                if keep_idx < pages.len() && pages[keep_idx].index == index {
-                    visit(&pages[keep_idx], &records[index]);
-                    keep_idx += 1;
-                } else {
-                    let record = load_record(host, options, review, count, n)?;
-                    let page = sheets[index].page(index, &options.settings, &record, false)?;
-                    visit(&page, &record);
-                }
+    if canvas_acc.begin_review() {
+        let mut keep_idx = 0usize;
+        for n in 1..=count {
+            let index = n as usize - 1;
+            if keep_idx < pages.len() && pages[keep_idx].index == index {
+                canvas_acc.add_review(&pages[keep_idx], &records[index]);
+                keep_idx += 1;
+            } else {
+                let record = load_record(host, options, review, count, n)?;
+                let page = sheets[index].page(index, &options.settings, &record, false)?;
+                canvas_acc.add_review(&page, &record);
             }
-            Ok(())
-        })?;
+        }
+    }
+    let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
     let preview_matched_size_review = if options.preview.is_some() && !is_detail_preview {
         matched_size_review
     } else {
