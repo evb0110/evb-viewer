@@ -1,0 +1,114 @@
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { childResult, readerSchema, RESULT_PREFIX, writerSchema } from './contract';
+import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
+import type { TScenario } from './scenarios';
+
+interface IRun {
+    readonly stdout: string;
+    readonly signal: NodeJS.Signals | null;
+}
+
+function run(
+    sandbox: TSandbox,
+    operation: 'read' | 'write',
+    flags: string[],
+    adapter?: string,
+    crashScenario?: TScenario,
+    timeoutMs = 30_000,
+): Promise<IRun> {
+    const child = join(REPO_ROOT, 'tests', 'fixtures', 'release', 'roundtrip');
+    const args = adapter
+        ? [operation, ...flags]
+        : [
+              '--import',
+              pathToFileURL(join(child, 'hooks.mjs')).href,
+              '--import',
+              'tsx',
+              join(child, operation === 'read' ? 'legacyReader.ts' : 'legacyWriter.ts'),
+              ...flags,
+          ];
+    return new Promise((resolve, reject) => {
+        let stopRequested = false;
+        let failure: Error | undefined;
+        const handle = execFile(
+            adapter ?? process.execPath,
+            args,
+            {
+                cwd: REPO_ROOT,
+                env: { ...childEnvironment(sandbox), TSX_TSCONFIG_PATH: join(REPO_ROOT, 'tsconfig.base.json') },
+                encoding: 'utf8',
+                windowsHide: true,
+                killSignal: 'SIGKILL',
+                maxBuffer: 256 * 1024,
+            },
+            (error, stdout, stderr) => {
+                clearTimeout(timer);
+                if (failure) {
+                    reject(failure);
+                } else if (crashScenario && stopRequested && error?.signal === 'SIGKILL' && handle.exitCode === null) {
+                    resolve({ stdout, signal: error.signal });
+                } else if (error) {
+                    reject(new Error(`${operation} failed (${error.code ?? error.signal}): ${stderr.slice(-2000)}`));
+                } else if (crashScenario) {
+                    reject(new Error('Writer exited before the parent interrupted it'));
+                } else {
+                    resolve({ stdout, signal: null });
+                }
+            },
+        );
+        handle.stdin?.end();
+        const timer = setTimeout(() => {
+            failure = new Error(`${operation} timed out`);
+            handle.kill('SIGKILL');
+        }, timeoutMs);
+        if (!crashScenario) {
+            return;
+        }
+        // Windows only attributes a signal to the child handle when its parent performs the kill.
+        // Wait for a complete marker and require the corresponding close event before cloning.
+        let pending = '';
+        handle.stdout?.on('data', (chunk: string) => {
+            if (failure || stopRequested) {
+                return;
+            }
+            const lines = (pending + chunk).split('\n');
+            pending = lines.pop() ?? '';
+            for (const line of lines) {
+                if (!line.startsWith(RESULT_PREFIX)) {
+                    continue;
+                }
+                try {
+                    const marker = childResult(line, writerSchema);
+                    if (marker.scenario !== crashScenario || marker.writer !== (adapter ? 'native' : 'legacy') || marker.end !== 'crash') {
+                        throw new Error('Wrong writer marker');
+                    }
+                } catch {
+                    failure = new Error('Invalid crash marker');
+                }
+                const killed = handle.kill('SIGKILL');
+                stopRequested = !failure && killed;
+                break;
+            }
+        });
+    });
+}
+
+export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapter?: string, timeoutMs?: number) {
+    const crash = scenario.endsWith('-crash');
+    const runResult = await run(sandbox, 'write', ['--scenario', scenario], adapter, crash ? scenario : undefined, timeoutMs);
+    const result = childResult(runResult.stdout, writerSchema);
+    if (result.scenario !== scenario || result.writer !== (adapter ? 'native' : 'legacy') || result.end !== (crash ? 'crash' : 'exit')) {
+        throw new Error('Writer identity, scenario or termination mismatch');
+    }
+    return { ...result, signal: runResult.signal, interruptedByParent: runResult.signal === 'SIGKILL' };
+}
+
+export async function readFixture(sandbox: TSandbox, mode: 'inspect' | 'recover', adapter?: string) {
+    const result = childResult((await run(sandbox, 'read', ['--mode', mode], adapter)).stdout, readerSchema);
+    if (result.reader !== (adapter ? 'native' : 'legacy') || result.mode !== mode) {
+        throw new Error('Reader identity or mode mismatch');
+    }
+    return result;
+}

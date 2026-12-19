@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import * as v from 'valibot';
+import { cloneProfile } from './cloneProfile';
+import { bytesOf } from './payloads';
+import { readFixture, writeFixture } from './runChild';
+import { createSandbox, createWorkDir, REPO_ROOT } from './sandbox';
+import { expectation, scenarioSchema, type TScenario } from './scenarios';
+import { diffSnapshots, snapshot } from './treeSnapshot';
+import { checkMutations, checkObservation, checkQuarantine } from './verdict';
+
+interface IDirection {
+    readonly writer?: string;
+    readonly reader?: string;
+}
+
+async function runScenario(root: string, name: TScenario, direction: IDirection) {
+    await mkdir(root);
+    const fixture = await createSandbox(join(root, 'fixture'));
+    const clone = await createSandbox(join(root, 'clone'));
+    if (expectation(name).destination) {
+        await writeFile(join(fixture.external, 'report.pdf'), bytesOf('original'));
+    }
+    if (expectation(name).savedAs) {
+        await mkdir(join(fixture.external, 'later'));
+    }
+    const writer = await writeFixture(fixture, name, direction.writer);
+    const source = await snapshot(fixture);
+    try {
+        const copy = await cloneProfile(fixture, clone);
+        if (copy.unresolved.length) {
+            assert.equal(name, 'reference-outside-sandbox', 'Unrecognized or non-private profile state');
+            assert.deepEqual(copy.unresolved, ['profile/userData/recentFiles.json']);
+            return { writer, copy, status: 'blocked', reason: 'unresolved-reference' };
+        }
+        assert.notEqual(name, 'reference-outside-sandbox');
+        const before = await snapshot(clone);
+        const inspection = await readFixture(clone, 'inspect', direction.reader);
+        assert.deepEqual(await snapshot(clone), before, 'Inspection mutated the profile');
+        checkObservation(name, inspection, before);
+        const recovery = await readFixture(clone, 'recover', direction.reader);
+        const after = await snapshot(clone);
+        const mutations = diffSnapshots(before, after);
+        const evidence = { writer, copy, inspection, recovery, mutations };
+        if (recovery.settings.recovery || mutations.some(({ path }) => path.endsWith('.corrupt'))) {
+            assert.equal(name, 'newer-settings-schema', 'Destructive quarantine');
+            assert.equal(recovery.settings.recovery, 'unsupported');
+            checkQuarantine(mutations);
+            return { ...evidence, status: 'blocked', reason: 'quarantine' };
+        }
+        assert.notEqual(name, 'newer-settings-schema', 'Missing quarantine control');
+        checkObservation(name, recovery, after);
+        checkMutations(name, inspection, recovery, mutations);
+        const reread = await readFixture(clone, 'recover', direction.reader);
+        assert.deepEqual(reread, recovery, 'Second process saw different recovery state');
+        assert.deepEqual(await snapshot(clone), after, 'Second recovery changed persisted bytes');
+        return { ...evidence, reread, status: 'pass' };
+    } finally {
+        assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
+    }
+}
+
+export async function runRoundtrip(options: {
+    workDir: string;
+    scenarios?: readonly string[];
+    nativeWriter?: string | undefined;
+    nativeReader?: string | undefined;
+}) {
+    const scenarios = options.scenarios?.length
+        ? v.parse(v.array(scenarioSchema), [...new Set(options.scenarios)])
+        : scenarioSchema.options;
+    const work = await createWorkDir(options.workDir);
+    const directions: IDirection[] = [{}];
+    if (options.nativeWriter) {
+        directions.push({ writer: resolve(options.nativeWriter) });
+    }
+    if (options.nativeReader) {
+        directions.push({ reader: resolve(options.nativeReader) });
+    }
+    const runs = [];
+    for (const direction of directions) {
+        const label = direction.writer ? 'native-to-legacy' : direction.reader ? 'legacy-to-native' : 'legacy-control';
+        for (const scenario of scenarios) {
+            // Deliberately incompatible controls are for the legacy reader only.
+            if (expectation(scenario).block && label !== 'legacy-control') {
+                continue;
+            }
+            const root = join(work, `${label}-${scenario}`);
+            try {
+                const run = await runScenario(root, scenario, direction);
+                runs.push({ scenario, label, root, ...run });
+            } catch (error) {
+                runs.push({ scenario, label, root, status: 'fail', error: error instanceof Error ? error.message : String(error) });
+            }
+        }
+    }
+    const report = {
+        generatedAt: new Date().toISOString(),
+        revision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim(),
+        platform: `${process.platform}-${process.arch}`,
+        node: process.version,
+        u2: 'not-evaluated',
+        runs,
+    };
+    await writeFile(join(work, 'report.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    return report;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+    const { values } = parseArgs({
+        options: {
+            work: { type: 'string' },
+            scenario: { type: 'string', multiple: true },
+            'native-writer': { type: 'string' },
+            'native-reader': { type: 'string' },
+        },
+    });
+    const workDir = resolve(values.work ?? join(REPO_ROOT, '.devkit/gpui/M26/roundtrip', `run-${Date.now()}`));
+    const report = await runRoundtrip({
+        workDir,
+        scenarios: values.scenario ?? [],
+        nativeWriter: values['native-writer'],
+        nativeReader: values['native-reader'],
+    });
+    for (const run of report.runs) {
+        process.stdout.write(`${run.status} ${run.label} ${run.scenario}${'error' in run ? ' ' + run.error : ''}\n`);
+    }
+    process.stdout.write(`U2 ${report.u2}\n${join(workDir, 'report.json')}\n`);
+    process.exitCode = report.runs.some((run) => run.status === 'fail') ? 1 : 0;
+}
