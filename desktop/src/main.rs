@@ -17,7 +17,10 @@ mod tiles;
 mod view_check;
 mod viewport;
 
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    ActivationPolicy, App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
+};
 use std::path::PathBuf;
 
 fn main() {
@@ -132,11 +135,21 @@ fn main() {
             }),
             ..Default::default()
         };
+        // An agent's window on its own display never joins the Dock or
+        // takes focus: an accessory app that shows a window.
+        let hidden = placed.is_some();
+        if hidden {
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+        }
         let window = cx.open_window(options_window, |window, cx| {
             cx.new(|cx| viewport::Viewer::new(options, window, cx))
         });
-        cx.spawn(async move |cx| {
-            if let Err(error) = window.await {
+        cx.spawn(async move |cx| match window.await {
+            Ok(_) if hidden => {
+                cx.update(|cx| cx.set_activation_policy(ActivationPolicy::Accessory))
+            }
+            Ok(_) => {}
+            Err(error) => {
                 eprintln!("evb-viewer-next: cannot open a window: {error:#}");
                 cx.update(|cx| cx.quit());
             }
