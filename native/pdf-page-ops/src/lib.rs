@@ -113,6 +113,8 @@ pub(crate) use catalog::*;
 pub(crate) use conformance::*;
 pub(crate) use content_parse::*;
 pub(crate) use decrypt::*;
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub use file_request::release_prepared_tile_page;
 pub use file_request::{FileOperation, FileReport, FileRequest, FileRequestIo, FileRequestRunner};
 pub(crate) use incremental::*;
 pub(crate) use incremental_document::*;

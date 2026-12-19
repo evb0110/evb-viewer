@@ -1,0 +1,450 @@
+//! `evb-engine view` against the job protocol and the M04 controls of
+//! docs/gpui-migration.md: identical tiles, the live-edit control of section
+//! 2.5, the prepared-page key boundary and interned appearance documents.
+#![cfg(not(any(target_family = "wasm", target_os = "android")))]
+
+use evb_engine::{run, view::serve, Control};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+};
+
+struct Reply {
+    header: Value,
+    payload: Vec<u8>,
+}
+
+/// Runs one view session over request lines and splits its framed replies.
+fn view(lines: &[String]) -> Vec<Reply> {
+    let input = lines.iter().fold(String::new(), |mut input, line| {
+        input.push_str(line);
+        input.push('\n');
+        input
+    });
+    let mut output = Vec::new();
+    serve(input.as_bytes(), &mut output).unwrap();
+    let mut rest = output.as_slice();
+    let mut replies = Vec::new();
+    while !rest.is_empty() {
+        let end = rest.iter().position(|&byte| byte == b'\n').unwrap();
+        let header: Value = serde_json::from_slice(&rest[..end]).unwrap();
+        let bytes = header["bytes"].as_u64().unwrap() as usize;
+        replies.push(Reply {
+            payload: rest[end + 1..end + 1 + bytes].to_vec(),
+            header,
+        });
+        rest = &rest[end + 1 + bytes..];
+    }
+    replies
+}
+
+fn open(path: &Path, revision: &str) -> String {
+    json!({"open": {"path": path, "revision": revision}}).to_string()
+}
+
+/// A render request with the slice spliced in verbatim, as the key sees it.
+fn render(generation: u64, page: u32, size: (u32, u32), scale: f64, slice: &str) -> String {
+    let (width, height) = size;
+    format!(
+        r#"{{"render":{{"generation":{generation},"page":{page},"matrix":[{scale},0,0,{},0,{height}],"width":{width},"height":{height},"opaque":true,"slice":{slice}}}}}"#,
+        -scale
+    )
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("evb-view-{name}-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_job(scratch: &Path, inputs: &[&Path], options: Value) -> (Value, Option<Vec<u8>>) {
+    let request = json!({
+        "inputs": inputs, "scratch": scratch,
+        "job": {"kind": "pdf-operation", "options": options},
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&request).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    let output = event["result"]["output"]
+        .as_str()
+        .map(|name| fs::read(scratch.join(name)).unwrap());
+    (event["result"]["report"].clone(), output)
+}
+
+/// The section 2.5 fixture: a 128 pt page whose FreeText annotation 5 0 R
+/// paints a solid 64×64 blue square.
+fn freetext_pdf() -> Vec<u8> {
+    let form = "0 0 1 rg 0 0 64 64 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 128] /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        "<< /Type /Annot /Subtype /FreeText /Rect [10 10 74 74] /F 4 /DA (/Helv 12 Tf 0 g) /AP << /N 6 0 R >> >>".into(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 64 64] /Resources << >> /Length {} >>\nstream\n{form}\nendstream",
+            form.len()
+        ),
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{body}\nendobj", index + 1).unwrap();
+    }
+    let xref = pdf.len();
+    write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    )
+    .unwrap();
+    pdf.into_bytes()
+}
+
+fn blue_pixels(pixels: &[u8]) -> usize {
+    pixels
+        .chunks_exact(4)
+        .filter(|pixel| *pixel == [0, 0, 255, 255])
+        .count()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let bits = chunk.iter().enumerate().fold(0u32, |bits, (index, &byte)| {
+            bits | u32::from(byte) << (16 - 8 * index)
+        });
+        for index in 0..4 {
+            text.push(if index <= chunk.len() {
+                ALPHABET[(bits >> (18 - 6 * index)) as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
+
+/// A display slice of exactly `len` bytes, padded with hidden annotation ids.
+fn padded_slice(len: usize) -> String {
+    let mut ids: Vec<String> = Vec::new();
+    let mut total = r#"{"intent":"display","hiddenAnnotationIds":[]}"#.len();
+    loop {
+        let separator = usize::from(!ids.is_empty());
+        let remaining = len - total;
+        if remaining <= separator + 2 + 128 {
+            ids.push("x".repeat(remaining - separator - 2));
+            break;
+        }
+        ids.push(format!("{:0>100}", ids.len()));
+        total += separator + 102;
+    }
+    let slice = json!({"intent": "display", "hiddenAnnotationIds": ids}).to_string();
+    assert_eq!(slice.len(), len);
+    slice
+}
+
+#[test]
+fn view_tiles_are_identical_to_run_tiles() {
+    let scratch = Scratch::new("identical");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Section 2.4: fixed rectangles at three scales.
+    // File, page count and (width, height, scale) per row.
+    type Case = (&'static str, u32, [(u32, u32, f64); 3]);
+    let cases: [Case; 3] = [
+        (
+            "landing/recorder/documents/noldeke-1880-raw-scan.pdf",
+            4,
+            [(340, 500, 0.5), (680, 1000, 1.0), (1360, 2000, 2.0)],
+        ),
+        (
+            "tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf",
+            2,
+            [(298, 421, 0.5), (595, 842, 1.0), (1190, 1684, 2.0)],
+        ),
+        (
+            "tests/fixtures/optimize-typeset-photo.pdf",
+            1,
+            [(306, 396, 0.5), (612, 792, 1.0), (1224, 1584, 2.0)],
+        ),
+    ];
+    let slice = r#"{"intent":"display"}"#;
+    for (file, pages, sizes) in cases {
+        let path = root.join(file);
+        let mut lines = vec![open(&path, "view")];
+        let mut expected = Vec::new();
+        for page in 1..=pages {
+            for (width, height, scale) in sizes {
+                let (_, pixels) = run_job(
+                    &scratch.0,
+                    &[&path],
+                    json!({
+                        "operation": "renderPageTile", "pages": [page],
+                        "payload": {
+                            "width": width, "height": height, "opaque": true,
+                            "matrix": [scale, 0, 0, -scale, 0, height],
+                            "slice": {"intent": "display"}, "revision": "test"
+                        }
+                    }),
+                );
+                expected.push(pixels.unwrap());
+                lines.push(render(
+                    lines.len() as u64,
+                    page,
+                    (width, height),
+                    scale,
+                    slice,
+                ));
+            }
+        }
+        let replies = view(&lines);
+        assert_eq!(replies[0].header, json!({"type": "opened", "bytes": 0}));
+        for (reply, pixels) in replies[1..].iter().zip(&expected) {
+            assert_eq!(reply.header["type"], "tile", "{}", reply.header);
+            assert!(reply.payload == *pixels, "{file}: {}", reply.header);
+        }
+        assert_eq!(replies.len(), expected.len() + 1);
+    }
+}
+
+#[test]
+fn live_edits_change_the_tile_without_touching_the_file() {
+    let scratch = Scratch::new("live-edit");
+    let pdf = scratch.0.join("freetext.pdf");
+    fs::write(&pdf, freetext_pdf()).unwrap();
+    let plain = r#"{"intent":"display"}"#;
+    let deleted = r#"{"intent":"display","edits":{"documents":[],"entries":[{"action":"delete","id":"5R"}]}}"#;
+    let replies = view(&[
+        open(&pdf, "fixed"),
+        render(1, 1, (128, 128), 1.0, plain),
+        render(2, 1, (128, 128), 1.0, deleted),
+        render(3, 1, (128, 128), 1.0, plain),
+    ]);
+    let blue: Vec<_> = replies[1..]
+        .iter()
+        .map(|reply| blue_pixels(&reply.payload))
+        .collect();
+    assert_eq!(blue, [4096, 0, 4096]);
+    assert_eq!(fs::read(&pdf).unwrap(), freetext_pdf());
+}
+
+#[test]
+fn the_prepared_page_key_boundary_and_interned_appearances() {
+    let scratch = Scratch::new("key");
+    let pdf = scratch.0.join("freetext.pdf");
+    fs::write(&pdf, freetext_pdf()).unwrap();
+    let revision = "r";
+    let fixed = revision.len() + pdf.to_str().unwrap().len();
+    let reused = |slice: &str| {
+        let replies = view(&[
+            open(&pdf, revision),
+            render(1, 1, (32, 32), 0.25, slice),
+            render(2, 1, (32, 32), 0.25, slice),
+        ]);
+        assert_eq!(replies[1].header["reused"], false);
+        replies[2].header["reused"].as_bool().unwrap()
+    };
+    // Keys of 65,535 and 65,536 bytes reuse the prepared page, 65,537 does not.
+    assert!(reused(&padded_slice(65_535 - fixed)));
+    assert!(reused(&padded_slice(65_536 - fixed)));
+    assert!(!reused(&padded_slice(65_537 - fixed)));
+
+    // A large live edit: an appended FreeText appearance over 64 KiB encoded.
+    let text: String = (0x410..=0x44f)
+        .chain(0x3b1..=0x3c9)
+        .chain(0x100..=0x17f)
+        .chain(0x5d0..=0x5ea)
+        .filter_map(char::from_u32)
+        .collect();
+    let boxes: Vec<_> = (0..8)
+        .map(|index| {
+            json!({"textBox": {
+                "pageIndex": 0, "stableKey": format!("box-{index}"), "text": text,
+                "rect": [8, 8, 120, 120], "rotation": 0, "fontSize": 6, "color": [200, 0, 0]
+            }})
+        })
+        .collect();
+    let (_, appearance) = run_job(
+        &scratch.0,
+        &[],
+        json!({"operation": "textBoxAppearance", "payload": {
+            "page": {"view": [0, 0, 128, 128], "rotation": 0, "userUnit": 1},
+            "textBoxes": boxes,
+        }}),
+    );
+    let document = base64(&appearance.unwrap());
+    assert!(document.len() > 65_536, "{}", document.len());
+    let digest = hex(&Sha256::digest(document.as_bytes()));
+    let edit = |document: &str| {
+        json!({"intent": "display", "edits": {
+            "documents": [document],
+            "entries": [{"action": "append", "id": "large", "appearanceDocument": 0, "appearanceIndex": 0}]
+        }})
+        .to_string()
+    };
+    let inline = edit(&document);
+    let interned = edit(&format!("sha256:{digest}"));
+    let plain = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        open(&pdf, revision),
+        render(1, 1, (128, 128), 1.0, plain),
+        render(2, 1, (128, 128), 1.0, &inline),
+        render(3, 1, (128, 128), 1.0, &inline),
+        json!({"intern": {"digest": digest, "document": document}}).to_string(),
+        render(4, 1, (128, 128), 1.0, &interned),
+        render(5, 1, (128, 128), 1.0, &interned),
+        r#""release""#.to_string(),
+        render(6, 1, (128, 128), 1.0, &interned),
+        render(7, 1, (128, 128), 1.0, plain),
+    ]);
+    let header = |index: usize| &replies[index].header;
+    assert_ne!(replies[1].payload, replies[2].payload, "the edit paints");
+    assert_eq!(
+        header(3)["reused"],
+        false,
+        "an inline large edit is over the cap"
+    );
+    assert_eq!(
+        header(4),
+        &json!({"type": "interned", "digest": digest, "bytes": 0})
+    );
+    assert_eq!(header(5)["reused"], false);
+    assert_eq!(
+        header(6)["reused"],
+        true,
+        "an interned edit stays under the cap"
+    );
+    assert_eq!(replies[5].payload, replies[2].payload);
+    assert_eq!(replies[6].payload, replies[2].payload);
+    assert_eq!(header(7), &json!({"type": "released", "bytes": 0}));
+    assert_eq!(
+        header(8)["type"],
+        "error",
+        "release evicts interned documents"
+    );
+    assert_eq!(header(8)["generation"], 6);
+    assert_eq!(
+        header(9)["reused"],
+        false,
+        "release drops the prepared page"
+    );
+    assert_eq!(replies[9].payload, replies[1].payload);
+}
+
+#[test]
+fn each_message_answers_once_and_malformed_requests_get_errors() {
+    let scratch = Scratch::new("messages");
+    let pdf = scratch.0.join("freetext.pdf");
+    fs::write(&pdf, freetext_pdf()).unwrap();
+    let plain = r#"{"intent":"display"}"#;
+    let replies = view(&[
+        render(1, 1, (8, 8), 1.0, plain),
+        json!({"open": {"path": scratch.0.join("missing.pdf"), "revision": "r"}}).to_string(),
+        json!({"open": {"path": pdf, "revision": "r", "extra": 1}}).to_string(),
+        open(&pdf, "r"),
+        render(2, 0, (8, 8), 1.0, plain),
+        json!({"read": {"generation": 3, "operation": "readViewerData", "payload": {"kind": "document"}}}).to_string(),
+        json!({"read": {"generation": 4, "operation": "readViewerSlice", "page": 1, "payload": {"intent": "display"}}}).to_string(),
+        json!({"read": {"generation": 5, "operation": "readViewerData", "page": 1, "payload": {"kind": "document"}}}).to_string(),
+        json!({"intern": {"digest": "00", "document": "AAAA"}}).to_string(),
+        r#""close""#.to_string(),
+        open(&pdf, "after close"),
+    ]);
+    let codes: Vec<_> = replies
+        .iter()
+        .map(|reply| {
+            let header = &reply.header;
+            assert_eq!(header["bytes"], reply.payload.len());
+            match header["type"].as_str().unwrap() {
+                "error" => format!("error {} {}", header["code"], header["generation"]),
+                kind => kind.to_string(),
+            }
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            r#"error "invalid-request" 1"#,
+            r#"error "io" null"#,
+            r#"error "invalid-request" null"#,
+            "opened",
+            r#"error "native-failure" 2"#,
+            "data",
+            "data",
+            r#"error "native-failure" 5"#,
+            r#"error "invalid-request" null"#,
+            "closed",
+        ]
+    );
+    assert_eq!(
+        replies[5].header["data"]["pageCount"], 1,
+        "{}",
+        replies[5].header
+    );
+    assert!(replies[6].payload.starts_with(b"%PDF-"));
+
+    // A file changed in place after `open` no longer has the session's revision.
+    struct ChangeAfterOpen<'a> {
+        lines: Vec<String>,
+        file: &'a Path,
+    }
+    impl std::io::Read for ChangeAfterOpen<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.lines.is_empty() {
+                return Ok(0);
+            }
+            if self.lines.len() == 1 {
+                fs::write(self.file, b"%PDF-1.7\nchanged in place\n")?;
+            }
+            let line = format!("{}\n", self.lines.remove(0));
+            buffer[..line.len()].copy_from_slice(line.as_bytes());
+            Ok(line.len())
+        }
+    }
+    let mut output = Vec::new();
+    let lines = vec![open(&pdf, "r"), render(9, 1, (8, 8), 1.0, plain)];
+    serve(
+        std::io::BufReader::new(ChangeAfterOpen { lines, file: &pdf }),
+        &mut output,
+    )
+    .unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(
+        output.ends_with(concat!(
+            r#"{"type":"error","generation":9,"code":"stale-revision","#,
+            r#""message":"The document changed on disk after it was opened","bytes":0}"#,
+            "\n"
+        )),
+        "{output}"
+    );
+}
