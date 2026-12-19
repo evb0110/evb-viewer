@@ -212,7 +212,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     });
     renderingSessionRef.value = renderingSession;
 
-    const { handleViewerWheel } = usePdfViewerWheelZoom({
+    const { handleViewerWheel, zoomToViewportRect } = usePdfViewerWheelZoom({
         viewerContainer,
         isReady: () => Boolean(src.value) && !documentSession.isLoading.value,
         effectiveScale: viewportSession.displayEffectiveScale,
@@ -494,6 +494,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         handleViewerContainerRef: viewportSession.handleViewerContainerRef,
         pdfViewerPublicApi: Object.assign(pdfViewerPublicApi, regionSnip.captureApi, {
             isDocumentLoading: () => documentSession.isViewLoading.value,
+            zoomToViewportRect,
         }),
     };
 };

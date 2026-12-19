@@ -3,6 +3,7 @@ import type { IZoomStateAccess, TPdfZoomState } from '@contracts/shared';
 import { ZOOM } from '@app/constants/pdfLayout';
 import {
     consumeDocumentWheelZoomInteraction,
+    DOCUMENT_COMMAND_WHEEL_ZOOM_GAIN,
     createDocumentWheelZoomHandler,
     isDocumentWheelZoomSessionBoundaryKey,
     resolveDocumentWheelInteraction,
@@ -122,6 +123,21 @@ describe('document wheel interaction policy', () => {
         },
     ])('resolves $label as $expected', ({ event, expected, isMac }) => {
         expect(resolveDocumentWheelIntent(event, isMac)).toBe(expected);
+    });
+
+    it('zooms faster with Command-wheel than with Control-wheel, which carries touchpad pinches', () => {
+        const command = resolveDocumentWheelInteraction(createWheelEvent({ metaKey: true, deltaY: -40 }), viewport, true);
+        const control = resolveDocumentWheelInteraction(createWheelEvent({ ctrlKey: true, deltaY: -40 }), viewport, false);
+        const scroll = resolveDocumentWheelInteraction(createWheelEvent({ deltaY: -40 }), viewport, true);
+
+        expect(DOCUMENT_COMMAND_WHEEL_ZOOM_GAIN).toBeGreaterThan(1);
+        expect(command).toMatchObject({ intent: 'zoom', deltaPx: -40 * DOCUMENT_COMMAND_WHEEL_ZOOM_GAIN });
+        expect(control).toMatchObject({ intent: 'zoom', deltaPx: -40 });
+        expect(scroll).toMatchObject({ intent: 'scroll', deltaPx: -40 });
+
+        const commandTarget = resolveDocumentWheelZoomTarget(1, 0, command.deltaPx);
+        const controlTarget = resolveDocumentWheelZoomTarget(1, 0, control.deltaPx);
+        expect(commandTarget.valid && controlTarget.valid && commandTarget.nextZoom > controlTarget.nextZoom).toBe(true);
     });
 
     it('normalizes line, page, and depth-axis deltas at the shared viewport boundary', () => {
@@ -251,7 +267,8 @@ describe('document wheel interaction policy', () => {
         effectiveZoom.value = readScale(emit.mock.calls[0]?.[0]);
         handler(interaction());
 
-        const expected = resolveDocumentWheelZoomTarget(1, -240, -120);
+        const { deltaPx } = interaction();
+        const expected = resolveDocumentWheelZoomTarget(1, deltaPx * 2, deltaPx);
         expect(expected.valid).toBe(true);
         expect(readScale(emit.mock.calls[2]?.[0])).toBe(expected.valid ? expected.nextZoom : null);
         expect(beforeZoom.mock.calls.map((call) => call[2])).toEqual([true, false, false]);
@@ -286,7 +303,7 @@ describe('document wheel interaction policy', () => {
             ),
         );
 
-        const expected = resolveDocumentWheelZoomTarget(2, 0, -120);
+        const expected = resolveDocumentWheelZoomTarget(2, 0, -120 * DOCUMENT_COMMAND_WHEEL_ZOOM_GAIN);
         expect(onNonZoom).toHaveBeenCalledOnce();
         expect(readScale(emit.mock.calls[1]?.[0])).toBe(expected.valid ? expected.nextZoom : null);
     });

@@ -17,3 +17,9 @@ export {
     type IDocumentWheelSourceEvent,
 } from '@app/modules/document-viewer/input/documentWheelInteraction';
 export { default as DocumentViewportHost } from '@app/modules/document-viewer/runtime/DocumentViewportHost.vue';
+export {
+    readDocumentViewportClientBox,
+    resolveDocumentAreaZoomTarget,
+    type IDocumentAreaZoomTarget,
+} from '@app/modules/document-viewer/input/documentAreaZoom';
+export { useDocumentAreaZoomGesture } from '@app/modules/document-viewer/input/useDocumentAreaZoomGesture';

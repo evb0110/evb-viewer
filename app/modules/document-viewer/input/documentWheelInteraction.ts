@@ -4,6 +4,13 @@ import { clampDocumentManualZoom } from '@app/modules/document-viewer/zoomPolicy
 import type { IZoomStateAccess, TPdfZoomState } from '@contracts/shared';
 
 const DOCUMENT_WHEEL_ZOOM_SENSITIVITY = 0.0016;
+/**
+ * Command-wheel is a deliberate zoom from a wheel or a two-finger scroll, so
+ * it covers more scale per pixel than a pinch, whose fingers track the page.
+ * Ctrl-wheel keeps the pinch rate: Windows and Linux touchpads send their
+ * pinch as Ctrl-wheel, and macOS leaves Ctrl-wheel to the system.
+ */
+export const DOCUMENT_COMMAND_WHEEL_ZOOM_GAIN = 2.5;
 const WHEEL_ZOOM_CLAMP_REBASE_EPSILON = 0.001;
 const WHEEL_ZOOM_COMMIT_DEADZONE = 0.001;
 export const DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS = 180;
@@ -135,10 +142,12 @@ export function resolveDocumentWheelInteraction(
     viewport: HTMLElement,
     isMac = isMacClientPlatform(),
 ): IDocumentWheelInteraction {
+    const intent = resolveDocumentWheelIntent(event, isMac);
+    const deltaPx = resolveWheelDeltaPx(event, viewport);
     return {
-        deltaPx: resolveWheelDeltaPx(event, viewport),
+        deltaPx: intent === 'zoom' && event.metaKey ? deltaPx * DOCUMENT_COMMAND_WHEEL_ZOOM_GAIN : deltaPx,
         event,
-        intent: resolveDocumentWheelIntent(event, isMac),
+        intent,
     };
 }
 

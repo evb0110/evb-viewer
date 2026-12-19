@@ -546,6 +546,7 @@ export default defineNuxtConfig({
             'ph:clipboard-text',
             'ph:scissors',
             'ph:selection-all',
+            'ph:selection-plus',
             'ph:minus',
             'ph:arrow-up-right',
             'ph:arrow-line-right',
