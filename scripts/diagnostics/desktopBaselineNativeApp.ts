@@ -411,7 +411,16 @@ function pilotEnvironment(renderer: TRenderer) {
     if (!driver) {
         throw new Error('Missing Mesa lavapipe ICD');
     }
-    return { ...process.env, VK_DRIVER_FILES: driver, VK_ICD_FILENAMES: driver };
+    // GPUI enumerates Vulkan and GL together and ranks an integrated GPU above any CPU
+    // adapter, so GL must be software too or hardware GL outranks lavapipe. Between two
+    // CPU adapters GPUI prefers Vulkan.
+    return {
+        ...process.env,
+        VK_DRIVER_FILES: driver,
+        VK_ICD_FILENAMES: driver,
+        LIBGL_ALWAYS_SOFTWARE: '1',
+        GALLIUM_DRIVER: 'llvmpipe',
+    };
 }
 
 export function nativeAppUnderTest(binary: string, target: TPilotLane): IAppUnderTest {
