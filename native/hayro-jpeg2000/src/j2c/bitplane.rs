@@ -8,6 +8,13 @@ use super::decode::{DecompositionStorage, TileDecodeContext};
 use crate::error::{DecodingError, Result, bail};
 use crate::reader::BitReader;
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BitPlaneDecodeResult {
+    Skipped,
+    Fast,
+    Slow,
+}
+
 pub(crate) fn decode(
     code_block: &CodeBlock,
     sub_band_type: SubBandType,
@@ -18,9 +25,9 @@ pub(crate) fn decode(
     tile_ctx: &mut TileDecodeContext,
     storage: &DecompositionStorage<'_>,
     strict: bool,
-) -> Result<bool> {
+) -> Result<BitPlaneDecodeResult> {
     if code_block.number_of_coding_passes == 0 {
-        return Ok(false);
+        return Ok(BitPlaneDecodeResult::Skipped);
     }
 
     let is_normal_mode =
@@ -46,14 +53,15 @@ pub(crate) fn decode(
 
     let end = code_block.number_of_coding_passes.min(max_coding_passes);
     if end == 0 {
-        return Ok(false);
+        return Ok(BitPlaneDecodeResult::Skipped);
     }
 
     let use_fast_path =
         is_normal_mode && !style.vertically_causal_context && roi_shift == 0 && bitplanes <= 30;
 
     if use_fast_path {
-        let data = collect_single_stream(code_block, storage, &mut tile_ctx.bit_plane_decode_buffers);
+        let data =
+            collect_single_stream(code_block, storage, &mut tile_ctx.bit_plane_decode_buffers);
         tile_ctx.bit_plane_decode_context.reset_fast(
             code_block,
             sub_band_type,
@@ -70,7 +78,7 @@ pub(crate) fn decode(
             &mut decoder,
         )
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        return Ok(true);
+        return Ok(BitPlaneDecodeResult::Fast);
     }
 
     tile_ctx.bit_plane_decode_context.reset_slow(
@@ -91,7 +99,7 @@ pub(crate) fn decode(
     )
     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
 
-    Ok(false)
+    Ok(BitPlaneDecodeResult::Slow)
 }
 
 #[inline]
@@ -451,7 +459,8 @@ pub(crate) struct BitPlaneDecodeContext {
     strict: bool,
     max_coding_passes: u8,
     sub_band_type: SubBandType,
-    contexts: [ArithmeticDecoderContext; 19],
+    // Padded to 32 entries (power of 2) so masked context lookups eliminate bounds checks.
+    contexts: [ArithmeticDecoderContext; 32],
     current_bit_position: u8,
 }
 
@@ -471,7 +480,7 @@ impl Default for BitPlaneDecodeContext {
             max_coding_passes: 0,
             strict: false,
             sub_band_type: SubBandType::LowLow,
-            contexts: [ArithmeticDecoderContext::default(); 19],
+            contexts: [ArithmeticDecoderContext::default(); 32],
             current_bit_position: 0,
         }
     }
@@ -491,7 +500,8 @@ impl BitPlaneDecodeContext {
         let num_stripes = height.div_ceil(4) as usize;
 
         self.stripe_coeffs.clear();
-        self.stripe_coeffs.resize(num_stripes * width as usize * 4, 0);
+        self.stripe_coeffs
+            .resize(num_stripes * width as usize * 4, 0);
 
         self.stripe_flags.clear();
         self.stripe_flags
@@ -572,7 +582,7 @@ impl BitPlaneDecodeContext {
     }
 
     fn reset_contexts(&mut self) {
-        for context in &mut self.contexts {
+        for context in &mut self.contexts[..19] {
             context.reset();
         }
 
@@ -1034,8 +1044,8 @@ impl BitDecoder for BypassDecoder<'_> {
 
 mod fast_path {
     use super::{
-        ArithmeticDecoder, ArithmeticDecoderContext, BitPlaneDecodeContext, COEFFICIENTS_PADDING,
-        MqRegs, MqSource, SIGN_CONTEXT_LOOKUP, SubBandType, ZERO_CTX_HH_LOOKUP, ZERO_CTX_HL_LOOKUP,
+        ArithmeticDecoder, ArithmeticDecoderContext, BitPlaneDecodeContext, MqRegs, MqSource,
+        SIGN_CONTEXT_LOOKUP, SubBandType, ZERO_CTX_HH_LOOKUP, ZERO_CTX_HL_LOOKUP,
         ZERO_CTX_LL_LH_LOOKUP,
     };
 
@@ -1057,17 +1067,17 @@ mod fast_path {
             match coding_pass % 3 {
                 0 => {
                     let sig_val = if irreversible || bp > 0 {
-                        (1u32 << (bp + 1)) | (1u32 << bp)
+                        (1_u32 << (bp + 1)) | (1_u32 << bp)
                     } else {
-                        2u32
+                        2_u32
                     };
                     cleanup_pass(ctx, decoder, zero_contexts, sig_val);
 
                     if segmentation_symbols {
-                        let b0 = decoder.read_bit(&mut ctx.contexts[18]);
-                        let b1 = decoder.read_bit(&mut ctx.contexts[18]);
-                        let b2 = decoder.read_bit(&mut ctx.contexts[18]);
-                        let b3 = decoder.read_bit(&mut ctx.contexts[18]);
+                        let b0 = decoder.regs.decode_uniform(&mut decoder.src);
+                        let b1 = decoder.regs.decode_uniform(&mut decoder.src);
+                        let b2 = decoder.regs.decode_uniform(&mut decoder.src);
+                        let b3 = decoder.regs.decode_uniform(&mut decoder.src);
 
                         if (b0 != 1 || b1 != 0 || b2 != 1 || b3 != 0) && ctx.strict {
                             return None;
@@ -1077,15 +1087,15 @@ mod fast_path {
                 }
                 1 => {
                     let sig_val = if irreversible || bp > 0 {
-                        (1u32 << (bp + 1)) | (1u32 << bp)
+                        (1_u32 << (bp + 1)) | (1_u32 << bp)
                     } else {
-                        2u32
+                        2_u32
                     };
                     significance_propagation_pass(ctx, decoder, zero_contexts, sig_val);
                 }
                 2 => {
                     if irreversible || bp > 0 {
-                        let delta = 1u32 << bp;
+                        let delta = 1_u32 << bp;
                         magnitude_refinement_pass::<false>(ctx, decoder, delta);
                     } else {
                         magnitude_refinement_pass::<true>(ctx, decoder, 2);
@@ -1112,158 +1122,329 @@ mod fast_path {
         let stride = ctx.padded_width as usize;
         let full_stripes = (ctx.height / 4) as usize;
         let rem = ctx.height % 4;
-        let padding = COEFFICIENTS_PADDING as usize;
         let contexts = &mut ctx.contexts;
         let stripe_flags = &mut ctx.stripe_flags;
         let stripe_coeffs = &mut ctx.stripe_coeffs;
 
         let mut regs = decoder.regs;
         let src = &mut decoder.src;
+        let mut ctx17 = contexts[17];
 
-        let mut flag_base = padding * stride + padding;
-        let mut coeff_base = 0usize;
+        for sy in 0..full_stripes {
+            let (prev, rest) = stripe_flags[sy * stride..].split_at_mut(stride);
+            let (cur, rest) = rest.split_at_mut(stride);
+            let next = &mut rest[..stride];
+            let coeffs_stripe = stripe_coeffs[sy * width * 4..(sy + 1) * width * 4]
+                .as_chunks_mut::<4>()
+                .0;
+            assert!(
+                prev.len() >= width + 2
+                    && cur.len() >= width + 2
+                    && next.len() >= width + 2
+                    && coeffs_stripe.len() == width
+            );
 
-        for _ in 0..full_stripes {
-            for x in 0..width {
-                let flag_idx = flag_base + x;
-                let mut flags = stripe_flags[flag_idx];
-                let col_coeff = coeff_base + x * 4;
+            for (x, coeff_col) in coeffs_stripe.iter_mut().enumerate() {
+                let mut flags = cur[x + 1];
 
                 if flags == 0 {
-                    if regs.decode_predict_mps(src, &mut contexts[17]) == 0 {
+                    if regs.decode_predict_mps(src, &mut ctx17) == 0 {
                         continue;
                     }
-                    let mut num_zeroes = regs.decode(src, &mut contexts[18]);
-                    num_zeroes = (num_zeroes << 1) | regs.decode(src, &mut contexts[18]);
+                    let mut num_zeroes = regs.decode_uniform(src);
+                    num_zeroes = (num_zeroes << 1) | regs.decode_uniform(src);
                     match num_zeroes {
                         0 => {
                             cleanup_coeff::<0, false, true>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                             cleanup_coeff::<1, false, false>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                             cleanup_coeff::<2, false, false>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                             cleanup_coeff::<3, false, false>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                         }
                         1 => {
                             cleanup_coeff::<1, false, true>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                             cleanup_coeff::<2, false, false>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                             cleanup_coeff::<3, false, false>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                         }
                         2 => {
                             cleanup_coeff::<2, false, true>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                             cleanup_coeff::<3, false, false>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                         }
                         _ => {
                             cleanup_coeff::<3, false, true>(
-                                contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                                flag_idx, col_coeff, stride, &mut flags, sig_val,
+                                contexts,
+                                prev,
+                                cur,
+                                next,
+                                coeff_col,
+                                &mut regs,
+                                src,
+                                zero_contexts,
+                                x,
+                                &mut flags,
+                                sig_val,
                             );
                         }
                     }
-                    stripe_flags[flag_idx] = flags & !FLAG_ZERO_CODED_ALL;
+                    cur[x + 1] = flags & !FLAG_ZERO_CODED_ALL;
                 } else if (flags & FLAG_SIG_ALL_4) == FLAG_SIG_ALL_4 {
                     if (flags & FLAG_ZERO_CODED_ALL) != 0 {
-                        stripe_flags[flag_idx] = flags & !FLAG_ZERO_CODED_ALL;
+                        cur[x + 1] = flags & !FLAG_ZERO_CODED_ALL;
                     }
                 } else {
                     let orig = flags;
                     cleanup_coeff::<0, true, false>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
                     cleanup_coeff::<1, true, false>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
                     cleanup_coeff::<2, true, false>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
                     cleanup_coeff::<3, true, false>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
-                    let next = flags & !FLAG_ZERO_CODED_ALL;
-                    if next != orig {
-                        stripe_flags[flag_idx] = next;
+                    let next_flags = flags & !FLAG_ZERO_CODED_ALL;
+                    if next_flags != orig {
+                        cur[x + 1] = next_flags;
                     }
                 }
             }
-
-            flag_base += stride;
-            coeff_base += width * 4;
         }
 
         if rem > 0 {
-            for x in 0..width {
-                let flag_idx = flag_base + x;
-                let mut flags = stripe_flags[flag_idx];
+            let sy = full_stripes;
+            let (prev, rest) = stripe_flags[sy * stride..].split_at_mut(stride);
+            let (cur, rest) = rest.split_at_mut(stride);
+            let next = &mut rest[..stride];
+            let coeffs_stripe = stripe_coeffs[sy * width * 4..(sy + 1) * width * 4]
+                .as_chunks_mut::<4>()
+                .0;
+            assert!(
+                prev.len() >= width + 2
+                    && cur.len() >= width + 2
+                    && next.len() >= width + 2
+                    && coeffs_stripe.len() == width
+            );
+
+            for (x, coeff_col) in coeffs_stripe.iter_mut().enumerate() {
+                let mut flags = cur[x + 1];
                 let orig = flags;
-                let col_coeff = coeff_base + x * 4;
 
                 cleanup_coeff::<0, true, false>(
-                    contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                    flag_idx, col_coeff, stride, &mut flags, sig_val,
+                    contexts,
+                    prev,
+                    cur,
+                    next,
+                    coeff_col,
+                    &mut regs,
+                    src,
+                    zero_contexts,
+                    x,
+                    &mut flags,
+                    sig_val,
                 );
                 if rem >= 2 {
                     cleanup_coeff::<1, true, false>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
                 }
                 if rem >= 3 {
                     cleanup_coeff::<2, true, false>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
                 }
-                let next = flags & !FLAG_ZERO_CODED_ALL;
-                if next != orig {
-                    stripe_flags[flag_idx] = next;
+                let next_flags = flags & !FLAG_ZERO_CODED_ALL;
+                if next_flags != orig {
+                    cur[x + 1] = next_flags;
                 }
             }
         }
 
+        contexts[17] = ctx17;
         decoder.regs = regs;
     }
 
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn cleanup_coeff<const LANE: u32, const CHECK_FLAGS: bool, const KNOWN_SIG: bool>(
-        contexts: &mut [ArithmeticDecoderContext; 19],
-        stripe_flags: &mut [u32],
-        stripe_coeffs: &mut [u32],
+        contexts: &mut [ArithmeticDecoderContext; 32],
+        prev: &mut [u32],
+        cur: &mut [u32],
+        next: &mut [u32],
+        coeff_col: &mut [u32; 4],
         regs: &mut MqRegs,
         src: &mut MqSource<'_>,
         zero_contexts: &[u8; 512],
-        flag_idx: usize,
-        col_coeff: usize,
-        stride: usize,
+        x: usize,
         flags: &mut u32,
         sig_val: u32,
     ) {
@@ -1274,14 +1455,14 @@ mod fast_path {
             if !KNOWN_SIG {
                 let ctx_label =
                     zero_contexts[((*flags >> shift) & FLAG_SIGNIFICANT_NEIGHBORS) as usize];
-                if regs.decode(src, &mut contexts[ctx_label as usize]) == 0 {
+                if regs.decode(src, &mut contexts[(ctx_label as usize) & 15]) == 0 {
                     return;
                 }
             }
 
-            let sign = decode_sign_bit::<LANE>(contexts, stripe_flags, regs, src, flag_idx, *flags);
-            stripe_coeffs[col_coeff + LANE as usize] = (sign << 31) | sig_val;
-            set_significant::<LANE>(stripe_flags, flag_idx, stride, flags, sign);
+            let sign = decode_sign_bit::<LANE>(contexts, cur[x], cur[x + 2], regs, src, *flags);
+            coeff_col[LANE as usize] = (sign << 31) | sig_val;
+            set_significant::<LANE>(prev, cur, next, x, flags, sign);
         }
     }
 
@@ -1295,81 +1476,160 @@ mod fast_path {
         let stride = ctx.padded_width as usize;
         let full_stripes = (ctx.height / 4) as usize;
         let rem = ctx.height % 4;
-        let padding = COEFFICIENTS_PADDING as usize;
         let contexts = &mut ctx.contexts;
         let stripe_flags = &mut ctx.stripe_flags;
         let stripe_coeffs = &mut ctx.stripe_coeffs;
         let mut regs = decoder.regs;
         let src = &mut decoder.src;
 
-        let mut flag_base = padding * stride + padding;
-        let mut coeff_base = 0usize;
+        for sy in 0..full_stripes {
+            let (prev, rest) = stripe_flags[sy * stride..].split_at_mut(stride);
+            let (cur, rest) = rest.split_at_mut(stride);
+            let next = &mut rest[..stride];
+            let coeffs_stripe = stripe_coeffs[sy * width * 4..(sy + 1) * width * 4]
+                .as_chunks_mut::<4>()
+                .0;
+            assert!(
+                prev.len() >= width + 2
+                    && cur.len() >= width + 2
+                    && next.len() >= width + 2
+                    && coeffs_stripe.len() == width
+            );
 
-        for _ in 0..full_stripes {
-            for x in 0..width {
-                let flag_idx = flag_base + x;
-                let mut flags = stripe_flags[flag_idx];
+            for (x, coeff_col) in coeffs_stripe.iter_mut().enumerate() {
+                let mut flags = cur[x + 1];
                 if flags == 0 || (flags & FLAG_SIG_ALL_4) == FLAG_SIG_ALL_4 {
                     continue;
                 }
                 let orig = flags;
-                let col_coeff = coeff_base + x * 4;
 
                 spp_coeff::<0>(
-                    contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                    flag_idx, col_coeff, stride, &mut flags, sig_val,
+                    contexts,
+                    prev,
+                    cur,
+                    next,
+                    coeff_col,
+                    &mut regs,
+                    src,
+                    zero_contexts,
+                    x,
+                    &mut flags,
+                    sig_val,
                 );
                 spp_coeff::<1>(
-                    contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                    flag_idx, col_coeff, stride, &mut flags, sig_val,
+                    contexts,
+                    prev,
+                    cur,
+                    next,
+                    coeff_col,
+                    &mut regs,
+                    src,
+                    zero_contexts,
+                    x,
+                    &mut flags,
+                    sig_val,
                 );
                 spp_coeff::<2>(
-                    contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                    flag_idx, col_coeff, stride, &mut flags, sig_val,
+                    contexts,
+                    prev,
+                    cur,
+                    next,
+                    coeff_col,
+                    &mut regs,
+                    src,
+                    zero_contexts,
+                    x,
+                    &mut flags,
+                    sig_val,
                 );
                 spp_coeff::<3>(
-                    contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                    flag_idx, col_coeff, stride, &mut flags, sig_val,
+                    contexts,
+                    prev,
+                    cur,
+                    next,
+                    coeff_col,
+                    &mut regs,
+                    src,
+                    zero_contexts,
+                    x,
+                    &mut flags,
+                    sig_val,
                 );
 
                 if flags != orig {
-                    stripe_flags[flag_idx] = flags;
+                    cur[x + 1] = flags;
                 }
             }
-
-            flag_base += stride;
-            coeff_base += width * 4;
         }
 
         if rem > 0 {
-            for x in 0..width {
-                let flag_idx = flag_base + x;
-                let mut flags = stripe_flags[flag_idx];
+            let sy = full_stripes;
+            let (prev, rest) = stripe_flags[sy * stride..].split_at_mut(stride);
+            let (cur, rest) = rest.split_at_mut(stride);
+            let next = &mut rest[..stride];
+            let coeffs_stripe = stripe_coeffs[sy * width * 4..(sy + 1) * width * 4]
+                .as_chunks_mut::<4>()
+                .0;
+            assert!(
+                prev.len() >= width + 2
+                    && cur.len() >= width + 2
+                    && next.len() >= width + 2
+                    && coeffs_stripe.len() == width
+            );
+
+            for (x, coeff_col) in coeffs_stripe.iter_mut().enumerate() {
+                let mut flags = cur[x + 1];
                 if flags == 0 {
                     continue;
                 }
                 let orig = flags;
-                let col_coeff = coeff_base + x * 4;
 
                 spp_coeff::<0>(
-                    contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                    flag_idx, col_coeff, stride, &mut flags, sig_val,
+                    contexts,
+                    prev,
+                    cur,
+                    next,
+                    coeff_col,
+                    &mut regs,
+                    src,
+                    zero_contexts,
+                    x,
+                    &mut flags,
+                    sig_val,
                 );
                 if rem >= 2 {
                     spp_coeff::<1>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
                 }
                 if rem >= 3 {
                     spp_coeff::<2>(
-                        contexts, stripe_flags, stripe_coeffs, &mut regs, src, zero_contexts,
-                        flag_idx, col_coeff, stride, &mut flags, sig_val,
+                        contexts,
+                        prev,
+                        cur,
+                        next,
+                        coeff_col,
+                        &mut regs,
+                        src,
+                        zero_contexts,
+                        x,
+                        &mut flags,
+                        sig_val,
                     );
                 }
 
                 if flags != orig {
-                    stripe_flags[flag_idx] = flags;
+                    cur[x + 1] = flags;
                 }
             }
         }
@@ -1380,15 +1640,15 @@ mod fast_path {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn spp_coeff<const LANE: u32>(
-        contexts: &mut [ArithmeticDecoderContext; 19],
-        stripe_flags: &mut [u32],
-        stripe_coeffs: &mut [u32],
+        contexts: &mut [ArithmeticDecoderContext; 32],
+        prev: &mut [u32],
+        cur: &mut [u32],
+        next: &mut [u32],
+        coeff_col: &mut [u32; 4],
         regs: &mut MqRegs,
         src: &mut MqSource<'_>,
         zero_contexts: &[u8; 512],
-        flag_idx: usize,
-        col_coeff: usize,
-        stride: usize,
+        x: usize,
         flags: &mut u32,
         sig_val: u32,
     ) {
@@ -1398,14 +1658,13 @@ mod fast_path {
             && shifted & FLAG_SIGNIFICANT_NEIGHBORS != 0
         {
             let ctx_label = zero_contexts[(shifted & FLAG_SIGNIFICANT_NEIGHBORS) as usize];
-            let bit = regs.decode(src, &mut contexts[ctx_label as usize]);
+            let bit = regs.decode(src, &mut contexts[(ctx_label as usize) & 15]);
             *flags |= FLAG_ZERO_CODED_THIS << shift;
 
             if bit == 1 {
-                let sign =
-                    decode_sign_bit::<LANE>(contexts, stripe_flags, regs, src, flag_idx, *flags);
-                stripe_coeffs[col_coeff + LANE as usize] = (sign << 31) | sig_val;
-                set_significant::<LANE>(stripe_flags, flag_idx, stride, flags, sign);
+                let sign = decode_sign_bit::<LANE>(contexts, cur[x], cur[x + 2], regs, src, *flags);
+                coeff_col[LANE as usize] = (sign << 31) | sig_val;
+                set_significant::<LANE>(prev, cur, next, x, flags, sign);
             }
         }
     }
@@ -1419,112 +1678,141 @@ mod fast_path {
         let stride = ctx.padded_width as usize;
         let full_stripes = (ctx.height / 4) as usize;
         let rem = ctx.height % 4;
-        let padding = COEFFICIENTS_PADDING as usize;
         let contexts = &mut ctx.contexts;
         let stripe_flags = &mut ctx.stripe_flags;
         let stripe_coeffs = &mut ctx.stripe_coeffs;
         let mut regs = decoder.regs;
         let src = &mut decoder.src;
 
-        let mut flag_base = padding * stride + padding;
-        let mut coeff_base = 0usize;
+        let mut ctx14 = contexts[14];
+        let mut ctx15 = contexts[15];
+        let mut ctx16 = contexts[16];
 
-        for _ in 0..full_stripes {
-            for x in 0..width {
-                let flag_idx = flag_base + x;
-                let mut flags = stripe_flags[flag_idx];
+        for sy in 0..full_stripes {
+            let cur = &mut stripe_flags[(sy + 1) * stride + 1..(sy + 1) * stride + 1 + width];
+            let coeffs_stripe = stripe_coeffs[sy * width * 4..(sy + 1) * width * 4]
+                .as_chunks_mut::<4>()
+                .0;
+
+            for (flag_slot, c) in cur.iter_mut().zip(coeffs_stripe) {
+                let mut flags = *flag_slot;
                 if (flags & FLAG_SIG_ALL_4) == 0 {
                     continue;
                 }
-                let col_coeff = coeff_base + x * 4;
 
-                // Super-fast path: all 4 lanes significant, not zero-coded, already refined -> all use ctx 16, flags unchanged!
+                // Super-fast path: all 4 lanes significant, not zero-coded, already refined -> all use ctx 16, flags unchanged.
                 if (flags & FLAG_MRP_FAST4_MASK) == FLAG_MRP_FAST4_EXPECTED {
-                    let mut ctx16 = contexts[16];
-                    let c = &mut stripe_coeffs[col_coeff..col_coeff + 4];
                     let b0 = regs.decode(src, &mut ctx16);
                     let b1 = regs.decode(src, &mut ctx16);
                     let b2 = regs.decode(src, &mut ctx16);
                     let b3 = regs.decode(src, &mut ctx16);
-                    contexts[16] = ctx16;
                     if REV_BP0 {
                         c[0] -= (1 - b0) << 1;
                         c[1] -= (1 - b1) << 1;
                         c[2] -= (1 - b2) << 1;
                         c[3] -= (1 - b3) << 1;
                     } else {
-                        c[0] = c[0].wrapping_add(if b0 != 0 { delta } else { delta.wrapping_neg() });
-                        c[1] = c[1].wrapping_add(if b1 != 0 { delta } else { delta.wrapping_neg() });
-                        c[2] = c[2].wrapping_add(if b2 != 0 { delta } else { delta.wrapping_neg() });
-                        c[3] = c[3].wrapping_add(if b3 != 0 { delta } else { delta.wrapping_neg() });
+                        c[0] =
+                            c[0].wrapping_add(if b0 != 0 { delta } else { delta.wrapping_neg() });
+                        c[1] =
+                            c[1].wrapping_add(if b1 != 0 { delta } else { delta.wrapping_neg() });
+                        c[2] =
+                            c[2].wrapping_add(if b2 != 0 { delta } else { delta.wrapping_neg() });
+                        c[3] =
+                            c[3].wrapping_add(if b3 != 0 { delta } else { delta.wrapping_neg() });
                     }
                     continue;
                 }
 
                 let orig = flags;
-                mrp_coeff::<0, REV_BP0>(contexts, stripe_coeffs, &mut regs, src, col_coeff, &mut flags, delta);
-                mrp_coeff::<1, REV_BP0>(contexts, stripe_coeffs, &mut regs, src, col_coeff, &mut flags, delta);
-                mrp_coeff::<2, REV_BP0>(contexts, stripe_coeffs, &mut regs, src, col_coeff, &mut flags, delta);
-                mrp_coeff::<3, REV_BP0>(contexts, stripe_coeffs, &mut regs, src, col_coeff, &mut flags, delta);
+                mrp_coeff::<0, REV_BP0>(
+                    &mut ctx14, &mut ctx15, &mut ctx16, c, &mut regs, src, &mut flags, delta,
+                );
+                mrp_coeff::<1, REV_BP0>(
+                    &mut ctx14, &mut ctx15, &mut ctx16, c, &mut regs, src, &mut flags, delta,
+                );
+                mrp_coeff::<2, REV_BP0>(
+                    &mut ctx14, &mut ctx15, &mut ctx16, c, &mut regs, src, &mut flags, delta,
+                );
+                mrp_coeff::<3, REV_BP0>(
+                    &mut ctx14, &mut ctx15, &mut ctx16, c, &mut regs, src, &mut flags, delta,
+                );
                 if flags != orig {
-                    stripe_flags[flag_idx] = flags;
+                    *flag_slot = flags;
                 }
             }
-
-            flag_base += stride;
-            coeff_base += width * 4;
         }
 
         if rem > 0 {
-            for x in 0..width {
-                let flag_idx = flag_base + x;
-                let mut flags = stripe_flags[flag_idx];
+            let sy = full_stripes;
+            let cur = &mut stripe_flags[(sy + 1) * stride + 1..(sy + 1) * stride + 1 + width];
+            let coeffs_stripe = stripe_coeffs[sy * width * 4..(sy + 1) * width * 4]
+                .as_chunks_mut::<4>()
+                .0;
+
+            for (flag_slot, c) in cur.iter_mut().zip(coeffs_stripe) {
+                let mut flags = *flag_slot;
                 if (flags & FLAG_SIG_ALL_4) == 0 {
                     continue;
                 }
                 let orig = flags;
-                let col_coeff = coeff_base + x * 4;
 
-                mrp_coeff::<0, REV_BP0>(contexts, stripe_coeffs, &mut regs, src, col_coeff, &mut flags, delta);
+                mrp_coeff::<0, REV_BP0>(
+                    &mut ctx14, &mut ctx15, &mut ctx16, c, &mut regs, src, &mut flags, delta,
+                );
                 if rem >= 2 {
-                    mrp_coeff::<1, REV_BP0>(contexts, stripe_coeffs, &mut regs, src, col_coeff, &mut flags, delta);
+                    mrp_coeff::<1, REV_BP0>(
+                        &mut ctx14, &mut ctx15, &mut ctx16, c, &mut regs, src, &mut flags, delta,
+                    );
                 }
                 if rem >= 3 {
-                    mrp_coeff::<2, REV_BP0>(contexts, stripe_coeffs, &mut regs, src, col_coeff, &mut flags, delta);
+                    mrp_coeff::<2, REV_BP0>(
+                        &mut ctx14, &mut ctx15, &mut ctx16, c, &mut regs, src, &mut flags, delta,
+                    );
                 }
                 if flags != orig {
-                    stripe_flags[flag_idx] = flags;
+                    *flag_slot = flags;
                 }
             }
         }
 
+        contexts[14] = ctx14;
+        contexts[15] = ctx15;
+        contexts[16] = ctx16;
         decoder.regs = regs;
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn mrp_coeff<const LANE: u32, const REV_BP0: bool>(
-        contexts: &mut [ArithmeticDecoderContext; 19],
-        stripe_coeffs: &mut [u32],
+        ctx14: &mut ArithmeticDecoderContext,
+        ctx15: &mut ArithmeticDecoderContext,
+        ctx16: &mut ArithmeticDecoderContext,
+        coeff_col: &mut [u32; 4],
         regs: &mut MqRegs,
         src: &mut MqSource<'_>,
-        col_coeff: usize,
         flags: &mut u32,
         delta: u32,
     ) {
         let shift = LANE * FLAGS_PER_COEFFICIENT;
         let shifted = *flags >> shift;
         if shifted & (FLAG_SIGNIFICANT_THIS | FLAG_ZERO_CODED_THIS) == FLAG_SIGNIFICANT_THIS {
-            let ctx_label = if shifted & FLAG_MAGNITUDE_REFINED_THIS != 0 {
-                16
+            let bit = if shifted & FLAG_MAGNITUDE_REFINED_THIS != 0 {
+                regs.decode(src, ctx16)
+            } else if shifted & FLAG_SIGNIFICANT_NEIGHBORS != 0 {
+                regs.decode(src, ctx15)
             } else {
-                14 + ((shifted & FLAG_SIGNIFICANT_NEIGHBORS != 0) as u8)
+                regs.decode(src, ctx14)
             };
-            let bit = regs.decode(src, &mut contexts[ctx_label as usize]);
-            let slot = &mut stripe_coeffs[col_coeff + LANE as usize];
+            let slot = &mut coeff_col[LANE as usize];
             if REV_BP0 {
                 *slot -= (1 - bit) << 1;
             } else {
-                *slot = slot.wrapping_add(if bit != 0 { delta } else { delta.wrapping_neg() });
+                *slot = slot.wrapping_add(if bit != 0 {
+                    delta
+                } else {
+                    delta.wrapping_neg()
+                });
             }
             *flags |= FLAG_MAGNITUDE_REFINED_THIS << shift;
         }
@@ -1532,17 +1820,15 @@ mod fast_path {
 
     #[inline(always)]
     fn decode_sign_bit<const LANE: u32>(
-        contexts: &mut [ArithmeticDecoderContext; 19],
-        stripe_flags: &[u32],
+        contexts: &mut [ArithmeticDecoderContext; 32],
+        left_flags: u32,
+        right_flags: u32,
         regs: &mut MqRegs,
         src: &mut MqSource<'_>,
-        flag_idx: usize,
         flags: u32,
     ) -> u32 {
         let shift = LANE * FLAGS_PER_COEFFICIENT;
         let shifted_flags = flags >> shift;
-        let left_flags = stripe_flags[flag_idx - 1];
-        let right_flags = stripe_flags[flag_idx + 1];
 
         let top_sign = if LANE == 0 {
             (flags >> FLAG_SIGN_TOP_STRIPE_SHIFT) & 1
@@ -1563,8 +1849,8 @@ mod fast_path {
             | (bottom_sign << 6)
             | (((shifted_flags & FLAG_SIGNIFICANT_BOTTOM) != 0) as u32) << 7;
 
-        let (ctx_label, xor_bit) = SIGN_CONTEXT_STRIPE_LOOKUP[lookup as usize];
-        regs.decode(src, &mut contexts[ctx_label as usize]) ^ xor_bit as u32
+        let (ctx_label, xor_bit) = SIGN_CONTEXT_STRIPE_LOOKUP[(lookup & 0xFF) as usize];
+        regs.decode(src, &mut contexts[(ctx_label as usize) & 15]) ^ xor_bit as u32
     }
 
     #[inline(always)]
@@ -1578,31 +1864,30 @@ mod fast_path {
 
     #[inline(always)]
     fn set_significant<const LANE: u32>(
-        stripe_flags: &mut [u32],
-        flag_idx: usize,
-        stride: usize,
+        prev: &mut [u32],
+        cur: &mut [u32],
+        next: &mut [u32],
+        x: usize,
         flags: &mut u32,
         sign: u32,
     ) {
         let shift = LANE * FLAGS_PER_COEFFICIENT;
 
-        stripe_flags[flag_idx - 1] |= FLAG_SIGNIFICANT_RIGHT << shift;
+        cur[x] |= FLAG_SIGNIFICANT_RIGHT << shift;
         *flags |= ((sign << FLAG_SIGN_THIS_SHIFT) | FLAG_SIGNIFICANT_THIS) << shift;
-        stripe_flags[flag_idx + 1] |= FLAG_SIGNIFICANT_LEFT << shift;
+        cur[x + 2] |= FLAG_SIGNIFICANT_LEFT << shift;
 
         if LANE == 0 {
-            let top = flag_idx - stride;
-            stripe_flags[top] |= (sign << FLAG_SIGN_BOTTOM_STRIPE_SHIFT)
+            prev[x + 1] |= (sign << FLAG_SIGN_BOTTOM_STRIPE_SHIFT)
                 | (FLAG_SIGNIFICANT_BOTTOM << LAST_COEFFICIENT_SHIFT);
-            stripe_flags[top - 1] |= FLAG_SIGNIFICANT_BOTTOM_RIGHT << LAST_COEFFICIENT_SHIFT;
-            stripe_flags[top + 1] |= FLAG_SIGNIFICANT_BOTTOM_LEFT << LAST_COEFFICIENT_SHIFT;
+            prev[x] |= FLAG_SIGNIFICANT_BOTTOM_RIGHT << LAST_COEFFICIENT_SHIFT;
+            prev[x + 2] |= FLAG_SIGNIFICANT_BOTTOM_LEFT << LAST_COEFFICIENT_SHIFT;
         }
 
         if LANE == 3 {
-            let bottom = flag_idx + stride;
-            stripe_flags[bottom] |= (sign << FLAG_SIGN_TOP_STRIPE_SHIFT) | FLAG_SIGNIFICANT_TOP;
-            stripe_flags[bottom - 1] |= FLAG_SIGNIFICANT_TOP_RIGHT;
-            stripe_flags[bottom + 1] |= FLAG_SIGNIFICANT_TOP_LEFT;
+            next[x + 1] |= (sign << FLAG_SIGN_TOP_STRIPE_SHIFT) | FLAG_SIGNIFICANT_TOP;
+            next[x] |= FLAG_SIGNIFICANT_TOP_RIGHT;
+            next[x + 2] |= FLAG_SIGNIFICANT_TOP_LEFT;
         }
     }
 
