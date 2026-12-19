@@ -147,19 +147,17 @@ fn main() {
             }),
             ..Default::default()
         };
-        // Xwayland can keep the loading frame on screen after a failed
-        // open with no tiles to follow. Resolve the initial DjVu session
-        // off the UI thread so the first frame already knows the outcome.
-        let initial = options
-            .file
-            .as_ref()
-            .filter(|path| djvu::is_djvu(path))
-            .map(|path| {
-                let path = path.clone();
-                let edits = options.edits.clone();
-                cx.background_executor()
-                    .spawn(async move { viewport::Opened::open(path, edits) })
-            });
+        // Xwayland can keep the loading frame on screen when the open
+        // finishes before the window is first presented and no tile
+        // follows, as after a failed open of a PDF or DjVu file. Resolve
+        // the initial session off the UI thread so the first frame
+        // already knows the outcome.
+        let initial = options.file.as_ref().map(|path| {
+            let path = path.clone();
+            let edits = options.edits.clone();
+            cx.background_executor()
+                .spawn(async move { viewport::Opened::open(path, edits) })
+        });
         cx.spawn(async move |cx| {
             let initial = match initial {
                 Some(task) => Some(task.await),

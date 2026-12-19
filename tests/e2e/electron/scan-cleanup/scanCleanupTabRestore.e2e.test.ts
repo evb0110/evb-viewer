@@ -17,7 +17,7 @@ describe('scan cleanup tab restore', () => {
         const source = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', 'cleanup-done-page-overrides.pdf');
         await openPdfInApp(page, source);
         await waitForPdfLoaded(page);
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
         await page.waitForSelector('.scan-cleanup-surface', { visible: true });
 
         await page.waitForSelector('.scan-cleanup-surface[data-detection-status="completed"]', { timeout: 120_000 });
@@ -37,7 +37,7 @@ describe('scan cleanup tab restore', () => {
         await page.waitForSelector('.scan-cleanup-surface', { hidden: true });
         await waitForViewerInteractive(page);
 
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
         await page.waitForSelector('.scan-cleanup-surface', { visible: true });
         await clickAsUser(
             page,

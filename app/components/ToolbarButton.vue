@@ -119,7 +119,7 @@ function handleClick() {
     background: var(--app-toolbar-control-active-bg);
     border-color: var(--app-toolbar-control-active-border);
     box-shadow: var(--app-toolbar-control-active-shadow);
-    color: var(--app-toolbar-control-hover-fg);
+    color: var(--app-primary);
 }
 
 .toolbar-btn.is-active:hover {
@@ -136,6 +136,17 @@ function handleClick() {
     z-index: var(--app-z-local-raised);
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+
+    @media (forced-colors: active) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
+
+@media (forced-colors: active) {
+    .toolbar-btn.is-active {
+        border: 2px solid Highlight;
+    }
 }
 
 .toolbar-btn:disabled {

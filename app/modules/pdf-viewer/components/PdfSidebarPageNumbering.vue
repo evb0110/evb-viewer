@@ -14,15 +14,15 @@
                 >
                     <span class="pdf-sidebar-pages-disclosure-main">
                         <AppIcon
-                            :name="open ? 'i-ph-caret-down' : 'i-ph-caret-right'"
-                            class="pdf-sidebar-pages-disclosure-icon"
-                        />
-                        <AppIcon
                             name="i-ph-hash"
                             class="pdf-sidebar-pages-disclosure-type-icon"
                         />
                         <span class="pdf-sidebar-pages-title">{{ t('pageNumbering.numberPages') }}</span>
                     </span>
+                    <AppIcon
+                        :name="open ? 'i-ph-caret-down' : 'i-ph-caret-up'"
+                        class="pdf-sidebar-pages-disclosure-icon"
+                    />
                 </button>
             </template>
 
@@ -56,6 +56,7 @@
                             >
                                 <AppInput
                                     id="page-label-range-input"
+                                    ref="rangeInput"
                                     :model-value="pageRangeText"
                                     class="pdf-sidebar-pages-control"
                                     size="xs"
@@ -139,7 +140,7 @@
 
                     <AppButton
                         size="xs"
-                        variant="soft"
+                        variant="solid"
                         color="primary"
                         class="pdf-sidebar-pages-primary-button"
                         :disabled="applyTargetRange === null"
@@ -249,6 +250,16 @@ const { presentNoticeToast } = useFailureToast();
 const scopeRadioName = `page-label-scope-${useId()}`;
 
 const isExpanded = ref(false);
+const rangeInput = useTemplateRef<{ inputRef: HTMLInputElement | null }>('rangeInput');
+
+async function openPageNumbering() {
+    isExpanded.value = true;
+    await nextTick();
+    rangeInput.value?.inputRef?.focus();
+}
+
+defineExpose({ openPageNumbering });
+
 const target = shallowRef<INumberingTarget>({
     scope: 'all',
     rangeDraft: null,
@@ -585,9 +596,9 @@ function resetOpeningPage() {
    minimum height, and scrolls so Apply numbering stays in reach. */
 .pdf-sidebar-pages-panel {
     flex: 0 1 auto;
-    border-top: 1px solid var(--app-border);
-    padding: var(--app-sidebar-content-padding);
-    background: inherit;
+    border-block-start: var(--app-hairline-height) solid var(--app-sidebar-border);
+    background: var(--app-sidebar-bg);
+    padding: var(--app-space-lg) var(--app-sidebar-content-padding);
     display: flex;
     flex-direction: column;
     gap: var(--app-sidebar-row-gap);
@@ -609,28 +620,32 @@ function resetOpeningPage() {
     width: 100%;
     display: flex;
     align-items: center;
-    justify-content: center;
+    justify-content: space-between;
     gap: var(--app-sidebar-row-gap);
-    border: 1px solid var(--app-border);
-    border-radius: var(--app-radius-md);
+    border: none;
+    border-radius: var(--app-control-radius);
     background: transparent;
     color: var(--app-text);
-    padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
-    font-size: var(--app-sidebar-caption-font-size);
-    font-weight: 600;
+    padding: var(--app-space-6xl) var(--app-sidebar-content-padding);
+    min-block-size: var(--app-control-height-md);
+    text-align: start;
     cursor: pointer;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .pdf-sidebar-pages-disclosure-main {
     display: inline-flex;
     align-items: center;
-    gap: var(--app-sidebar-row-gap);
+    gap: var(--app-space-3xl);
     min-width: 0;
 }
 
 .pdf-sidebar-pages-disclosure:hover {
-    background: var(--app-bg-elevated);
+    background: var(--app-sidebar-control-hover-bg);
+}
+
+.pdf-sidebar-pages-disclosure[aria-expanded='true'] {
+    color: var(--app-primary);
 }
 
 .pdf-sidebar-pages-disclosure-icon {
@@ -641,9 +656,8 @@ function resetOpeningPage() {
 }
 
 .pdf-sidebar-pages-disclosure-type-icon {
-    width: var(--app-icon-size-xs);
-    height: var(--app-icon-size-xs);
-    color: var(--app-text-muted);
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
     flex-shrink: 0;
 }
 
@@ -651,13 +665,13 @@ function resetOpeningPage() {
     display: flex;
     flex-direction: column;
     gap: var(--app-sidebar-row-gap);
-    padding-top: var(--app-space-lg);
+    padding: 0 var(--app-space-sm) var(--app-space-3xl);
 }
 
 .pdf-sidebar-pages-title {
     margin: 0;
-    font-size: var(--app-sidebar-row-font-size);
-    font-weight: 700;
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-medium);
     color: inherit;
 }
 
@@ -692,17 +706,13 @@ function resetOpeningPage() {
 
 .pdf-sidebar-pages-label,
 :deep(.pdf-sidebar-pages-label) {
-    font-size: var(--app-sidebar-caption-font-size);
+    font-size: var(--app-text-size-meta);
     color: var(--app-text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
 }
 
 .pdf-sidebar-pages-form-field {
-    --app-form-field-label-size: var(--app-sidebar-caption-font-size);
+    --app-form-field-label-size: var(--app-text-size-meta);
     --app-form-field-label-color: var(--app-text-muted);
-    --app-form-field-label-transform: uppercase;
-    --app-form-field-label-letter-spacing: 0.04em;
 }
 
 /* The summary owns the row and always holds two caption lines, so Clear stays
@@ -736,6 +746,7 @@ function resetOpeningPage() {
 
 .pdf-sidebar-pages-primary-button {
     width: 100%;
+    min-block-size: var(--app-control-height-sm);
     justify-content: center;
     text-align: center;
     white-space: nowrap;

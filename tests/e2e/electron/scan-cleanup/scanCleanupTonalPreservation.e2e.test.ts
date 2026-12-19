@@ -11,7 +11,12 @@ import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
-import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import {
+    clickVisibleToolbarButton,
+    openPdfInApp,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
 import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const FIXTURE_DPI = 150;
@@ -195,7 +200,7 @@ describe('Electron E2E - Scan cleanup tonal preservation (AP-17d)', () => {
                 await clickAsUser(page, toast);
             }
         }
-        await clickAsUser(page, 'button[aria-label="Scan cleanup"]');
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
         await page.waitForSelector('.scan-cleanup-surface', {
             visible: true,
             timeout: 20_000,

@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
+import SettingsSavePanel from '@app/components/settings/SettingsSavePanel.vue';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
 import AppInput from '@app/components/ui/AppInput.vue';
@@ -269,7 +270,7 @@ describe('SettingsGeneralPanel author field', () => {
     });
 });
 
-describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
+describe('SettingsSavePanel suppress unencrypted save notice switch', () => {
     it('renders as a sm switch with the retained id, label, help text, and update handler', async () => {
         const host = document.createElement('div');
         document.body.append(host);
@@ -281,10 +282,8 @@ describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
         const app = createApp(
             defineComponent({
                 setup: () => () =>
-                    h(SettingsGeneralPanel, {
+                    h(SettingsSavePanel, {
                         settings,
-                        localeItems: [{ value: 'en', label: 'English', icon: 'i-circle-flags-gb' }],
-                        selectedFlagIcon: 'i-circle-flags-gb',
                         'onUpdate:suppressUnencryptedSaveNotice': (value: boolean) => {
                             updates.push(value);
                             settings.suppressUnencryptedSaveNotice = value;
@@ -310,7 +309,7 @@ describe('SettingsGeneralPanel suppress unencrypted save notice switch', () => {
         expect(switchButton?.dataset.size).toBe('sm');
         expect(switchButton?.getAttribute('aria-checked')).toBe('false');
         expect(switchButton?.parentElement?.textContent).toContain('settings.suppressUnencryptedSaveNotice');
-        expect(switchButton?.closest('.settings-field-control-col')?.querySelector('.settings-field-hint')?.textContent).toBe(
+        expect(host.querySelector(`#${switchButton?.getAttribute('aria-describedby')}`)?.textContent?.trim()).toBe(
             'settings.suppressUnencryptedSaveNoticeDescription',
         );
 

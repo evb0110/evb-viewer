@@ -65,7 +65,7 @@ describe('Electron E2E - page numbering start limit', () => {
             await openDocumentSidebarTab(page, 'Pages');
             const renderedLabels = () =>
                 page.$$eval(`.editor-pane.is-active ${PAGES_PANEL} [data-document-thumbnail-label]`, (nodes) =>
-                    nodes.map((node) => node.textContent?.trim() ?? ''),
+                    nodes.map((node) => [...node.children].map((line) => line.textContent?.trim())),
                 );
             // The native read finishes before page operations can proceed. The
             // action below must still succeed when that read sees a broken tree.
@@ -83,11 +83,18 @@ describe('Electron E2E - page numbering start limit', () => {
                 { description: 'Delete page 2' },
             );
             await expect.poll(() => page.$eval('.page-controls-total', (node) => node.textContent?.trim()), { timeout: 15_000 }).toBe('2');
-            expect(labelsBefore).toEqual(before?.map((label, index) => (label ? `${label} (${index + 1})` : String(index + 1))));
+            expect(labelsBefore).toEqual(before?.map((label, index) => [`Page ${index + 1}`, ...(label ? [`Label ${label}`] : [])]));
             const after = (await readPdfCatalogWithPdfjs(await readDocumentBytes(page))).pageLabels;
             const retainedLabels = variant === 'empty' ? ['1', '3'] : ['x-i', 'x-iii'];
             expect(after).toEqual(retainedLabels);
-            await expect.poll(renderedLabels, { timeout: 15_000 }).toEqual(variant === 'empty' ? ['1', '3 (2)'] : ['x-i (1)', 'x-iii (2)']);
+            await expect.poll(renderedLabels, { timeout: 15_000 }).toEqual(
+                variant === 'empty'
+                    ? [['Page 1'], ['Page 2', 'Label 3']]
+                    : [
+                          ['Page 1', 'Label x-i'],
+                          ['Page 2', 'Label x-iii'],
+                      ],
+            );
             await saveViaVisibleToolbar(page, 30_000, fixture);
             expect((await readPdfCatalogWithPdfjs(fixture)).pageLabels).toEqual(retainedLabels);
         }

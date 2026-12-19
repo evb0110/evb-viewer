@@ -18,16 +18,18 @@
 
         <template #footer="{ close }">
             <AppButton
-                :label="t('common.cancel')"
-                color="neutral"
-                variant="outline"
-                @click="close"
-            />
-            <AppButton
                 :label="t('tabs.discardChanges')"
+                class="discard-changes"
                 color="error"
+                variant="ghost"
                 :disabled="isResolving"
                 @click="handleDiscard"
+            />
+            <AppButton
+                :label="t('common.cancel')"
+                color="neutral"
+                variant="ghost"
+                @click="close"
             />
             <AppButton
                 :label="t('status.saveChanges')"
@@ -95,7 +97,12 @@ function handleSave() {
 </script>
 
 <style scoped>
+.discard-changes {
+    margin-inline-end: auto;
+}
+
 .dirty-tab-text {
+    overflow-wrap: anywhere;
     color: var(--app-text-muted);
     font-size: var(--app-font-size-sm);
     line-height: var(--app-line-height-sm);

@@ -1,3 +1,4 @@
+import { STARTUP_OVERLAY_PALETTES } from '@electron/startupPalette';
 import type { TForwardPreloadLogToMain, TTracePreload } from '@electron/preload/preloadLog';
 
 export type TStartupOverlayTheme = 'light' | 'dark' | null;
@@ -7,22 +8,6 @@ interface IStartupOverlayLifecycleDeps {
     forwardPreloadLogToMain: TForwardPreloadLogToMain;
     startupTheme?: TStartupOverlayTheme;
 }
-
-const STARTUP_OVERLAY_PALETTES = {
-    light: {
-        background: '#ffffff',
-        color: '#475569',
-        spinnerTrack: 'rgba(0, 0, 0, 0.12)',
-        spinnerHead: 'rgba(0, 0, 0, 0.5)',
-    },
-    // Matches STARTUP_WINDOW_BACKGROUNDS.dark (the zinc-900 dark background) so dark-mode startups never flash white.
-    dark: {
-        background: '#18181b',
-        color: '#d4d4d8',
-        spinnerTrack: 'rgba(255, 255, 255, 0.16)',
-        spinnerHead: 'rgba(255, 255, 255, 0.65)',
-    },
-} as const;
 
 const STARTUP_OVERLAY_ID = 'evb-startup-overlay';
 const STARTUP_OVERLAY_STYLE_ID = 'evb-startup-overlay-style';

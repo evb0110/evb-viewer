@@ -1,4 +1,4 @@
-import type { ElementHandle, Page } from 'puppeteer-core';
+import type { Page } from 'puppeteer-core';
 import { resolve } from 'node:path';
 import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
 import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
@@ -28,7 +28,7 @@ const TOOLBAR_ACTION_ICON_HINTS: Record<string, string[]> = {
     // The scan-cleanup tooltip changes to live progress text while a previous
     // run is handing its output back to the viewer. Match its stable icon as
     // well as the idle label so a new document can still enter the workspace.
-    'Scan cleanup': ['.scan-cleanup-trigger-wrap svg', '.overflow-menu-scan-cleanup-icon'],
+    'Clean up scan…': ['.toolbar-menu-scan-cleanup-icon'],
 };
 
 interface IAutomationFileOpenGrantApi {
@@ -625,24 +625,6 @@ interface IToolbarActionQuery {
     iconHints: string[];
 }
 
-interface IToolbarMenuSelectors {
-    menu: string;
-    item: string;
-    label: string;
-}
-
-// AppDropdownMenu marks every row and its label with data-slot.
-const TOOLBAR_OVERFLOW_MENU: IToolbarMenuSelectors = {
-    menu: '.overflow-menu',
-    item: '[data-slot="item"]',
-    label: '[data-slot="itemLabel"]',
-};
-const TOOLBAR_APP_MENU: IToolbarMenuSelectors = {
-    menu: '.app-menu',
-    item: '[data-slot="item"]',
-    label: '[data-slot="itemLabel"]',
-};
-
 /**
  * Self-contained page function: it runs in the page on every poll, so a
  * toolbar that re-renders is searched again rather than through a stale node.
@@ -688,89 +670,36 @@ async function readInlineToolbarButtonStatus(page: Page, query: IToolbarActionQu
     return status;
 }
 
-async function findToolbarMenuTrigger(page: Page) {
-    const handle = await page.evaluateHandle(() => {
-        const shown = (element: HTMLElement) => {
-            const rect = element.getBoundingClientRect();
-            const style = window.getComputedStyle(element);
-            return (
-                rect.width > 8 &&
-                rect.height > 8 &&
-                style.display !== 'none' &&
-                style.visibility !== 'hidden' &&
-                Number(style.opacity || '1') > 0
-            );
-        };
-        const overflow = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label], .toolbar-icon-button')).find(
-            (candidate) =>
-                shown(candidate) &&
-                (candidate.classList.contains('toolbar-icon-button') || Boolean(candidate.querySelector('.i-ph-dots-three'))),
-        );
-        if (overflow && !overflow.disabled) {
-            return overflow;
-        }
-        return (
-            Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Menu"]')).find(
-                (candidate) => shown(candidate) && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true',
-            ) ?? null
-        );
-    });
-    const element = handle.asElement() as ElementHandle<HTMLButtonElement> | null;
-    if (!element) {
-        await handle.dispose();
-        return null;
+async function clickToolbarActionInMenu(page: Page, query: IToolbarActionQuery) {
+    const scanCommand = query.label === 'Clean up scan…' || query.label === 'Recognize text (OCR)…';
+    const trigger = 'button[aria-label="Scan & OCR"]';
+    const useScanMenu =
+        scanCommand && (await page.evaluate((selector) => document.querySelector(selector)?.checkVisibility() === true, trigger));
+    const menu = useScanMenu ? '.toolbar-task-menu' : '.compact-task-menu-dialog';
+    await clickAsUser(page, useScanMenu ? trigger : 'button[aria-label="More tools"]', { timeoutMs: 4_000 });
+    if (!scanCommand) {
+        await clickAsUser(page, `${menu} input[aria-label="Search tools"]`);
+        await page.keyboard.type(query.label);
     }
-    const isAppMenu = await element.evaluate((button) => button.getAttribute('aria-label') === 'Menu');
-    return {
-        element,
-        menu: isAppMenu ? TOOLBAR_APP_MENU : TOOLBAR_OVERFLOW_MENU,
-    };
-}
-
-async function clickToolbarActionInMenu(page: Page, query: IToolbarActionQuery, menu: IToolbarMenuSelectors) {
-    await page.waitForSelector(menu.menu, { timeout: 4_000 });
     await clickFoundAsUser(
         page,
-        (args: IToolbarActionQuery & { menu: IToolbarMenuSelectors }) =>
-            Array.from(document.querySelectorAll<HTMLElement>(`${args.menu.menu} ${args.menu.item}`)).find((item) => {
-                const text = (item.querySelector(args.menu.label)?.textContent ?? '').trim();
-                const rect = item.getBoundingClientRect();
-                const style = window.getComputedStyle(item);
+        (args) =>
+            Array.from(document.querySelectorAll<HTMLElement>(`${args.menu} [role^="menuitem"]`)).find((item) => {
+                const text = item.querySelector('[data-slot="itemLabel"], .compact-task-action-label')?.textContent?.trim();
                 return (
-                    (text === args.label || args.iconHints.some((selector) => Boolean(item.querySelector(selector)))) &&
-                    rect.width > 8 &&
-                    rect.height > 8 &&
-                    style.display !== 'none' &&
-                    style.visibility !== 'hidden' &&
-                    Number(style.opacity || '1') > 0 &&
+                    (text === args.label || args.iconHints.some((selector) => item.querySelector(selector))) &&
+                    item.checkVisibility() &&
                     !item.hasAttribute('disabled') &&
                     item.getAttribute('aria-disabled') !== 'true'
                 );
             }),
-        {
-            ...query,
-            menu,
-        },
-        {
-            description: `toolbar action '${query.label}' in ${menu.menu}`,
-            timeoutMs: 4_000,
-        },
+        { ...query, menu },
+        { description: `toolbar action '${query.label}' in ${menu}`, timeoutMs: 4_000 },
     );
-    await page.waitForFunction(
-        (selector: string) => {
-            const element = document.querySelector(selector);
-            if (!element) {
-                return true;
-            }
-            const style = window.getComputedStyle(element);
-            return style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0;
-        },
-        { timeout: 4_000 },
-        menu.menu,
-    );
+    await page.waitForSelector(menu, { hidden: true, timeout: 4_000 });
 }
 
-/** Clicks a toolbar action with real input, through the overflow or app menu when it is not inline. */
+/** Click a visible toolbar action or find it in the reader's menus at narrower widths. */
 export async function clickVisibleToolbarButton(page: Page, ariaLabel: string) {
     const query = {
         label: ariaLabel,
@@ -801,16 +730,7 @@ export async function clickVisibleToolbarButton(page: Page, ariaLabel: string) {
         return;
     }
 
-    const trigger = await findToolbarMenuTrigger(page);
-    if (!trigger) {
-        throw new Error(`Visible toolbar button not found: ${ariaLabel}`);
-    }
-    try {
-        await clickAsUser(page, trigger.element, { timeoutMs: 4_000 });
-    } finally {
-        await trigger.element.dispose();
-    }
-    await clickToolbarActionInMenu(page, query, trigger.menu);
+    await clickToolbarActionInMenu(page, query);
 }
 
 export async function clickToolbarButtonWhenEnabled(page: Page, ariaLabel: string, timeoutMs = DEFAULT_TIMEOUT_MS) {

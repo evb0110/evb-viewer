@@ -30,7 +30,7 @@
                 data-testid="unencrypted-save-cancel"
                 :label="t('common.cancel')"
                 color="neutral"
-                variant="outline"
+                variant="ghost"
                 @click="emit('cancel')"
             />
             <AppButton

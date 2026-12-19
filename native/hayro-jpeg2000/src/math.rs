@@ -42,17 +42,9 @@ mod inner {
 
         #[inline(always)]
         pub(crate) fn mul_add_exact(self, mul: Self, addend: Self) -> Self {
-            let mut a = [0.0f32; SIMD_WIDTH];
-            let mut b = [0.0f32; SIMD_WIDTH];
-            let mut c = [0.0f32; SIMD_WIDTH];
-            self.inner.store_slice(&mut a);
-            mul.inner.store_slice(&mut b);
-            addend.inner.store_slice(&mut c);
-            let mut out = [0.0f32; SIMD_WIDTH];
-            for i in 0..SIMD_WIDTH {
-                out[i] = super::fma_f32_exact(a[i], b[i], c[i]);
+            Self {
+                inner: self.inner.mul_add_precise(mul.inner, addend.inner),
             }
-            Self::from_slice(self.inner.simd, &out)
         }
 
         #[inline(always)]
@@ -256,6 +248,337 @@ mod inner {
         }
         indices
     }
+
+    #[inline(always)]
+    fn poppler_f32x8_to_u16x8<S: Simd, const IRREV: bool>(
+        simd: S,
+        v: fearless_simd::f32x8<S>,
+        dc: fearless_simd::f32x8<S>,
+        zero: fearless_simd::f32x8<S>,
+        max: fearless_simd::f32x8<S>,
+    ) -> fearless_simd::u16x8<S> {
+        use fearless_simd::Bytes;
+
+        let rounded = if IRREV {
+            simd.round_ties_even_f32x8(v)
+        } else {
+            simd.trunc_f32x8(v)
+        };
+        let clamped = simd.min_f32x8(simd.max_f32x8(rounded + dc, zero), max);
+        let (a, b) = simd.split_i32x8(simd.cvt_i32_f32x8(clamped));
+        simd.saturating_narrow_i32x4(a, b).bitcast()
+    }
+
+    #[inline(always)]
+    fn poppler_f32x16_to_u8x16<S: Simd, const IRREV: bool>(
+        simd: S,
+        lo: fearless_simd::f32x8<S>,
+        hi: fearless_simd::f32x8<S>,
+        dc: fearless_simd::f32x8<S>,
+        zero: fearless_simd::f32x8<S>,
+        max: fearless_simd::f32x8<S>,
+    ) -> fearless_simd::u8x16<S> {
+        let u_lo = poppler_f32x8_to_u16x8::<S, IRREV>(simd, lo, dc, zero, max);
+        let u_hi = poppler_f32x8_to_u16x8::<S, IRREV>(simd, hi, dc, zero, max);
+        simd.saturating_narrow_u16x8(u_lo, u_hi)
+    }
+
+    #[inline(always)]
+    fn interleave_rgb16<S: Simd>(
+        c0: fearless_simd::u8x16<S>,
+        c1: fearless_simd::u8x16<S>,
+        c2: fearless_simd::u8x16<S>,
+        masks: &[[fearless_simd::u8x16<S>; 3]; 3],
+        dst: &mut [u8; 48],
+    ) {
+        let (p0, rest) = dst.split_at_mut(16);
+        let (p1, p2) = rest.split_at_mut(16);
+        (c0.swizzle_dyn_precise(masks[0][0])
+            | c1.swizzle_dyn_precise(masks[0][1])
+            | c2.swizzle_dyn_precise(masks[0][2]))
+        .store_slice(p0);
+        (c0.swizzle_dyn_precise(masks[1][0])
+            | c1.swizzle_dyn_precise(masks[1][1])
+            | c2.swizzle_dyn_precise(masks[1][2]))
+        .store_slice(p1);
+        (c0.swizzle_dyn_precise(masks[2][0])
+            | c1.swizzle_dyn_precise(masks[2][1])
+            | c2.swizzle_dyn_precise(masks[2][2]))
+        .store_slice(p2);
+    }
+
+    #[inline(always)]
+    fn three_way_masks<S: Simd>(simd: S) -> [[fearless_simd::u8x16<S>; 3]; 3] {
+        [
+            [
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[0][0]),
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[0][1]),
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[0][2]),
+            ],
+            [
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[1][0]),
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[1][1]),
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[1][2]),
+            ],
+            [
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[2][0]),
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[2][1]),
+                fearless_simd::u8x16::from_slice(simd, &THREE_WAY[2][2]),
+            ],
+        ]
+    }
+
+    pub(crate) fn pack_poppler_8bit_gray_simd<const IRREV: bool>(
+        src: &[f32],
+        out: &mut [u8],
+    ) -> usize {
+        dispatch!(Level::new(), simd => {
+            let dc = fearless_simd::f32x8::splat(simd, 128.0);
+            let zero = fearless_simd::f32x8::splat(simd, 0.0);
+            let max = fearless_simd::f32x8::splat(simd, 255.0);
+            let (src_chunks, _) = src.as_chunks::<16>();
+            let (out_chunks, _) = out.as_chunks_mut::<16>();
+            let count = src_chunks.len().min(out_chunks.len());
+            for (s, o) in src_chunks[..count]
+                .iter()
+                .zip(out_chunks[..count].iter_mut())
+            {
+                let lo = fearless_simd::f32x8::from_slice(simd, &s[..8]);
+                let hi = fearless_simd::f32x8::from_slice(simd, &s[8..]);
+                poppler_f32x16_to_u8x16::<_, IRREV>(simd, lo, hi, dc, zero, max).store_slice(o);
+            }
+            count * 16
+        })
+    }
+
+    pub(crate) fn pack_poppler_8bit_rgb_simd<const IRREV: bool>(
+        s0: &[f32],
+        s1: &[f32],
+        s2: &[f32],
+        out: &mut [u8],
+    ) -> usize {
+        dispatch!(Level::new(), simd => {
+            let dc = fearless_simd::f32x8::splat(simd, 128.0);
+            let zero = fearless_simd::f32x8::splat(simd, 0.0);
+            let max = fearless_simd::f32x8::splat(simd, 255.0);
+            let masks = three_way_masks(simd);
+            let (c0_chunks, _) = s0.as_chunks::<16>();
+            let (c1_chunks, _) = s1.as_chunks::<16>();
+            let (c2_chunks, _) = s2.as_chunks::<16>();
+            let (out_chunks, _) = out.as_chunks_mut::<48>();
+            let count = c0_chunks
+                .len()
+                .min(c1_chunks.len())
+                .min(c2_chunks.len())
+                .min(out_chunks.len());
+            for (((a, b), c), dst) in c0_chunks[..count]
+                .iter()
+                .zip(&c1_chunks[..count])
+                .zip(&c2_chunks[..count])
+                .zip(&mut out_chunks[..count])
+            {
+                let v0 = poppler_f32x16_to_u8x16::<_, IRREV>(
+                    simd,
+                    fearless_simd::f32x8::from_slice(simd, &a[..8]),
+                    fearless_simd::f32x8::from_slice(simd, &a[8..]),
+                    dc,
+                    zero,
+                    max,
+                );
+                let v1 = poppler_f32x16_to_u8x16::<_, IRREV>(
+                    simd,
+                    fearless_simd::f32x8::from_slice(simd, &b[..8]),
+                    fearless_simd::f32x8::from_slice(simd, &b[8..]),
+                    dc,
+                    zero,
+                    max,
+                );
+                let v2 = poppler_f32x16_to_u8x16::<_, IRREV>(
+                    simd,
+                    fearless_simd::f32x8::from_slice(simd, &c[..8]),
+                    fearless_simd::f32x8::from_slice(simd, &c[8..]),
+                    dc,
+                    zero,
+                    max,
+                );
+                interleave_rgb16(v0, v1, v2, &masks, dst);
+            }
+            count * 16
+        })
+    }
+
+    pub(crate) fn pack_poppler_8bit_rgb_mct_simd<const IRREV: bool>(
+        s0: &[f32],
+        s1: &[f32],
+        s2: &[f32],
+        out: &mut [u8],
+    ) {
+        dispatch!(Level::new(), simd => {
+            let dc = fearless_simd::f32x8::splat(simd, 128.0);
+            let zero = fearless_simd::f32x8::splat(simd, 0.0);
+            let max = fearless_simd::f32x8::splat(simd, 255.0);
+            let masks = three_way_masks(simd);
+            let c_cr_r = fearless_simd::f32x8::splat(simd, 1.402);
+            let c_cr_g = fearless_simd::f32x8::splat(simd, -0.71414);
+            let c_cb_g = fearless_simd::f32x8::splat(simd, -0.34413);
+            let c_cb_b = fearless_simd::f32x8::splat(simd, 1.772);
+            let c_quarter = fearless_simd::f32x8::splat(simd, 0.25);
+
+            #[inline(always)]
+            fn mct_8<S: Simd, const IRREV: bool>(
+                y0: fearless_simd::f32x8<S>,
+                y1: fearless_simd::f32x8<S>,
+                y2: fearless_simd::f32x8<S>,
+                c_cr_r: fearless_simd::f32x8<S>,
+                c_cr_g: fearless_simd::f32x8<S>,
+                c_cb_g: fearless_simd::f32x8<S>,
+                c_cb_b: fearless_simd::f32x8<S>,
+                c_quarter: fearless_simd::f32x8<S>,
+            ) -> (
+                fearless_simd::f32x8<S>,
+                fearless_simd::f32x8<S>,
+                fearless_simd::f32x8<S>,
+            ) {
+                if IRREV {
+                    let i0 = y2.mul_add(c_cr_r, y0);
+                    let i1 = y2.mul_add(c_cr_g, y1.mul_add(c_cb_g, y0));
+                    let i2 = y1.mul_add(c_cb_b, y0);
+                    (i0, i1, i2)
+                } else {
+                    let i1 = y0 - ((y2 + y1) * c_quarter).floor();
+                    let i0 = y2 + i1;
+                    let i2 = y1 + i1;
+                    (i0, i1, i2)
+                }
+            }
+
+            let process_16 = |a: &[f32; 16], b: &[f32; 16], c: &[f32; 16], dst: &mut [u8; 48]| {
+                let (r_lo, g_lo, b_lo) = mct_8::<_, IRREV>(
+                    fearless_simd::f32x8::from_slice(simd, &a[..8]),
+                    fearless_simd::f32x8::from_slice(simd, &b[..8]),
+                    fearless_simd::f32x8::from_slice(simd, &c[..8]),
+                    c_cr_r,
+                    c_cr_g,
+                    c_cb_g,
+                    c_cb_b,
+                    c_quarter,
+                );
+                let (r_hi, g_hi, b_hi) = mct_8::<_, IRREV>(
+                    fearless_simd::f32x8::from_slice(simd, &a[8..]),
+                    fearless_simd::f32x8::from_slice(simd, &b[8..]),
+                    fearless_simd::f32x8::from_slice(simd, &c[8..]),
+                    c_cr_r,
+                    c_cr_g,
+                    c_cb_g,
+                    c_cb_b,
+                    c_quarter,
+                );
+                let v0 = poppler_f32x16_to_u8x16::<_, IRREV>(simd, r_lo, r_hi, dc, zero, max);
+                let v1 = poppler_f32x16_to_u8x16::<_, IRREV>(simd, g_lo, g_hi, dc, zero, max);
+                let v2 = poppler_f32x16_to_u8x16::<_, IRREV>(simd, b_lo, b_hi, dc, zero, max);
+                interleave_rgb16(v0, v1, v2, &masks, dst);
+            };
+
+            let n = s0.len().min(s1.len()).min(s2.len()).min(out.len() / 3);
+            let blocks = (n / 16) * 16;
+            let (c0_chunks, _) = s0[..blocks].as_chunks::<16>();
+            let (c1_chunks, _) = s1[..blocks].as_chunks::<16>();
+            let (c2_chunks, _) = s2[..blocks].as_chunks::<16>();
+            let (out_chunks, _) = out[..blocks * 3].as_chunks_mut::<48>();
+
+            for (((a, b), c), dst) in c0_chunks
+                .iter()
+                .zip(c1_chunks)
+                .zip(c2_chunks)
+                .zip(out_chunks.iter_mut())
+            {
+                process_16(a, b, c, dst);
+            }
+
+            let rem = n - blocks;
+            if rem > 0 {
+                let mut t0 = [0.0_f32; 16];
+                let mut t1 = [0.0_f32; 16];
+                let mut t2 = [0.0_f32; 16];
+                t0[..rem].copy_from_slice(&s0[blocks..n]);
+                t1[..rem].copy_from_slice(&s1[blocks..n]);
+                t2[..rem].copy_from_slice(&s2[blocks..n]);
+                let mut tmp = [0_u8; 48];
+                process_16(&t0, &t1, &t2, &mut tmp);
+                out[blocks * 3..n * 3].copy_from_slice(&tmp[..rem * 3]);
+            }
+        });
+    }
+
+    #[inline(always)]
+    pub(crate) fn dequantize_stripe_rows<S: Simd, const SHIFT_RIGHT_1: bool, const SCALE: bool>(
+        simd: S,
+        stripe_slice: &[u32],
+        r0: &mut [f32],
+        r1: &mut [f32],
+        r2: &mut [f32],
+        r3: &mut [f32],
+        step: f32,
+    ) {
+        use fearless_simd::Bytes;
+
+        let mask_mag = fearless_simd::i32x4::splat(simd, 0x7FFF_FFFF);
+        let step_v = fearless_simd::f32x4::splat(simd, step);
+
+        #[inline(always)]
+        fn convert4<S: Simd, const SHIFT_RIGHT_1: bool, const SCALE: bool>(
+            simd: S,
+            raw: fearless_simd::u32x4<S>,
+            mask_mag: fearless_simd::i32x4<S>,
+            step_v: fearless_simd::f32x4<S>,
+        ) -> fearless_simd::f32x4<S> {
+            let ci: fearless_simd::i32x4<S> = raw.bitcast();
+            let sign_mask = ci >> 31;
+            let mag = if SHIFT_RIGHT_1 {
+                (ci & mask_mag) >> 1
+            } else {
+                ci & mask_mag
+            };
+            let signed = (mag ^ sign_mask) - sign_mask;
+            let f = simd.cvt_f32_i32x4(signed);
+            if SCALE { f * step_v } else { f }
+        }
+
+        let (chunks16, tail_u32) = stripe_slice.as_chunks::<16>();
+        let (r0_chunks, r0_tail) = r0.as_chunks_mut::<4>();
+        let (r1_chunks, r1_tail) = r1.as_chunks_mut::<4>();
+        let (r2_chunks, r2_tail) = r2.as_chunks_mut::<4>();
+        let (r3_chunks, r3_tail) = r3.as_chunks_mut::<4>();
+
+        for ((((src, d0), d1), d2), d3) in chunks16
+            .iter()
+            .zip(r0_chunks)
+            .zip(r1_chunks)
+            .zip(r2_chunks)
+            .zip(r3_chunks)
+        {
+            let [u0, u1, u2, u3] = simd.load_four_interleaved_u32x4(src);
+            convert4::<S, SHIFT_RIGHT_1, SCALE>(simd, u0, mask_mag, step_v).store_slice(d0);
+            convert4::<S, SHIFT_RIGHT_1, SCALE>(simd, u1, mask_mag, step_v).store_slice(d1);
+            convert4::<S, SHIFT_RIGHT_1, SCALE>(simd, u2, mask_mag, step_v).store_slice(d2);
+            convert4::<S, SHIFT_RIGHT_1, SCALE>(simd, u3, mask_mag, step_v).store_slice(d3);
+        }
+
+        for ((((c, d0), d1), d2), d3) in tail_u32
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(r0_tail)
+            .zip(r1_tail)
+            .zip(r2_tail)
+            .zip(r3_tail)
+        {
+            *d0 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[0], step);
+            *d1 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[1], step);
+            *d2 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[2], step);
+            *d3 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[3], step);
+        }
+    }
 }
 
 #[cfg(all(
@@ -265,10 +588,12 @@ mod inner {
 ))]
 mod inner {
     use core::arch::wasm32::{
-        f32x4, f32x4_add, f32x4_demote_f64x2_zero, f32x4_div, f32x4_extract_lane, f32x4_floor,
-        f32x4_max, f32x4_min, f32x4_mul, f32x4_nearest, f32x4_splat, f32x4_sub, f64x2_add,
-        f64x2_mul, f64x2_promote_low_f32x4, i8x16_swizzle, i16x8_narrow_i32x4, i32x4_shuffle,
-        i32x4_trunc_sat_f32x4, u8x16, u8x16_extract_lane, u8x16_narrow_i16x8, v128, v128_or,
+        f32x4, f32x4_add, f32x4_convert_i32x4, f32x4_demote_f64x2_zero, f32x4_div,
+        f32x4_extract_lane, f32x4_floor, f32x4_max, f32x4_min, f32x4_mul, f32x4_nearest,
+        f32x4_splat, f32x4_sub, f32x4_trunc, f64x2_add, f64x2_mul, f64x2_promote_low_f32x4,
+        i8x16_swizzle, i16x8_narrow_i32x4, i32x4, i32x4_shr, i32x4_shuffle, i32x4_splat, i32x4_sub,
+        i32x4_trunc_sat_f32x4, u8x16, u8x16_extract_lane, u8x16_narrow_i16x8, u32x4_shuffle, v128,
+        v128_and, v128_or, v128_xor,
     };
     use core::marker::PhantomData;
     use core::ops::{Add, AddAssign, DivAssign, Mul, MulAssign, Sub, SubAssign};
@@ -539,11 +864,18 @@ mod inner {
     }
 
     #[inline(always)]
-    fn poppler_u8x16_8bit(src: &[f32; 16], dc: v128) -> v128 {
-        let a = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_nearest(load4(&src[0..4])), dc));
-        let b = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_nearest(load4(&src[4..8])), dc));
-        let c = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_nearest(load4(&src[8..12])), dc));
-        let d = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_nearest(load4(&src[12..16])), dc));
+    fn poppler_u8x16_8bit<const IRREV: bool>(a: v128, b: v128, c: v128, d: v128, dc: v128) -> v128 {
+        let round = |v: v128| {
+            if IRREV {
+                f32x4_nearest(v)
+            } else {
+                f32x4_trunc(v)
+            }
+        };
+        let a = i32x4_trunc_sat_f32x4(f32x4_add(round(a), dc));
+        let b = i32x4_trunc_sat_f32x4(f32x4_add(round(b), dc));
+        let c = i32x4_trunc_sat_f32x4(f32x4_add(round(c), dc));
+        let d = i32x4_trunc_sat_f32x4(f32x4_add(round(d), dc));
         let ab = i16x8_narrow_i32x4(a, b);
         let cd = i16x8_narrow_i32x4(c, d);
         u8x16_narrow_i16x8(ab, cd)
@@ -562,18 +894,34 @@ mod inner {
     }
 
     #[inline(always)]
-    pub(crate) fn pack_poppler_8bit_gray_simd(src: &[f32], out: &mut [u8]) -> usize {
+    pub(crate) fn pack_poppler_8bit_gray_simd<const IRREV: bool>(
+        src: &[f32],
+        out: &mut [u8],
+    ) -> usize {
         let dc = f32x4_splat(128.0);
         let (src_chunks, _) = src.as_chunks::<16>();
         let (out_chunks, _) = out.as_chunks_mut::<16>();
-        for (s, o) in src_chunks.iter().zip(out_chunks.iter_mut()) {
-            store16_u8(poppler_u8x16_8bit(s, dc), o);
+        let count = src_chunks.len().min(out_chunks.len());
+        for (s, o) in src_chunks[..count]
+            .iter()
+            .zip(out_chunks[..count].iter_mut())
+        {
+            store16_u8(
+                poppler_u8x16_8bit::<IRREV>(
+                    load4(&s[0..4]),
+                    load4(&s[4..8]),
+                    load4(&s[8..12]),
+                    load4(&s[12..16]),
+                    dc,
+                ),
+                o,
+            );
         }
-        src_chunks.len() * 16
+        count * 16
     }
 
     #[inline(always)]
-    pub(crate) fn pack_poppler_8bit_rgb_simd(
+    pub(crate) fn pack_poppler_8bit_rgb_simd<const IRREV: bool>(
         s0: &[f32],
         s1: &[f32],
         s2: &[f32],
@@ -594,6 +942,130 @@ mod inner {
         let (c1_chunks, _) = s1.as_chunks::<16>();
         let (c2_chunks, _) = s2.as_chunks::<16>();
         let (out_chunks, _) = out.as_chunks_mut::<48>();
+        let count = c0_chunks
+            .len()
+            .min(c1_chunks.len())
+            .min(c2_chunks.len())
+            .min(out_chunks.len());
+
+        for (((a, b), c), dst) in c0_chunks[..count]
+            .iter()
+            .zip(&c1_chunks[..count])
+            .zip(&c2_chunks[..count])
+            .zip(out_chunks[..count].iter_mut())
+        {
+            let v0 = poppler_u8x16_8bit::<IRREV>(
+                load4(&a[0..4]),
+                load4(&a[4..8]),
+                load4(&a[8..12]),
+                load4(&a[12..16]),
+                dc,
+            );
+            let v1 = poppler_u8x16_8bit::<IRREV>(
+                load4(&b[0..4]),
+                load4(&b[4..8]),
+                load4(&b[8..12]),
+                load4(&b[12..16]),
+                dc,
+            );
+            let v2 = poppler_u8x16_8bit::<IRREV>(
+                load4(&c[0..4]),
+                load4(&c[4..8]),
+                load4(&c[8..12]),
+                load4(&c[12..16]),
+                dc,
+            );
+            let o0 = v128_or(
+                v128_or(i8x16_swizzle(v0, m00), i8x16_swizzle(v1, m01)),
+                i8x16_swizzle(v2, m02),
+            );
+            let o1 = v128_or(
+                v128_or(i8x16_swizzle(v0, m10), i8x16_swizzle(v1, m11)),
+                i8x16_swizzle(v2, m12),
+            );
+            let o2 = v128_or(
+                v128_or(i8x16_swizzle(v0, m20), i8x16_swizzle(v1, m21)),
+                i8x16_swizzle(v2, m22),
+            );
+            let (p0, rest) = dst.split_at_mut(16);
+            let (p1, p2) = rest.split_at_mut(16);
+            store16_u8(o0, p0.try_into().unwrap());
+            store16_u8(o1, p1.try_into().unwrap());
+            store16_u8(o2, p2.try_into().unwrap());
+        }
+        count * 16
+    }
+
+    #[inline(always)]
+    pub(crate) fn pack_poppler_8bit_rgb_mct_simd<const IRREV: bool>(
+        s0: &[f32],
+        s1: &[f32],
+        s2: &[f32],
+        out: &mut [u8],
+    ) {
+        let dc = f32x4_splat(128.0);
+        let c_cr_r = f32x4_splat(1.402);
+        let c_cr_g = f32x4_splat(-0.71414);
+        let c_cb_g = f32x4_splat(-0.34413);
+        let c_cb_b = f32x4_splat(1.772);
+        let c_quarter = f32x4_splat(0.25);
+        let m00 = load16_u8_mask(THREE_WAY[0][0]);
+        let m01 = load16_u8_mask(THREE_WAY[0][1]);
+        let m02 = load16_u8_mask(THREE_WAY[0][2]);
+        let m10 = load16_u8_mask(THREE_WAY[1][0]);
+        let m11 = load16_u8_mask(THREE_WAY[1][1]);
+        let m12 = load16_u8_mask(THREE_WAY[1][2]);
+        let m20 = load16_u8_mask(THREE_WAY[2][0]);
+        let m21 = load16_u8_mask(THREE_WAY[2][1]);
+        let m22 = load16_u8_mask(THREE_WAY[2][2]);
+
+        let mct4 = |y0: v128, y1: v128, y2: v128| -> (v128, v128, v128) {
+            if IRREV {
+                let i0 = f32x4_add(f32x4_mul(y2, c_cr_r), y0);
+                let i1 = f32x4_add(f32x4_mul(y2, c_cr_g), f32x4_add(f32x4_mul(y1, c_cb_g), y0));
+                let i2 = f32x4_add(f32x4_mul(y1, c_cb_b), y0);
+                (i0, i1, i2)
+            } else {
+                let i1 = f32x4_sub(y0, f32x4_floor(f32x4_mul(f32x4_add(y2, y1), c_quarter)));
+                let i0 = f32x4_add(y2, i1);
+                let i2 = f32x4_add(y1, i1);
+                (i0, i1, i2)
+            }
+        };
+
+        let process_16 = |a: &[f32; 16], b: &[f32; 16], c: &[f32; 16], dst: &mut [u8; 48]| {
+            let (r0, g0, b0) = mct4(load4(&a[0..4]), load4(&b[0..4]), load4(&c[0..4]));
+            let (r1, g1, b1) = mct4(load4(&a[4..8]), load4(&b[4..8]), load4(&c[4..8]));
+            let (r2, g2, b2) = mct4(load4(&a[8..12]), load4(&b[8..12]), load4(&c[8..12]));
+            let (r3, g3, b3) = mct4(load4(&a[12..16]), load4(&b[12..16]), load4(&c[12..16]));
+            let v0 = poppler_u8x16_8bit::<IRREV>(r0, r1, r2, r3, dc);
+            let v1 = poppler_u8x16_8bit::<IRREV>(g0, g1, g2, g3, dc);
+            let v2 = poppler_u8x16_8bit::<IRREV>(b0, b1, b2, b3, dc);
+            let o0 = v128_or(
+                v128_or(i8x16_swizzle(v0, m00), i8x16_swizzle(v1, m01)),
+                i8x16_swizzle(v2, m02),
+            );
+            let o1 = v128_or(
+                v128_or(i8x16_swizzle(v0, m10), i8x16_swizzle(v1, m11)),
+                i8x16_swizzle(v2, m12),
+            );
+            let o2 = v128_or(
+                v128_or(i8x16_swizzle(v0, m20), i8x16_swizzle(v1, m21)),
+                i8x16_swizzle(v2, m22),
+            );
+            let (p0, rest) = dst.split_at_mut(16);
+            let (p1, p2) = rest.split_at_mut(16);
+            store16_u8(o0, p0.try_into().unwrap());
+            store16_u8(o1, p1.try_into().unwrap());
+            store16_u8(o2, p2.try_into().unwrap());
+        };
+
+        let n = s0.len().min(s1.len()).min(s2.len()).min(out.len() / 3);
+        let blocks = (n / 16) * 16;
+        let (c0_chunks, _) = s0[..blocks].as_chunks::<16>();
+        let (c1_chunks, _) = s1[..blocks].as_chunks::<16>();
+        let (c2_chunks, _) = s2[..blocks].as_chunks::<16>();
+        let (out_chunks, _) = out[..blocks * 3].as_chunks_mut::<48>();
 
         for (((a, b), c), dst) in c0_chunks
             .iter()
@@ -601,19 +1073,97 @@ mod inner {
             .zip(c2_chunks)
             .zip(out_chunks.iter_mut())
         {
-            let v0 = poppler_u8x16_8bit(a, dc);
-            let v1 = poppler_u8x16_8bit(b, dc);
-            let v2 = poppler_u8x16_8bit(c, dc);
-            let o0 = v128_or(v128_or(i8x16_swizzle(v0, m00), i8x16_swizzle(v1, m01)), i8x16_swizzle(v2, m02));
-            let o1 = v128_or(v128_or(i8x16_swizzle(v0, m10), i8x16_swizzle(v1, m11)), i8x16_swizzle(v2, m12));
-            let o2 = v128_or(v128_or(i8x16_swizzle(v0, m20), i8x16_swizzle(v1, m21)), i8x16_swizzle(v2, m22));
-            let (p0, rest) = dst.split_at_mut(16);
-            let (p1, p2) = rest.split_at_mut(16);
-            store16_u8(o0, p0.try_into().unwrap());
-            store16_u8(o1, p1.try_into().unwrap());
-            store16_u8(o2, p2.try_into().unwrap());
+            process_16(a, b, c, dst);
         }
-        c0_chunks.len() * 16
+
+        let rem = n - blocks;
+        if rem > 0 {
+            let mut t0 = [0.0_f32; 16];
+            let mut t1 = [0.0_f32; 16];
+            let mut t2 = [0.0_f32; 16];
+            t0[..rem].copy_from_slice(&s0[blocks..n]);
+            t1[..rem].copy_from_slice(&s1[blocks..n]);
+            t2[..rem].copy_from_slice(&s2[blocks..n]);
+            let mut tmp = [0_u8; 48];
+            process_16(&t0, &t1, &t2, &mut tmp);
+            out[blocks * 3..n * 3].copy_from_slice(&tmp[..rem * 3]);
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn dequantize_stripe_rows<S: Simd, const SHIFT_RIGHT_1: bool, const SCALE: bool>(
+        _simd: S,
+        stripe_slice: &[u32],
+        r0: &mut [f32],
+        r1: &mut [f32],
+        r2: &mut [f32],
+        r3: &mut [f32],
+        step: f32,
+    ) {
+        let mask_mag = i32x4_splat(0x7FFF_FFFF);
+        let step_v = f32x4_splat(step);
+        let convert4 = |ci: v128| -> v128 {
+            let sign_mask = i32x4_shr(ci, 31);
+            let mag = if SHIFT_RIGHT_1 {
+                i32x4_shr(v128_and(ci, mask_mag), 1)
+            } else {
+                v128_and(ci, mask_mag)
+            };
+            let signed = i32x4_sub(v128_xor(mag, sign_mask), sign_mask);
+            let f = f32x4_convert_i32x4(signed);
+            if SCALE { f32x4_mul(f, step_v) } else { f }
+        };
+
+        let (chunks16, tail_u32) = stripe_slice.as_chunks::<16>();
+        let (r0_chunks, r0_tail) = r0.as_chunks_mut::<4>();
+        let (r1_chunks, r1_tail) = r1.as_chunks_mut::<4>();
+        let (r2_chunks, r2_tail) = r2.as_chunks_mut::<4>();
+        let (r3_chunks, r3_tail) = r3.as_chunks_mut::<4>();
+
+        for ((((src, d0), d1), d2), d3) in chunks16
+            .iter()
+            .zip(r0_chunks)
+            .zip(r1_chunks)
+            .zip(r2_chunks)
+            .zip(r3_chunks)
+        {
+            let v0 = i32x4(src[0] as i32, src[1] as i32, src[2] as i32, src[3] as i32);
+            let v1 = i32x4(src[4] as i32, src[5] as i32, src[6] as i32, src[7] as i32);
+            let v2 = i32x4(src[8] as i32, src[9] as i32, src[10] as i32, src[11] as i32);
+            let v3 = i32x4(
+                src[12] as i32,
+                src[13] as i32,
+                src[14] as i32,
+                src[15] as i32,
+            );
+            let v01_lo = u32x4_shuffle::<0, 4, 1, 5>(v0, v1);
+            let v23_lo = u32x4_shuffle::<0, 4, 1, 5>(v2, v3);
+            let v01_hi = u32x4_shuffle::<2, 6, 3, 7>(v0, v1);
+            let v23_hi = u32x4_shuffle::<2, 6, 3, 7>(v2, v3);
+            let u0 = u32x4_shuffle::<0, 1, 4, 5>(v01_lo, v23_lo);
+            let u1 = u32x4_shuffle::<2, 3, 6, 7>(v01_lo, v23_lo);
+            let u2 = u32x4_shuffle::<0, 1, 4, 5>(v01_hi, v23_hi);
+            let u3 = u32x4_shuffle::<2, 3, 6, 7>(v01_hi, v23_hi);
+            store4(convert4(u0), d0);
+            store4(convert4(u1), d1);
+            store4(convert4(u2), d2);
+            store4(convert4(u3), d3);
+        }
+
+        for ((((c, d0), d1), d2), d3) in tail_u32
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(r0_tail)
+            .zip(r1_tail)
+            .zip(r2_tail)
+            .zip(r3_tail)
+        {
+            *d0 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[0], step);
+            *d1 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[1], step);
+            *d2 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[2], step);
+            *d3 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[3], step);
+        }
     }
 
     #[inline(always)]
@@ -628,8 +1178,10 @@ mod inner {
         let to_u8 = |src: &[f32; 16]| -> v128 {
             let a = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(load4(&src[0..4]), scale_v), half_v));
             let b = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(load4(&src[4..8]), scale_v), half_v));
-            let c = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(load4(&src[8..12]), scale_v), half_v));
-            let d = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(load4(&src[12..16]), scale_v), half_v));
+            let c =
+                i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(load4(&src[8..12]), scale_v), half_v));
+            let d =
+                i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(load4(&src[12..16]), scale_v), half_v));
             u8x16_narrow_i16x8(i16x8_narrow_i32x4(a, b), i16x8_narrow_i32x4(c, d))
         };
         match N {
@@ -920,6 +1472,80 @@ mod inner {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn pack_poppler_8bit_gray_simd<const IRREV: bool>(
+        _src: &[f32],
+        _out: &mut [u8],
+    ) -> usize {
+        0
+    }
+
+    #[inline(always)]
+    pub(crate) fn pack_poppler_8bit_rgb_simd<const IRREV: bool>(
+        _s0: &[f32],
+        _s1: &[f32],
+        _s2: &[f32],
+        _out: &mut [u8],
+    ) -> usize {
+        0
+    }
+
+    pub(crate) fn pack_poppler_8bit_rgb_mct_simd<const IRREV: bool>(
+        s0: &[f32],
+        s1: &[f32],
+        s2: &[f32],
+        out: &mut [u8],
+    ) {
+        let n = s0.len().min(s1.len()).min(s2.len()).min(out.len() / 3);
+        for (((dst, &y0), &y1), &y2) in out[..n * 3]
+            .chunks_exact_mut(3)
+            .zip(&s0[..n])
+            .zip(&s1[..n])
+            .zip(&s2[..n])
+        {
+            let (i0, i1, i2) = if IRREV {
+                let i0 = super::mul_add(y2, 1.402, y0);
+                let i1 = super::mul_add(y2, -0.71414, super::mul_add(y1, -0.34413, y0));
+                let i2 = super::mul_add(y1, 1.772, y0);
+                (i0, i1, i2)
+            } else {
+                let i1 = y0 - super::floor_f32((y2 + y1) * 0.25);
+                let i0 = y2 + i1;
+                let i2 = y1 + i1;
+                (i0, i1, i2)
+            };
+            dst[0] = super::to_poppler_8bit_scalar::<IRREV>(i0);
+            dst[1] = super::to_poppler_8bit_scalar::<IRREV>(i1);
+            dst[2] = super::to_poppler_8bit_scalar::<IRREV>(i2);
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn dequantize_stripe_rows<S: Simd, const SHIFT_RIGHT_1: bool, const SCALE: bool>(
+        _simd: S,
+        stripe_slice: &[u32],
+        r0: &mut [f32],
+        r1: &mut [f32],
+        r2: &mut [f32],
+        r3: &mut [f32],
+        step: f32,
+    ) {
+        for ((((c, d0), d1), d2), d3) in stripe_slice
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(r0)
+            .zip(r1)
+            .zip(r2)
+            .zip(r3)
+        {
+            *d0 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[0], step);
+            *d1 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[1], step);
+            *d2 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[2], step);
+            *d3 = super::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c[3], step);
+        }
+    }
+
     /// Scalar fallback for SIMD dispatch.
     #[macro_export]
     macro_rules! simd_dispatch {
@@ -935,26 +1561,61 @@ mod inner {
 
 #[inline(always)]
 pub(crate) fn fma_f32_exact(a: f32, b: f32, c: f32) -> f32 {
-    #[cfg(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
+    #[cfg(feature = "std")]
     {
         f32::mul_add(a, b, c)
     }
-    #[cfg(not(any(
-        all(
-            any(target_arch = "x86", target_arch = "x86_64"),
-            target_feature = "fma"
-        ),
-        all(target_arch = "aarch64", target_feature = "neon")
-    )))]
+    #[cfg(not(feature = "std"))]
     {
         ((a as f64) * (b as f64) + (c as f64)) as f32
     }
+}
+
+#[inline(always)]
+pub(crate) fn dequantize_coeff_scalar<const SHIFT_RIGHT_1: bool, const SCALE: bool>(
+    c: u32,
+    step: f32,
+) -> f32 {
+    let ci = c as i32;
+    let sign_mask = ci >> 31;
+    let mag = if SHIFT_RIGHT_1 {
+        (ci & 0x7FFF_FFFF) >> 1
+    } else {
+        ci & 0x7FFF_FFFF
+    };
+    let signed = (mag ^ sign_mask).wrapping_sub(sign_mask);
+    let f = signed as f32;
+    if SCALE { f * step } else { f }
+}
+
+#[inline(always)]
+#[allow(dead_code)]
+pub(crate) fn to_poppler_8bit_scalar<const IRREV: bool>(v: f32) -> u8 {
+    let val: i32 = if IRREV {
+        if v > i32::MAX as f32 {
+            i32::MAX
+        } else if v < i32::MIN as f32 {
+            i32::MIN
+        } else {
+            #[cfg(feature = "std")]
+            {
+                v.round_ties_even() as i32
+            }
+            #[cfg(not(feature = "std"))]
+            {
+                let f = floor_f32(v);
+                let frac = v - f;
+                if frac > 0.5 || (frac == 0.5 && (f as i32 & 1) != 0) {
+                    (f as i32).saturating_add(1)
+                } else {
+                    f as i32
+                }
+            }
+        }
+    } else {
+        v as i32
+    };
+    val.saturating_add(128).clamp(0, 255) as u8
 }
 
 #[inline(always)]
@@ -1061,6 +1722,18 @@ impl<const N: usize> SimdBuffer<N> {
         &self.data[..self.original_len]
     }
 
+    pub(crate) fn reset_zeros(&mut self, original_len: usize) {
+        let padded_len = Self::padded_len(original_len);
+        if self.data.capacity() < padded_len {
+            // Fresh zeroed allocation via OS calloc when growing beyond existing capacity.
+            self.data = vec![0.0; padded_len];
+        } else {
+            self.data.clear();
+            self.data.resize(padded_len, 0.0);
+        }
+        self.original_len = original_len;
+    }
+
     pub(crate) fn swap_from_vec(&mut self, src: &mut Vec<f32>, original_len: usize) {
         let padded_len = Self::padded_len(original_len);
         if src.len() < padded_len {
@@ -1092,5 +1765,293 @@ impl<const N: usize> core::ops::DerefMut for SimdBuffer<N> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.data
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mul_add_exact_matches_scalar_fma() {
+        let weights = [
+            -0.443_506_852_f32,
+            -0.882_911_075_f32,
+            0.052_980_118_f32,
+            1.586_134_342_f32,
+            1.0_f32,
+            -1.0_f32,
+            0.0_f32,
+            -0.0_f32,
+        ];
+        let a_vals = [
+            1.000_000_1_f32,
+            -127.5_f32,
+            128.25_f32,
+            0.333_333_34_f32,
+            1e-20_f32,
+            -1e6_f32,
+            16_777_215.0_f32,
+            -0.000_122_070_31_f32,
+        ];
+        let c_vals = [
+            -0.443_506_9_f32,
+            112.571_16_f32,
+            -6.794_7_f32,
+            -0.528_711_44_f32,
+            -1e-20_f32,
+            1e6_f32,
+            0.5_f32,
+            0.0_f32,
+        ];
+
+        let mut simd_out = [0.0_f32; SIMD_WIDTH];
+        dispatch!(Level::new(), simd => {
+            let a = f32x8::from_slice(simd, &a_vals);
+            let b = f32x8::from_slice(simd, &weights);
+            let c = f32x8::from_slice(simd, &c_vals);
+            a.mul_add_exact(b, c).store(&mut simd_out);
+        });
+
+        for i in 0..SIMD_WIDTH {
+            let expected = fma_f32_exact(a_vals[i], weights[i], c_vals[i]);
+            assert_eq!(
+                simd_out[i].to_bits(),
+                expected.to_bits(),
+                "lane {i} mismatch: simd={} ({:#x}) vs scalar={} ({:#x})",
+                simd_out[i],
+                simd_out[i].to_bits(),
+                expected,
+                expected.to_bits()
+            );
+        }
+    }
+
+    fn test_sample_values(len: usize) -> Vec<f32> {
+        let edge = [
+            -1e30_f32, -129.0, -128.6, -128.5, -128.4, -128.0, -127.5, -2.5, -1.5, -0.5, -0.1,
+            -0.0, 0.0, 0.1, 0.5, 1.5, 2.5, 126.5, 127.0, 127.4, 127.5, 127.6, 128.0, 1e30,
+        ];
+        (0..len)
+            .map(|i| {
+                if i < edge.len() {
+                    edge[i]
+                } else {
+                    ((i as i32 * 37) % 300 - 150) as f32 * 0.875 + ((i % 7) as f32 - 3.0) * 0.25
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pack_poppler_8bit_gray_matches_scalar() {
+        for len in [0, 1, 15, 16, 17, 31, 32, 33, 100] {
+            let src = test_sample_values(len);
+
+            for irrev in [true, false] {
+                let mut out = vec![0xAA_u8; len];
+                let processed = if irrev {
+                    pack_poppler_8bit_gray_simd::<true>(&src, &mut out)
+                } else {
+                    pack_poppler_8bit_gray_simd::<false>(&src, &mut out)
+                };
+                for i in processed..len {
+                    out[i] = if irrev {
+                        to_poppler_8bit_scalar::<true>(src[i])
+                    } else {
+                        to_poppler_8bit_scalar::<false>(src[i])
+                    };
+                }
+                let expected: Vec<u8> = src
+                    .iter()
+                    .map(|&v| {
+                        if irrev {
+                            to_poppler_8bit_scalar::<true>(v)
+                        } else {
+                            to_poppler_8bit_scalar::<false>(v)
+                        }
+                    })
+                    .collect();
+                assert_eq!(out, expected, "gray mismatch len={len} irrev={irrev}");
+            }
+        }
+    }
+
+    #[test]
+    fn pack_poppler_8bit_rgb_matches_scalar() {
+        for len in [0, 1, 15, 16, 17, 32, 49, 64] {
+            let s0 = test_sample_values(len);
+            let s1: Vec<f32> = (0..len)
+                .map(|i| ((i as i32 * 53) % 280 - 140) as f32 * 0.5)
+                .collect();
+            let s2: Vec<f32> = (0..len)
+                .map(|i| ((i as i32 * 19) % 280 - 140) as f32 * 0.75)
+                .collect();
+
+            for irrev in [true, false] {
+                let mut out = vec![0xAA_u8; len * 3];
+                let processed = if irrev {
+                    pack_poppler_8bit_rgb_simd::<true>(&s0, &s1, &s2, &mut out)
+                } else {
+                    pack_poppler_8bit_rgb_simd::<false>(&s0, &s1, &s2, &mut out)
+                };
+                for i in processed..len {
+                    let (f0, f1, f2) = (s0[i], s1[i], s2[i]);
+                    if irrev {
+                        out[i * 3] = to_poppler_8bit_scalar::<true>(f0);
+                        out[i * 3 + 1] = to_poppler_8bit_scalar::<true>(f1);
+                        out[i * 3 + 2] = to_poppler_8bit_scalar::<true>(f2);
+                    } else {
+                        out[i * 3] = to_poppler_8bit_scalar::<false>(f0);
+                        out[i * 3 + 1] = to_poppler_8bit_scalar::<false>(f1);
+                        out[i * 3 + 2] = to_poppler_8bit_scalar::<false>(f2);
+                    }
+                }
+                let mut expected = vec![0_u8; len * 3];
+                for i in 0..len {
+                    if irrev {
+                        expected[i * 3] = to_poppler_8bit_scalar::<true>(s0[i]);
+                        expected[i * 3 + 1] = to_poppler_8bit_scalar::<true>(s1[i]);
+                        expected[i * 3 + 2] = to_poppler_8bit_scalar::<true>(s2[i]);
+                    } else {
+                        expected[i * 3] = to_poppler_8bit_scalar::<false>(s0[i]);
+                        expected[i * 3 + 1] = to_poppler_8bit_scalar::<false>(s1[i]);
+                        expected[i * 3 + 2] = to_poppler_8bit_scalar::<false>(s2[i]);
+                    }
+                }
+                assert_eq!(out, expected, "rgb mismatch len={len} irrev={irrev}");
+            }
+        }
+    }
+
+    #[test]
+    fn pack_poppler_8bit_rgb_mct_matches_unfused() {
+        for len in [1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65] {
+            let s0: Vec<f32> = (0..len)
+                .map(|i| ((i as i32 * 29) % 256 - 128) as f32)
+                .collect();
+            let s1: Vec<f32> = (0..len)
+                .map(|i| ((i as i32 * 41) % 256 - 128) as f32)
+                .collect();
+            let s2: Vec<f32> = (0..len)
+                .map(|i| ((i as i32 * 67) % 256 - 128) as f32)
+                .collect();
+
+            for irrev in [true, false] {
+                let mut fused = vec![0_u8; len * 3];
+                if irrev {
+                    pack_poppler_8bit_rgb_mct_simd::<true>(&s0, &s1, &s2, &mut fused);
+                } else {
+                    pack_poppler_8bit_rgb_mct_simd::<false>(&s0, &s1, &s2, &mut fused);
+                }
+
+                // Reference: unfused f32x8 MCT over padded SimdBuffers, then scalar poppler pack.
+                let mut b0 = SimdBuffer::<8>::new(s0.clone());
+                let mut b1 = SimdBuffer::<8>::new(s1.clone());
+                let mut b2 = SimdBuffer::<8>::new(s2.clone());
+                dispatch!(Level::new(), simd => {
+                    for ((y0, y1), y2) in b0
+                        .as_chunks_mut::<8>()
+                        .0
+                        .iter_mut()
+                        .zip(b1.as_chunks_mut::<8>().0)
+                        .zip(b2.as_chunks_mut::<8>().0)
+                    {
+                        let y_0 = f32x8::from_slice(simd, y0);
+                        let y_1 = f32x8::from_slice(simd, y1);
+                        let y_2 = f32x8::from_slice(simd, y2);
+                        let (i0, i1, i2) = if irrev {
+                            let i0 = y_2.mul_add(f32x8::splat(simd, 1.402), y_0);
+                            let i1 = y_2.mul_add(
+                                f32x8::splat(simd, -0.71414),
+                                y_1.mul_add(f32x8::splat(simd, -0.34413), y_0),
+                            );
+                            let i2 = y_1.mul_add(f32x8::splat(simd, 1.772), y_0);
+                            (i0, i1, i2)
+                        } else {
+                            let i1 = y_0 - ((y_2 + y_1) * 0.25).floor();
+                            (y_2 + i1, i1, y_1 + i1)
+                        };
+                        i0.store(y0);
+                        i1.store(y1);
+                        i2.store(y2);
+                    }
+                });
+                let mut unfused = vec![0_u8; len * 3];
+                for i in 0..len {
+                    if irrev {
+                        unfused[i * 3] = to_poppler_8bit_scalar::<true>(b0[i]);
+                        unfused[i * 3 + 1] = to_poppler_8bit_scalar::<true>(b1[i]);
+                        unfused[i * 3 + 2] = to_poppler_8bit_scalar::<true>(b2[i]);
+                    } else {
+                        unfused[i * 3] = to_poppler_8bit_scalar::<false>(b0[i]);
+                        unfused[i * 3 + 1] = to_poppler_8bit_scalar::<false>(b1[i]);
+                        unfused[i * 3 + 2] = to_poppler_8bit_scalar::<false>(b2[i]);
+                    }
+                }
+                assert_eq!(fused, unfused, "fused MCT mismatch len={len} irrev={irrev}");
+            }
+        }
+    }
+
+    #[test]
+    fn dequantize_stripe_rows_matches_scalar() {
+        let step = 0.031_25_f32 * 1.375;
+        for cb_w in [1, 3, 4, 5, 7, 8, 13, 16, 17, 64] {
+            let mut stripe = Vec::with_capacity(cb_w * 4);
+            for i in 0..cb_w * 4 {
+                let raw = match i {
+                    0 => 0_u32,
+                    1 => 0x8000_0000_u32,
+                    2 => 0x7FFF_FFFF_u32,
+                    3 => 0xFFFF_FFFF_u32,
+                    _ => {
+                        let sign = ((i & 1) as u32) << 31;
+                        let mag = ((i as u32 * 1_103_515_245).wrapping_add(12345)) & 0x00FF_FFFF;
+                        sign | mag
+                    }
+                };
+                stripe.push(raw);
+            }
+
+            macro_rules! check_mode {
+                ($shift:expr, $scale:expr) => {{
+                    let mut r0 = vec![0.0_f32; cb_w];
+                    let mut r1 = vec![0.0_f32; cb_w];
+                    let mut r2 = vec![0.0_f32; cb_w];
+                    let mut r3 = vec![0.0_f32; cb_w];
+                    dispatch!(Level::new(), simd => {
+                        dequantize_stripe_rows::<_, $shift, $scale>(
+                            simd, &stripe, &mut r0, &mut r1, &mut r2, &mut r3, step,
+                        );
+                    });
+                    for x in 0..cb_w {
+                        assert_eq!(
+                            r0[x].to_bits(),
+                            dequantize_coeff_scalar::<$shift, $scale>(stripe[x * 4], step).to_bits()
+                        );
+                        assert_eq!(
+                            r1[x].to_bits(),
+                            dequantize_coeff_scalar::<$shift, $scale>(stripe[x * 4 + 1], step)
+                                .to_bits()
+                        );
+                        assert_eq!(
+                            r2[x].to_bits(),
+                            dequantize_coeff_scalar::<$shift, $scale>(stripe[x * 4 + 2], step)
+                                .to_bits()
+                        );
+                        assert_eq!(
+                            r3[x].to_bits(),
+                            dequantize_coeff_scalar::<$shift, $scale>(stripe[x * 4 + 3], step)
+                                .to_bits()
+                        );
+                    }
+                }};
+            }
+
+            check_mode!(false, true);
+            check_mode!(true, false);
+            check_mode!(true, true);
+        }
     }
 }

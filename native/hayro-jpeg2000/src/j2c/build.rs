@@ -44,6 +44,7 @@ fn build_decompositions(
     if storage.coefficients.is_empty() {
         // Fast path that requests pre-zeroed memory from the OS where available.
         storage.coefficients = vec![0.0; max_coefficients];
+        storage.coefficients_dirty = false;
     } else {
         cancel.resize(&mut storage.coefficients, max_coefficients)?;
     }
@@ -106,7 +107,6 @@ fn build_decompositions(
         storage.tile_decompositions.push(TileDecompositions {
             decompositions: d_start..d_end,
             first_ll_sub_band,
-            coefficient_count: coefficient_counter,
         });
 
         assert_eq!(coefficient_counter, component_samples[component_idx]);

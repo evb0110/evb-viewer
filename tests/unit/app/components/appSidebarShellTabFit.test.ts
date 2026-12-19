@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, defineComponent, h, nextTick } from 'vue';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 
 const ClassOnlyStub = defineComponent({
@@ -37,9 +37,14 @@ async function mountShell(shellWidth: number, probeWidth: number) {
     });
     const host = document.createElement('div');
     document.body.append(host);
+    const active = ref('pages');
     const app = createApp(() =>
         h(AppSidebarShell, {
-            modelValue: 'pages',
+            modelValue: active.value,
+            summary: active.value === 'pages' ? '31 pages' : undefined,
+            'onUpdate:modelValue': (value: string) => {
+                active.value = value;
+            },
             tabs: ['pages', 'bookmarks', 'search'].map((value) => ({
                 value,
                 label: value,
@@ -65,6 +70,17 @@ function isCompact(host: HTMLElement) {
 }
 
 describe('AppSidebarShell tab fit', () => {
+    it('keeps the active heading visible with compact tabs and removes the page count when leaving Pages', async () => {
+        const host = await mountShell(240, 440);
+        expect(host.querySelector('h2')?.textContent).toBe('pages');
+        expect(host.querySelector('header')?.textContent).toContain('31 pages');
+        const bookmarks = host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!;
+        bookmarks.focus();
+        await nextTick();
+        expect(host.querySelector('h2')?.textContent).toBe('bookmarks');
+        expect(host.querySelector('header')?.textContent).not.toContain('31 pages');
+    });
+
     it('measures each probe tab with the live tab icon geometry', async () => {
         const host = await mountShell(300, 200);
 

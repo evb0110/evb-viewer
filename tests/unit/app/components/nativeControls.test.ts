@@ -6,7 +6,9 @@ import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppCheckbox from '@app/components/ui/AppCheckbox.vue';
 import AppCollapsible from '@app/components/ui/AppCollapsible.vue';
 import AppFormField from '@app/components/ui/AppFormField.vue';
+import AppSelect from '@app/components/ui/AppSelect.vue';
 import AppSwitch from '@app/components/ui/AppSwitch.vue';
+import { provideBackStack } from '@app/composables/androidBackStack';
 
 function mountComponent(setupRender: () => () => ReturnType<typeof h>) {
     const host = document.createElement('div');
@@ -31,7 +33,7 @@ function mountComponent(setupRender: () => () => ReturnType<typeof h>) {
     };
 }
 
-describe('Native UI controls (Progress, Switch, Checkbox, Collapsible)', () => {
+describe('Native UI controls (Progress, Switch, Checkbox, Select, Collapsible)', () => {
     let cleanup: (() => void) | null = null;
 
     afterEach(() => {
@@ -75,6 +77,31 @@ describe('Native UI controls (Progress, Switch, Checkbox, Collapsible)', () => {
             expect(bar?.getAttribute('data-state')).toBe('indeterminate');
             expect(bar?.hasAttribute('aria-valuenow')).toBe(false);
         });
+    });
+
+    it('dismisses an open select before its enclosing surface on system Back', async () => {
+        const mounted = mountComponent(() => {
+            const visible = ref(true);
+            const stack = provideBackStack(() => true);
+            stack.register(visible, () => {
+                visible.value = false;
+            });
+            return () => (visible.value ? h(AppSelect, { items: [{ label: 'Auto', value: 'auto' }], modelValue: 'auto' }) : h('div'));
+        });
+        cleanup = mounted.unmount;
+        const trigger = mounted.host.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        await nextTick();
+        expect(trigger.getAttribute('aria-expanded')).toBe('true');
+        const back = () => window.dispatchEvent(new Event('evb:back', { cancelable: true }));
+        expect(back()).toBe(false);
+        await nextTick();
+        expect(trigger.isConnected).toBe(true);
+        expect(trigger.getAttribute('aria-expanded')).toBe('false');
+        expect(back()).toBe(false);
+        await nextTick();
+        expect(trigger.isConnected).toBe(false);
+        expect(back()).toBe(true);
     });
 
     describe('AppSwitch', () => {

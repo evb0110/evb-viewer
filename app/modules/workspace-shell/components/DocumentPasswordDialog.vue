@@ -47,7 +47,7 @@
             <AppButton
                 :label="t('common.cancel')"
                 color="neutral"
-                variant="outline"
+                variant="ghost"
                 type="button"
                 :disabled="checking"
                 @click="handleCancel"

@@ -216,10 +216,10 @@ const contentOptions = computed(() => (sub ? { ...content } : { side: 'bottom', 
         transform-origin: var(--reka-dropdown-menu-content-transform-origin);
         overflow: hidden;
         border-radius: var(--app-radius-md);
-        background-color: var(--app-bg);
+        background-color: var(--app-surface-overlay);
         box-shadow:
             0 0 0 var(--app-hairline-height) var(--app-border),
-            var(--app-shadow-lg);
+            var(--app-shadow-popup);
     }
 
     :global(.app-dropdown[data-state='open']) {
@@ -234,6 +234,7 @@ const contentOptions = computed(() => (sub ? { ...content } : { side: 'bottom', 
         position: relative;
         flex: 1;
         overflow-y: auto;
+        overscroll-behavior: contain;
         scroll-padding-block: var(--app-space-sm);
     }
 
@@ -293,12 +294,19 @@ const contentOptions = computed(() => (sub ? { ...content } : { side: 'bottom', 
     }
 
     .app-dropdown__item:is([data-highlighted], [data-state='open'])::before {
-        background-color: color-mix(in oklab, var(--app-bg-elevated) 50%, transparent);
+        background-color: var(--app-accent-soft-bg);
+    }
+
+    @media (forced-colors: active) {
+        .app-dropdown__item:is([data-highlighted], [data-state='open']) {
+            outline: 2px solid Highlight;
+            outline-offset: -2px;
+        }
     }
 
     .app-dropdown__item[data-disabled] {
         cursor: not-allowed;
-        opacity: 0.75;
+        opacity: var(--app-opacity-disabled);
     }
 
     .app-dropdown__item--primary,

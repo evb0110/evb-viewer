@@ -82,6 +82,7 @@ const {
     pane,
     paneCount,
     startBusyTabIds,
+    startPresentationByTabId,
     tabLifecycleById,
     tabs,
     zenActiveTabId,
@@ -149,6 +150,7 @@ const visibleTabs = computed<TTabView[]>(() =>
         return [
             {
                 ...describeTabDocument(session.snapshot.value),
+                startSection: startPresentationByTabId[tab.id]?.section ?? 'recent',
                 id: tab.id,
                 // Linked views share the document, so each of its tabs shows its jobs.
                 // A tab also shows busy while its own assistant turn or mounted view work is running.

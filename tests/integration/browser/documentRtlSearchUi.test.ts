@@ -579,7 +579,8 @@ describe('saved RTL OCR search', () => {
                 buffer: saved,
             });
             await page.locator('.page_container--rendered canvas').first().waitFor();
-            const toggleReview = page.locator('.toolbar-action--text-review button');
+            await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+            const toggleReview = page.getByRole('menuitemcheckbox', { name: 'Review text', exact: true });
             await expect.poll(() => toggleReview.isEnabled()).toBe(true);
             await toggleReview.click();
 
