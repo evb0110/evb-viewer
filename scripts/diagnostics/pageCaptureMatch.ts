@@ -1,10 +1,13 @@
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import * as v from 'valibot';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
-import { resolveEvbEngineBinary, runEvbEngineJob } from '@scripts/ocrQualityEngine.mjs';
+import { resolveBenchmarkEvbEngineBinary } from '@scripts/lib/ocrLanguageBenchmarkEngine';
+import { readEngineEvent } from '@contracts/engine';
+import type { JobResult, Request } from '@contracts/engine.generated';
 
 /** Fraction of the page that the capture shows, in page coordinates (0..1). */
 export interface IPageFraction {
@@ -37,6 +40,29 @@ const exportReportSchema = v.object({
     files: v.array(v.object({ offset: v.number(), length: v.number() })),
 });
 
+const execFileAsync = promisify(execFile);
+
+/** One `evb-engine run` job: a request line on stdin, progress and one result or error line on stdout. */
+async function runEngineJob(request: Request): Promise<JobResult> {
+    const engine = execFileAsync(resolveBenchmarkEvbEngineBinary(), ['run'], {
+        timeout: 120_000,
+        maxBuffer: 64 * 1024 * 1024,
+        windowsHide: true,
+    });
+    engine.child.stdin?.end(`${JSON.stringify(request)}\n`);
+    const { stdout } = await engine;
+    for (const line of stdout.split('\n').filter(Boolean)) {
+        const event = readEngineEvent(line);
+        if (event.type === 'error') {
+            throw new Error(`evb-engine: ${event.message}`);
+        }
+        if (event.type !== 'progress') {
+            return event.result;
+        }
+    }
+    throw new Error('evb-engine returned no result');
+}
+
 async function renderReferencePage(documentPath: string, page: number, cacheDir: string) {
     const cachePath = join(cacheDir, `page-${String(page).padStart(4, '0')}.png`);
     if (existsSync(cachePath)) {
@@ -44,22 +70,14 @@ async function renderReferencePage(documentPath: string, page: number, cacheDir:
     }
     await mkdir(cacheDir, { recursive: true });
     const source = extname(documentPath).toLowerCase() === '.djvu' ? 'djvu' : 'pdf';
-    const { binaryPath, searchedPaths } = resolveEvbEngineBinary(projectRoot);
-    if (!binaryPath) {
-        throw new Error(`The document engine is missing; searched ${searchedPaths.join(', ')}`);
-    }
     const scratch = await mkdtemp(join(cacheDir, 'scratch-'));
     let png: Buffer;
     try {
-        const { result } = await runEvbEngineJob(
-            binaryPath,
-            {
-                inputs: [documentPath],
-                scratch,
-                job: { kind: 'image-export', options: { source, format: 'png', pageNumbers: [page], desktop: false } },
-            },
-            { timeoutMs: 120_000 },
-        );
+        const result = await runEngineJob({
+            inputs: [documentPath],
+            scratch,
+            job: { kind: 'image-export', options: { source, format: 'png', pageNumbers: [page], desktop: false } },
+        });
         const file = v.parse(exportReportSchema, result.report).files[0];
         if (!result.output || !file) {
             throw new Error(`The engine rendered no image for page ${page}`);
