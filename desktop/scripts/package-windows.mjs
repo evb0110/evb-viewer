@@ -24,8 +24,15 @@ function checkPublisher(file, plan) {
     verifyAuthenticode(file, plan.expected.windowsPublisher, { SystemRoot, PATH, TEMP, TMP, PSModulePath });
 }
 
+export function nativeSystemDllPattern() {
+    const base = readSystemDllPattern(fileURLToPath(new URL('../../scripts/win-system-dll-pattern.sh', import.meta.url)));
+    // M03 imports for DirectComposition, COM, ICU and UI Automation. All
+    // ship with the Windows 10 floor. Only the GPUI executable needs them.
+    return new RegExp(base.source + String.raw`|^(?:combase|dcomp|icuuc|uiautomationcore)\.dll$`, 'iu');
+}
+
 export function checkWindowsPayload(plan, payload) {
-    const systemDllPattern = readSystemDllPattern(fileURLToPath(new URL('../../scripts/win-system-dll-pattern.sh', import.meta.url)));
+    const systemDllPattern = nativeSystemDllPattern();
     const check = (files) => verifyWindowsPeDependencies({ allowedMachines: [plan.arch], files, systemDllPattern });
     const errors = check(plan.files.map(([, name]) => path.join(payload, name)));
     // The launcher is copied outside the installation before an update. It

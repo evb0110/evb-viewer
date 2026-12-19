@@ -8,7 +8,7 @@ import { parse } from 'yaml';
 import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { macBundleInfo, selectDeveloperId } from './package-macos.mjs';
 import { linuxFloor, packagePlan, requireSigningRunner, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
-import { windowsSigning } from './package-windows.mjs';
+import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
 const version = '0.0.1-nightly.20261220.2';
@@ -163,6 +163,16 @@ test('each legacy feed describes the actual bytes and one architecture', (t) => 
         }
     }
     assert.deepEqual(names, new Set(['latest-mac.yml', 'latest-win-x64.yml', 'latest-win-arm64.yml']));
+});
+
+test('the Windows 10 system imports cover GPUI and exclude redistributable libraries', () => {
+    const pattern = nativeSystemDllPattern();
+    for (const name of ['kernel32.dll', 'COMBASE.DLL', 'dcomp.dll', 'icuuc.dll', 'UIAutomationCore.dll']) {
+        assert.match(name, pattern);
+    }
+    for (const name of ['vcruntime140.dll', 'msvcp140.dll', 'icuuc.dll.bak', 'notdcomp.dll']) {
+        assert.doesNotMatch(name, pattern);
+    }
 });
 
 test('only protected hosted drills can sign, with the exact enrolled identity', () => {
