@@ -39,6 +39,9 @@ export interface IAppSession {
     pageCount: () => Promise<number>;
     startVisualTrace: () => Promise<void>;
     stopVisualTrace: () => Promise<IVisualSample[]>;
+    /** Suspends and resumes sampling without discarding samples; both return the renderer's epoch ms at that moment. */
+    pauseVisualTrace: () => Promise<number>;
+    resumeVisualTrace: () => Promise<number>;
     /** One wheel notch over the document viewport; `atFraction` positions the pointer within it (default centre). */
     wheel: (input: { deltaX?: number; deltaY?: number; zoomModifier?: boolean; atFraction?: { x: number; y: number } }) => Promise<void>;
     setZoom: (factor: number) => Promise<void>;
@@ -61,6 +64,8 @@ interface IPageViewReader {
         visible: Array<{ page: number; rect: DOMRect; overlap: number; state: 'ready' | 'stale' | 'blank' }>;
     };
     start: () => void;
+    pause: () => number;
+    resume: () => number;
     stop: () => unknown;
 }
 
@@ -182,6 +187,15 @@ async function installViewReader(page: Page, sampleLimit: number) {
                     trace.running = true;
                     trace.samples = [];
                     window.requestAnimationFrame(tick);
+                },
+                pause: () => {
+                    trace.running = false;
+                    return nowEpoch();
+                },
+                resume: () => {
+                    trace.running = true;
+                    window.requestAnimationFrame(tick);
+                    return nowEpoch();
                 },
                 stop: () => {
                     trace.running = false;
@@ -342,6 +356,8 @@ function createElectronSession(options: {
             return snapshot.totalPages;
         },
         startVisualTrace: () => evaluateInPage(page, () => window.__evbBaselineReadView!.start()),
+        pauseVisualTrace: () => evaluateInPage(page, () => window.__evbBaselineReadView!.pause()),
+        resumeVisualTrace: () => evaluateInPage(page, () => window.__evbBaselineReadView!.resume()),
         async stopVisualTrace() {
             return v.parse(visualSamplesSchema, await evaluateInPage(page, () => window.__evbBaselineReadView!.stop()));
         },

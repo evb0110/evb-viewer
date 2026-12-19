@@ -79,6 +79,9 @@ interface IRunRecord {
         settled45s: IProcessTreeMemorySample | null;
         busySampleCount: number;
     };
+    /** Harness-clock windows in which a capture (and its frame stream) was open. */
+    captureWindows: IWindow[];
+    measurementOverlap: ReturnType<typeof countMeasurementOverlap> | null;
     failure: string | null;
 }
 
@@ -157,26 +160,82 @@ function travel(values: readonly number[]) {
     return values.length === 0 ? 0 : Math.round(Math.max(...values) - Math.min(...values));
 }
 
+interface IBusySample extends IProcessTreeMemorySample {
+    startedAtEpochMs: number;
+}
+
+/** Samples memory every 250 ms; `pause` waits for the sample in flight, so no sample spans a capture. */
 function startBusyMemorySampler(rootPid: number) {
-    const samples: IProcessTreeMemorySample[] = [];
+    const samples: IBusySample[] = [];
     let stopped = false;
+    const gate: { paused: PromiseWithResolvers<void> | null } = { paused: null };
+    let inFlight: Promise<unknown> = Promise.resolve();
     const loop = (async () => {
         while (!stopped) {
-            samples.push(await sampleProcessTreeMemory(rootPid));
+            if (gate.paused) {
+                // Re-check after waking: the check and the sample start must share one synchronous turn.
+                await gate.paused.promise;
+                continue;
+            }
+            const startedAtEpochMs = Date.now();
+            const sample = sampleProcessTreeMemory(rootPid);
+            inFlight = sample;
+            samples.push({ ...(await sample), startedAtEpochMs });
             await delay(BUSY_SAMPLE_INTERVAL_MS);
         }
     })();
     return {
+        async pause() {
+            gate.paused ??= Promise.withResolvers<void>();
+            await inFlight;
+        },
+        resume() {
+            gate.paused?.resolve();
+            gate.paused = null;
+        },
         async stop() {
             stopped = true;
+            gate.paused?.resolve();
             await loop;
             return samples;
         },
     };
 }
 
+interface IWindow {
+    startEpochMs: number;
+    endEpochMs: number;
+}
+
+const overlaps = (a: IWindow, b: IWindow) => a.startEpochMs < b.endEpochMs && b.startEpochMs < a.endEpochMs;
+
+/** Measured intervals that intersect a capture window; every count must be zero for the numbers to stand. */
+function countMeasurementOverlap(options: {
+    captures: readonly IWindow[];
+    busySamples: readonly IBusySample[];
+    traceSamples: readonly IVisualSample[];
+    jumps: readonly IWindow[];
+    /** Renderer-clock windows in which the visual trace was paused; each encloses one capture. */
+    tracePauses: readonly IWindow[];
+}) {
+    const hits = (window: IWindow) => options.captures.some((capture) => overlaps(capture, window));
+    return {
+        busySamples: options.busySamples.filter((sample) => hits({ startEpochMs: sample.startedAtEpochMs, endEpochMs: sample.atEpochMs }))
+            .length,
+        // Trace samples and their pauses share the renderer clock, so no cross-clock offset enters this count.
+        traceSamples: options.traceSamples.filter((sample) =>
+            options.tracePauses.some((pause) => sample.atEpochMs > pause.startEpochMs && sample.atEpochMs < pause.endEpochMs),
+        ).length,
+        jumpWindows: options.jumps.filter(hits).length,
+    };
+}
+
 /** The fixed input script of each case. Returns the harness time of the last input. */
-async function replayInputScript(caseId: Exclude<TCaseId, 'P01'>, app: IAppSession, onJump: (page: number, ms: number) => Promise<void>) {
+async function replayInputScript(
+    caseId: Exclude<TCaseId, 'P01'>,
+    app: IAppSession,
+    onJump: (page: number, timed: IWindow) => Promise<void>,
+) {
     switch (caseId) {
         case 'P02': {
             for (const deltaY of [120, -120]) {
@@ -213,10 +272,10 @@ async function replayInputScript(caseId: Exclude<TCaseId, 'P01'>, app: IAppSessi
         }
         case 'P05': {
             for (const page of P05_JUMPS) {
-                const issuedAtRenderer = Date.now() + app.clockOffsetMs;
+                const issuedAt = Date.now();
                 await app.goToPage(page);
-                const readyAt = await app.waitForPageReady(page, PAGE_TIMEOUT_MS);
-                await onJump(page, Math.round(readyAt - issuedAtRenderer));
+                const readyAt = (await app.waitForPageReady(page, PAGE_TIMEOUT_MS)) - app.clockOffsetMs;
+                await onJump(page, { startEpochMs: issuedAt, endEpochMs: readyAt });
                 await delay(500);
             }
             return Date.now();
@@ -257,6 +316,8 @@ async function measureRun(options: {
         jumps: [],
         blankOrStale: null,
         memory: { method: memoryMethodForPlatform(), firstContent: null, busyPeak: null, settled45s: null, busySampleCount: 0 },
+        captureWindows: [],
+        measurementOverlap: null,
         failure: null,
     };
     const session = await options.app.launch(options.documentPath).catch((error: unknown) => {
@@ -285,31 +346,55 @@ async function measureRun(options: {
         await session.waitForPageReady(1, PAGE_TIMEOUT_MS);
         record.memory.firstContent = await sampleProcessTreeMemory(session.rootPid);
         const pageCount = await session.pageCount();
-        const match = (page: number) =>
-            session
-                .capturePage(page)
-                .then((capture) =>
-                    matchCaptureToEnginePage({ capture, documentPath, page, pageCount, referenceCacheDir: options.referenceDir }),
-                );
+        const captureWindows: IWindow[] = [];
+        const match = async (page: number) => {
+            const startEpochMs = Date.now();
+            try {
+                const capture = await session.capturePage(page);
+                return await matchCaptureToEnginePage({ capture, documentPath, page, pageCount, referenceCacheDir: options.referenceDir });
+            } finally {
+                captureWindows.push({ startEpochMs, endEpochMs: Date.now() });
+            }
+        };
         record.firstPageMatch = await match(1);
         record.environment = { ...record.environment, pageCount, ...(await session.describe()) };
 
         await session.startVisualTrace();
         const busy = startBusyMemorySampler(session.rootPid);
+        const jumpWindows: IWindow[] = [];
+        const tracePauses: IWindow[] = [];
         let lastInputAt: number;
         try {
-            lastInputAt = await replayInputScript(options.caseId, session, async (page, ms) => {
-                record.jumps.push({ page, ms, match: await match(page) });
+            lastInputAt = await replayInputScript(options.caseId, session, async (page, timed) => {
+                jumpWindows.push(timed);
+                // Captures run with a frame stream open, so no memory or trace sample may share their window.
+                await busy.pause();
+                const pausedAt = await session.pauseVisualTrace();
+                try {
+                    record.jumps.push({ page, ms: Math.round(timed.endEpochMs - timed.startEpochMs), match: await match(page) });
+                } finally {
+                    tracePauses.push({ startEpochMs: pausedAt, endEpochMs: await session.resumeVisualTrace() });
+                    busy.resume();
+                }
             });
             await session.waitForViewSettled(SETTLE_TIMEOUT_MS);
         } finally {
             const busySamples = await busy.stop();
+            const traceSamples = await session.stopVisualTrace();
             record.memory.busySampleCount = busySamples.length;
             record.memory.busyPeak = busySamples.reduce<IProcessTreeMemorySample | null>(
                 (peak, sample) => (peak === null || sample.bytes > peak.bytes ? sample : peak),
                 null,
             );
-            record.blankOrStale = summarizeBlankOrStale(await session.stopVisualTrace());
+            record.blankOrStale = summarizeBlankOrStale(traceSamples);
+            record.captureWindows = captureWindows;
+            record.measurementOverlap = countMeasurementOverlap({
+                captures: captureWindows,
+                busySamples,
+                traceSamples,
+                jumps: jumpWindows,
+                tracePauses,
+            });
         }
         record.environment = { ...record.environment, afterScript: await session.describe() };
         await delay(Math.max(0, lastInputAt + IDLE_AFTER_INPUT_MS - Date.now()));
