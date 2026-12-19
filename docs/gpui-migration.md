@@ -1496,7 +1496,7 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 | Stage | State | Pull requests | Result |
 |---|---|---|---|
 | M00 | DONE | [#2513](https://github.com/evb0110/evb-viewer/pull/2513) | Ledger on `main`. Working base `093a7b76b8`. Eight behaviour changes routed: M05 ×3, M06 ×2, M15, M20, M21. Five lanes reachable plus hosted ARM64. Installer re-measured below. |
-| M01 | OPEN | | |
+| M01 | DONE | PR_LINK | Harness `pnpm diag:desktop-baseline` on `main`. Five warm runs per case after one discarded warm-up on macOS arm64, Linux x64 (BGK, X11) and Windows 11 x64 (`bgk-win11`): 60 counted launches, no failures, every page capture confirmed against the engine render. Full per-case tables with every metric: `.devkit/gpui/M01/<lane>/summary.md`. |
 | M02 | OPEN | | |
 | M03 | OPEN | | |
 | M04 | OPEN | | |
@@ -1514,12 +1514,26 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 |---|---|---|---|---|---|
 | Installer | Windows x64 | Download bytes | 150,694,647 (N9, section 2.3) | | G01 is 50,000,000 |
 | Installer | Windows x64 | Download bytes | 137,560,711 (Stable 0.1.629 at the working base, section 2.3, M00) | | G01 allowance after engine and outer overhead 33,436,283 |
-| P01 blank start | each | Idle memory at 45 s | | | G02 on Windows |
-| P02 Nöldeke | each | Process start to first correct page | | | |
-| P02 Nöldeke | each | Settled memory at 45 s | | | G03 on Windows |
-| P02 Nöldeke | each | Longest blank or stale interval | | | |
-| P04 typeset and photo | each | Longest blank or stale interval | | | |
-| P05 Eusebius DjVu | each | Jump to correct page | | | |
+| Installer | macOS arm64 | Download bytes | 144,189,142 (Stable 0.1.629 `arm64.dmg`, M01) | | |
+| Installer | Linux x64 | Download bytes | 110,047,876 (Stable 0.1.629 `amd64.deb`, M01) | | |
+| P01 blank start | macOS arm64 | Idle memory at 45 s | 173.1 MiB (171.7, 172.4, 174.2, 173.1, 175.7) | | Summed `footprint` |
+| P01 blank start | Linux x64 | Idle memory at 45 s | 380.5 MiB (382.2, 381.5, 377.3, 380.3, 380.5) | | Summed PSS |
+| P01 blank start | Windows 11 x64 | Idle memory at 45 s | 125.9 MiB (114.4, 127.0, 125.9, 125.9, 126.3) | | Summed private working set, private commit 188.8 MiB. G02 is 80 MiB for the native app |
+| P02 Nöldeke | macOS arm64 | Process start to first correct page | 805 ms (805, 829, 805, 773, 780) | | |
+| P02 Nöldeke | Linux x64 | Process start to first correct page | 1,364 ms (1,529, 1,364, 1,517, 1,253, 1,244) | | |
+| P02 Nöldeke | Windows 11 x64 | Process start to first correct page | 1,539 ms (1,666, 1,539, 1,493, 1,665, 1,398) | | |
+| P02 Nöldeke | macOS arm64 | Settled memory at 45 s | 426.0 MiB (426.0, 424.5, 424.9, 436.5, 426.3) | | Summed `footprint` |
+| P02 Nöldeke | Linux x64 | Settled memory at 45 s | 446.2 MiB (444.8, 446.2, 446.6, 447.2, 446.1) | | Summed PSS |
+| P02 Nöldeke | Windows 11 x64 | Settled memory at 45 s | 192.4 MiB (193.6, 192.3, 190.9, 192.9, 192.4) | | Summed private working set, private commit 258.3 MiB. G03 applies to the constrained PC |
+| P02 Nöldeke | macOS arm64 | Longest blank or stale interval | 0 ms (0, 0, 0, 0, 0) | | |
+| P02 Nöldeke | Linux x64 | Longest blank or stale interval | 0 ms (0, 0, 0, 0, 0) | | |
+| P02 Nöldeke | Windows 11 x64 | Longest blank or stale interval | 0 ms (0, 0, 0, 0, 0) | | |
+| P04 typeset and photo | macOS arm64 | Longest blank or stale interval | 0 ms (0, 0, 0, 0, 0) | | |
+| P04 typeset and photo | Linux x64 | Longest blank or stale interval | 0 ms (0, 0, 0, 0, 0) | | |
+| P04 typeset and photo | Windows 11 x64 | Longest blank or stale interval | 0 ms (0, 0, 0, 0, 0) | | |
+| P05 Eusebius DjVu | macOS arm64 | Jump to correct page | 127 ms (127, 115, 125, 150, 130) | | Slowest of the jumps to 17, 80 and 1 in each run |
+| P05 Eusebius DjVu | Linux x64 | Jump to correct page | 163 ms (172, 163, 165, 154, 151) | | Slowest of the jumps to 17, 80 and 1 in each run |
+| P05 Eusebius DjVu | Windows 11 x64 | Jump to correct page | 157 ms (338, 148, 154, 162, 157) | | Slowest of the jumps to 17, 80 and 1 in each run |
 | M04 | each | Kill to next served tile | not applicable | | |
 
 ## 17. Decisions log
@@ -1529,6 +1543,11 @@ Newest last. One or two lines each: date, stage, what was decided, the number or
 - 2026-12-19 · draft 5 · Sections 0.3 and 0.4 settle the items draft 4 left open (D08–D23) and state the defaults the owner can veto (AS1–AS8).
 - 2026-12-19 · draft 6 · Owner decisions: the finish line is a real Nightly cutover after M27 (M28), Nightly releases are pre-authorized at any stage, section 18 items 1–5 are waived for Nightly, and Stable, Store, web, extension and Android stay as they are (D23, D24). Orchestrator's decision: the D24 guardrail on when a Nightly may carry the native app, one release in flight at a time. Signing for Nightly runs inside `release.yml` from repository secrets, checked against `main` `0a89e75d07`, so item 6 is narrowed to the Store.
 - 2026-12-19 · M00 · Working base `093a7b76b8`, the `main` head at the start of M00. Its 93 changed files since BASE carry eight behaviour changes, routed in section 16 to M05 (3), M06 (2), M15, M20 and M21. Web-only, release-tooling and test-only changes get no stage. The installer was measured from Stable 0.1.629, whose tag is the working base itself: 137,560,711 bytes, 13,133,936 fewer than N9, almost all of it the removed models. The G01 allowance after the engine and outer overhead rises from 20,265,333 (N9) to 33,436,283. `bgk-win11` was shut down and was woken to check its lane.
+- 2026-12-19 · M01 · Harness: `pnpm diag:desktop-baseline` (`scripts/diagnostics/desktopBaseline.ts`) takes the app under test as `--app`. The Electron driver `desktopBaselineElectronApp.ts` is the one part M07 replaces. Process start is the OS creation time of the app's main process. The first correct page is the renderer's own `evb:first-page-painted` mark, confirmed by a window capture whose luma correlates with the engine's `image-export` render of the same page region (pass at 0.75 and 0.1 above each neighbouring page). Every A capture beat its neighbours by at least 0.89.
+- 2026-12-19 · M01 · The renderer marks no first page for DjVu, so P05 open time stays missing rather than filled from a harness poll (section 6.2). P05 reports the slowest of its three jumps per run, from the go-to-page command to the first frame in which the target page fills the viewport with committed content.
+- 2026-12-19 · M01 · Inputs: scroll, modifier-wheel zoom and pan are CDP wheel events. Zoom steps, fit width and page jumps call the workspace commands the existing diagnostics drive. P01 leaves out the menu, because a hidden session cannot open a native menu without focus. The P04 zoom modifier follows the platform (Meta with the 2.5 gain on macOS, Control elsewhere), so the same four notches end at 743% on macOS and 284% on Linux and Windows. Each lane is compared with itself in M07.
+- 2026-12-19 · M01 · Blank or stale means a visible page without the viewer's rendered canvas (PDF) or fresh source image (DjVu), sampled every frame. A preview-only canvas or an older image counts as stale. Memory is the whole tree under the main process: summed `footprint`, PSS or private working set, at first content, the busy peak (sampled every 250 ms during the script) and 45 s after the last input.
+- 2026-12-19 · M01 · On `bgk-win11` a settled hidden window paints only on damage, and three of six P05 captures hung in `Page.captureScreenshot`. The harness now keeps a renderer frame stream open during a capture, as session recordings do, and all 24 Windows launches passed. Windows numbers come from that revision, macOS and Linux from the one before it; the two differ only in that capture path. One Windows P04 launch took 10.3 s to its first page against 1.5 s for the others, kept as a raw value. The Mac ran beside other agents' work, and each run records the load average.
 
 ## 18. Needs the owner
 
