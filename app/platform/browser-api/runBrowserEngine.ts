@@ -30,6 +30,7 @@ const POOLED_VIEWER_PDF_OPERATIONS: ReadonlySet<PdfOptions['operation']> = new S
 ]);
 
 let pooledWorker: Worker | null = null;
+let pooledWorkerCtor: typeof Worker | null = null;
 let pooledIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
 function isPoolableViewerJob(job: Job, options: IBrowserOptions): boolean {
@@ -48,6 +49,7 @@ function disposePooledWorker() {
     const worker = pooledWorker;
     if (worker !== null) {
         pooledWorker = null;
+        pooledWorkerCtor = null;
         worker.onmessage = null;
         worker.onerror = null;
         worker.onmessageerror = null;
@@ -159,12 +161,14 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
         let worker: Worker;
         let freshWorker = true;
         if (reuseWorker) {
-            if (pooledWorker !== null) {
+            if (pooledWorker !== null && pooledWorkerCtor === Worker) {
                 worker = pooledWorker;
                 freshWorker = false;
             } else {
+                disposePooledWorker();
                 worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
                 pooledWorker = worker;
+                pooledWorkerCtor = Worker;
             }
         } else {
             // Keep one WASM address space at a time before launching a one-shot job.
