@@ -6,7 +6,7 @@
 //!
 //! `--print FILE` shows the platform's print dialog. `--printer NAME` skips
 //! it on Linux (a CUPS queue) and Windows (a printer name), and `--save-to PDF`
-//! prints to a file on macOS (no dialog) and Windows (the output file of the
+//! prints to a new file on macOS (no dialog) and Windows (the output file of the
 //! chosen printer, such as Microsoft Print to PDF).
 use crate::engine::{self, Error, Scratch};
 use serde_json::json;
@@ -18,6 +18,22 @@ struct Request {
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+impl Request {
+    // The platform takes a pathname, not an open handle. Check the leaf just
+    // before handing it over, even when the engine prepared a different PDF.
+    fn new_output(&self) -> Result<Option<&std::path::Path>, Error> {
+        let Some(output) = self.save_to.as_deref() else {
+            return Ok(None);
+        };
+        match output.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(output)),
+            Err(error) => Err(error.into()),
+            Ok(_) => Err(Error::new("output-exists", "--save-to needs a new file")),
+        }
+    }
 }
 
 pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
@@ -96,7 +112,7 @@ mod platform {
             return Err(Error::new("usage", "--printer is not used on macOS"));
         }
         let mut helper = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"));
-        if let Some(output) = &request.save_to {
+        if let Some(output) = request.new_output()? {
             helper.arg("--save-to").arg(output);
         }
         let status = helper.arg(path).status()?;
@@ -353,10 +369,7 @@ mod platform {
         let printer = Printer::open(request.printer.as_deref())?;
         let device = printer.device();
         let name = wide(title);
-        let output = request
-            .save_to
-            .as_deref()
-            .map(|path| wide(path.as_os_str()));
+        let output = request.new_output()?.map(|path| wide(path.as_os_str()));
         let info = DOCINFOW {
             cbSize: size_of::<DOCINFOW>() as i32,
             lpszDocName: name.as_ptr(),
@@ -499,5 +512,50 @@ mod platform {
 
     fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
         text.as_ref().encode_wide().chain([0]).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use std::{env, fs, process, time::SystemTime};
+
+    #[test]
+    fn save_to_requires_a_new_file() {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("print-{}-{nanos}", process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("original.pdf");
+        let copy = root.join("copy.pdf");
+        fs::write(&source, b"original").unwrap();
+        let request = |output: &std::path::Path| {
+            parse(
+                [
+                    source.clone().into_os_string(),
+                    "--save-to".into(),
+                    output.as_os_str().to_owned(),
+                ]
+                .into_iter(),
+            )
+            .unwrap()
+        };
+
+        assert!(request(&source).new_output().is_err());
+        assert_eq!(request(&copy).new_output().unwrap(), Some(copy.as_path()));
+        assert!(!copy.exists());
+        fs::write(&copy, b"other").unwrap();
+        assert!(request(&copy).new_output().is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("link.pdf");
+            std::os::unix::fs::symlink("missing.pdf", &link).unwrap();
+            assert!(request(&link).new_output().is_err());
+        }
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+        assert_eq!(fs::read(&copy).unwrap(), b"other");
+        fs::remove_dir_all(root).unwrap();
     }
 }

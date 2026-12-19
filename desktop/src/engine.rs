@@ -95,42 +95,6 @@ pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, E
     })
 }
 
-/// Runs one `evb-engine run` job over `inputs` and returns its result and
-/// the bytes of the file it wrote, if any.
-pub fn run_job(inputs: &[PathBuf], job: Value) -> Result<(Value, Option<Vec<u8>>), Error> {
-    let scratch = Scratch::create()?;
-    let request = serde_json::json!({"inputs": inputs, "scratch": scratch.0, "job": job});
-    let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
-    line.push(b'\n');
-    let mut engine = Engine::spawn(&engine_path()?, "run")?;
-    let mut stdin = engine.child.stdin.take().expect("piped stdin");
-    stdin.write_all(&line)?;
-    drop(stdin);
-    let stdout = engine.child.stdout.take().expect("piped stdout");
-    for line in BufReader::new(stdout.take(MAX_REPLY_BYTES)).split(b'\n') {
-        let event: Value =
-            serde_json::from_slice(&line?).map_err(|error| Error::new("protocol", error))?;
-        match event["type"].as_str() {
-            Some("progress") => continue,
-            Some("result") => {
-                let result = event["result"].clone();
-                let output = match result["output"].as_str() {
-                    Some(name) => Some(fs::read(scratch.0.join(name))?),
-                    None => None,
-                };
-                return Ok((result, output));
-            }
-            _ => {
-                return Err(Error::new(
-                    event["code"].as_str().unwrap_or("protocol"),
-                    event["message"].as_str().unwrap_or("unexpected job event"),
-                ));
-            }
-        }
-    }
-    Err(Error::new("protocol", "engine exited without a reply"))
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum Event {

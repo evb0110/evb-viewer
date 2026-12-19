@@ -148,16 +148,18 @@ impl Book {
             90 | 270 => (view.height, view.width),
             _ => (view.width, view.height),
         };
-        let inputs: Vec<PathBuf> = std::iter::once(self.path.clone())
-            .chain(self.components.iter().map(|grant| grant.path.clone()))
+        let inputs: Vec<&Path> = std::iter::once(self.path.as_path())
+            .chain(self.components.iter().map(|grant| grant.path.as_path()))
             .collect();
         let names: Vec<&str> = self
             .components
             .iter()
             .map(|grant| grant.name.as_str())
             .collect();
-        let (_, output) = engine::run_job(
+        let scratch = engine::Scratch::create()?;
+        let result = engine::run(
             &inputs,
+            &scratch,
             json!({"kind": "djvu-read", "options": {
                 "components": names,
                 "task": {
@@ -166,7 +168,10 @@ impl Book {
                 },
             }}),
         )?;
-        let ppm = output.ok_or_else(|| Error::new("check", "the oracle wrote no page"))?;
+        let output = result
+            .output
+            .ok_or_else(|| Error::new("check", "the oracle wrote no page"))?;
+        let ppm = fs::read(output)?;
         let header = format!("P6\n{width} {height}\n255\n");
         let rgb = ppm
             .strip_prefix(header.as_bytes())

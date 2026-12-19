@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import PDFKit
 
 let arguments = CommandLine.arguments
@@ -19,6 +20,15 @@ let sourceURL = URL(fileURLWithPath: arguments[arguments.count - 1])
 guard let document = PDFDocument(url: sourceURL) else {
     FileHandle.standardError.write(Data("unable to open PDF\n".utf8))
     exit(65)
+}
+// This helper can also be invoked directly. A dangling symlink occupies
+// the output name even when it has no target.
+if let saveURL {
+    var metadata = stat()
+    guard lstat(saveURL.path, &metadata) == -1 && errno == ENOENT else {
+        FileHandle.standardError.write(Data("--save-to needs a new file\n".utf8))
+        exit(73)
+    }
 }
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
