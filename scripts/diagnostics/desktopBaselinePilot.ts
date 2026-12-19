@@ -36,6 +36,39 @@ export type TPilotLane =
     | { readonly platform: 'darwin' }
     | { readonly platform: 'win32'; readonly finalBatch: true };
 
+/** The display server GPUI picks on Linux: Wayland whenever its socket is named. */
+export function pilotDisplay() {
+    return process.env.WAYLAND_DISPLAY ? 'wayland' : process.env.DISPLAY ? 'x11' : null;
+}
+
+type TRenderer = Extract<TPilotLane, { platform: 'linux' }>['renderer'];
+
+/** The lane this host is. Software renderers are Mesa routes and exist only on Linux. */
+export function currentPilotLane(renderer: TRenderer): TPilotLane {
+    switch (process.platform) {
+        case 'linux': {
+            const display = pilotDisplay();
+            if (!display) {
+                throw new Error('No display server for the native pilot');
+            }
+            return { platform: 'linux', display, renderer };
+        }
+        case 'win32':
+        case 'darwin':
+            if (renderer !== 'default') {
+                throw new Error('Software renderer routes are Linux lanes');
+            }
+            return process.platform === 'win32' ? { platform: 'win32', finalBatch: true } : { platform: 'darwin' };
+        default:
+            throw new Error(`No M07 lane for ${process.platform}`);
+    }
+}
+
+/** The display server the native child must report on this lane. */
+function expectedDisplay(target: TPilotLane) {
+    return target.platform === 'linux' ? target.display : target.platform === 'win32' ? 'windows' : 'macos';
+}
+
 export function pilotLane(target: TPilotLane) {
     if (process.platform !== target.platform || arch() !== (target.platform === 'darwin' ? 'arm64' : 'x64')) {
         throw new Error('M07 requires the matching desktop measurement host');
@@ -61,16 +94,17 @@ export function invalidObservation(run: IRunRecord, target: TPilotLane) {
     if (run.failure) {
         return run.failure;
     }
-    if (target.platform === 'linux' && run.app === 'evb-viewer-next') {
+    if (run.app === 'evb-viewer-next') {
         const elapsed = run.firstSignal?.msFromProcessStart;
         if (elapsed == null || !Number.isFinite(elapsed) || elapsed < 0) {
             return 'Missing or invalid native startup signal';
         }
         const { displayServer, backend, adapter, software } = run.environment;
-        if (displayServer !== target.display || !backend || !adapter) {
+        if (displayServer !== expectedDisplay(target) || !backend || !adapter) {
             return 'Unconfirmed display or graphics adapter';
         }
         if (
+            target.platform === 'linux' &&
             target.renderer !== 'default' &&
             (software !== true ||
                 typeof adapter !== 'string' ||

@@ -1,8 +1,13 @@
-/** G09 uses the M05 viewport's --cycles mode, separate from the timed M01 cases. */
+/**
+ * Quiet-mark sampling for M07. The native child writes one JSON line per mark
+ * and then does nothing for a few seconds; the harness samples process-tree
+ * memory inside that hold. G09 uses the M05 viewport's `--cycles` mode, and
+ * the Windows teardown fact of section 4.2 uses `--teardown-check`.
+ */
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { once } from 'node:events';
 import { delay } from 'es-toolkit/promise';
 import * as v from 'valibot';
 import { getErrorMessage } from '@contracts/getErrorMessage';
@@ -13,13 +18,19 @@ const CYCLES = 10;
 const eventSchema = v.object({ event: v.string() });
 const ledgerSchema = v.object({ empty: v.boolean(), cpu: v.number(), gpu: v.number(), leases: v.number() });
 const cycleSchema = v.object({ cycle: v.number(), t: v.number(), ledger: ledgerSchema });
+const teardownSchema = v.object({
+    phase: v.picklist(['idle', 'open', 'closed']),
+    cycle: v.pipe(v.number(), v.integer(), v.minValue(0)),
+    t: v.number(),
+    windows: v.optional(v.number()),
+});
 
-interface ICycle {
-    readonly mark: v.InferOutput<typeof cycleSchema>;
+interface IMarked<TMark> {
+    readonly mark: TMark;
     readonly memory: IProcessTreeMemorySample;
 }
 
-export function evaluateCycles(samples: readonly ICycle[]) {
+export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cycleSchema>>[]) {
     if (samples.length !== CYCLES || samples.some(({ mark, memory }, i) => mark.cycle !== i + 1 || !(memory.bytes > 0))) {
         throw new Error('Expected ten ordered quiescent process-tree samples');
     }
@@ -33,61 +44,102 @@ export function evaluateCycles(samples: readonly ICycle[]) {
     };
 }
 
-/** M05 logs a mark 1.5 s after draining, then stays quiet for 4 s. Never backfill a missed sample. */
-export async function measureDesktopCycles(binary: string, documentPath: string, directory: string) {
-    if (process.platform !== 'linux' || process.arch !== 'x64') {
-        throw new Error('This standalone viewport launch requires the Linux x64 lane');
+/**
+ * Memory returns when closing the second window gives back what opening it
+ * took, cycle after cycle: the after-close samples follow the G09 rule (no
+ * more than 10% growth from cycle 3 to 10) and the last close keeps at most
+ * half of the last open's increase over the idle start.
+ */
+export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[]) {
+    const expected = [
+        ['idle', 0],
+        ...Array.from({ length: CYCLES }, (_, i) => [
+            ['open', i + 1],
+            ['closed', i + 1],
+        ]).flat(),
+    ] as const;
+    if (
+        samples.length !== expected.length ||
+        samples.some(({ mark, memory }, i) => mark.phase !== expected[i]![0] || mark.cycle !== expected[i]![1] || !(memory.bytes > 0)) ||
+        samples.some(({ mark }) => mark.phase === 'closed' && mark.windows !== 1)
+    ) {
+        throw new Error('Expected an idle sample and ten ordered open and close samples with one window left');
     }
-    const log = join(directory, 'viewport.jsonl');
-    const samples: ICycle[] = [];
-    const child = spawn(binary, ['--log', log, '--cycles', String(CYCLES), documentPath], { stdio: 'ignore' });
+    const bytes = (phase: 'open' | 'closed', cycle: number) => samples[phase === 'open' ? 2 * cycle - 1 : 2 * cycle]!.memory.bytes;
+    const idle = samples[0]!.memory.bytes;
+    const growthPercent = ((bytes('closed', CYCLES) - bytes('closed', 3)) * 100) / bytes('closed', 3);
+    const keptFraction = (bytes('closed', CYCLES) - idle) / Math.max(1, bytes('open', CYCLES) - idle);
+    return {
+        idleBytes: idle,
+        perCycle: Array.from({ length: CYCLES }, (_, i) => ({
+            cycle: i + 1,
+            openedBytes: bytes('open', i + 1) - idle,
+            keptBytes: bytes('closed', i + 1) - idle,
+        })),
+        growthPercent,
+        keptFraction,
+        investigate: growthPercent > 10 || keptFraction > 0.5,
+    };
+}
+
+/** Never backfill a missed sample: a mark followed by more output fails the run. */
+async function sampleQuietMarks<TMark>(options: {
+    binary: string;
+    args: readonly string[];
+    log: string;
+    directory: string;
+    readMark: (event: string, line: unknown) => TMark | null;
+    failures: readonly string[];
+    done: string;
+    timeoutMs: number;
+}) {
+    const samples: IMarked<TMark>[] = [];
+    const child = spawn(options.binary, options.args, { stdio: 'ignore' });
     const save = (outcome: object) => {
         writeFileSync(
-            join(directory, 'cycles.json'),
+            join(options.directory, 'samples.json'),
             `${JSON.stringify({ method: memoryMethodForPlatform(), samples, ...outcome }, null, 2)}\n`,
         );
     };
     try {
         await once(child, 'spawn');
-        const deadline = performance.now() + 300_000;
+        const deadline = performance.now() + options.timeoutMs;
         let offset = 0;
         let done = false;
         while (performance.now() < deadline) {
-            const text = existsSync(log) ? readFileSync(log, 'utf8') : '';
-            // A writeln! may still be in progress. Consume complete lines only.
+            const text = existsSync(options.log) ? readFileSync(options.log, 'utf8') : '';
+            // A line may still be in progress. Consume complete lines only.
             const last = text.lastIndexOf('\n') + 1;
             while (offset < last) {
                 const end = text.indexOf('\n', offset);
                 const line: unknown = JSON.parse(text.slice(offset, end));
                 offset = end + 1;
                 const { event } = v.parse(eventSchema, line);
-                if (['open-failed', 'engine-error', 'restart'].includes(event)) {
-                    throw new Error(`Viewport reported ${event}`);
+                if (options.failures.includes(event)) {
+                    throw new Error(`Native child reported ${event}: ${JSON.stringify(line)}`);
                 }
-                if (event === 'cycle') {
-                    const mark = v.parse(cycleSchema, line);
+                const mark = options.readMark(event, line);
+                if (mark !== null) {
                     const memory = await sampleProcessTreeMemory(child.pid!);
-                    if (child.exitCode !== null || child.signalCode !== null || readFileSync(log, 'utf8').length !== offset) {
-                        throw new Error(`Missed quiet interval for cycle ${mark.cycle}`);
+                    if (child.exitCode !== null || child.signalCode !== null || readFileSync(options.log, 'utf8').length !== offset) {
+                        throw new Error(`Missed the quiet interval after mark ${samples.length + 1}`);
                     }
                     samples.push({ mark, memory });
                     save({ complete: false });
                 }
-                if (event === 'script-done') {
+                if (event === options.done) {
                     done = true;
                 }
             }
             if (child.exitCode !== null || child.signalCode !== null) {
                 if (child.exitCode !== 0 || !done) {
-                    throw new Error('Viewport exited without a clean script completion');
+                    throw new Error('Native child exited without a clean completion');
                 }
-                const result = evaluateCycles(samples);
-                save({ complete: true, ...result });
-                return result;
+                return samples;
             }
             await delay(50);
         }
-        throw new Error('Viewport did not complete ten cycles within five minutes');
+        throw new Error(`Native child did not finish within ${options.timeoutMs / 1000} s`);
     } catch (error) {
         save({ complete: false, failure: getErrorMessage(error) });
         throw error;
@@ -96,4 +148,46 @@ export async function measureDesktopCycles(binary: string, documentPath: string,
             await killSpawnedProcessTree(child, 1500);
         }
     }
+}
+
+/** M05 logs a mark 1.5 s after draining, then stays quiet for 4 s. */
+export async function measureDesktopCycles(binary: string, documentPath: string, directory: string) {
+    const log = join(directory, 'viewport.jsonl');
+    const samples = await sampleQuietMarks({
+        binary,
+        args: ['--log', log, '--cycles', String(CYCLES), documentPath],
+        log,
+        directory,
+        readMark: (event, line) => (event === 'cycle' ? v.parse(cycleSchema, line) : null),
+        failures: ['open-failed', 'engine-error', 'restart'],
+        done: 'script-done',
+        timeoutMs: 300_000,
+    });
+    const result = evaluateCycles(samples);
+    writeFileSync(
+        join(directory, 'cycles.json'),
+        `${JSON.stringify({ method: memoryMethodForPlatform(), samples, complete: true, ...result }, null, 2)}\n`,
+    );
+    return result;
+}
+
+/** Section 4.2: close a second window while the first idles, ten times. */
+export async function measureDesktopTeardown(binary: string, directory: string) {
+    const log = join(directory, 'teardown.jsonl');
+    const samples = await sampleQuietMarks({
+        binary,
+        args: ['--teardown-check', log, String(CYCLES)],
+        log,
+        directory,
+        readMark: (event, line) => (event === 'teardown' ? v.parse(teardownSchema, line) : null),
+        failures: ['failed'],
+        done: 'done',
+        timeoutMs: 400_000,
+    });
+    const result = evaluateTeardown(samples);
+    writeFileSync(
+        join(directory, 'teardown.json'),
+        `${JSON.stringify({ method: memoryMethodForPlatform(), samples, complete: true, ...result }, null, 2)}\n`,
+    );
+    return result;
 }

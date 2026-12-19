@@ -1,4 +1,4 @@
-//! Linux M07. One explicitly requested harness child, inherited pipes only.
+//! M07. One explicitly requested harness child, inherited pipes only.
 //! Time the canvas paint itself. Neither tile completion nor the next GPUI
 //! callback is evidence that the compositor displayed a frame.
 use super::{Status, TileKey, Viewer, Zoom, tiles};
@@ -12,13 +12,19 @@ use serde_json::{Value, json};
 use std::{
     cell::Cell,
     io::{self, BufRead, Read, Write},
-    os::unix::fs::FileTypeExt,
     sync::{Mutex, mpsc::SyncSender},
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-static BACKEND: Mutex<Option<&str>> = Mutex::new(None);
+/// Linux: what wgpu selected. Windows and macOS have one renderer each.
+static BACKEND: Mutex<Option<&str>> = Mutex::new(if cfg!(windows) {
+    Some("direct3d11")
+} else if cfg!(target_os = "macos") {
+    Some("metal")
+} else {
+    None
+});
 
 struct GraphicsLog;
 
@@ -43,17 +49,77 @@ impl log::Log for GraphicsLog {
     fn flush(&self) {}
 }
 
-pub(crate) fn enable() {
-    let pipe = |fd| {
-        std::fs::metadata(format!("/proc/self/fd/{fd}")).is_ok_and(|meta| {
+#[cfg(unix)]
+fn inherited_pipes() -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    [0, 1].iter().all(|fd| {
+        std::fs::metadata(format!("/dev/fd/{fd}")).is_ok_and(|meta| {
             let kind = meta.file_type();
             kind.is_fifo() || kind.is_socket()
         })
+    })
+}
+
+#[cfg(windows)]
+fn inherited_pipes() -> bool {
+    use windows_sys::Win32::{
+        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
+        System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
     };
-    if !pipe(0) || !pipe(1) || log::set_logger(&GraphicsLog).is_err() {
+    [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE]
+        .iter()
+        // SAFETY: GetStdHandle returns a handle owned by the process or null;
+        // GetFileType only queries it.
+        .all(|&which| unsafe { GetFileType(GetStdHandle(which)) == FILE_TYPE_PIPE })
+}
+
+pub(crate) fn enable() {
+    if !inherited_pipes() || log::set_logger(&GraphicsLog).is_err() {
         std::process::exit(2);
     }
     log::set_max_level(log::LevelFilter::Info);
+}
+
+/// The device GPUI's Metal renderer picks: not removable, low power first.
+/// The macOS window reports no GPU specs at the pin.
+#[cfg(target_os = "macos")]
+fn metal_device() -> Option<String> {
+    use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+    MTLCopyAllDevices()
+        .iter()
+        .min_by_key(|device| (device.isRemovable(), !device.isLowPower()))
+        .map(|device| device.name().to_string())
+}
+
+/// Name, and whether it is a software rasterizer. GPUI reports Windows'
+/// WARP adapter, the Microsoft Basic Render Driver, as hardware (M03).
+fn adapter(window: &Window) -> (Option<String>, Option<bool>) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        (metal_device(), Some(false))
+    }
+    #[cfg(not(target_os = "macos"))]
+    match window.gpu_specs() {
+        Some(gpu) => {
+            let warp = cfg!(windows) && gpu.device_name.contains("Microsoft Basic Render Driver");
+            (
+                Some(gpu.device_name),
+                Some(gpu.is_software_emulated || warp),
+            )
+        }
+        None => (None, None),
+    }
+}
+
+fn display_server(cx: &App) -> String {
+    if cfg!(windows) {
+        "windows".into()
+    } else if cfg!(target_os = "macos") {
+        "macos".into()
+    } else {
+        cx.compositor_name().to_ascii_lowercase()
+    }
 }
 
 #[derive(Deserialize)]
@@ -164,8 +230,10 @@ impl Pilot {
                             PlatformInput::Scroll(ScrollEvent {
                                 position,
                                 delta: ScrollDelta::Pixels(point(px(-dx), px(-dy))),
+                                // The platform's zoom modifier, as M01 drove Electron.
                                 modifiers: Modifiers {
-                                    control: zoom,
+                                    control: zoom && !cfg!(target_os = "macos"),
+                                    platform: zoom && cfg!(target_os = "macos"),
                                     ..Default::default()
                                 },
                                 ..Default::default()
@@ -218,7 +286,7 @@ impl Pilot {
             "dx": -f32::from(delta.x), "dy": -f32::from(delta.y),
             "x": (f32::from(event.position.x) - origin.0) / viewport.0 as f32,
             "y": (f32::from(event.position.y) - origin.1) / viewport.1 as f32,
-            "zoom": event.modifiers.control,
+            "zoom": event.modifiers.control || event.modifiers.platform,
         }));
     }
 }
@@ -292,14 +360,14 @@ impl Viewer {
             }
         }
         let size = window.viewport_size();
-        let gpu = window.gpu_specs();
+        let (adapter, software) = adapter(window);
         pilot.send(json!({
             "event":"paint","at":at,"input":pilot.input,
             "shell":self.focus.is_focused(window),"first":first,"failed":matches!(self.status, Status::Failed(_)),
-            "displayServer":cx.compositor_name().to_ascii_lowercase(),
+            "displayServer":display_server(cx),
             "backend":*BACKEND.lock().unwrap(),
-            "adapter":gpu.as_ref().map(|gpu| &gpu.device_name),
-            "software":gpu.as_ref().map(|gpu| gpu.is_software_emulated),
+            "adapter":adapter,
+            "software":software,
             "size":[device(size.width),device(size.height)],"viewport":[x,y,w,h],"scale":sf,
             "pageCount":self.pages().len(),"pages":pages,"currentPage":self.page,
             "scroll":{"top":self.scroll.top,"left":self.scroll.left},

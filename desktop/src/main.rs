@@ -11,6 +11,9 @@
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
 //! holds without changing it (U1).
+//! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
+//! inherited pipes, and `--teardown-check LOG [CYCLES]` opens and closes a
+//! second window beside an idle first one.
 mod djvu;
 mod djvu_check;
 mod engine;
@@ -40,6 +43,17 @@ fn main() {
         });
         return probe::run(log, origin);
     }
+    if first.as_deref() == Some("--teardown-check".as_ref()) {
+        let Some(log) = args.next() else {
+            eprintln!("Usage: evb-viewer-next --teardown-check LOG [CYCLES]");
+            std::process::exit(2);
+        };
+        let cycles = args
+            .next()
+            .and_then(|value| value.to_str()?.parse().ok())
+            .unwrap_or(10);
+        return probe::teardown::run(log.into(), cycles);
+    }
     if first.as_deref() == Some("--print".as_ref()) {
         std::process::exit(print::main(args));
     }
@@ -68,9 +82,7 @@ fn main() {
         }
         return;
     }
-    #[cfg(target_os = "linux")]
     let pilot = first.as_deref() == Some("--pilot-stdio".as_ref());
-    #[cfg(target_os = "linux")]
     let first = if pilot {
         viewport::pilot::enable();
         let file = args.next();
@@ -86,7 +98,6 @@ fn main() {
         first
     };
     let mut options = viewport::Options {
-        #[cfg(target_os = "linux")]
         pilot,
         file: None,
         tile: 512,

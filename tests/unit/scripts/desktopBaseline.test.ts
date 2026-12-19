@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 import { runDesktopPilot } from '@scripts/diagnostics/desktopBaseline';
-import { evaluateCycles, measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
+import { evaluateCycles, evaluateTeardown, measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
 import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
 import * as captures from '@scripts/diagnostics/pageCaptureMatch';
@@ -137,6 +137,28 @@ describe('M07 measurement controls', () => {
         expect(() => evaluateCycles(samples.slice(1))).toThrow('ten ordered');
     });
 
+    it('judges second-window teardown by after-close growth and by what the last close kept', () => {
+        const sample = (phase: 'idle' | 'open' | 'closed', cycle: number, bytes: number) => ({
+            mark: { phase, cycle, t: 0, ...(phase === 'closed' ? { windows: 1 } : {}) },
+            memory: { bytes, atEpochMs: 0, privateCommitBytes: null, pids: [1] },
+        });
+        const samples = [
+            sample('idle', 0, 100),
+            ...Array.from({ length: 10 }, (_, index) => [sample('open', index + 1, 140), sample('closed', index + 1, 110)]).flat(),
+        ];
+        expect(evaluateTeardown(samples)).toMatchObject({ growthPercent: 0, keptFraction: 0.25, investigate: false });
+        samples[20]!.memory.bytes = 125;
+        expect(evaluateTeardown(samples)).toMatchObject({ investigate: true });
+        samples[20]!.memory.bytes = 121;
+        expect(evaluateTeardown(samples).keptFraction).toBeCloseTo(0.525);
+        expect(evaluateTeardown(samples).investigate).toBe(true);
+        samples[20]!.memory.bytes = 110;
+        samples[4]!.mark.windows = 2;
+        expect(() => evaluateTeardown(samples)).toThrow('one window left');
+        samples[4]!.mark.windows = 1;
+        expect(() => evaluateTeardown([...samples.slice(0, 3), ...samples.slice(4)])).toThrow('ordered');
+    });
+
     it.skipIf(!linux)('samples real Linux PSS only while the console control holds a quiet M05 mark', async () => {
         const directory = await createTestTemporaryDirectory('evb-cycle-');
         const binary = join(directory, 'cycle-control.cjs');
@@ -147,7 +169,7 @@ describe('M07 measurement controls', () => {
 const fs = require('node:fs');
 const [flag, log, mode, count] = process.argv.slice(2);
 if (flag !== '--log' || mode !== '--cycles' || count !== '10') process.exit(2);
-const output = require('node:path').join(require('node:path').dirname(log), 'cycles.json');
+const output = require('node:path').join(require('node:path').dirname(log), 'samples.json');
 const emit = (event) => fs.appendFileSync(log, JSON.stringify(event) + '\\n');
 const ledger = { empty: true, cpu: 0, gpu: 0, leases: 0 };
 const timeout = setTimeout(() => process.exit(3), 10000);

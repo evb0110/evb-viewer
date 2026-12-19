@@ -59,7 +59,7 @@ describe('native pilot observations', () => {
     });
 
     it('rejects unverifiable graphics, bad bounds, oversized messages and invalid acknowledgements', () => {
-        for (const field of [{ backend: null }, { displayServer: 'wayland' }, { adapter: '' }, { viewport: [0, 0, 0, 800] }]) {
+        for (const field of [{ backend: null }, { displayServer: 'android' }, { adapter: '' }, { viewport: [0, 0, 0, 800] }]) {
             expect(() => readPilotEvent(JSON.stringify({ ...frame(), ...field }))).toThrow();
         }
         expect(() => readPilotEvent(' '.repeat(65537))).toThrow('Oversized');
@@ -80,9 +80,11 @@ describe('native pilot observations', () => {
         const zoom = { ...frame(), input: 1, zoom: 1.5 * Math.exp(0.16) };
         const forward = { ...zoom, input: 2, scroll: { top: 0, left: 40 } };
         const reverse = { ...zoom, input: 3 };
-        checkPilotReplay(events, [frame(), zoom, forward, reverse]);
-        expect(() => checkPilotReplay(events, [frame(), zoom, forward])).toThrow('reverse');
-        expect(() => checkPilotReplay(events, [frame(), { ...zoom, zoom: 1.5 }, forward, reverse])).toThrow('zoom');
+        checkPilotReplay(events, [frame(), zoom, forward, reverse], 1);
+        // Cmd on macOS zooms 2.5 times as far for the same notch.
+        checkPilotReplay(events, [frame(), { ...zoom, zoom: 1.5 * Math.exp(0.4) }, forward, reverse], 2.5);
+        expect(() => checkPilotReplay(events, [frame(), zoom, forward], 1)).toThrow('reverse');
+        expect(() => checkPilotReplay(events, [frame(), { ...zoom, zoom: 1.5 }, forward, reverse], 1)).toThrow('zoom');
         expect(() => checkPilotReplay([{ id: 2, input: { cmd: 'fitWidth' } }], [frame(), forward])).toThrow('fit');
     });
 
@@ -113,7 +115,7 @@ setTimeout(() => {
             vi.stubEnv('WAYLAND_DISPLAY', undefined);
             vi.stubEnv('EVB_ENGINE_PATH', engine);
             try {
-                const driver = nativeAppUnderTest(binary, 'default');
+                const driver = nativeAppUnderTest(binary, { platform: 'linux', display: 'x11', renderer: 'default' });
                 const session = await driver.launch(null);
                 try {
                     const shell = await session.waitForShellSignal(1000);

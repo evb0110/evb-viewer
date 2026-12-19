@@ -9,12 +9,14 @@
  *   pnpm diag:desktop-baseline --out DIR [--app electron] [--cases P01,P02,P04,P05] [--runs 5] [--warmup 1]
  *   pnpm diag:desktop-baseline --installers --out DIR
  *   pnpm diag:desktop-baseline --app evb-viewer-next --cycles --binary PATH --out DIR
+ *   pnpm diag:desktop-baseline --app evb-viewer-next --teardown --binary PATH --out DIR
  *
  *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --cases P01,P02,P04 --runs 1 --warmup 0 --out DIR
  *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --paired [--renderer default|lavapipe|llvmpipe] --out DIR
  *
- * Native measurement requires Linux x64 X11 and EVB_ENGINE_PATH pointing
- * at the same engine that lives beside the native executable.
+ * Native measurement runs on Linux x64 (X11 or Wayland, whichever the
+ * session names), Windows 11 x64 and macOS arm64, with EVB_ENGINE_PATH
+ * pointing at the same engine that lives beside the native executable.
  *
  * Fixtures are located by the size and SHA-256 that appendix C pins, so no
  * document name appears here. Raw runs and summaries go to DIR/<lane>/.
@@ -40,9 +42,10 @@ import {
 import { matchCaptureToEnginePage, type IPageMatchResult } from '@scripts/diagnostics/pageCaptureMatch';
 import { memoryMethodForPlatform, sampleProcessTreeMemory, type IProcessTreeMemorySample } from '@scripts/diagnostics/processTreeMemory';
 import { nativeAppUnderTest } from '@scripts/diagnostics/desktopBaselineNativeApp';
-import { measureDesktopCycles } from '@scripts/diagnostics/desktopBaselineCycles';
+import { measureDesktopCycles, measureDesktopTeardown } from '@scripts/diagnostics/desktopBaselineCycles';
 import {
     comparePilotPairs,
+    currentPilotLane,
     invalidObservation,
     formatPilotTable,
     pilotLane,
@@ -582,6 +585,7 @@ async function main() {
             out: { type: 'string' },
             installers: { type: 'boolean', default: false },
             cycles: { type: 'boolean', default: false },
+            teardown: { type: 'boolean', default: false },
             binary: { type: 'string' },
         },
     });
@@ -589,15 +593,25 @@ async function main() {
         throw new Error('Pass --out DIR for raw runs and summaries.');
     }
     const outDir = resolve(values.out);
-    if (values.cycles) {
-        if (values.app !== 'evb-viewer-next' || values.paired || values.renderer || !values.binary || values.installers) {
-            throw new Error('Use --app evb-viewer-next --cycles --binary PATH for the G09 check');
+    const renderer = v.parse(v.picklist(['default', 'lavapipe', 'llvmpipe']), values.renderer ?? 'default');
+    if (values.cycles || values.teardown) {
+        if (
+            values.app !== 'evb-viewer-next' ||
+            values.paired ||
+            values.renderer ||
+            !values.binary ||
+            values.installers ||
+            (values.cycles && values.teardown)
+        ) {
+            throw new Error('Use --app evb-viewer-next --cycles|--teardown --binary PATH for G09 or the teardown check');
         }
-        const cycleDir = join(outDir, laneName(), 'G09');
-        mkdirSync(join(outDir, laneName()), { recursive: true });
-        mkdirSync(cycleDir);
-        const documentPath = prepareDocument(cycleDir, 'P02')!;
-        const result = await measureDesktopCycles(resolve(values.binary), documentPath, cycleDir);
+        const laneDir = join(outDir, pilotLane(currentPilotLane('default')));
+        mkdirSync(laneDir, { recursive: true });
+        const checkDir = join(laneDir, values.cycles ? 'G09' : 'teardown');
+        mkdirSync(checkDir); // Never overwrite an earlier attempt.
+        const result = values.cycles
+            ? await measureDesktopCycles(resolve(values.binary), prepareDocument(checkDir, 'P02')!, checkDir)
+            : await measureDesktopTeardown(resolve(values.binary), checkDir);
         console.log(JSON.stringify(result, null, 2));
         if (result.investigate) {
             process.exitCode = 1;
@@ -618,23 +632,22 @@ async function main() {
     if (!native && values.app !== 'electron') {
         throw new Error(`Unknown --app '${values.app}'`);
     }
-    const renderer = v.parse(v.picklist(['default', 'lavapipe', 'llvmpipe']), values.renderer ?? 'default');
-    const target = { platform: 'linux', display: 'x11', renderer } as const satisfies TPilotLane;
-    const app = values.binary ? nativeAppUnderTest(resolve(values.binary), renderer) : electronAppUnderTest;
-    const cases = readCases(values.cases ?? (native ? 'P01,P02,P04' : CASE_IDS.join(',')));
+    const target = native ? currentPilotLane(renderer) : null;
+    const app = values.binary && target ? nativeAppUnderTest(resolve(values.binary), target) : electronAppUnderTest;
+    const cases = readCases(values.cases ?? CASE_IDS.join(','));
     const warmups = v.parse(v.pipe(v.number(), v.integer(), v.minValue(0)), Number(values.warmup));
     const runsToKeep = v.parse(v.pipe(v.number(), v.integer(), v.minValue(1)), Number(values.runs));
     if (values.paired) {
         if (warmups !== 1 || runsToKeep !== WARM_RUNS) {
             throw new Error('Paired measurements require one warm-up and five measured runs');
         }
-        const results = await runDesktopPilot(outDir, target, app, cases);
+        const results = await runDesktopPilot(outDir, target!, app, cases);
         if (results.some((result) => result.failures.length || result.metrics.some((metric) => metric.status === 'incomplete'))) {
             process.exitCode = 1;
         }
         return;
     }
-    const lane = native ? pilotLane(target) : laneName();
+    const lane = target ? pilotLane(target) : laneName();
     const laneDir = join(outDir, lane);
     if (native) {
         mkdirSync(outDir, { recursive: true });
@@ -653,7 +666,7 @@ async function main() {
             );
         }
     }
-    if (native) {
+    if (target) {
         for (const run of runs) {
             const reason = invalidObservation(run, target);
             if (reason) {

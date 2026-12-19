@@ -10,7 +10,6 @@
 //! the ledger after a close. `--script STEPS` drives the viewer without
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
-#[cfg(target_os = "linux")]
 pub(crate) mod pilot;
 
 use crate::{
@@ -69,7 +68,6 @@ const ARROW_STEP: f64 = 40.0;
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    #[cfg(target_os = "linux")]
     pub pilot: bool,
     pub file: Option<PathBuf>,
     pub tile: u32,
@@ -279,7 +277,6 @@ impl Step {
 }
 
 pub struct Viewer {
-    #[cfg(target_os = "linux")]
     pilot: Option<pilot::Pilot>,
     focus: FocusHandle,
     options: Options,
@@ -332,7 +329,6 @@ impl Viewer {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut viewer = Self {
-            #[cfg(target_os = "linux")]
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             focus,
             options: options.clone(),
@@ -850,7 +846,6 @@ impl Viewer {
         let delta = event.delta.pixel_delta(px(LINE));
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let zoom_modifier = event.modifiers.control || event.modifiers.platform;
-        #[cfg(target_os = "linux")]
         if let Some(pilot) = &mut self.pilot {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
@@ -1614,13 +1609,11 @@ impl Render for Viewer {
                                 0,
                                 false,
                             );
-                            #[cfg(target_os = "linux")]
                             if _painted.is_err() && entity.read(cx).pilot.is_some() {
                                 std::process::exit(74);
                             }
                             keys.extend(key);
                         }
-                        #[cfg(target_os = "linux")]
                         if entity.read(cx).pilot.is_some() {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }

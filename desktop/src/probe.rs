@@ -3,6 +3,7 @@
 //! buttons and a list. It logs the graphics backend and adapter at start, and
 //! one line per state change, to stderr and to LOG when given.
 mod field;
+pub mod teardown;
 
 use crate::text_layout::BaseDirection;
 use field::Field;

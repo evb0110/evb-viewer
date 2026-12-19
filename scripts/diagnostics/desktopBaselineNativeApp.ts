@@ -1,19 +1,17 @@
-/** Linux X11 M07 child. Only this process owns its inherited command and event pipes. */
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+/** M07 native child. Only this process owns its inherited command and event pipes. */
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
 import * as v from 'valibot';
 import { resolveBenchmarkEvbEngineBinary } from '@scripts/lib/ocrLanguageBenchmarkEngine';
-import type { TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
+import { pilotDisplay, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
+import { cropClient, windowCapture } from '@scripts/diagnostics/desktopBaselineNativeCapture';
 import { killSpawnedProcessTree } from '@scripts/electron-run/electronRunProcessTree';
 import { readProcessStartEpochMs } from '@scripts/diagnostics/processTreeMemory';
 import type { IAppSession, IAppUnderTest, IVisualSample } from '@scripts/diagnostics/desktopBaselineElectronApp';
 
-const exec = promisify(execFile);
 const now = () => performance.timeOrigin + performance.now();
 const number = v.pipe(v.number(), v.finite());
 const natural = v.pipe(number, v.integer(), v.minValue(0));
@@ -27,8 +25,8 @@ const paint = v.object({
     shell: v.boolean(),
     first: v.boolean(),
     failed: v.boolean(),
-    displayServer: v.literal('x11'),
-    backend: v.picklist(['vulkan', 'gl']),
+    displayServer: v.picklist(['x11', 'wayland', 'windows', 'macos']),
+    backend: v.picklist(['vulkan', 'gl', 'direct3d11', 'metal']),
     adapter: v.pipe(v.string(), v.nonEmpty()),
     software: v.boolean(),
     size: v.tuple([positive, positive]),
@@ -98,8 +96,15 @@ export function checkPilotWheel(request: TWheel, observed: TWheel | null) {
     }
 }
 
+/** Cmd zooms 2.5 times faster on macOS, in the viewer as in Electron. */
+const WHEEL_ZOOM_GAIN = process.platform === 'darwin' ? 2.5 : 1;
+
 /** Validate the resulting paints without inserting extra waits into M01's fixed cadence. */
-export function checkPilotReplay(commands: readonly { id: number; input: TCommand }[], paints: readonly TPaint[]) {
+export function checkPilotReplay(
+    commands: readonly { id: number; input: TCommand }[],
+    paints: readonly TPaint[],
+    gain: number = WHEEL_ZOOM_GAIN,
+) {
     const travel = new Set<string>();
     const expected = new Set<string>();
     let prior = paints.findLast((frame) => frame.input === 0);
@@ -111,7 +116,12 @@ export function checkPilotReplay(commands: readonly { id: number; input: TComman
         }
         if (input.cmd === 'wheel') {
             if (input.zoom) {
-                if (!prior?.zoom || !last?.zoom || last.fit || Math.abs(last.zoom / prior.zoom - Math.exp(-input.dy * 0.0016)) > 0.00001) {
+                if (
+                    !prior?.zoom ||
+                    !last?.zoom ||
+                    last.fit ||
+                    Math.abs(last.zoom / prior.zoom - Math.exp(-input.dy * gain * 0.0016)) > 0.00001
+                ) {
                     throw new Error('Wrong modifier-wheel zoom');
                 }
             } else {
@@ -131,31 +141,19 @@ export function checkPilotReplay(commands: readonly { id: number; input: TComman
     }
 }
 
-async function captureWindow(pid: number, frame: TPaint, page: number) {
+type TCapture = ReturnType<typeof windowCapture>;
+
+async function captureWindow(capture: TCapture, pid: number, frame: TPaint, page: number) {
     const crop = visiblePilotPage(frame, page);
     if (!crop) {
         throw new Error('No dominant committed page to capture');
     }
-    const { stdout } = await exec('xdotool', ['search', '--all', '--onlyvisible', '--pid', String(pid), '--name', 'EVB Viewer Next'], {
-        timeout: 3000,
-    });
-    const id = v.parse(v.pipe(v.string(), v.regex(/^[0-9]+$/u)), stdout.trim());
     const started = now();
-    const shot = await exec('import', ['-silent', '-window', id, 'png:-'], {
-        timeout: 15000,
-        maxBuffer: 32 * 1024 * 1024,
-        encoding: 'buffer',
-    });
+    const shot = await capture(pid, frame.size, frame.scale);
     const ended = now();
-    const image = await loadImage(shot.stdout);
-    if (image.width !== frame.size[0] || image.height !== frame.size[1]) {
-        throw new Error('Window capture dimensions differ from the painted frame');
-    }
-    const canvas = createCanvas(crop.width, crop.height);
-    canvas.getContext('2d').drawImage(image, -crop.left, -crop.top);
     return {
         timing: { page, paintEpochMs: frame.at, captureStartEpochMs: started, captureEndEpochMs: ended, crop },
-        capture: { png: await canvas.encode('png'), pageFraction: crop.pageFraction },
+        capture: { png: await cropClient(shot, crop), pageFraction: crop.pageFraction },
     };
 }
 
@@ -173,7 +171,7 @@ async function bounded<T>(operation: Promise<T>, timeout: number, name: string) 
     }
 }
 
-async function attach(child: ChildProcessWithoutNullStreams, pid: number): Promise<IAppSession> {
+async function attach(child: ChildProcessWithoutNullStreams, pid: number, capture: TCapture): Promise<IAppSession> {
     const processStartEpochMs = await readProcessStartEpochMs(pid);
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     const samples: IVisualSample[] = [];
@@ -325,7 +323,7 @@ async function attach(child: ChildProcessWithoutNullStreams, pid: number): Promi
         pageCount: async () => frame().pageCount,
         async capturePage(page) {
             await clock();
-            const result = await captureWindow(pid, frame(), page);
+            const result = await captureWindow(capture, pid, frame(), page);
             captures.push(result.timing);
             return result.capture;
         },
@@ -416,15 +414,18 @@ function pilotEnvironment(renderer: TRenderer) {
     return { ...process.env, VK_DRIVER_FILES: driver, VK_ICD_FILENAMES: driver };
 }
 
-export function nativeAppUnderTest(binary: string, renderer: TRenderer): IAppUnderTest {
-    if (process.platform !== 'linux' || process.arch !== 'x64' || !process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {
-        throw new Error('Native pilot capture requires Linux x64 X11');
+export function nativeAppUnderTest(binary: string, target: TPilotLane): IAppUnderTest {
+    if (target.platform !== process.platform) {
+        throw new Error('Native pilot runs on its own lane host');
     }
-    const engine = join(dirname(realpathSync(binary)), 'evb-engine');
+    if (target.platform === 'linux' && pilotDisplay() !== target.display) {
+        throw new Error(`Native pilot capture requires a ${target.display} session`);
+    }
+    const engine = join(dirname(realpathSync(binary)), process.platform === 'win32' ? 'evb-engine.exe' : 'evb-engine');
     if (realpathSync(resolveBenchmarkEvbEngineBinary()) !== realpathSync(engine)) {
         throw new Error('Set EVB_ENGINE_PATH to the engine beside evb-viewer-next');
     }
-    const env = pilotEnvironment(renderer);
+    const env = target.platform === 'linux' ? pilotEnvironment(target.renderer) : process.env;
     return {
         name: 'evb-viewer-next',
         async launch(documentPath) {
@@ -433,7 +434,7 @@ export function nativeAppUnderTest(binary: string, renderer: TRenderer): IAppUnd
             child.stdin.on('error', () => child.stdout.destroy());
             await once(child, 'spawn');
             try {
-                return await attach(child, child.pid!);
+                return await attach(child, child.pid!, windowCapture(target));
             } catch (error) {
                 if (child.exitCode === null && child.signalCode === null) {
                     await killSpawnedProcessTree(child, 1000);
