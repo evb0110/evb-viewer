@@ -33,6 +33,7 @@ import {
     fenceDocumentViewportPaneRelocationScroll,
     observeDocumentViewportWheelInteraction,
 } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
+import { resolveDocumentPinchZoomDeltaPx } from '@app/modules/document-viewer/input/documentWheelInteraction';
 import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
@@ -4367,5 +4368,276 @@ describe('PdfViewportSession layout placement receipt', () => {
             context.mockRestore();
         }
         expect(budget.getSnapshot().reservedBytes).toBe(0);
+    });
+
+    describe('touch pinch release settlement', () => {
+        function installPinchPreviewDom(container: HTMLElement, pageWidth = 400, pageHeight = 600) {
+            defineDimension(container, 'clientWidth', 440);
+            defineDimension(container, 'clientHeight', 700);
+            defineDimension(container, 'scrollWidth', 440);
+            defineDimension(container, 'scrollHeight', 1300);
+            container.getBoundingClientRect = () =>
+                cast<DOMRect>({ left: 0, top: 0, right: 440, bottom: 700, width: 440, height: 700, x: 0, y: 0 });
+
+            const host = document.createElement('div');
+            host.dataset.pdfViewerHost = '';
+            const track = document.createElement('div');
+            track.dataset.pdfPageTrack = '';
+            track.getBoundingClientRect = () =>
+                cast<DOMRect>({ left: 0, top: 0, right: 440, bottom: 1300, width: 440, height: 1300, x: 0, y: 0 });
+            const page = document.createElement('div');
+            page.className = 'page_container';
+            page.dataset.page = '1';
+            page.dataset.pageRaster = 'current';
+            const presentation = document.createElement('div');
+            presentation.className = 'page_presentation';
+            page.append(presentation);
+            page.getBoundingClientRect = () =>
+                cast<DOMRect>({
+                    left: 20,
+                    top: 20,
+                    right: 20 + pageWidth,
+                    bottom: 20 + pageHeight,
+                    width: pageWidth,
+                    height: pageHeight,
+                    x: 20,
+                    y: 20,
+                });
+            track.append(page);
+            host.append(track);
+            container.append(host);
+            return { host, track, page, presentation };
+        }
+
+        function stubWebAnimations() {
+            const originalKeyframeEffect = globalThis.KeyframeEffect;
+            const originalAnimation = globalThis.Animation;
+            class FakeKeyframeEffect {
+                setKeyframes() {}
+            }
+            class FakeAnimation {
+                currentTime = 0;
+                cancel() {}
+            }
+            Object.defineProperty(globalThis, 'KeyframeEffect', { configurable: true, writable: true, value: FakeKeyframeEffect });
+            Object.defineProperty(globalThis, 'Animation', { configurable: true, writable: true, value: FakeAnimation });
+            return () => {
+                Object.defineProperty(globalThis, 'KeyframeEffect', { configurable: true, writable: true, value: originalKeyframeEffect });
+                Object.defineProperty(globalThis, 'Animation', { configurable: true, writable: true, value: originalAnimation });
+            };
+        }
+
+        function createPinchInteraction(signal: AbortSignal, deltaPx: number, clientX = 220, clientY = 320) {
+            return {
+                intent: 'zoom' as const,
+                deltaPx,
+                pinch: {
+                    signal,
+                    panBy: { x: 0, y: 0 },
+                },
+                event: {
+                    cancelable: true,
+                    clientX,
+                    clientY,
+                    defaultPrevented: false,
+                    deltaX: 0,
+                    deltaY: deltaPx,
+                    timeStamp: 1,
+                    preventDefault: () => {},
+                },
+            };
+        }
+
+        it('ends touch pinch zoom gesture immediately on release without arming the 180 ms wheel grace timer', async () => {
+            vi.useFakeTimers();
+            const restoreAnimations = stubWebAnimations();
+            const zoom = ref(1);
+            const fixture = createViewportFixture({
+                pageCount: 2,
+                pageMetrics: [
+                    { width: 400, height: 600 },
+                    { width: 400, height: 600 },
+                ],
+                continuousScroll: true,
+                zoomMode: 'custom',
+                zoom,
+            });
+            try {
+                installPinchPreviewDom(fixture.container);
+                fixture.documentSession.basePageWidth.value = 400;
+                fixture.documentSession.basePageHeight.value = 600;
+                fixture.documentSession.pageMetricsVersion.value += 1;
+                fixture.viewport.markPageMounted(requirePageNumber(1));
+                await nextTick();
+
+                const controller = new AbortController();
+                expect(fixture.viewport.previewPinch(createPinchInteraction(controller.signal, -120))).toBe(true);
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+
+                // Lifting fingers commits the custom zoom and ends the gesture after relayout with zero timer wait.
+                controller.abort();
+                expect(zoom.value).toBeGreaterThan(1);
+                expect(fixture.viewport.zoomPresentation.pending).toBe(false);
+
+                await nextTick();
+                await nextTick();
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(false);
+                expect(fixture.viewport.zoomPresentation.pending).toBe(false);
+
+                // Wheel zoom keeps the 180 ms grace window intact.
+                fixture.viewport.markZoomGestureActivity(() => {
+                    zoom.value = 1.5;
+                });
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+                await vi.advanceTimersByTimeAsync(179);
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+                await vi.advanceTimersByTimeAsync(1);
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(false);
+            } finally {
+                await fixture.dispose();
+                restoreAnimations();
+                vi.useRealTimers();
+            }
+        });
+
+        it('snaps a touch pinch landing on continuous fit-width immediately without triggering discrete zoom hold', async () => {
+            vi.useFakeTimers();
+            const restoreAnimations = stubWebAnimations();
+            // Client width 440 with 2x20px gutters -> 400px available -> fit-width scale 1.0.
+            // Start at 0.5x custom zoom and pinch in so scale lands on 1.0x (fit-width).
+            const zoom = ref(0.5);
+            const fixture = createViewportFixture({
+                pageCount: 2,
+                pageMetrics: [
+                    { width: 400, height: 600 },
+                    { width: 400, height: 600 },
+                ],
+                continuousScroll: true,
+                zoomMode: 'custom',
+                zoom,
+            });
+            try {
+                const { page } = installPinchPreviewDom(fixture.container, 200, 300);
+                fixture.documentSession.basePageWidth.value = 400;
+                fixture.documentSession.basePageHeight.value = 600;
+                fixture.documentSession.pageMetricsVersion.value += 1;
+                fixture.viewport.markPageMounted(requirePageNumber(1));
+                await nextTick();
+
+                const controller = new AbortController();
+                const fitWidthScale = fixture.viewport.scale.resolveContinuousFitWidthScale(fixture.container)!;
+                expect(fitWidthScale).toBeGreaterThan(0.5);
+                const deltaPx = resolveDocumentPinchZoomDeltaPx(0.5, fitWidthScale);
+                expect(fixture.viewport.previewPinch(createPinchInteraction(controller.signal, deltaPx, 120, 170))).toBe(true);
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+
+                // Update the mock DOM box when scale changes so post-relayout fit-width sees the patched geometry.
+                page.getBoundingClientRect = () => {
+                    const width = 400 * fixture.viewport.scale.effectiveScale.value;
+                    const height = 600 * fixture.viewport.scale.effectiveScale.value;
+                    return cast<DOMRect>({ left: 20, top: 20, right: 20 + width, bottom: 20 + height, width, height, x: 20, y: 20 });
+                };
+
+                controller.abort();
+                // Pre-flush must not trigger a discrete presentation hold against stale geometry.
+                expect(fixture.viewport.zoomPresentation.pending).toBe(false);
+
+                await nextTick();
+                await nextTick();
+                await nextTick();
+
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(false);
+                expect(fixture.zoomMode.value).toBe('fit-width');
+                expect(fixture.viewport.zoomPresentation.pending).toBe(false);
+            } finally {
+                await fixture.dispose();
+                restoreAnimations();
+                vi.useRealTimers();
+            }
+        });
+
+        it('keeps a new touch pinch active when it starts immediately after a prior release', async () => {
+            vi.useFakeTimers();
+            const restoreAnimations = stubWebAnimations();
+            const zoom = ref(1);
+            const fixture = createViewportFixture({
+                pageCount: 2,
+                pageMetrics: [
+                    { width: 400, height: 600 },
+                    { width: 400, height: 600 },
+                ],
+                continuousScroll: true,
+                zoomMode: 'custom',
+                zoom,
+            });
+            try {
+                installPinchPreviewDom(fixture.container);
+                fixture.documentSession.basePageWidth.value = 400;
+                fixture.documentSession.basePageHeight.value = 600;
+                fixture.documentSession.pageMetricsVersion.value += 1;
+                fixture.viewport.markPageMounted(requirePageNumber(1));
+                await nextTick();
+
+                const first = new AbortController();
+                expect(fixture.viewport.previewPinch(createPinchInteraction(first.signal, -120))).toBe(true);
+                first.abort();
+
+                // Start a second pinch synchronously before the first release's post-flush settles.
+                const second = new AbortController();
+                expect(fixture.viewport.previewPinch(createPinchInteraction(second.signal, -80))).toBe(true);
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+
+                await nextTick();
+                await nextTick();
+                // The first release must not end the active second pinch.
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+
+                // Releasing the second pinch with no net scale change ends the gesture immediately too.
+                second.abort();
+                await nextTick();
+                await nextTick();
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(false);
+            } finally {
+                await fixture.dispose();
+                restoreAnimations();
+                vi.useRealTimers();
+            }
+        });
+
+        it('ends a non-committed pan-only touch pinch immediately on release', async () => {
+            vi.useFakeTimers();
+            const restoreAnimations = stubWebAnimations();
+            const zoom = ref(1);
+            const fixture = createViewportFixture({
+                pageCount: 2,
+                pageMetrics: [
+                    { width: 400, height: 600 },
+                    { width: 400, height: 600 },
+                ],
+                continuousScroll: true,
+                zoomMode: 'custom',
+                zoom,
+            });
+            try {
+                installPinchPreviewDom(fixture.container);
+                fixture.documentSession.basePageWidth.value = 400;
+                fixture.documentSession.basePageHeight.value = 600;
+                fixture.documentSession.pageMetricsVersion.value += 1;
+                fixture.viewport.markPageMounted(requirePageNumber(1));
+                await nextTick();
+
+                const controller = new AbortController();
+                expect(fixture.viewport.previewPinch(createPinchInteraction(controller.signal, 0))).toBe(true);
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+
+                controller.abort();
+                expect(zoom.value).toBe(1);
+                expect(fixture.viewport.isZoomGestureActive.value).toBe(false);
+            } finally {
+                await fixture.dispose();
+                restoreAnimations();
+                vi.useRealTimers();
+            }
+        });
     });
 });
