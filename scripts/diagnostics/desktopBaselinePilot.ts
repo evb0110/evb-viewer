@@ -20,6 +20,10 @@ export const METRICS = {
         label: 'Longest blank or stale interval (ms)',
         read: (run: IRunRecord) => run.blankOrStale?.longestMs ?? null,
     },
+    longestBlankOnlyMs: {
+        label: 'Longest blank interval, stale excluded (ms)',
+        read: (run: IRunRecord) => run.blankOrStale?.longestBlankOnlyMs ?? null,
+    },
     slowestJumpMs: {
         label: 'Slowest jump to correct page (ms)',
         read: (run: IRunRecord) => (run.jumps.length > 0 ? Math.max(...run.jumps.map((jump) => jump.ms)) : null),
@@ -157,7 +161,7 @@ export function comparePilotPairs(pairs: readonly IPair[], target: TPilotLane) {
     const metrics = Object.entries(METRICS).flatMap(([key, metric]) => {
         if (
             (key === 'slowestJumpMs' && caseId !== 'P05') ||
-            (caseId === 'P01' && (key === 'busyPeakMiB' || key === 'longestBlankOrStaleMs'))
+            (caseId === 'P01' && (key === 'busyPeakMiB' || key === 'longestBlankOrStaleMs' || key === 'longestBlankOnlyMs'))
         ) {
             return [];
         }
