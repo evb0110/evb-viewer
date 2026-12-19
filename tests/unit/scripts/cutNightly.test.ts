@@ -35,6 +35,7 @@ function repository({
     additionalPublished = [] as string[],
     attempts = [] as string[],
     mainSha = sha,
+    onMain = [] as string[],
     latestStable = '',
     refs = [] as string[],
     diverged = false,
@@ -74,6 +75,9 @@ function repository({
                 }
             }
             if (args[0] === 'merge-base') {
+                if (args[3] === 'origin/main' && args[2] !== mainSha && !onMain.includes(args[2] ?? '')) {
+                    throw new Error('not an ancestor');
+                }
                 if (diverged && args[2] === publishedSha) {
                     throw new Error('not an ancestor');
                 }
@@ -183,6 +187,10 @@ describe('nightly release planning', () => {
         expect(() => assertNightlyCandidate(sha, '0.1.605-nightly.20261216.2', repository({ mainSha: 'e'.repeat(40) }).runCommand)).toThrow(
             'origin/main',
         );
+        // A merge during the build moves main past the candidate without invalidating it.
+        expect(
+            assertNightlyCandidate(sha, '0.1.605-nightly.20261216.2', repository({ mainSha: 'e'.repeat(40), onMain: [sha] }).runCommand),
+        ).toBe(nightlyTag);
     });
     it('skips only a verified same-commit Nightly and resets slots once Stable overtakes it', () => {
         expect(planNightly({ date, ifChanged: true, ...repository() })).toMatchObject({ skip: true });

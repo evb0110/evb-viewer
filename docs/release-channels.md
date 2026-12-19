@@ -93,6 +93,9 @@ Only after explicit authorization:
   only after the gates above. Both channels share the Release workflow lock.
   Do not start competing releases. Recheck SHA, run ID, attempt, tag and
   producer artifact IDs. A changed main or Stable frontier requires a new plan.
+  Once dispatched, a merge to main does not invalidate the run: publication,
+  like Stable's, requires only that the candidate is still on main and
+  includes the latest Stable and Nightly.
 - Wait for the exact Release run. Check `pnpm run release:status -- <tag>`,
   Nightly selection, metadata, signed installers and the unchanged Stable
   catalog and pointer. Never report a successful install based on packaging.
