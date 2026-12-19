@@ -1,0 +1,440 @@
+//! `evb-engine view` serves tiles and viewer data for one open document to the
+//! desktop UI (D09 in `docs/gpui-migration.md`). Requests are JSON lines and
+//! run one at a time. Each reply is a JSON header line whose `bytes` field
+//! counts the payload bytes that follow it. The UI cancels stuck work by
+//! killing the process, which also frees the prepared page and every interned
+//! appearance document.
+use crate::Result;
+use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
+use evb_pdf_page_ops::{
+    release_prepared_tile_page, FileOperation, FileReport, FileRequest, FileRequestIo,
+    FileRequestRunner,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{value::RawValue, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    error::Error,
+    fmt,
+    fs::File,
+    io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    time::SystemTime,
+};
+
+/// A tile slice names an interned appearance document as `sha256:<hex>` in
+/// place of its base64 text, which keeps large edits out of the tile key.
+const INTERNED: &str = "sha256:";
+/// Viewer data and slices are buffered so a failed read never sends a partial
+/// payload. Larger replies are refused.
+const MAX_READ_BYTES: usize = 256 << 20;
+
+#[derive(Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Request {
+    Open {
+        path: String,
+        revision: String,
+    },
+    Render {
+        generation: u64,
+        page: u32,
+        matrix: [f64; 6],
+        width: u32,
+        height: u32,
+        opaque: bool,
+        slice: Box<RawValue>,
+    },
+    Read {
+        generation: u64,
+        operation: ViewerRead,
+        page: Option<u32>,
+        payload: Box<RawValue>,
+    },
+    Intern {
+        digest: String,
+        document: String,
+    },
+    Release,
+    Close,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ViewerRead {
+    ReadViewerData,
+    ReadViewerSlice,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+enum Reply {
+    Opened,
+    Tile {
+        generation: u64,
+        width: u32,
+        height: u32,
+        /// The executor reused the prepared page instead of preparing one.
+        reused: bool,
+    },
+    Data {
+        generation: u64,
+        data: Option<Box<RawValue>>,
+    },
+    Interned {
+        digest: String,
+    },
+    Released,
+    Closed,
+    Error {
+        generation: Option<u64>,
+        code: String,
+        message: String,
+    },
+}
+
+#[derive(Serialize)]
+struct Header {
+    #[serde(flatten)]
+    reply: Reply,
+    bytes: usize,
+}
+
+/// The executor's `renderPageTile` payload, with the session's revision.
+#[derive(Serialize)]
+struct TilePayload<'a> {
+    width: u32,
+    height: u32,
+    opaque: bool,
+    matrix: [f64; 6],
+    revision: &'a str,
+    slice: &'a RawValue,
+}
+
+/// The file changed in place after `open`, so its revision is gone.
+#[derive(Debug)]
+struct Stale;
+
+impl fmt::Display for Stale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The document changed on disk after it was opened")
+    }
+}
+
+impl Error for Stale {}
+
+/// The revision a session serves: an open handle and the length and
+/// modification time it had at `open`.
+struct Document {
+    path: String,
+    revision: String,
+    file: File,
+    len: u64,
+    modified: SystemTime,
+}
+
+#[derive(Default)]
+struct View {
+    document: Option<Document>,
+    interned: HashMap<String, String>,
+}
+
+impl View {
+    fn document(&self) -> Result<&Document> {
+        let document = self.document.as_ref().ok_or_else(|| {
+            NativeError::new(NativeErrorCode::InvalidRequest, "No document is open")
+        })?;
+        let metadata = document.file.metadata()?;
+        if metadata.len() != document.len || metadata.modified()? != document.modified {
+            return Err(Stale.into());
+        }
+        Ok(document)
+    }
+
+    fn respond(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
+        match request {
+            Request::Open { path, revision } => {
+                let file = File::open(&path)?;
+                let metadata = file.metadata()?;
+                self.document = Some(Document {
+                    path,
+                    revision,
+                    len: metadata.len(),
+                    modified: metadata.modified()?,
+                    file,
+                });
+                Ok((Reply::Opened, Vec::new()))
+            }
+            Request::Render {
+                generation,
+                page,
+                matrix,
+                width,
+                height,
+                opaque,
+                slice,
+            } => {
+                let document = self.document()?;
+                let payload = serde_json::to_vec(&TilePayload {
+                    width,
+                    height,
+                    opaque,
+                    matrix,
+                    revision: &document.revision,
+                    slice: &slice,
+                })?;
+                // The executor enforces the pixel limits before it writes.
+                let size = (u64::from(width) * u64::from(height) * 4).try_into()?;
+                let host = Host::new(document, &self.interned, size, true);
+                host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
+                let pixels = host.sink.into_inner();
+                if pixels.len() != size {
+                    return Err("The tile does not cover its rectangle".into());
+                }
+                let reused = !host.expanded.get();
+                Ok((
+                    Reply::Tile {
+                        generation,
+                        width,
+                        height,
+                        reused,
+                    },
+                    pixels,
+                ))
+            }
+            Request::Read {
+                generation,
+                operation,
+                page,
+                payload,
+            } => {
+                let host = Host::new(self.document()?, &self.interned, MAX_READ_BYTES, false);
+                let operation = match operation {
+                    ViewerRead::ReadViewerData => FileOperation::ReadViewerData,
+                    ViewerRead::ReadViewerSlice => FileOperation::ReadViewerSlice,
+                };
+                let report = host.execute(operation, page.as_slice(), payload.get().as_bytes())?;
+                let data = if report.data.is_empty() {
+                    None
+                } else {
+                    Some(RawValue::from_string(String::from_utf8(report.data)?)?)
+                };
+                Ok((Reply::Data { generation, data }, host.sink.into_inner()))
+            }
+            Request::Intern { digest, document } => {
+                if hex(&Sha256::digest(document.as_bytes())) != digest {
+                    return Err(NativeError::new(
+                        NativeErrorCode::InvalidRequest,
+                        "The appearance document does not match its digest",
+                    )
+                    .into());
+                }
+                self.interned.insert(digest.clone(), document);
+                Ok((Reply::Interned { digest }, Vec::new()))
+            }
+            Request::Release => {
+                release_prepared_tile_page();
+                self.interned.clear();
+                Ok((Reply::Released, Vec::new()))
+            }
+            Request::Close => Ok((Reply::Closed, Vec::new())),
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+/// Replaces interned references in a tile slice's appearance documents.
+fn expand<'a>(options: &'a str, interned: &HashMap<String, String>) -> io::Result<Cow<'a, str>> {
+    if !options.contains(INTERNED) {
+        return Ok(Cow::Borrowed(options));
+    }
+    let mut slice: Value = serde_json::from_str(options)?;
+    if let Some(documents) = slice
+        .pointer_mut("/edits/documents")
+        .and_then(Value::as_array_mut)
+    {
+        for document in documents {
+            let Some(digest) = document
+                .as_str()
+                .and_then(|text| text.strip_prefix(INTERNED))
+            else {
+                continue;
+            };
+            let text = interned.get(digest).cloned().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The slice names an appearance document that is not interned",
+                )
+            })?;
+            *document = Value::String(text);
+        }
+    }
+    Ok(Cow::Owned(serde_json::to_string(&slice)?))
+}
+
+/// One request's executor host: the session's revision as source 0 and a
+/// bounded, strictly sequential reply buffer as the sink.
+struct Host<'a> {
+    document: &'a Document,
+    interned: &'a HashMap<String, String>,
+    sink: RefCell<Vec<u8>>,
+    limit: usize,
+    exact: bool,
+    expanded: Cell<bool>,
+}
+
+impl<'a> Host<'a> {
+    fn new(
+        document: &'a Document,
+        interned: &'a HashMap<String, String>,
+        limit: usize,
+        exact: bool,
+    ) -> Self {
+        Self {
+            document,
+            interned,
+            sink: RefCell::new(Vec::new()),
+            limit,
+            exact,
+            expanded: Cell::new(false),
+        }
+    }
+
+    fn execute(
+        &self,
+        operation: FileOperation,
+        pages: &[u32],
+        payload: &[u8],
+    ) -> Result<FileReport> {
+        FileRequestRunner::new(self).execute(FileRequest {
+            operation,
+            source_count: 1,
+            after_page: 0,
+            pages,
+            payload,
+        })
+    }
+}
+
+impl FileRequestIo for &Host<'_> {
+    fn tile_source(&self) -> Option<(&str, SystemTime)> {
+        Some((&self.document.path, self.document.modified))
+    }
+
+    fn tile_slice<'s>(&self, options: &'s str) -> io::Result<Cow<'s, str>> {
+        self.expanded.set(true);
+        expand(options, self.interned)
+    }
+
+    fn source_len(&self, source: u32) -> io::Result<u64> {
+        if source != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(self.document.len)
+    }
+
+    fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let len = self.source_len(source)?;
+        if offset
+            .checked_add(buffer.len() as u64)
+            .is_none_or(|end| end > len)
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut file = &self.document.file;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
+    }
+
+    fn sink_write(&self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let mut sink = self.sink.borrow_mut();
+        if offset != sink.len() as u64 || self.limit - sink.len() < bytes.len() {
+            return Err(io::Error::other("Unexpected view reply offset or size"));
+        }
+        if self.exact && sink.capacity() == 0 {
+            sink.reserve_exact(self.limit);
+        }
+        sink.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let sink = self.sink.borrow();
+        let start = usize::try_from(offset).map_err(|_| io::ErrorKind::UnexpectedEof)?;
+        let bytes = start
+            .checked_add(buffer.len())
+            .and_then(|end| sink.get(start..end))
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        buffer.copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// Serves requests from `input` until `close` or end of input.
+pub fn serve(input: impl BufRead, output: impl Write) -> io::Result<()> {
+    let mut output = io::BufWriter::with_capacity(1 << 16, output);
+    let mut view = View::default();
+    for line in input.split(b'\n') {
+        let request = serde_json::from_slice::<Request>(&line?);
+        let generation = match &request {
+            Ok(Request::Render { generation, .. } | Request::Read { generation, .. }) => {
+                Some(*generation)
+            }
+            _ => None,
+        };
+        let close = matches!(request, Ok(Request::Close));
+        let reply = request
+            .map_err(|error| NativeError::new(NativeErrorCode::InvalidRequest, error.to_string()))
+            .map_err(Into::into)
+            .and_then(|request| view.respond(request));
+        let (reply, payload) = reply.unwrap_or_else(|error| {
+            let code = if error.is::<Stale>() {
+                "stale-revision".to_string()
+            } else {
+                NativeErrorEnvelope::from_error(error.as_ref())
+                    .code
+                    .to_string()
+            };
+            let message = error.to_string();
+            let reply = Reply::Error {
+                generation,
+                code,
+                message,
+            };
+            (reply, Vec::new())
+        });
+        serde_json::to_writer(
+            &mut output,
+            &Header {
+                reply,
+                bytes: payload.len(),
+            },
+        )?;
+        output.write_all(b"\n")?;
+        output.write_all(&payload)?;
+        output.flush()?;
+        if close {
+            break;
+        }
+    }
+    Ok(())
+}

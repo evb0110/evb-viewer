@@ -74,10 +74,22 @@ pub trait FileRequestIo: Clone {
         None
     }
 
+    /// Expands what a host interned in a tile's slice options. Only preparing
+    /// a page calls it, so the prepared-page key keeps the compact options.
+    fn tile_slice<'a>(&self, options: &'a str) -> io::Result<std::borrow::Cow<'a, str>> {
+        Ok(std::borrow::Cow::Borrowed(options))
+    }
+
     fn source_len(&self, source: u32) -> io::Result<u64>;
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
     fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()>;
     fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
+}
+
+/// Drops this thread's prepared tile page.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn release_prepared_tile_page() {
+    PREPARED_PAGE.take();
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -281,6 +293,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 let len = self.source_len(0)?;
                 let options = tile.slice.get();
                 let prepare = || -> Result<SinglePageSlice> {
+                    let options = self.host.tile_slice(options).map_err(io_domain_error)?;
                     let mut session = ViewerSourceSession::request(self.source(0), len)?;
                     let slice = pdf_source::viewer::evb_read_viewer_slice_with_prefix(
                         &mut session,

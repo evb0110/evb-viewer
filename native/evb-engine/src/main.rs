@@ -44,8 +44,12 @@ fn main() -> io::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        [command] if command == "view" => {
+            evb_engine::view::serve(io::stdin().lock(), io::stdout().lock())?;
+            Ok(ExitCode::SUCCESS)
+        }
         _ => {
-            eprintln!("Usage: evb-engine run [job.json] | serve");
+            eprintln!("Usage: evb-engine run [job.json] | serve | view");
             Ok(ExitCode::FAILURE)
         }
     }
