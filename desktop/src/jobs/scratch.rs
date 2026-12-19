@@ -1,0 +1,209 @@
+//! Scratch a job owns (section 10.3). Each directory holds an owner file
+//! that its process keeps locked while it lives. The operating system drops
+//! the lock when that process ends however it ends, so the startup sweep
+//! removes exactly the scratch whose owner is gone, whatever its age, and
+//! never one a live process (this one or another instance) still holds.
+use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    process,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Every job scratch directory under the supervisor root starts with this.
+pub const PREFIX: &str = "evb-job-";
+/// The file whose lock proves the owner is alive.
+pub const OWNER_FILE: &str = ".evb-owner";
+
+/// Owner files of scratch kept because a worker's exit was not proven. They
+/// stay locked until this process ends, so no sweep takes the directory
+/// from under a worker that may still write there.
+static RETAINED: Mutex<Vec<File>> = Mutex::new(Vec::new());
+
+/// Unlocks and closes an owner file. The explicit unlock matters on Unix: a
+/// lock belongs to the open file, which a child forked meanwhile shares
+/// until it execs, so closing alone could leave the lock held a moment.
+pub fn release(owner: File) {
+    let _ = owner.unlock();
+}
+
+/// Creates `dir` as a private directory if it is missing and refuses
+/// anything else at that path, such as a symlink or a file.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(io::Error::other(format!(
+            "not a private directory: {}",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Opens `dir`'s owner file and locks it. `None` when another owner holds it.
+pub fn lock_owner(dir: &Path) -> io::Result<Option<File>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(OWNER_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// One job's private scratch. Dropping it removes the directory, so drop it
+/// only once the worker that used it is proven gone, or call `retain`.
+pub struct OwnedScratch {
+    path: PathBuf,
+    owner: Option<File>,
+}
+
+impl OwnedScratch {
+    pub fn create(root: &Path) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        private_dir(root)?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let name = format!(
+            "{PREFIX}{}-{}-{nanos}",
+            process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = root.join(name);
+        fs::create_dir(&path)?;
+        // The owner file exists and is locked before anything else is in
+        // the directory, so the sweep never sees it unowned.
+        match lock_owner(&path) {
+            Ok(Some(owner)) => Ok(Self {
+                path,
+                owner: Some(owner),
+            }),
+            Ok(None) => Err(io::Error::other("a fresh scratch is already locked")),
+            Err(error) => {
+                let _ = fs::remove_dir_all(&path);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Keeps the directory, still locked, until this process ends. The next
+    /// start's sweep removes it.
+    pub fn retain(mut self) {
+        if let Some(owner) = self.owner.take() {
+            RETAINED
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(owner);
+        }
+    }
+}
+
+impl Drop for OwnedScratch {
+    fn drop(&mut self) {
+        // Windows cannot remove a directory while a handle in it is open.
+        if let Some(owner) = self.owner.take() {
+            release(owner);
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Removes every job scratch under `root` whose owner has ended, and
+/// returns how many it removed. A directory without an owner file is left
+/// alone: it is not job scratch, or its owner is still creating it.
+pub fn sweep(root: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let named = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(PREFIX));
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if !named || !is_dir || !path.join(OWNER_FILE).is_file() {
+            continue;
+        }
+        let Ok(Some(owner)) = lock_owner(&path) else {
+            continue;
+        };
+        release(owner);
+        if fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("evb-scratch-test-{name}-{}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+        root
+    }
+
+    #[test]
+    fn drop_removes_and_retain_keeps_the_directory_locked() {
+        let root = root("drop");
+        let dropped = OwnedScratch::create(&root).unwrap();
+        let path = dropped.path().to_owned();
+        fs::write(path.join("page.bin"), b"x").unwrap();
+        drop(dropped);
+        assert!(!path.exists());
+
+        let kept = OwnedScratch::create(&root).unwrap();
+        let path = kept.path().to_owned();
+        kept.retain();
+        assert!(path.is_dir());
+        // This process still owns it, so a sweep leaves it.
+        assert_eq!(sweep(&root), 0);
+        assert!(path.is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sweep_removes_only_scratch_whose_owner_ended() {
+        let root = root("sweep");
+        let live = OwnedScratch::create(&root).unwrap();
+        // An owner that ended: its file exists and nobody locks it.
+        let dead = root.join(format!("{PREFIX}1-0-0"));
+        fs::create_dir(&dead).unwrap();
+        fs::write(dead.join(OWNER_FILE), b"").unwrap();
+        fs::write(dead.join("partial.pdf"), b"x").unwrap();
+        // Not job scratch: no owner file, or another name.
+        let unowned = root.join(format!("{PREFIX}2-0-0"));
+        fs::create_dir(&unowned).unwrap();
+        let foreign = root.join("user-notes");
+        fs::create_dir(&foreign).unwrap();
+        fs::write(foreign.join(OWNER_FILE), b"").unwrap();
+
+        assert_eq!(sweep(&root), 1);
+        assert!(!dead.exists());
+        assert!(live.path().is_dir() && unowned.is_dir() && foreign.is_dir());
+        drop(live);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

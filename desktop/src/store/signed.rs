@@ -1,0 +1,118 @@
+//! Protected signed originals: `electron/features/documents/main/signedOriginalProtection.ts`.
+//!
+//! A signed PDF whose open had to rewrite it (normalization, decryption) must not have its original
+//! replaced: its first save is a Save As to another file. The store keeps the original's identity in
+//! `signed-originals/<directory id>.json`, the record the old app reads, and refuses a plain Save and a
+//! Save As to any spelling of that file: the same lookup path, the same resolved path, or the same file id.
+
+use super::{fsio, lease, witness};
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub const DIR: &str = "signed-originals";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Protected {
+    pub raw_path: String,
+    pub lookup_path: String,
+    pub real_path: Option<String>,
+    pub dev: Option<u64>,
+    pub ino: Option<u64>,
+}
+
+fn real_path(path: &Path) -> Option<String> {
+    std::fs::canonicalize(path)
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    let stat = witness::path_stat(path).ok().flatten()?;
+    (stat.ino != 0).then_some((stat.dev, stat.ino))
+}
+
+/// `captureProtectedSignedOriginalIdentity`.
+pub fn capture(path: &Path) -> Protected {
+    let id = identity(path);
+    Protected {
+        raw_path: path.to_string_lossy().into_owned(),
+        lookup_path: lease::lookup_key(path),
+        real_path: real_path(path),
+        dev: id.map(|(dev, _)| dev),
+        ino: id.map(|(_, ino)| ino),
+    }
+}
+
+/// `isSameProtectedSignedOriginalPath`.
+pub fn is_same(target: &Path, protected: &Protected) -> bool {
+    let lookup = lease::lookup_key(target);
+    if !lookup.is_empty() && lookup == protected.lookup_path {
+        return true;
+    }
+    if let Some(target_real) = real_path(target)
+        && (protected.real_path.as_deref() == Some(target_real.as_str())
+            || lease::lookup_key(Path::new(&target_real)) == protected.lookup_path
+            || real_path(Path::new(&protected.raw_path)).as_deref() == Some(target_real.as_str()))
+    {
+        return true;
+    }
+    let Some(target_id) = identity(target) else {
+        return false;
+    };
+    if let (Some(dev), Some(ino)) = (protected.dev, protected.ino)
+        && target_id == (dev, ino)
+    {
+        return true;
+    }
+    identity(Path::new(&protected.raw_path)) == Some(target_id)
+}
+
+fn record_path(root: &Path, id: &str) -> Option<std::path::PathBuf> {
+    super::manifest::is_store_id(id).then(|| root.join(DIR).join(format!("{id}.json")))
+}
+
+fn decimal(value: &Value) -> Option<u64> {
+    value.as_str()?.parse().ok()
+}
+
+pub fn read(root: &Path, id: &str) -> Option<Protected> {
+    let value: Value = serde_json::from_slice(&std::fs::read(record_path(root, id)?).ok()?).ok()?;
+    let text = |key: &str| value.get(key)?.as_str().map(str::to_string);
+    let optional = |key: &str| match value.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text.clone())),
+        _ => None,
+    };
+    if value.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let raw_path = text("rawPath").filter(|path| !path.is_empty())?;
+    Some(Protected {
+        raw_path,
+        lookup_path: text("lookupPath")?,
+        real_path: optional("realPath")?,
+        dev: optional("dev")?.and_then(|_| decimal(&value["dev"])),
+        ino: optional("ino")?.and_then(|_| decimal(&value["ino"])),
+    })
+}
+
+pub fn write(root: &Path, id: &str, protected: &Protected) -> std::io::Result<()> {
+    let Some(path) = record_path(root, id) else {
+        return Ok(());
+    };
+    let record = json!({
+        "version": 1,
+        "rawPath": protected.raw_path,
+        "lookupPath": protected.lookup_path,
+        "realPath": protected.real_path,
+        "dev": protected.dev.map(|dev| dev.to_string()),
+        "ino": protected.ino.map(|ino| ino.to_string()),
+    });
+    fsio::write_atomic(&path, &serde_json::to_vec(&record)?)
+}
+
+pub fn clear(root: &Path, id: &str) {
+    if let Some(path) = record_path(root, id) {
+        let _ = fsio::remove(&path);
+    }
+}
