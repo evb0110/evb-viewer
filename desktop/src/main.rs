@@ -6,10 +6,15 @@
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 //! M06: a DjVu file is read through a view session, and
 //! `--djvu-check FIXTURES LOG` runs workloads P05 and P06 without a window.
+//! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
+//! platform path of D17, and `--inspect-profile DIR` lists what a profile
+//! holds without changing it (U1).
 mod djvu;
 mod djvu_check;
 mod engine;
+mod print;
 mod probe;
+mod profile_inspect;
 mod session;
 mod text_layout;
 mod view_check;
@@ -144,6 +149,12 @@ fn main() {
             Some((x.parse().ok()?, y.parse().ok()?))
         });
         return probe::run(log, origin);
+    }
+    if first.as_deref() == Some("--print".as_ref()) {
+        std::process::exit(print::main(args));
+    }
+    if first.as_deref() == Some("--inspect-profile".as_ref()) {
+        std::process::exit(profile_inspect::main(args));
     }
     if first.as_deref() == Some("--view-check".as_ref()) {
         let (Some(file), Some(log)) = (args.next(), args.next()) else {
