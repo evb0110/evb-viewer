@@ -479,7 +479,9 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("ctrl-y", Redo, context)]);
 }
 
-pub fn run(log_path: Option<PathBuf>) {
+/// `origin` places the window on the display attached last; agents use it to
+/// open the window on a virtual display instead of the user's screen.
+pub fn run(log_path: Option<PathBuf>, origin: Option<(f32, f32)>) {
     let file = log_path.and_then(|path| match File::create(&path) {
         Ok(file) => Some(Mutex::new(file)),
         Err(error) => {
@@ -499,6 +501,9 @@ pub fn run(log_path: Option<PathBuf>) {
     std::panic::set_hook(Box::new(move |info| {
         log::error!(target: "probe", "panic {info}");
         default_hook(info);
+        // A panic unwinding out of an AppKit callback becomes an uncaught
+        // Objective-C exception and a crash dialog. The probe exits instead.
+        std::process::exit(70);
     }));
     log::info!(
         target: "probe",
@@ -508,7 +513,7 @@ pub fn run(log_path: Option<PathBuf>) {
         std::env::consts::ARCH,
         backend()
     );
-    gpui_platform::application().run(|cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         if let Err(error) = cx.text_system().add_fonts(freetext_fonts()) {
             log::warn!(target: "probe", "cannot load the FreeText fonts: {error:#}");
         }
@@ -520,12 +525,32 @@ pub fn run(log_path: Option<PathBuf>) {
             }
         })
         .detach();
+        let window_size = size(px(900.0), px(640.0));
+        for display in cx.displays() {
+            let bounds = display.bounds();
+            log::info!(
+                target: "probe",
+                "display {:?} {:.0}x{:.0}",
+                display.id(),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height)
+            );
+        }
+        // GPUI gives display-local bounds, so the origin is on the display
+        // attached last: the agent's virtual display, when there is one.
+        let placed = origin.and_then(|(x, y)| {
+            let display = cx.displays().into_iter().last()?;
+            Some((
+                display.id(),
+                Bounds::new(gpui::point(px(x), px(y)), window_size),
+            ))
+        });
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(900.0), px(640.0)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(match placed {
+                Some((_, bounds)) => bounds,
+                None => Bounds::centered(None, window_size, cx),
+            })),
+            display_id: placed.map(|(id, _)| id),
             titlebar: Some(TitlebarOptions {
                 title: Some("EVB Viewer Next probe".into()),
                 ..Default::default()
