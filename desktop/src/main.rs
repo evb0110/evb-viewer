@@ -136,8 +136,12 @@ fn main() {
             ..Default::default()
         };
         // An agent's window on its own display never joins the Dock or
-        // takes focus: an accessory app that shows a window.
+        // takes focus: an accessory app that shows a window, never key.
         let hidden = placed.is_some();
+        let options_window = WindowOptions {
+            focus: !hidden,
+            ..options_window
+        };
         if hidden {
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }

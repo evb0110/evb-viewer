@@ -46,6 +46,20 @@ const WHEEL_ZOOM_SENSITIVITY: f64 = 0.0016;
 /// Command-wheel zoom on macOS steps faster (#2510).
 const COMMAND_WHEEL_ZOOM_GAIN: f64 = 2.5;
 const LINE: f32 = 20.0;
+/// The toolbar's children in order; the named ones are controls.
+const TOOLBAR_CHILDREN: [&str; 11] = [
+    "zoom-out",
+    "",
+    "zoom-in",
+    "fit-width",
+    "fit-page",
+    "rotate-ccw",
+    "rotate-cw",
+    "mode",
+    "",
+    "",
+    "",
+];
 const ARROW_STEP: f64 = 40.0;
 
 #[derive(Clone, Debug)]
@@ -187,6 +201,8 @@ pub struct Viewer {
     script: std::collections::VecDeque<Step>,
     /// A script step is pending: wait for its rest or drain.
     stepping: bool,
+    /// Toolbar controls in window logical pixels, for the lanes' pointer.
+    buttons: Vec<Bounds<Pixels>>,
 }
 
 impl Viewer {
@@ -224,6 +240,7 @@ impl Viewer {
             next_document: 0,
             script: options.script.iter().copied().collect(),
             stepping: false,
+            buttons: Vec::new(),
         };
         viewer.record(
             json!({"event": "start", "tile": viewer.options.tile, "policy": {
@@ -1058,6 +1075,16 @@ impl Viewer {
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
+            "buttons": TOOLBAR_CHILDREN
+                .iter()
+                .zip(&self.buttons)
+                .filter(|(name, _)| !name.is_empty())
+                .map(|(name, bounds)| {
+                    let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
+                        .map(|value| f64::from(f32::from(value)));
+                    (name.to_string(), json!(rect))
+                })
+                .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
         });
         self.record(line);
@@ -1216,6 +1243,10 @@ impl Render for Viewer {
             .border_b_1()
             .border_color(rgb(0xc8c8c8))
             .text_sm()
+            .on_children_prepainted({
+                let entity = entity.clone();
+                move |bounds, _, cx| entity.update(cx, |viewer, _| viewer.buttons = bounds)
+            })
             .child(Self::button(
                 "zoom-out",
                 "−",

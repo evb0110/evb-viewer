@@ -927,6 +927,69 @@ mod tests {
         checked
     }
 
+    fn noldeke(scale: f64) -> Geometry {
+        Geometry::layout(&LayoutInput {
+            pages: vec![
+                (672.0, 993.6),
+                (672.0, 1008.0),
+                (672.0, 993.6),
+                (672.0, 1008.0),
+            ],
+            scale,
+            gap: GUTTER,
+            scale_row_gap: true,
+            padding: GUTTER,
+            round_step: Some(0.5),
+            viewport_width: 1000.0,
+            viewport_height: 756.0,
+            padding_inline: GUTTER,
+            navigation_top_inset: 0.0,
+        })
+    }
+
+    /// Re-anchors a scroll from one layout to another at a viewport point,
+    /// as a zoom does: the page point under the pointer stays under it.
+    fn rezoom(from: &Geometry, scroll: Scroll, to: &Geometry, pointer: (f64, f64)) -> Scroll {
+        let anchor = from.anchor_from_scroll(
+            scroll,
+            (
+                pointer.0 / from.viewport_width,
+                pointer.1 / from.viewport_height,
+            ),
+        );
+        let rect = from.page_rects[anchor.page - 1];
+        let hold = read_edge_hold(
+            rect.top - scroll.top,
+            rect.height,
+            from.viewport_height,
+            from.inset_top,
+        );
+        to.scroll_for_anchor(&anchor, hold)
+    }
+
+    /// Section 3.6 row 2, the planner half: 100 → 210 → 100 returns to the
+    /// same anchor and scale and the same scroll, and the 210% layout in
+    /// between keeps the pointer's page point under the pointer.
+    #[test]
+    fn race_row_2_a_reversed_zoom_returns_to_the_same_anchor() {
+        let at_100 = noldeke(1.0);
+        let at_210 = noldeke(2.1);
+        let pointer = (620.0, 300.0);
+        let start = Scroll {
+            left: 0.0,
+            top: 1180.0,
+        };
+        let point = at_100.anchor_from_scroll(start, (pointer.0 / 1000.0, pointer.1 / 756.0));
+        let middle = rezoom(&at_100, start, &at_210, pointer);
+        let under = at_210.anchor_from_scroll(middle, (pointer.0 / 1000.0, pointer.1 / 756.0));
+        assert_eq!(under.page, point.page);
+        assert!((under.page_y_fraction - point.page_y_fraction).abs() < 1e-3);
+        assert!((under.page_x_fraction - point.page_x_fraction).abs() < 1e-3);
+        let end = rezoom(&at_210, middle, &at_100, pointer);
+        assert!((end.top - start.top).abs() <= 0.5, "{end:?} != {start:?}");
+        assert!((end.left - start.left).abs() <= 0.5, "{end:?} != {start:?}");
+    }
+
     #[test]
     fn layouts_and_projections_reproduce_the_typescript_goldens() {
         let mut checked = 0;

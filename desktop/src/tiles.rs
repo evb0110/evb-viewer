@@ -419,12 +419,13 @@ impl<I> Tiles<I> {
     }
 
     /// Every wanted tile is painted and nothing is in flight or waiting.
+    /// A wanted tile the ledger could not reserve yet is not at rest.
     pub fn at_rest(&self) -> bool {
         self.in_flight.is_empty()
             && self.plan.iter().all(|key| {
                 self.entries
                     .get(key)
-                    .is_none_or(|entry| matches!(entry.state, State::Visible(_)))
+                    .is_some_and(|entry| matches!(entry.state, State::Visible(_)))
             })
     }
 
@@ -538,6 +539,7 @@ mod tests {
         tiles.plan(at_2.clone(), &mut ledger);
         // The painted tiles go back only after a frame without them.
         assert_eq!((tiles.counts.evicted, tiles.missing()), (3, 4));
+        assert!(!tiles.at_rest(), "a refused tile is not at rest");
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.plan(at_2, &mut ledger);
