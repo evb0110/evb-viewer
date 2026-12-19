@@ -39,7 +39,7 @@ impl Editor {
         }
     }
 
-    fn feedback(&mut self, message: impl Into<String>) {
+    pub(super) fn feedback(&mut self, message: impl Into<String>) {
         self.tools = true;
         self.placing = false;
         self.message = message.into();
@@ -57,6 +57,21 @@ fn note_rect(page: PageBox, [x, y]: [f64; 2]) -> [f64; 4] {
     let x = x.clamp(left, (right - w).max(left));
     let y = y.clamp((bottom + h).min(top), top);
     [x, (y - h).max(bottom), (x + w).min(right), y]
+}
+
+fn copy_name(source: &Path) -> String {
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    if let Some((base, number)) = stem.rsplit_once(" - edited") {
+        let previous = if number.is_empty() {
+            Some(1)
+        } else {
+            number.strip_prefix(' ').and_then(|n| n.parse::<u32>().ok())
+        };
+        if let Some(next) = previous.and_then(|n| n.checked_add(1)) {
+            return format!("{base} - edited {next}.pdf");
+        }
+    }
+    format!("{stem} - edited.pdf")
 }
 
 impl Viewer {
@@ -309,12 +324,7 @@ impl Viewer {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let stem = edits
-            .source()
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let destination = cx.prompt_for_new_path(directory, Some(&format!("{stem} - edited.pdf")));
+        let destination = cx.prompt_for_new_path(directory, Some(&copy_name(edits.source())));
         self.editor.busy = true;
         self.editor.feedback("Choose a new file name");
         let executor = cx.background_executor().clone();
@@ -503,5 +513,17 @@ mod tests {
         };
         assert_eq!(note_rect(page, [480., -46.]), [365., -47., 500., 1.]);
         assert_eq!(note_rect(page, [15., 460.]), [15., 412., 150., 460.]);
+    }
+
+    #[test]
+    fn repeated_copies_keep_a_short_name() {
+        for (source, next) in [
+            ("book.pdf", "book - edited.pdf"),
+            ("book - edited.pdf", "book - edited 2.pdf"),
+            ("ܟܬܒܐ - edited 12.pdf", "ܟܬܒܐ - edited 13.pdf"),
+            ("A - edited draft.pdf", "A - edited draft - edited.pdf"),
+        ] {
+            assert_eq!(copy_name(Path::new(source)), next);
+        }
     }
 }

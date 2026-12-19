@@ -36,3 +36,34 @@ fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
     );
     assert!(!session.undo());
 }
+
+#[test]
+fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
+    let mut edits = PilotEdit::new("source.pdf".into());
+    edits
+        .push(Command::new(
+            0,
+            Edit::FreeText {
+                text: "ܫܠܳܡܳܐ".into(),
+                rect: [10., 20., 140., 60.],
+                font_size: 12.,
+                appearance: Some(Arc::new(Appearance {
+                    digest: "current".into(),
+                    document: "pdf".into(),
+                })),
+            },
+        ))
+        .unwrap();
+    let mutation = edits.commands[0].mutation();
+    assert!(!edits.discard_preview("superseded"));
+    assert_eq!(edits.displays().count(), 1);
+    assert!(edits.discard_preview("current"));
+    assert!(edits.appearance().is_none());
+    assert_eq!(edits.displays().count(), 0);
+    assert!(edits.dirty());
+    assert!(edits.undo());
+    assert!(!edits.dirty());
+    assert!(edits.redo());
+    assert_eq!(edits.note().unwrap().text, "ܫܠܳܡܳܐ");
+    assert_eq!(edits.commands[0].mutation(), mutation);
+}

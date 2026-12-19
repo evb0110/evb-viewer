@@ -56,6 +56,7 @@ pub struct Session {
 enum Intern {
     Pending(String),
     Ready(String),
+    Rejected(String),
 }
 
 impl Session {
@@ -169,6 +170,10 @@ impl Session {
     pub fn prepare_appearance(&mut self, next: Option<(&str, &str)>) -> Result<bool, Error> {
         match &self.appearance {
             Some(Intern::Pending(_)) => return Ok(false),
+            Some(Intern::Rejected(old)) if next.is_some_and(|(digest, _)| digest == old) => {
+                return Ok(false);
+            }
+            Some(Intern::Rejected(_)) => self.appearance = None,
             Some(Intern::Ready(old)) if next.is_some_and(|(digest, _)| digest == old) => {
                 return Ok(true);
             }
@@ -187,6 +192,13 @@ impl Session {
         )?;
         self.appearance = Some(Intern::Pending(digest.to_owned()));
         Ok(false)
+    }
+
+    pub fn rejected_appearance(&self) -> Option<&str> {
+        match &self.appearance {
+            Some(Intern::Rejected(digest)) => Some(digest),
+            _ => None,
+        }
     }
 
     pub fn read_viewer_data(&mut self, generation: u64, query: Value) -> Result<(), Error> {
@@ -229,27 +241,31 @@ impl Session {
         if !wanted(self.epoch, self.generation, epoch, &reply) {
             return None;
         }
-        if let Ok(Reply::Interned(digest)) = &reply {
-            match &self.appearance {
-                Some(Intern::Pending(expected)) if expected == digest => {
+        let reply = match reply {
+            Ok(Reply::Interned(digest)) => match &self.appearance {
+                Some(Intern::Pending(expected)) if *expected == digest => {
                     self.appearance = Some(Intern::Ready(digest.clone()));
+                    Ok(Reply::Interned(digest))
                 }
-                _ => {
-                    return Some(Err(Error::new(
-                        "protocol",
-                        "Unexpected appearance acknowledgement",
-                    )));
-                }
-            }
-        } else if matches!(
+                _ => Err(Error::new(
+                    "protocol",
+                    "Unexpected appearance acknowledgement",
+                )),
+            },
+            other => other,
+        };
+        // A rejected preview must not trigger another Intern on every frame.
+        // A tile failure has its own generation and cannot reject a preview.
+        if matches!(
             &reply,
-            Ok(Reply::Failed {
-                generation: None,
-                ..
-            })
-        ) && matches!(self.appearance, Some(Intern::Pending(_)))
+            Err(_)
+                | Ok(Reply::Failed {
+                    generation: None,
+                    ..
+                })
+        ) && let Some(Intern::Pending(digest)) = &self.appearance
         {
-            self.appearance = None;
+            self.appearance = Some(Intern::Rejected(digest.clone()));
         }
         if reply.is_err()
             && let Some(process) = self.process.take()
@@ -318,5 +334,57 @@ mod tests {
         assert!(!wanted(2, 5, 1, &tile(9)));
         assert!(!wanted(2, 5, 1, &Err(Error::new("exited", "killed"))));
         assert!(wanted(2, 5, 2, &Ok(Reply::Opened)));
+    }
+
+    fn pending() -> Session {
+        let (sender, replies) = mpsc::channel();
+        Session {
+            path: "unused.pdf".into(),
+            revision: String::new(),
+            components: Vec::new(),
+            process: None,
+            epoch: 2,
+            generation: 5,
+            appearance: Some(Intern::Pending("note".into())),
+            sender,
+            replies: Some(replies),
+        }
+    }
+
+    #[test]
+    fn a_refused_preview_is_not_sent_again_on_the_next_frame() {
+        let mut session = pending();
+        let failure = |generation| {
+            Ok(Reply::Failed {
+                generation,
+                error: Error::new("rejected", "fixture"),
+            })
+        };
+        assert!(session.accept(1, failure(None)).is_none());
+        session.accept(2, failure(Some(5))).unwrap().unwrap();
+        assert!(session.rejected_appearance().is_none());
+        session.accept(2, failure(None)).unwrap().unwrap();
+        assert_eq!(session.rejected_appearance(), Some("note"));
+        // A resend would fail, since this session has no process.
+        assert!(!session.prepare_appearance(Some(("note", "pdf"))).unwrap());
+        assert!(session.prepare_appearance(None).unwrap());
+        assert!(session.rejected_appearance().is_none());
+    }
+
+    #[test]
+    fn only_the_expected_preview_acknowledgement_enables_its_tiles() {
+        let mut session = pending();
+        session
+            .accept(2, Ok(Reply::Interned("note".into())))
+            .unwrap()
+            .unwrap();
+        assert!(session.prepare_appearance(Some(("note", "pdf"))).unwrap());
+        let mut session = pending();
+        let error = session
+            .accept(2, Ok(Reply::Interned("other".into())))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, "protocol");
+        assert_eq!(session.rejected_appearance(), Some("note"));
     }
 }

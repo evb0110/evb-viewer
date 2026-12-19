@@ -123,14 +123,20 @@ impl Document {
     }
 
     fn set_edits(&mut self, edits: PilotEdit) {
-        self.changed_pages = edits
-            .displays()
+        self.edits = Some(edits);
+        self.refresh_slices();
+    }
+
+    fn refresh_slices(&mut self) {
+        self.changed_pages = self
+            .edits
+            .iter()
+            .flat_map(PilotEdit::displays)
             .map(|(page, slice)| {
                 let digest = tiles::digest(slice.to_string().as_bytes());
                 (page, (slice, digest))
             })
             .collect();
-        self.edits = Some(edits);
     }
 
     fn upload(
@@ -591,6 +597,14 @@ impl Viewer {
         let Some(reply) = document.session.accept(epoch, reply) else {
             return;
         };
+        if let Some(digest) = document.session.rejected_appearance()
+            && let Some(edits) = &mut document.edits
+            && edits.discard_preview(digest)
+        {
+            document.refresh_slices();
+            self.editor
+                .feedback("The note preview failed. Your note is still available to save.");
+        }
         let result = match reply {
             Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => document.upload(
                 tile.generation,

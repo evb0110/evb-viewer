@@ -335,6 +335,22 @@ impl PilotEdit {
         })
     }
 
+    /// The saved annotation is generated from its text, independently of
+    /// the display PDF. Keep the command and its history on a preview failure.
+    pub fn discard_preview(&mut self, rejected: &str) -> bool {
+        for command in &mut self.commands[..self.cursor] {
+            if let Edit::FreeText { appearance, .. } = &mut command.edit
+                && appearance
+                    .as_ref()
+                    .is_some_and(|pdf| pdf.digest == rejected)
+            {
+                *appearance = None;
+                return true;
+            }
+        }
+        false
+    }
+
     fn display(&self, page: u32) -> Option<Value> {
         let on_page = |id: &Identity| id.page_index + 1 == page;
         let mut entries = Vec::new();
