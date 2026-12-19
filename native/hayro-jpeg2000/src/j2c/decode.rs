@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use super::bitplane::{BitPlaneDecodeBuffers, BitPlaneDecodeContext};
+use super::bitplane::{BitPlaneDecodeBuffers, BitPlaneDecodeContext, BitPlaneDecodeResult};
 use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, SubBandType};
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
 use super::idwt::IDWTOutput;
@@ -12,7 +12,7 @@ use super::{ComponentData, bitplane, build, idwt, mct, segment, tile};
 use crate::cancel::Cancel;
 use crate::error::{DecodingError, Result, TileError, ValidationError, bail};
 use crate::j2c::segment::MAX_BITPLANE_COUNT;
-use crate::math::SimdBuffer;
+use crate::math::{self, Level, SimdBuffer, dispatch, f32x8};
 use crate::reader::BitReader;
 use core::ops::Range;
 
@@ -22,7 +22,8 @@ pub(crate) fn decode<'a>(
     ctx: &mut DecoderContext<'a>,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    decode_raw(data, header, ctx, cancel, true, None)
+    decode_raw(data, header, ctx, cancel, true, None, false)?;
+    Ok(())
 }
 
 pub(crate) fn decode_raw<'a>(
@@ -32,7 +33,8 @@ pub(crate) fn decode_raw<'a>(
     cancel: Cancel<'_>,
     do_sign_shift: bool,
     decode_component_mask: Option<&[bool]>,
-) -> Result<()> {
+    defer_mct: bool,
+) -> Result<Option<WaveletTransform>> {
     let mut reader = BitReader::new(data);
     let tiles = tile::parse(&mut reader, header)?;
 
@@ -41,7 +43,13 @@ pub(crate) fn decode_raw<'a>(
     }
 
     let single_tile = tiles.len() == 1;
-    ctx.reset(header, &tiles[0], cancel, decode_component_mask, single_tile)?;
+    ctx.reset(
+        header,
+        &tiles[0],
+        cancel,
+        decode_component_mask,
+        single_tile,
+    )?;
     for tile in &tiles {
         cancel.check()?;
 
@@ -62,19 +70,46 @@ pub(crate) fn decode_raw<'a>(
 
     // Assumes either all tiles or none use MCT.
     if tiles[0].mct {
-        mct::apply_inverse(
+        if defer_mct {
+            let transform = mct::validate(&ctx.channel_data, &tiles[0].component_infos, header)?;
+            if do_sign_shift {
+                apply_sign_shift(&mut ctx.channel_data, &header.component_infos, cancel)?;
+            }
+            return Ok(transform);
+        }
+
+        let fused_offsets = (do_sign_shift && ctx.channel_data.len() >= 3).then(|| {
+            [
+                (1_u32 << (header.component_infos[0].size_info.precision - 1)) as f32,
+                (1_u32 << (header.component_infos[1].size_info.precision - 1)) as f32,
+                (1_u32 << (header.component_infos[2].size_info.precision - 1)) as f32,
+            ]
+        });
+
+        let applied = mct::apply_inverse(
             &mut ctx.channel_data,
             &tiles[0].component_infos,
             header,
+            fused_offsets,
             cancel,
         )?;
-    }
 
-    if do_sign_shift {
+        if do_sign_shift {
+            if applied && fused_offsets.is_some() {
+                apply_sign_shift(
+                    &mut ctx.channel_data[3..],
+                    &header.component_infos[3..],
+                    cancel,
+                )?;
+            } else {
+                apply_sign_shift(&mut ctx.channel_data, &header.component_infos, cancel)?;
+            }
+        }
+    } else if do_sign_shift {
         apply_sign_shift(&mut ctx.channel_data, &header.component_infos, cancel)?;
     }
 
-    Ok(())
+    Ok(None)
 }
 
 /// A decoder context for decoding JPEG2000 images.
@@ -97,7 +132,8 @@ impl DecoderContext<'_> {
         self.tile_decode_context.reset();
         self.storage.reset();
 
-        self.channel_data.clear();
+        let num_comps = initial_tile.component_infos.len();
+        self.channel_data.truncate(num_comps);
         let image_w = header.size_data.image_width();
         let image_h = header.size_data.image_height();
         let sample_count = (image_w as usize)
@@ -113,6 +149,7 @@ impl DecoderContext<'_> {
             // For full-frame single-tile unit-scaled components, `store()` swaps in
             // `idwt_output.coefficients` directly, avoiding an extra zero-filled buffer.
             let will_swap = needed
+                && sample_count > 0
                 && single_tile
                 && info.size_info.horizontal_resolution == 1
                 && info.size_info.vertical_resolution == 1
@@ -121,14 +158,22 @@ impl DecoderContext<'_> {
                 && initial_tile.rect.width() == image_w
                 && initial_tile.rect.height() == image_h
                 && header.skipped_resolution_levels == 0;
-            self.channel_data.push(ComponentData {
-                container: if needed && !will_swap {
-                    SimdBuffer::zeros(sample_count)
-                } else {
-                    SimdBuffer::zeros(0)
-                },
-                bit_depth: info.size_info.precision,
-            });
+            let target_len = if needed && !will_swap {
+                sample_count
+            } else {
+                0
+            };
+            if let Some(existing) = self.channel_data.get_mut(idx) {
+                existing.bit_depth = info.size_info.precision;
+                if !will_swap {
+                    existing.container.reset_zeros(target_len);
+                }
+            } else {
+                self.channel_data.push(ComponentData {
+                    container: SimdBuffer::zeros(target_len),
+                    bit_depth: info.size_info.precision,
+                });
+            }
         }
 
         Ok(())
@@ -152,7 +197,6 @@ fn decode_tile<'a, 'b>(
     build::build(tile, storage, header.skipped_resolution_levels, cancel)?;
     segment::parse(tile, progression_iterator, header, storage, cancel)?;
 
-    let mut first_decoded = true;
     for (idx, component_info) in header.component_infos.iter().enumerate() {
         if let Some(mask) = decode_component_mask
             && !mask[idx]
@@ -160,12 +204,6 @@ fn decode_tile<'a, 'b>(
             continue;
         }
         cancel.check()?;
-
-        if !first_decoded {
-            let count = storage.tile_decompositions[idx].coefficient_count;
-            storage.coefficients[..count].fill(0.0);
-        }
-        first_decoded = false;
 
         decode_component_tile_bit_planes(idx, tile, tile_ctx, storage, header, cancel)?;
         idwt::apply(
@@ -195,7 +233,6 @@ fn decode_tile<'a, 'b>(
 pub(crate) struct TileDecompositions {
     pub(crate) first_ll_sub_band: usize,
     pub(crate) decompositions: Range<usize>,
-    pub(crate) coefficient_count: usize,
 }
 
 impl TileDecompositions {
@@ -259,6 +296,7 @@ pub(crate) struct DecompositionStorage<'a> {
     pub(crate) precincts: Vec<Precinct>,
     pub(crate) tag_tree_nodes: Vec<TagNode>,
     pub(crate) coefficients: Vec<f32>,
+    pub(crate) coefficients_dirty: bool,
     pub(crate) sub_bands: Vec<SubBand>,
     pub(crate) decompositions: Vec<Decomposition>,
     pub(crate) tile_decompositions: Vec<TileDecompositions>,
@@ -384,27 +422,58 @@ fn decode_sub_band_bitplanes(
         num_bitplanes as u8
     };
 
-    let sb_width = sub_band.rect.width() as usize;
+    let sb_rect = sub_band.rect;
+    let sb_width = sb_rect.width() as usize;
+    let sb_height = sb_rect.height() as usize;
+    let sb_area = sb_width * sb_height;
+    let sub_band_type = sub_band.sub_band_type;
+    let sub_band_coeffs = sub_band.coefficients.clone();
+    let precincts_range = sub_band.precincts.clone();
     let half_step = 0.5_f32 * dequantization_step;
 
-    for precinct in sub_band
-        .precincts
-        .clone()
-        .map(|idx| &storage.precincts[idx])
-    {
-        for code_block in precinct
-            .code_blocks
-            .clone()
-            .map(|idx| &storage.code_blocks[idx])
-        {
+    let mut sub_band_prezeroed = !storage.coefficients_dirty;
+    if !sub_band_prezeroed && sb_area > 0 {
+        let mut covered_area = 0_usize;
+        for precinct_idx in precincts_range.clone() {
+            for cb_idx in storage.precincts[precinct_idx].code_blocks.clone() {
+                let rect = storage.code_blocks[cb_idx].rect;
+                covered_area += rect.width() as usize * rect.height() as usize;
+            }
+        }
+        if covered_area < sb_area {
+            storage.coefficients[sub_band_coeffs.clone()].fill(0.0);
+            sub_band_prezeroed = true;
+        }
+    }
+
+    for precinct_idx in precincts_range {
+        let code_blocks_range = storage.precincts[precinct_idx].code_blocks.clone();
+        for cb_idx in code_blocks_range {
+            let code_block = &storage.code_blocks[cb_idx];
+            let cb_rect = code_block.rect;
+            let x_offset = (cb_rect.x0 - sb_rect.x0) as usize;
+            let y_offset = (cb_rect.y0 - sb_rect.y0) as usize;
+            let cb_w = cb_rect.width() as usize;
+            let cb_h = cb_rect.height() as usize;
+
             if code_block.number_of_coding_passes == 0 {
+                if !sub_band_prezeroed {
+                    zero_code_block_rect(
+                        &mut storage.coefficients[sub_band_coeffs.clone()],
+                        sb_width,
+                        x_offset,
+                        y_offset,
+                        cb_w,
+                        cb_h,
+                    );
+                }
                 continue;
             }
             cancel.check()?;
 
-            let used_fast = bitplane::decode(
+            let decode_result = bitplane::decode(
                 code_block,
-                sub_band.sub_band_type,
+                sub_band_type,
                 num_bitplanes,
                 &component_info.coding_style.parameters.code_block_style,
                 irreversible,
@@ -414,150 +483,77 @@ fn decode_sub_band_bitplanes(
                 header.strict,
             )?;
 
-            let x_offset = (code_block.rect.x0 - sub_band.rect.x0) as usize;
-            let y_offset = (code_block.rect.y0 - sub_band.rect.y0) as usize;
-            let base_store = &mut storage.coefficients[sub_band.coefficients.clone()];
+            let base_store = &mut storage.coefficients[sub_band_coeffs.clone()];
 
-            if used_fast {
-                let cb_w = tile_ctx.bit_plane_decode_context.width as usize;
-                let cb_h = tile_ctx.bit_plane_decode_context.height as usize;
-                let full_stripes = cb_h / 4;
-                let rem = cb_h % 4;
-                let stripe_coeffs = &tile_ctx.bit_plane_decode_context.stripe_coeffs;
-
-                if irreversible {
-                    #[inline(always)]
-                    fn to_f32_irrev(c: u32, half_step: f32) -> f32 {
-                        let mag = (c & 0x7FFF_FFFF) as i32;
-                        let signed = if (c as i32) < 0 { -mag } else { mag };
-                        (signed as f32) * half_step
-                    }
-
-                    for sy in 0..full_stripes {
-                        let y = y_offset + sy * 4;
-                        let row0_idx = y * sb_width + x_offset;
-                        let (r0, rest) = base_store[row0_idx..].split_at_mut(sb_width);
-                        let (r1, rest) = rest.split_at_mut(sb_width);
-                        let (r2, r3) = rest.split_at_mut(sb_width);
-                        let (r0, r1, r2, r3) = (
-                            &mut r0[..cb_w],
-                            &mut r1[..cb_w],
-                            &mut r2[..cb_w],
-                            &mut r3[..cb_w],
-                        );
-                        let stripe_slice = &stripe_coeffs[sy * cb_w * 4..(sy + 1) * cb_w * 4];
-                        for (x, c) in stripe_slice.chunks_exact(4).enumerate() {
-                            r0[x] = to_f32_irrev(c[0], half_step);
-                            r1[x] = to_f32_irrev(c[1], half_step);
-                            r2[x] = to_f32_irrev(c[2], half_step);
-                            r3[x] = to_f32_irrev(c[3], half_step);
-                        }
-                    }
-                    if rem > 0 {
-                        let y = y_offset + full_stripes * 4;
-                        let stripe_base = full_stripes * cb_w * 4;
-                        for lane in 0..rem {
-                            let row_idx = (y + lane) * sb_width + x_offset;
-                            for x in 0..cb_w {
-                                let c = stripe_coeffs[stripe_base + x * 4 + lane];
-                                base_store[row_idx + x] = to_f32_irrev(c, half_step);
-                            }
-                        }
-                    }
-                } else if !quantised {
-                    #[inline(always)]
-                    fn to_f32_rev_unit(c: u32) -> f32 {
-                        let mag = ((c & 0x7FFF_FFFF) >> 1) as i32;
-                        let signed = if (c as i32) < 0 { -mag } else { mag };
-                        signed as f32
-                    }
-
-                    for sy in 0..full_stripes {
-                        let y = y_offset + sy * 4;
-                        let row0_idx = y * sb_width + x_offset;
-                        let (r0, rest) = base_store[row0_idx..].split_at_mut(sb_width);
-                        let (r1, rest) = rest.split_at_mut(sb_width);
-                        let (r2, r3) = rest.split_at_mut(sb_width);
-                        let (r0, r1, r2, r3) = (
-                            &mut r0[..cb_w],
-                            &mut r1[..cb_w],
-                            &mut r2[..cb_w],
-                            &mut r3[..cb_w],
-                        );
-                        let stripe_slice = &stripe_coeffs[sy * cb_w * 4..(sy + 1) * cb_w * 4];
-                        for (x, c) in stripe_slice.chunks_exact(4).enumerate() {
-                            r0[x] = to_f32_rev_unit(c[0]);
-                            r1[x] = to_f32_rev_unit(c[1]);
-                            r2[x] = to_f32_rev_unit(c[2]);
-                            r3[x] = to_f32_rev_unit(c[3]);
-                        }
-                    }
-                    if rem > 0 {
-                        let y = y_offset + full_stripes * 4;
-                        let stripe_base = full_stripes * cb_w * 4;
-                        for lane in 0..rem {
-                            let row_idx = (y + lane) * sb_width + x_offset;
-                            for x in 0..cb_w {
-                                let c = stripe_coeffs[stripe_base + x * 4 + lane];
-                                base_store[row_idx + x] = to_f32_rev_unit(c);
-                            }
-                        }
-                    }
-                } else {
-                    #[inline(always)]
-                    fn to_f32_rev(c: u32, step: f32) -> f32 {
-                        let mag = ((c & 0x7FFF_FFFF) >> 1) as i32;
-                        let signed = if (c as i32) < 0 { -mag } else { mag };
-                        (signed as f32) * step
-                    }
-
-                    for sy in 0..full_stripes {
-                        let y = y_offset + sy * 4;
-                        let row0_idx = y * sb_width + x_offset;
-                        let row1_idx = row0_idx + sb_width;
-                        let row2_idx = row1_idx + sb_width;
-                        let row3_idx = row2_idx + sb_width;
-                        let stripe_base = sy * cb_w * 4;
-                        for x in 0..cb_w {
-                            let c = &stripe_coeffs[stripe_base + x * 4..stripe_base + x * 4 + 4];
-                            base_store[row0_idx + x] = to_f32_rev(c[0], dequantization_step);
-                            base_store[row1_idx + x] = to_f32_rev(c[1], dequantization_step);
-                            base_store[row2_idx + x] = to_f32_rev(c[2], dequantization_step);
-                            base_store[row3_idx + x] = to_f32_rev(c[3], dequantization_step);
-                        }
-                    }
-                    if rem > 0 {
-                        let y = y_offset + full_stripes * 4;
-                        let stripe_base = full_stripes * cb_w * 4;
-                        for lane in 0..rem {
-                            let row_idx = (y + lane) * sb_width + x_offset;
-                            for x in 0..cb_w {
-                                let c = stripe_coeffs[stripe_base + x * 4 + lane];
-                                base_store[row_idx + x] = to_f32_rev(c, dequantization_step);
-                            }
-                        }
+            match decode_result {
+                BitPlaneDecodeResult::Skipped => {
+                    if !sub_band_prezeroed {
+                        zero_code_block_rect(base_store, sb_width, x_offset, y_offset, cb_w, cb_h);
                     }
                 }
-            } else {
-                let mut base_idx = y_offset * sb_width + x_offset;
+                BitPlaneDecodeResult::Fast => {
+                    storage.coefficients_dirty = true;
+                    let cb_w = tile_ctx.bit_plane_decode_context.width as usize;
+                    let cb_h = tile_ctx.bit_plane_decode_context.height as usize;
+                    let stripe_coeffs = &tile_ctx.bit_plane_decode_context.stripe_coeffs;
 
-                for (coefficients, coefficient_states) in
-                    tile_ctx.bit_plane_decode_context.coefficient_rows()
-                {
-                    let out_row = &mut base_store[base_idx..];
-
-                    for ((output, coefficient), coefficient_state) in
-                        out_row.iter_mut().zip(coefficients).zip(coefficient_states)
-                    {
-                        *output = coefficient.reconstructed(
-                            coefficient_state,
-                            irreversible,
-                            component_info.roi_shift,
+                    if irreversible {
+                        dequantize_fast_code_block::<false, true>(
+                            stripe_coeffs,
+                            base_store,
+                            sb_width,
+                            x_offset,
+                            y_offset,
+                            cb_w,
+                            cb_h,
+                            half_step,
                         );
-                        *output *= dequantization_step;
+                    } else if !quantised {
+                        dequantize_fast_code_block::<true, false>(
+                            stripe_coeffs,
+                            base_store,
+                            sb_width,
+                            x_offset,
+                            y_offset,
+                            cb_w,
+                            cb_h,
+                            1.0,
+                        );
+                    } else {
+                        dequantize_fast_code_block::<true, true>(
+                            stripe_coeffs,
+                            base_store,
+                            sb_width,
+                            x_offset,
+                            y_offset,
+                            cb_w,
+                            cb_h,
+                            dequantization_step,
+                        );
                     }
+                }
+                BitPlaneDecodeResult::Slow => {
+                    storage.coefficients_dirty = true;
+                    let mut base_idx = y_offset * sb_width + x_offset;
 
-                    base_idx += sb_width;
+                    for (coefficients, coefficient_states) in
+                        tile_ctx.bit_plane_decode_context.coefficient_rows()
+                    {
+                        let out_row = &mut base_store[base_idx..];
+
+                        for ((output, coefficient), coefficient_state) in
+                            out_row.iter_mut().zip(coefficients).zip(coefficient_states)
+                        {
+                            *output = coefficient.reconstructed(
+                                coefficient_state,
+                                irreversible,
+                                component_info.roi_shift,
+                            );
+                            *output *= dequantization_step;
+                        }
+
+                        base_idx += sb_width;
+                    }
                 }
             }
         }
@@ -566,27 +562,101 @@ fn decode_sub_band_bitplanes(
     Ok(())
 }
 
+#[inline]
+fn zero_code_block_rect(
+    base_store: &mut [f32],
+    sb_width: usize,
+    x_offset: usize,
+    y_offset: usize,
+    cb_w: usize,
+    cb_h: usize,
+) {
+    if cb_w == 0 || cb_h == 0 {
+        return;
+    }
+    if cb_w == sb_width && x_offset == 0 {
+        let start = y_offset * sb_width;
+        base_store[start..start + cb_h * sb_width].fill(0.0);
+    } else {
+        for dy in 0..cb_h {
+            let row_start = (y_offset + dy) * sb_width + x_offset;
+            base_store[row_start..row_start + cb_w].fill(0.0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dequantize_fast_code_block<const SHIFT_RIGHT_1: bool, const SCALE: bool>(
+    stripe_coeffs: &[u32],
+    base_store: &mut [f32],
+    sb_width: usize,
+    x_offset: usize,
+    y_offset: usize,
+    cb_w: usize,
+    cb_h: usize,
+    step: f32,
+) {
+    let full_stripes = cb_h / 4;
+    let rem = cb_h % 4;
+
+    if full_stripes > 0 {
+        dispatch!(Level::new(), simd => {
+            for sy in 0..full_stripes {
+                let y = y_offset + sy * 4;
+                let row0_idx = y * sb_width + x_offset;
+                let (r0, rest) = base_store[row0_idx..].split_at_mut(sb_width);
+                let (r1, rest) = rest.split_at_mut(sb_width);
+                let (r2, r3) = rest.split_at_mut(sb_width);
+                let stripe_slice = &stripe_coeffs[sy * cb_w * 4..(sy + 1) * cb_w * 4];
+                math::dequantize_stripe_rows::<_, SHIFT_RIGHT_1, SCALE>(
+                    simd,
+                    stripe_slice,
+                    &mut r0[..cb_w],
+                    &mut r1[..cb_w],
+                    &mut r2[..cb_w],
+                    &mut r3[..cb_w],
+                    step,
+                );
+            }
+        });
+    }
+
+    if rem > 0 {
+        let y = y_offset + full_stripes * 4;
+        let stripe_base = full_stripes * cb_w * 4;
+        for lane in 0..rem {
+            let row_idx = (y + lane) * sb_width + x_offset;
+            let row = &mut base_store[row_idx..row_idx + cb_w];
+            for (x, dst) in row.iter_mut().enumerate() {
+                let c = stripe_coeffs[stripe_base + x * 4 + lane];
+                *dst = math::dequantize_coeff_scalar::<SHIFT_RIGHT_1, SCALE>(c, step);
+            }
+        }
+    }
+}
+
 fn apply_sign_shift(
     channel_data: &mut [ComponentData],
     component_infos: &[ComponentInfo],
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    use crate::math::{Level, dispatch, f32x8};
+    if channel_data.is_empty() {
+        return Ok(());
+    }
 
-    for (channel, component_info) in channel_data.iter_mut().zip(component_infos.iter()) {
-        cancel.check()?;
+    dispatch!(Level::new(), simd => {
+        for (channel, component_info) in channel_data.iter_mut().zip(component_infos.iter()) {
+            cancel.check()?;
 
-        let offset = (1_u32 << (component_info.size_info.precision - 1)) as f32;
-        dispatch!(Level::new(), simd => {
+            let offset = (1_u32 << (component_info.size_info.precision - 1)) as f32;
             let offset_v = f32x8::splat(simd, offset);
             for chunk in channel.container.as_chunks_mut::<8>().0 {
                 let v = f32x8::from_slice(simd, chunk);
                 (v + offset_v).store(chunk);
             }
-        });
-    }
-
-    Ok(())
+        }
+        Ok(())
+    })
 }
 
 fn store<'a>(
@@ -717,4 +787,228 @@ fn store<'a>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DecodeSettings, Image};
+    use alloc::vec;
+
+    /// Build a minimal raw J2K codestream (8-bit unsigned, Reversible 5/3, 0 decomp levels,
+    /// 1 layer, 16x16 code-blocks) with caller-provided per-tile packet payloads.
+    fn build_minimal_j2c(
+        width: u32,
+        height: u32,
+        tile_w: u32,
+        tile_h: u32,
+        num_comps: u16,
+        tile_packets: &[&[u8]],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        // SOC
+        out.extend_from_slice(&[0xFF, 0x4F]);
+        // SIZ
+        let siz_len = 38 + 3 * num_comps;
+        out.extend_from_slice(&[0xFF, 0x51]);
+        out.extend_from_slice(&siz_len.to_be_bytes());
+        out.extend_from_slice(&0_u16.to_be_bytes()); // Rsiz
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&0_u32.to_be_bytes()); // XOsiz
+        out.extend_from_slice(&0_u32.to_be_bytes()); // YOsiz
+        out.extend_from_slice(&tile_w.to_be_bytes());
+        out.extend_from_slice(&tile_h.to_be_bytes());
+        out.extend_from_slice(&0_u32.to_be_bytes()); // XTOsiz
+        out.extend_from_slice(&0_u32.to_be_bytes()); // YTOsiz
+        out.extend_from_slice(&num_comps.to_be_bytes());
+        for _ in 0..num_comps {
+            out.extend_from_slice(&[7, 1, 1]); // 8-bit unsigned, 1x1 subsampling
+        }
+        // COD
+        out.extend_from_slice(&[0xFF, 0x52]);
+        out.extend_from_slice(&12_u16.to_be_bytes());
+        out.push(0); // Scod
+        out.push(0); // LRCP
+        out.extend_from_slice(&1_u16.to_be_bytes()); // 1 layer
+        out.push(0); // no MCT
+        out.push(0); // 0 decomp levels
+        out.push(2); // cb width = 2^(2+2) = 16
+        out.push(2); // cb height = 2^(2+2) = 16
+        out.push(0); // cb style
+        out.push(1); // Reversible 5/3
+        // QCD (NoQuantization, 2 guard bits, LL0 exponent = 8)
+        out.extend_from_slice(&[0xFF, 0x5C]);
+        out.extend_from_slice(&4_u16.to_be_bytes());
+        out.push(2 << 5);
+        out.push(8 << 3);
+
+        for (tile_idx, payload) in tile_packets.iter().enumerate() {
+            let psot = (12 + 2 + payload.len()) as u32;
+            out.extend_from_slice(&[0xFF, 0x90]); // SOT
+            out.extend_from_slice(&10_u16.to_be_bytes());
+            out.extend_from_slice(&(tile_idx as u16).to_be_bytes());
+            out.extend_from_slice(&psot.to_be_bytes());
+            out.push(0); // TPsot
+            out.push(1); // TNsot
+            out.extend_from_slice(&[0xFF, 0x93]); // SOD
+            out.extend_from_slice(payload);
+        }
+        // EOC
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    #[test]
+    fn multi_tile_and_reused_context_zero_skipped_code_blocks() {
+        // Packet header 0xE2: non-zero=1, included=1, 0 missing bp=1, 1 pass=0, k=0, len=0b010 (2 bytes).
+        // Body [0x00, 0x00] produces non-zero significant coefficients in the cleanup pass.
+        let non_zero_pkt: &[u8] = &[0xE2, 0x00, 0x00];
+        let zero_pkt: &[u8] = &[0x00];
+
+        // 1) Multi-tile 16x8 image: Tile 0 (left 8x8) is non-zero; Tile 1 (right 8x8) is skipped.
+        let multi_tile = build_minimal_j2c(16, 8, 8, 8, 1, &[non_zero_pkt, zero_pkt]);
+        let img = Image::new(&multi_tile, &DecodeSettings::default()).unwrap();
+        let mut ctx = DecoderContext::default();
+        let decoded = img.decode(&mut ctx).unwrap();
+        let samples = decoded.components()[0].samples();
+        let mut left_nonzero = false;
+        for y in 0..8 {
+            for x in 0..8 {
+                if (samples[y * 16 + x] - 128.0).abs() > 0.0 {
+                    left_nonzero = true;
+                }
+            }
+            for x in 8..16 {
+                assert_eq!(
+                    samples[y * 16 + x],
+                    128.0,
+                    "stale data leaked into skipped tile 1 at ({x}, {y})"
+                );
+            }
+        }
+        assert!(left_nonzero, "expected non-zero samples in tile 0");
+
+        // 2) Reused DecoderContext across two single-tile images:
+        //    Image A has non-zero coefficients; Image B has skipped code-blocks (all zeros).
+        let img_a_bytes = build_minimal_j2c(8, 8, 8, 8, 1, &[non_zero_pkt]);
+        let img_b_bytes = build_minimal_j2c(8, 8, 8, 8, 1, &[zero_pkt]);
+
+        let img_a = Image::new(&img_a_bytes, &DecodeSettings::default()).unwrap();
+        let img_b = Image::new(&img_b_bytes, &DecodeSettings::default()).unwrap();
+
+        let mut reused_ctx = DecoderContext::default();
+        let dec_a = img_a.decode(&mut reused_ctx).unwrap();
+        assert!(
+            dec_a.components()[0]
+                .samples()
+                .iter()
+                .any(|&v| (v - 128.0).abs() > 0.0)
+        );
+
+        let dec_b_reused = img_b.decode(&mut reused_ctx).unwrap();
+        let mut fresh_ctx = DecoderContext::default();
+        let dec_b_fresh = img_b.decode(&mut fresh_ctx).unwrap();
+        assert_eq!(
+            dec_b_reused.components()[0].samples(),
+            dec_b_fresh.components()[0].samples()
+        );
+        assert!(
+            dec_b_reused.components()[0]
+                .samples()
+                .iter()
+                .all(|&v| v == 128.0),
+            "stale data leaked across reused DecoderContext"
+        );
+
+        // 3) Single-tile 3-component image: comp 0 non-zero, comp 1 skipped, comp 2 non-zero.
+        let mut three_comp_pkt = Vec::new();
+        three_comp_pkt.extend_from_slice(non_zero_pkt);
+        three_comp_pkt.extend_from_slice(zero_pkt);
+        three_comp_pkt.extend_from_slice(non_zero_pkt);
+        let rgb_bytes = build_minimal_j2c(8, 8, 8, 8, 3, &[&three_comp_pkt]);
+        let rgb_img = Image::new(&rgb_bytes, &DecodeSettings::default()).unwrap();
+        let dec_rgb = rgb_img.decode(&mut reused_ctx).unwrap();
+        assert!(
+            dec_rgb.components()[0]
+                .samples()
+                .iter()
+                .any(|&v| (v - 128.0).abs() > 0.0)
+        );
+        assert!(
+            dec_rgb.components()[1]
+                .samples()
+                .iter()
+                .all(|&v| v == 128.0),
+            "stale data leaked into skipped component 1"
+        );
+        assert!(
+            dec_rgb.components()[2]
+                .samples()
+                .iter()
+                .any(|&v| (v - 128.0).abs() > 0.0)
+        );
+    }
+
+    #[test]
+    fn fused_mct_sign_shift_matches_unfused() {
+        let len = 37;
+        let p0: Vec<f32> = (0..len).map(|i| (i as f32 * 3.0) - 50.0).collect();
+        let p1: Vec<f32> = (0..len).map(|i| (i as f32 * -2.0) + 30.0).collect();
+        let p2: Vec<f32> = (0..len).map(|i| (i as f32 * 1.5) - 20.0).collect();
+
+        // Construct a minimal 3-comp header via Image::new for both 5/3 and 9/7.
+        for transform_byte in [0_u8, 1_u8] {
+            let mut j2c = build_minimal_j2c(8, 8, 8, 8, 3, &[&[0x00, 0x00, 0x00]]);
+            // Patch COD wavelet transform byte (0 = 9/7, 1 = 5/3).
+            if let Some(pos) = j2c.windows(2).position(|w| w == [0xFF, 0x52]) {
+                j2c[pos + 13] = transform_byte;
+            }
+            let img = Image::new(&j2c, &DecodeSettings::default()).unwrap();
+            let make_comps = || {
+                vec![
+                    ComponentData {
+                        container: SimdBuffer::new(p0.clone()),
+                        bit_depth: 8,
+                    },
+                    ComponentData {
+                        container: SimdBuffer::new(p1.clone()),
+                        bit_depth: 8,
+                    },
+                    ComponentData {
+                        container: SimdBuffer::new(p2.clone()),
+                        bit_depth: 8,
+                    },
+                ]
+            };
+
+            let mut fused = make_comps();
+            let mut unfused = make_comps();
+            let cancel = Cancel(None);
+
+            mct::apply_inverse(
+                &mut fused,
+                &img.header.component_infos,
+                &img.header,
+                Some([128.0, 128.0, 128.0]),
+                cancel,
+            )
+            .unwrap();
+            mct::apply_inverse(
+                &mut unfused,
+                &img.header.component_infos,
+                &img.header,
+                None,
+                cancel,
+            )
+            .unwrap();
+            apply_sign_shift(&mut unfused, &img.header.component_infos, cancel).unwrap();
+
+            for c in 0..3 {
+                for (a, b) in fused[c].samples().iter().zip(unfused[c].samples()) {
+                    assert_eq!(a.to_bits(), b.to_bits());
+                }
+            }
+        }
+    }
 }
