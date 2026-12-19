@@ -1,5 +1,15 @@
 const DEFAULT_SITE_URL = 'https://evb-viewer.com';
+const DEFAULT_WEB_APP_URL = 'https://web.evb-viewer.com';
+const DEFAULT_GITHUB_OWNER = 'evb0110';
+const DEFAULT_GITHUB_REPO = 'evb-viewer';
 export const SEO_IMAGE_PATH = '/evb-viewer-seo.png';
+
+export interface ILandingLlmsTxtOptions {
+    readonly siteUrl: string;
+    readonly webAppUrl: string;
+    readonly githubOwner?: string;
+    readonly githubRepo?: string;
+}
 
 export function normalizeSiteUrl(siteUrl?: string): string {
     const trimmedSiteUrl = siteUrl?.trim() ?? '';
@@ -30,4 +40,56 @@ function normalizeCanonicalPath(path: string): string {
 export function buildAbsoluteUrl(siteUrl: string, path: string): string {
     const origin = normalizeSiteUrl(siteUrl);
     return new URL(normalizeCanonicalPath(path), `${origin}/`).toString();
+}
+
+export function buildLandingRobotsTxt(siteUrl: string): string {
+    const lines = ['User-agent: *', 'Allow: /', 'Disallow: /api/', '', `Sitemap: ${buildAbsoluteUrl(siteUrl, '/sitemap.xml')}`];
+    return `${lines.join('\n')}\n`;
+}
+
+export function buildLandingLlmsTxt(options: ILandingLlmsTxtOptions): string {
+    const siteUrl = normalizeSiteUrl(options.siteUrl);
+    const webAppUrl = normalizeSiteUrl(options.webAppUrl || DEFAULT_WEB_APP_URL);
+    const githubOwner = options.githubOwner?.trim() || DEFAULT_GITHUB_OWNER;
+    const githubRepo = options.githubRepo?.trim() || DEFAULT_GITHUB_REPO;
+    const repoBaseUrl = `https://github.com/${githubOwner}/${githubRepo}`;
+    const docsBlobBaseUrl = `${repoBaseUrl}/blob/main/docs/user`;
+
+    const lines = [
+        '# EVB Viewer',
+        '',
+        '> Local-first scanned-document workbench for PDF, DjVu, and image batches: native Rust scan cleanup (deskew, despeckle, binarize, crop, split spreads), offline Tesseract OCR in 36 languages including early printed books, full-text search, annotations saved in the PDF, page editing, and export to PDF, DOCX, PNG, JPG, and multi-page TIFF. Runs on macOS (Apple Silicon), Windows (x64 and ARM64), Linux (x64 and ARM64), Android, and in the browser. Free and MIT licensed; documents stay on device.',
+        '',
+        '## Site pages',
+        '',
+        `- [Home and installers](${buildAbsoluteUrl(siteUrl, '/')}): Overview and platform downloads for macOS, Windows, Linux, Android, and browser.`,
+        `- [Web app](${webAppUrl}): Run the same PDF, DjVu, scan-cleanup, and OCR workspace in a browser tab with no install or account.`,
+        `- [Features](${buildAbsoluteUrl(siteUrl, '/features')}): Scan cleanup, OCR, annotation, page editing, search, and export capabilities.`,
+        `- [Documentation](${buildAbsoluteUrl(siteUrl, '/docs')}): Reference guide for workspace navigation, panels, OCR, exports, and shortcuts.`,
+        `- [Tutorials](${buildAbsoluteUrl(siteUrl, '/tutorials')}): Short silent video and step-by-step guides for common PDF and scan workflows.`,
+        `- [Privacy](${buildAbsoluteUrl(siteUrl, '/privacy')}): On-device document processing and website analytics details.`,
+        '',
+        '## User guides',
+        '',
+        `- [Project README](${repoBaseUrl}/blob/main/README.md): Platform requirements, install matrix, and architecture summary.`,
+        `- [Formats, runtimes, and languages](${docsBlobBaseUrl}/formats-and-languages.md): Supported import/export formats, runtime differences, and all 36 OCR languages.`,
+        `- [What scans work](${docsBlobBaseUrl}/what-scans-work.md): Scan cleanup pipeline and OCR guidance for book scans and early print.`,
+        `- [In-app assistant](${docsBlobBaseUrl}/assistant.md): Optional desktop AI assistant (off by default) using your own provider account.`,
+        `- [Connecting an MCP client](${docsBlobBaseUrl}/mcp-clients.md): How external MCP clients such as Claude Code or Cursor connect to the desktop app.`,
+        '',
+        '## Local MCP server',
+        '',
+        '- Available in the desktop app only; off by default and enabled in Settings under external MCP.',
+        '- Binds to loopback only: `http://127.0.0.1:38671` for packaged builds (`evb_viewer`) and `http://127.0.0.1:38672` for development builds (`evb_viewer_dev`), or set `EVB_MCP_PORT`.',
+        '- Requires `Authorization: Bearer <token>`; the token is stored in `agent-mcp/bearer-token` inside the app user data directory or overridden via `EVB_MCP_TOKEN`.',
+        '- For stdio-only MCP clients, `scripts/evb-mcp-proxy.mjs` relays stdio JSON-RPC messages to the local HTTP endpoint.',
+        '',
+        '## Optional',
+        '',
+        `- [Sitemap](${buildAbsoluteUrl(siteUrl, '/sitemap.xml')}): Localized URLs across all supported landing-page languages.`,
+        `- [GitHub repository](${repoBaseUrl}): MIT-licensed source code and issue tracker.`,
+        `- [Latest releases](${repoBaseUrl}/releases/latest): Signed installers, SHA256SUMS, and build provenance.`,
+    ];
+
+    return `${lines.join('\n')}\n`;
 }

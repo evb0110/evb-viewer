@@ -154,6 +154,10 @@ export default defineNuxtConfig({
             prerender: true,
             headers: withLandingSecurityHeaders(),
         },
+        '/llms.txt': {
+            prerender: true,
+            headers: withLandingSecurityHeaders(),
+        },
         '/sitemap.xml': {
             prerender: true,
             headers: withLandingSecurityHeaders(),
