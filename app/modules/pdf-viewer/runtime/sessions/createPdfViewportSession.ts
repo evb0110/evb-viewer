@@ -240,7 +240,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     const zoomPresentation = createPdfZoomPresentation();
     watch(viewportWritePort.interactionEpochSignal, zoomPresentation.clear, { flush: 'sync' });
     let pinchPreview: ReturnType<typeof createPdfPinchPreview> = null;
-    let pendingPinchRelease: Promise<unknown> | null = null;
     function clearPinchPreview() {
         pinchPreview?.clear();
         pinchPreview = null;
@@ -255,7 +254,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     }
     function endZoomGesture() {
         clearPinchPreview();
-        pendingPinchRelease = null;
         clearZoomGestureSettleTimer();
         acceptingZoomGestureStep = false;
         if (isZoomGestureActive.value) {
@@ -278,7 +276,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
     }
     function markZoomGestureActivity(writeZoom?: () => void) {
-        pendingPinchRelease = null;
         if (writeZoom) {
             if (!isZoomGestureActive.value) {
                 isZoomGestureActive.value = true;
@@ -647,7 +644,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 return false;
             }
             pinchPreview = preview;
-            pendingPinchRelease = null;
             clearZoomGestureSettleTimer();
             isZoomGestureActive.value = true;
             pinch.signal.addEventListener(
@@ -666,14 +662,13 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                     const placement = singlePageScroll.relayout(() => {
                         runZoomGestureWrite(() => options.emitZoomState({ kind: 'custom', scale: zoom }));
                     }, anchor);
-                    if (isZoomGestureActive.value && !pinchPreview && zoomGestureSettleTimer === null) {
-                        pendingPinchRelease = placement;
-                        void placement.finally(() => {
-                            if (pendingPinchRelease === placement) {
-                                endZoomGesture();
-                            }
-                        });
-                    }
+                    // The fingers have lifted. Wait only for the zoomed layout and
+                    // anchor, unless a new pinch or wheel gesture has taken over.
+                    void placement.then(() => {
+                        if (!pinchPreview && zoomGestureSettleTimer === null) {
+                            endZoomGesture();
+                        }
+                    });
                 },
                 { once: true },
             );
