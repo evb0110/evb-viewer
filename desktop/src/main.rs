@@ -5,13 +5,11 @@
 //! with its window at X,Y on the display attached last when given. M04:
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 //! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
-//! [--script STEPS] [--pause MS] [--cycles N] FILE` reads the PDF in the
+//! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
 //! viewport. M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
-//! without a window; a DjVu file opens a summary window until the viewport
-//! reads DjVu.
+//! without a window.
 mod djvu;
 mod djvu_check;
-mod djvu_summary;
 mod engine;
 mod layout;
 mod ledger;
@@ -21,6 +19,7 @@ mod text_layout;
 mod tiles;
 mod view_check;
 mod viewport;
+mod viewport_djvu;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use std::path::PathBuf;
@@ -130,26 +129,9 @@ fn main() {
             }),
             ..Default::default()
         };
-        // A DjVu file opens M06's summary until the viewport reads DjVu.
-        let djvu_file = options.file.clone().filter(|file| djvu::is_djvu(file));
-        let opened: gpui::Task<Result<(), String>> = match djvu_file {
-            Some(file) => {
-                let window = cx.open_window(options_window, |_, cx| {
-                    cx.new(|cx| djvu_summary::DjvuSummary::new(file, cx))
-                });
-                cx.spawn(async move |_| {
-                    window.await.map(drop).map_err(|error| format!("{error:#}"))
-                })
-            }
-            None => {
-                let window = cx.open_window(options_window, |window, cx| {
-                    cx.new(|cx| viewport::Viewer::new(options, window, cx))
-                });
-                cx.spawn(async move |_| {
-                    window.await.map(drop).map_err(|error| format!("{error:#}"))
-                })
-            }
-        };
+        let opened = cx.open_window(options_window, |window, cx| {
+            cx.new(|cx| viewport::Viewer::new(options, window, cx))
+        });
         cx.spawn(async move |cx| {
             if let Err(error) = opened.await {
                 eprintln!("evb-viewer-next: cannot open a window: {error}");

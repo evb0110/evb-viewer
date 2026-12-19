@@ -1,4 +1,4 @@
-//! The PDF viewport (M05): one window reads one PDF in single or continuous
+//! The shared viewport: one window reads a PDF or DjVu in single or continuous
 //! mode with fit, zoom, jump and rotation. The planner (`layout`) places
 //! pages, `tiles` decides what to request and keep, the ledger bounds the
 //! bytes, and this view paints the tiles as GPUI images kept across paints.
@@ -11,6 +11,7 @@
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
 use crate::{
+    djvu,
     engine::{self, Error, Reply},
     layout::{
         self, Anchor, Geometry, LayoutInput, PageBox, Scroll, fit_height_scale, fit_width_scale,
@@ -19,6 +20,7 @@ use crate::{
     ledger::{Ledger, Policy},
     session::{Session, TileRequest},
     tiles::{self, Delivery, TileKey, Tiles},
+    viewport_djvu::{self, Djvu},
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
@@ -97,9 +99,92 @@ struct Document {
     pages: Vec<PageBox>,
     session: Session,
     tiles: Tiles<Arc<RenderImage>>,
-    slice: Value,
+    source: Source,
     appearance: u64,
     _pump: Task<()>,
+}
+
+impl Document {
+    fn upload(
+        &mut self,
+        generation: u64,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        ledger: &mut Ledger,
+    ) -> Result<(), Error> {
+        match self.tiles.delivered(generation, true, ledger) {
+            Delivery::Ready(key) if key.rect[2] == width && key.rect[3] == height => {
+                let buffer =
+                    image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| {
+                        Error::new("protocol", "a tile payload does not match its size")
+                    })?;
+                let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+                self.tiles.uploaded(&key, image);
+                Ok(())
+            }
+            Delivery::Ready(_) => Err(Error::new(
+                "protocol",
+                "a tile does not have the requested size",
+            )),
+            Delivery::Stale => Ok(()),
+            Delivery::Unexpected => Err(Error::new("protocol", "a tile answers no request")),
+        }
+    }
+}
+
+enum Source {
+    Pdf(Value),
+    Djvu(Djvu),
+}
+
+impl Source {
+    fn unavailable(&self, page: usize) -> bool {
+        matches!(self, Self::Djvu(view) if view.unavailable(page as u32))
+    }
+}
+
+struct Opened {
+    path: PathBuf,
+    revision: String,
+    pages: Vec<PageBox>,
+    session: Session,
+    source: Source,
+}
+
+impl Opened {
+    fn open(path: PathBuf, revision: String, slice: Value) -> Result<Self, Error> {
+        let (source, pages, session) = if djvu::is_djvu(&path) {
+            let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
+            let (view, pages) = Djvu::new(opened.document)?;
+            (Source::Djvu(view), pages, opened.session)
+        } else {
+            let sizes = engine::read_page_sizes(&path)?;
+            let pages = sizes
+                .pages
+                .iter()
+                .map(|page| PageBox {
+                    view_box: [
+                        page.x_points,
+                        page.y_points,
+                        page.x_points + page.width_points,
+                        page.y_points + page.height_points,
+                    ],
+                    rotation: layout::quarter(page.rotation),
+                    user_unit: page.user_unit,
+                })
+                .collect();
+            let session = Session::open(path.clone(), revision.clone())?;
+            (Source::Pdf(slice), pages, session)
+        };
+        Ok(Self {
+            path,
+            revision,
+            pages,
+            session,
+            source,
+        })
+    }
 }
 
 /// One page as this frame paints it.
@@ -318,6 +403,11 @@ impl Viewer {
         self.status = Status::Opening;
         self.next_document += 1;
         let id = self.next_document;
+        if djvu::is_djvu(&path) && self.options.edits.is_some() {
+            self.status = Status::Failed("Edits require a PDF".into());
+            cx.notify();
+            return;
+        }
         let slice = match &self.options.edits {
             None => json!({"intent": "display"}),
             Some(file) => {
@@ -345,29 +435,27 @@ impl Viewer {
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |time| time.as_nanos());
             let revision = format!("{}-{modified}", metadata.len());
-            let sizes = engine::read_page_sizes(&path)?;
-            let session = Session::open(path.clone(), revision.clone())?;
-            Ok::<_, Error>((path, revision, sizes, session))
+            Opened::open(path, revision, slice)
         });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, slice, opened, cx));
+            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
         })
         .detach();
         cx.notify();
     }
 
-    fn opened(
-        &mut self,
-        id: u64,
-        slice: Value,
-        opened: Result<(PathBuf, String, engine::PageSizes, Session), Error>,
-        cx: &mut Context<Self>,
-    ) {
+    fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
         if id != self.next_document {
             return;
         }
-        let (path, revision, sizes, mut session) = match opened {
+        let Opened {
+            path,
+            revision,
+            pages,
+            mut session,
+            source,
+        } = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 self.record(json!({"event": "open-failed", "error": error.to_string()}));
@@ -376,25 +464,14 @@ impl Viewer {
                 return;
             }
         };
-        let pages = sizes
-            .pages
-            .iter()
-            .map(|page| PageBox {
-                view_box: [
-                    page.x_points,
-                    page.y_points,
-                    page.x_points + page.width_points,
-                    page.y_points + page.height_points,
-                ],
-                rotation: layout::quarter(page.rotation),
-                user_unit: page.user_unit,
-            })
-            .collect::<Vec<_>>();
         let pump = match session.take_replies() {
             Some(replies) => self.pump(id, replies, cx),
             None => Task::ready(()),
         };
-        let appearance = tiles::digest(slice.to_string().as_bytes());
+        let appearance = match &source {
+            Source::Pdf(slice) => tiles::digest(slice.to_string().as_bytes()),
+            Source::Djvu(_) => 0,
+        };
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -410,7 +487,7 @@ impl Viewer {
             pages,
             session,
             tiles: Tiles::default(),
-            slice,
+            source,
             appearance,
             _pump: pump,
         });
@@ -436,8 +513,10 @@ impl Viewer {
             .spawn(move || {
                 for (epoch, mut reply) in replies {
                     // GPUI images are BGRA; the engine sends straight RGBA.
-                    if let Ok(Reply::Tile(tile)) = &mut reply {
-                        rgba_to_bgra(&mut tile.pixels);
+                    match &mut reply {
+                        Ok(Reply::Tile(tile)) => rgba_to_bgra(&mut tile.pixels),
+                        Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
+                        _ => {}
                     }
                     if sender.unbounded_send((epoch, reply)).is_err() {
                         break;
@@ -466,50 +545,84 @@ impl Viewer {
         let Some(reply) = document.session.accept(epoch, reply) else {
             return;
         };
-        let mut fault = None;
-        match reply {
-            Ok(Reply::Tile(tile)) => {
-                match document
-                    .tiles
-                    .delivered(tile.generation, true, &mut self.ledger)
-                {
-                    Delivery::Ready(key)
-                        if key.rect[2] == tile.width && key.rect[3] == tile.height =>
-                    {
-                        let bytes = tile.pixels;
-                        match image::RgbaImage::from_raw(tile.width, tile.height, bytes) {
-                            Some(buffer) => {
-                                let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                                document.tiles.uploaded(&key, image);
-                            }
-                            None => {
-                                fault = Some("a tile payload does not match its size".to_string())
-                            }
-                        }
-                    }
-                    Delivery::Ready(_) => {
-                        fault = Some("a tile does not have the requested size".into())
-                    }
-                    Delivery::Stale => {}
-                    Delivery::Unexpected => fault = Some("a tile answers no request".into()),
+        let result = match reply {
+            Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => document.upload(
+                tile.generation,
+                tile.width,
+                tile.height,
+                tile.pixels,
+                &mut self.ledger,
+            ),
+            Ok(Reply::DjvuTile(tile)) => {
+                let Source::Djvu(view) = &mut document.source else {
+                    self.restart("unexpected DjVu reply");
+                    return;
+                };
+                view.accept(document.tiles.pending(tile.generation), &tile)
+                    .and_then(|()| {
+                        document.upload(
+                            tile.generation,
+                            tile.rect[2],
+                            tile.rect[3],
+                            tile.pixels,
+                            &mut self.ledger,
+                        )
+                    })
+            }
+            Ok(Reply::Released) => {
+                if let Source::Djvu(view) = &mut document.source {
+                    view.counters.retained_bytes = 0;
+                    self.record(json!({"event":"djvu-released"}));
                 }
+                Ok(())
             }
             Ok(Reply::Failed { generation, error }) => {
+                let mut replan = false;
                 if let Some(generation) = generation {
+                    if let Source::Djvu(view) = &mut document.source
+                        && let Some(key) = document.tiles.pending(generation)
+                    {
+                        // Replan without a refused component instead of
+                        // retrying its tiles on every frame.
+                        view.refuse(key.page);
+                        replan = true;
+                    }
                     document
                         .tiles
                         .delivered(generation, false, &mut self.ledger);
                 }
                 self.record(json!({"event": "engine-error", "error": error.to_string()}));
+                if replan {
+                    cx.notify();
+                    return;
+                }
+                Ok(())
             }
-            Ok(_) => {}
-            Err(error) => fault = Some(error.to_string()),
+            Ok(Reply::Tile(_)) => Err(Error::new("protocol", "unexpected PDF tile")),
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            self.fault(&error.to_string(), cx);
         }
-        if let Some(fault) = fault {
-            self.restart(&fault);
-        }
-        self.send_requests();
+        self.send_requests(cx);
         cx.notify();
+    }
+
+    fn fault(&mut self, why: &str, cx: &mut Context<Self>) {
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)))
+        {
+            // A new process cannot establish that every component still
+            // belongs to the same revision. Never mix epochs in one cache.
+            self.close(cx);
+            self.status = Status::Failed(why.into());
+            self.record(json!({"event": "session-failed", "error": why}));
+        } else {
+            self.restart(why);
+        }
     }
 
     /// The view process ended or broke the protocol: everything in flight
@@ -527,6 +640,11 @@ impl Viewer {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         let Some(mut document) = self.document.take() else {
+            if matches!(self.status, Status::Opening) {
+                self.next_document += 1;
+                self.status = Status::Empty;
+                cx.notify();
+            }
             return;
         };
         document.tiles.close(&mut self.ledger);
@@ -820,7 +938,12 @@ impl Viewer {
 
     /// Lays out the page area, plans and requests tiles, and returns what
     /// to paint. Runs in the canvas prepaint with the area's real bounds.
-    fn prepare(&mut self, bounds: Bounds<Pixels>, scale_factor: f32) -> Frame {
+    fn prepare(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> Frame {
         let viewport = (
             f64::from(f32::from(bounds.size.width)),
             f64::from(f32::from(bounds.size.height)),
@@ -856,6 +979,7 @@ impl Viewer {
         if !settling {
             self.zoom_settles = None;
             self.plan(&placed, viewport, scale_factor);
+            self.send_requests(cx);
         }
         self.frame(&placed, bounds, scale_factor)
     }
@@ -902,6 +1026,9 @@ impl Viewer {
 
     fn key(&self, page: &Placed, rect: [u32; 4]) -> Option<TileKey> {
         let document = self.document.as_ref()?;
+        if document.source.unavailable(page.page) {
+            return None;
+        }
         Some(TileKey {
             document: document.id,
             revision: document.revision.clone(),
@@ -909,6 +1036,7 @@ impl Viewer {
             page: page.page as u32,
             rotation: page.rotation,
             scale: page.scale.to_bits(),
+            raster: page.raster,
             rect,
         })
     }
@@ -943,16 +1071,25 @@ impl Viewer {
             // Retired tiles gave their bytes back: try the refused ones.
             document.tiles.plan(wanted, &mut self.ledger);
         }
-        self.send_requests();
     }
 
-    fn send_requests(&mut self) {
+    fn send_requests(&mut self, cx: &mut Context<Self>) {
         let generation = self.generation;
         let Some(document) = self.document.as_mut() else {
             return;
         };
         let mut failed = None;
         while let Some(key) = document.tiles.next_request(generation, &self.ledger) {
+            let Source::Pdf(slice) = &document.source else {
+                if let Err(error) = document
+                    .session
+                    .render_djvu(viewport_djvu::request(&key, generation))
+                {
+                    failed = Some(error.to_string());
+                    break;
+                }
+                continue;
+            };
             let Some(page) = document.pages.get(key.page as usize - 1) else {
                 continue;
             };
@@ -970,7 +1107,7 @@ impl Viewer {
                 matrix,
                 width: key.rect[2],
                 height: key.rect[3],
-                slice: document.slice.clone(),
+                slice: slice.clone(),
             };
             if let Err(error) = document.session.render(request) {
                 failed = Some(error.to_string());
@@ -978,7 +1115,7 @@ impl Viewer {
             }
         }
         if let Some(error) = failed {
-            self.restart(&error);
+            self.fault(&error, cx);
         }
     }
 
@@ -1076,7 +1213,16 @@ impl Viewer {
         let Some(document) = &self.document else {
             return;
         };
-        if !document.tiles.at_rest() || self.planned.is_empty() {
+        if !document.tiles.at_rest() {
+            return;
+        }
+        if document.source.unavailable(self.page) {
+            self.rested = true;
+            self.record(json!({"event": "unavailable", "page": self.page}));
+            self.advance_script(cx);
+            return;
+        }
+        if self.planned.is_empty() {
             return;
         }
         self.rested = true;
@@ -1087,24 +1233,36 @@ impl Viewer {
             .iter()
             .filter_map(|page| {
                 let page_box = document.pages.get(page.page - 1)?;
-                let (matrix, _, _) = page_transform(
-                    page_box.view_box,
-                    page_box.user_unit,
-                    page.scale,
-                    page.rotation,
-                );
-                Some(json!({
+                let mut info = json!({
                     "page": page.page,
                     "device": [
                         page.origin.0 + (f64::from(self.origin.0) * sf).round() as i64,
                         page.origin.1 + (f64::from(self.origin.1) * sf).round() as i64,
                         page.raster.0, page.raster.1,
-                    ],
-                    "matrix": matrix,
-                }))
+                    ]
+                });
+                match &document.source {
+                    Source::Pdf(_) => {
+                        let (matrix, _, _) = page_transform(
+                            page_box.view_box,
+                            page_box.user_unit,
+                            page.scale,
+                            page.rotation,
+                        );
+                        info["matrix"] = json!(matrix);
+                    }
+                    Source::Djvu(view) if view.unavailable(page.page as u32) => {
+                        info["unavailable"] = json!(true)
+                    }
+                    Source::Djvu(_) => {
+                        info["sourcePixels"] = json!(&page_box.view_box[2..]);
+                        info["dpi"] = json!((72. / page_box.user_unit).round());
+                    }
+                }
+                Some(info)
             })
             .collect();
-        let line = json!({
+        let mut line = json!({
             "event": "rest",
             "document": document.id,
             "page": self.page,
@@ -1134,6 +1292,25 @@ impl Viewer {
                 .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
         });
+        if let Some(Document {
+            source: Source::Djvu(view),
+            session,
+            ..
+        }) = &mut self.document
+        {
+            let counts = view.counters;
+            line["djvu"] = json!({"epoch": counts.epoch, "componentReads": counts.component_reads,
+                "decodes": counts.decodes, "retainedBytes": counts.retained_bytes});
+            // The worker's conversion cache is separate from UI tile leases.
+            // Let tiles of a page share their decode, then shed excess RGB
+            // at rest against the section 5.5 decoder allowance.
+            if counts.retained_bytes > 40 << 20
+                && let Err(error) = session.release()
+            {
+                self.fault(&error.to_string(), cx);
+                return;
+            }
+        }
         self.record(line);
         self.advance_script(cx);
     }
@@ -1267,6 +1444,13 @@ impl Render for Viewer {
             Status::Open => {
                 let count = self.pages().len();
                 match self.entry.is_empty() {
+                    true if self
+                        .document
+                        .as_ref()
+                        .is_some_and(|doc| doc.source.unavailable(self.page)) =>
+                    {
+                        format!("Page {} of {count} unavailable", self.page).into()
+                    }
                     true => format!("Page {} of {count}", self.page).into(),
                     false => format!("Go to page {}▏ of {count}", self.entry).into(),
                 }
@@ -1371,7 +1555,7 @@ impl Render for Viewer {
                         let entity = entity.clone();
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
-                            entity.update(cx, |viewer, _| viewer.prepare(bounds, scale_factor))
+                            entity.update(cx, |viewer, cx| viewer.prepare(bounds, scale_factor, cx))
                         }
                     },
                     move |_, frame: Frame, window, cx| {

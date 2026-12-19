@@ -33,8 +33,10 @@ pub struct TileKey {
     pub page: u32,
     /// Page rotation plus view rotation, in degrees.
     pub rotation: u16,
-    /// Device pixels per PDF point, as `f64` bits.
+    /// Device pixels per point, as `f64` bits.
     pub scale: u64,
+    /// Exact post-rotation device grid used to resample a DjVu page.
+    pub raster: (u32, u32),
     /// Rectangle in the page raster: x, y, width, height in device pixels.
     pub rect: [u32; 4],
 }
@@ -52,6 +54,7 @@ impl TileKey {
             && self.page == other.page
             && self.rotation == other.rotation
             && self.scale == other.scale
+            && self.raster == other.raster
     }
 }
 
@@ -293,6 +296,15 @@ impl<I> Tiles<I> {
         Some(key)
     }
 
+    /// The view process replies in send order. A tile reply carries no
+    /// page number, so only its queued request can identify that page.
+    pub fn pending(&self, generation: u64) -> Option<&TileKey> {
+        self.in_flight
+            .iter()
+            .find(|(_, sent)| *sent == generation)
+            .map(|(key, _)| key)
+    }
+
     /// Accounts for a tile reply or a failure for `generation`. Requests of
     /// older generations still queued before it were answered and dropped
     /// by the session, so they are retired here.
@@ -489,6 +501,7 @@ mod tests {
             page,
             rotation: 0,
             scale: scale.to_bits(),
+            raster: (1536, 2048),
             rect: [x, 0, 512, 512],
         }
     }
