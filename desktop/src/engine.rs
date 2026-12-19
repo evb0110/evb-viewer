@@ -21,9 +21,14 @@ const MAX_REPLY_BYTES: u64 = 64 << 20;
 #[serde(rename_all = "camelCase")]
 pub struct PageSize {
     pub page_number: u32,
+    /// Origin of the crop box in PDF user space.
+    pub x_points: f64,
+    pub y_points: f64,
+    /// Crop box size before the page's /Rotate.
     pub width_points: f64,
     pub height_points: f64,
     pub rotation: i64,
+    pub user_unit: f64,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -113,10 +118,14 @@ fn parse_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
             .enumerate()
             .all(|(index, page)| page.page_number as usize == index + 1);
         let sized = sizes.pages.iter().all(|page| {
-            page.width_points.is_finite()
+            page.x_points.is_finite()
+                && page.y_points.is_finite()
+                && page.width_points.is_finite()
                 && page.height_points.is_finite()
                 && page.width_points > 0.0
                 && page.height_points > 0.0
+                && page.user_unit.is_finite()
+                && page.user_unit > 0.0
         });
         if sizes.page_count as usize != sizes.pages.len() || !numbered || !sized {
             return Err(Error::new("protocol", "inconsistent page-size reply"));

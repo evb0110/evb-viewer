@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 accesskit = "0.24"
+futures = "0.3"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 image = { version = "0.25", default-features = false }

@@ -1,0 +1,651 @@
+//! Tile identity and residency (section 5.3). A tile is one rectangle of a
+//! page raster at one exact device transform. Its key names everything the
+//! pixels depend on, so two requests with equal keys may share bytes and a
+//! key never outlives the open document it came from. The state machine
+//! charges the ledger before a request leaves and releases the charge only
+//! after the renderer has painted a frame without the tile.
+//!
+//! ```text
+//! unrequested → reserved → decoding → CPU ready → upload pending → visible
+//!                     ↘ stale / failed / cancelled → retire
+//! visible → retained only under reserve → reused or retired
+//! retire → wait for outstanding renderer references → release bytes and lease
+//! ```
+//!
+//! `I` is the presentation's image handle, kept across paints of the same
+//! bytes. Tests use `()`.
+use crate::ledger::{Lease, Ledger};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
+
+/// The pixels of a tile are a function of exactly these fields.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TileKey {
+    /// One open document. A reopen of the same path gets a new one.
+    pub document: u64,
+    pub revision: Arc<str>,
+    /// Digest of the slice options sent with the request, live edits
+    /// included (FNV-1a of their JSON text).
+    pub appearance: u64,
+    /// One-based page within the revision.
+    pub page: u32,
+    /// Page rotation plus view rotation, in degrees.
+    pub rotation: u16,
+    /// Device pixels per PDF point, as `f64` bits.
+    pub scale: u64,
+    /// Rectangle in the page raster: x, y, width, height in device pixels.
+    pub rect: [u32; 4],
+}
+
+impl TileKey {
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.rect[2]) * u64::from(self.rect[3]) * 4
+    }
+
+    /// The same page raster, any rectangle: tiles a paint may stand in for.
+    pub fn same_raster(&self, other: &Self) -> bool {
+        self.document == other.document
+            && self.revision == other.revision
+            && self.appearance == other.appearance
+            && self.page == other.page
+            && self.rotation == other.rotation
+            && self.scale == other.scale
+    }
+}
+
+pub fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The tiles of a `width`×`height` page raster that meet `visible` (x0, y0,
+/// x1, y1 in raster pixels), nearest the centre of `visible` first.
+pub fn grid(width: u32, height: u32, visible: [i64; 4], size: u32) -> Vec<[u32; 4]> {
+    let [x0, y0, x1, y1] = visible;
+    let size_i = i64::from(size);
+    let (x0, y0) = (x0.max(0), y0.max(0));
+    let (x1, y1) = (x1.min(i64::from(width)), y1.min(i64::from(height)));
+    if x0 >= x1 || y0 >= y1 {
+        return Vec::new();
+    }
+    let mut tiles = Vec::new();
+    for row in y0 / size_i..=(y1 - 1) / size_i {
+        for column in x0 / size_i..=(x1 - 1) / size_i {
+            let (x, y) = ((column * size_i) as u32, (row * size_i) as u32);
+            tiles.push([x, y, size.min(width - x), size.min(height - y)]);
+        }
+    }
+    let centre = ((x0 + x1) as f64 / 2.0, (y0 + y1) as f64 / 2.0);
+    let distance = |tile: &[u32; 4]| {
+        let dx = f64::from(tile[0]) + f64::from(tile[2]) / 2.0 - centre.0;
+        let dy = f64::from(tile[1]) + f64::from(tile[3]) / 2.0 - centre.1;
+        dx * dx + dy * dy
+    };
+    tiles.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+    tiles
+}
+
+#[derive(Debug)]
+enum State<I> {
+    /// Charged, request not sent yet.
+    Reserved,
+    /// Request sent; the view process owes a reply.
+    Decoding,
+    /// Pixels received, presentation image not made yet.
+    CpuReady,
+    /// Image made, not painted yet.
+    UploadPending(I),
+    Visible(I),
+    /// Painted before, not wanted by the current plan.
+    Retained(I),
+}
+
+#[derive(Debug)]
+struct Entry<I> {
+    state: State<I>,
+    lease: Lease,
+    wanted: bool,
+    /// Last frame that painted it, for retained eviction order.
+    painted: u64,
+}
+
+/// What a reply did to the cache.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The key the reply answers; make its image.
+    Ready(TileKey),
+    /// The tile is no longer wanted and was retired.
+    Stale,
+    /// The reply answers no request this cache sent.
+    Unexpected,
+}
+
+/// Counters the lanes report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub requests: u64,
+    pub delivered: u64,
+    pub stale: u64,
+    pub refused: u64,
+    pub evicted: u64,
+}
+
+#[derive(Debug)]
+pub struct Tiles<I> {
+    entries: HashMap<TileKey, Entry<I>>,
+    /// Requests in send order with their generation. The view process
+    /// answers in order; the session drops replies of older generations.
+    in_flight: VecDeque<(TileKey, u64)>,
+    /// Retired tiles waiting for a frame painted without them.
+    draining: Vec<(Option<I>, Lease, u64)>,
+    /// The wanted keys in priority order.
+    plan: Vec<TileKey>,
+    frame: u64,
+    pub counts: Counts,
+}
+
+impl<I> Default for Tiles<I> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            in_flight: VecDeque::new(),
+            draining: Vec::new(),
+            plan: Vec::new(),
+            frame: 0,
+            counts: Counts::default(),
+        }
+    }
+}
+
+impl<I> Tiles<I> {
+    /// Sets the tiles the viewport wants, most urgent first. Tiles already
+    /// held are reused, others are reserved while the ledger has room,
+    /// shedding retained tiles first. Unsent reservations no longer wanted
+    /// go back at once; a request in flight keeps its charge until its
+    /// reply arrives.
+    pub fn plan(&mut self, wanted: Vec<TileKey>, ledger: &mut Ledger) {
+        for entry in self.entries.values_mut() {
+            entry.wanted = false;
+        }
+        for key in &wanted {
+            if let Some(entry) = self.entries.get_mut(key) {
+                entry.wanted = true;
+            }
+        }
+        let unwanted: Vec<TileKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.wanted)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in unwanted {
+            let entry = self.entries.get_mut(&key).expect("listed");
+            match std::mem::replace(&mut entry.state, State::Reserved) {
+                State::Reserved => self.retire(&key, ledger),
+                State::Decoding => entry.state = State::Decoding,
+                State::CpuReady => entry.state = State::CpuReady,
+                State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
+                    entry.state = State::Retained(image)
+                }
+            }
+        }
+        let new: Vec<&TileKey> = wanted
+            .iter()
+            .filter(|key| !self.entries.contains_key(*key))
+            .collect();
+        let mut shed = false;
+        for (index, key) in new.iter().enumerate() {
+            let lease = match ledger.reserve(key.bytes()) {
+                Some(lease) => lease,
+                None if !shed => {
+                    shed = true;
+                    self.shed(new[index..].iter().map(|key| key.bytes()).sum(), ledger);
+                    match ledger.reserve(key.bytes()) {
+                        Some(lease) => lease,
+                        None => {
+                            self.counts.refused += 1;
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    self.counts.refused += 1;
+                    continue;
+                }
+            };
+            self.entries.insert(
+                (*key).clone(),
+                Entry {
+                    state: State::Reserved,
+                    lease,
+                    wanted: true,
+                    painted: 0,
+                },
+            );
+        }
+        self.plan = wanted;
+    }
+
+    /// Evicts retained tiles, least recently painted first, until the
+    /// bytes they will give back cover the `needed` bytes the ledger lacks.
+    /// A painted image goes back only after a frame without it, so the
+    /// reservations usually succeed at the next plan rather than now.
+    fn shed(&mut self, needed: u64, ledger: &mut Ledger) {
+        let shortfall = (ledger.cpu() + needed).saturating_sub(ledger.policy.cpu_bytes);
+        let mut coming = self
+            .draining
+            .iter()
+            .map(|(_, lease, _)| lease.cpu())
+            .sum::<u64>();
+        let mut retained: Vec<(u64, TileKey)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.state, State::Retained(_)))
+            .map(|(key, entry)| (entry.painted, key.clone()))
+            .collect();
+        retained.sort_by_key(|(painted, _)| *painted);
+        for (_, key) in retained {
+            if coming >= shortfall {
+                break;
+            }
+            coming += key.bytes();
+            self.retire(&key, ledger);
+            self.counts.evicted += 1;
+        }
+    }
+
+    fn retire(&mut self, key: &TileKey, ledger: &mut Ledger) {
+        let Some(entry) = self.entries.remove(key) else {
+            return;
+        };
+        match entry.state {
+            State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
+                self.draining.push((Some(image), entry.lease, self.frame))
+            }
+            _ => ledger.release(entry.lease),
+        }
+    }
+
+    /// The next request to send, if the policy allows one more in flight.
+    pub fn next_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
+        if self.in_flight.len() >= ledger.policy.in_flight {
+            return None;
+        }
+        let key = self
+            .plan
+            .iter()
+            .find(|key| {
+                self.entries
+                    .get(*key)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved))
+            })?
+            .clone();
+        self.entries.get_mut(&key).expect("found").state = State::Decoding;
+        self.in_flight.push_back((key.clone(), generation));
+        self.counts.requests += 1;
+        Some(key)
+    }
+
+    /// Accounts for a tile reply or a failure for `generation`. Requests of
+    /// older generations still queued before it were answered and dropped
+    /// by the session, so they are retired here.
+    pub fn delivered(&mut self, generation: u64, ok: bool, ledger: &mut Ledger) -> Delivery {
+        while self
+            .in_flight
+            .front()
+            .is_some_and(|(_, sent)| *sent < generation)
+        {
+            let (key, _) = self.in_flight.pop_front().expect("front");
+            self.counts.stale += 1;
+            self.retire(&key, ledger);
+        }
+        let Some((key, sent)) = self.in_flight.front().cloned() else {
+            return Delivery::Unexpected;
+        };
+        if sent != generation {
+            return Delivery::Unexpected;
+        }
+        self.in_flight.pop_front();
+        let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
+        if !ok || !wanted {
+            self.counts.stale += u64::from(ok);
+            self.retire(&key, ledger);
+            return Delivery::Stale;
+        }
+        self.counts.delivered += 1;
+        self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
+        Delivery::Ready(key)
+    }
+
+    /// The view process ended: no reply will come for anything in flight.
+    pub fn lost_in_flight(&mut self, ledger: &mut Ledger) {
+        while let Some((key, _)) = self.in_flight.pop_front() {
+            self.retire(&key, ledger);
+        }
+    }
+
+    /// Attaches the presentation image made from a ready tile.
+    pub fn uploaded(&mut self, key: &TileKey, image: I) {
+        if let Some(entry) = self.entries.get_mut(key)
+            && matches!(entry.state, State::CpuReady)
+        {
+            entry.state = State::UploadPending(image);
+        }
+    }
+
+    /// The image to paint for a wanted key, if it has one.
+    pub fn image(&self, key: &TileKey) -> Option<&I> {
+        match &self.entries.get(key)?.state {
+            State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
+                Some(image)
+            }
+            _ => None,
+        }
+    }
+
+    /// Retained tiles of the raster of `key` at other scales, to paint
+    /// under the wanted tiles until they arrive.
+    pub fn stand_ins<'a>(
+        &'a self,
+        page: &'a TileKey,
+    ) -> impl Iterator<Item = (&'a TileKey, &'a I)> {
+        self.entries
+            .iter()
+            .filter_map(move |(key, entry)| match &entry.state {
+                State::Retained(image)
+                    if key.document == page.document
+                        && key.revision == page.revision
+                        && key.appearance == page.appearance
+                        && key.page == page.page
+                        && key.rotation == page.rotation
+                        && key.scale != page.scale =>
+                {
+                    Some((key, image))
+                }
+                _ => None,
+            })
+    }
+
+    /// Records that `key` was painted in the current frame. The first paint
+    /// charges its GPU copy.
+    pub fn painted(&mut self, key: &TileKey, ledger: &mut Ledger) {
+        let frame = self.frame;
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        entry.painted = frame;
+        entry.state = match std::mem::replace(&mut entry.state, State::Reserved) {
+            State::UploadPending(image) => {
+                ledger.charge_gpu(&mut entry.lease, key.bytes());
+                State::Visible(image)
+            }
+            State::Retained(image) if entry.wanted => State::Visible(image),
+            state => state,
+        };
+    }
+
+    /// Ends a painted frame. Tiles retired before the previous frame are no
+    /// longer referenced by the renderer: their images drop and their
+    /// leases go back. Returns the images to drop from the window.
+    pub fn frame_painted(&mut self, ledger: &mut Ledger) -> Vec<I> {
+        self.frame += 1;
+        let frame = self.frame;
+        let mut dropped = Vec::new();
+        let mut index = 0;
+        while index < self.draining.len() {
+            if self.draining[index].2 + 1 < frame {
+                let (image, lease, _) = self.draining.swap_remove(index);
+                ledger.release(lease);
+                dropped.extend(image);
+            } else {
+                index += 1;
+            }
+        }
+        dropped
+    }
+
+    /// Retires every tile, for closing the document. Requests in flight are
+    /// released too: the caller ends their view process first.
+    pub fn close(&mut self, ledger: &mut Ledger) {
+        self.lost_in_flight(ledger);
+        let keys: Vec<TileKey> = self.entries.keys().cloned().collect();
+        for key in keys {
+            self.retire(&key, ledger);
+        }
+        self.plan.clear();
+    }
+
+    /// Every wanted tile is painted and nothing is in flight or waiting.
+    pub fn at_rest(&self) -> bool {
+        self.in_flight.is_empty()
+            && self.plan.iter().all(|key| {
+                self.entries
+                    .get(key)
+                    .is_none_or(|entry| matches!(entry.state, State::Visible(_)))
+            })
+    }
+
+    /// Wanted keys that could not be reserved.
+    pub fn missing(&self) -> usize {
+        self.plan
+            .iter()
+            .filter(|key| !self.entries.contains_key(*key))
+            .count()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn draining(&self) -> usize {
+        self.draining.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::Policy;
+
+    fn key(document: u64, page: u32, scale: f64, x: u32) -> TileKey {
+        TileKey {
+            document,
+            revision: "r1".into(),
+            appearance: 0,
+            page,
+            rotation: 0,
+            scale: scale.to_bits(),
+            rect: [x, 0, 512, 512],
+        }
+    }
+
+    fn ledger() -> Ledger {
+        Ledger::new(Policy::CONSTRAINED)
+    }
+
+    /// Requests and delivers every wanted tile, then paints two frames.
+    fn settle(tiles: &mut Tiles<u32>, ledger: &mut Ledger, generation: u64) {
+        while let Some(key) = tiles.next_request(generation, ledger) {
+            assert_eq!(
+                tiles.delivered(generation, true, ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 0);
+        }
+        paint(tiles, ledger);
+    }
+
+    fn paint(tiles: &mut Tiles<u32>, ledger: &mut Ledger) {
+        let plan = tiles.plan.clone();
+        for key in &plan {
+            tiles.painted(key, ledger);
+        }
+        tiles.frame_painted(ledger);
+    }
+
+    #[test]
+    fn grid_covers_the_visible_part_nearest_the_centre_first() {
+        let tiles = grid(1000, 700, [100, -50, 900, 600], 512);
+        assert_eq!(
+            tiles,
+            vec![
+                [0, 0, 512, 512],
+                [512, 0, 488, 512],
+                [0, 512, 512, 188],
+                [512, 512, 488, 188]
+            ]
+        );
+        assert!(grid(1000, 700, [1000, 0, 1200, 100], 512).is_empty());
+        let centred = grid(2048, 512, [512, 0, 1536, 512], 256);
+        assert_eq!(centred.len(), 8);
+        assert!(centred.iter().all(|tile| (512..1536).contains(&tile[0])));
+    }
+
+    #[test]
+    fn a_retired_tile_releases_its_lease_after_a_frame_without_it() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(vec![key(1, 1, 1.0, 0)], &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        assert!(tiles.at_rest());
+        assert_eq!((ledger.cpu(), ledger.gpu()), (1 << 20, 1 << 20));
+        tiles.plan(Vec::new(), &mut ledger);
+        // Retained under reserve: still charged.
+        assert_eq!(ledger.cpu(), 1 << 20);
+        tiles.close(&mut ledger);
+        assert_eq!(tiles.frame_painted(&mut ledger), Vec::<u32>::new());
+        assert_eq!(tiles.frame_painted(&mut ledger), vec![0]);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_full_ledger_sheds_retained_tiles_before_refusing_visible_ones() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 3 << 20,
+            gpu_bytes: 3 << 20,
+            in_flight: 1,
+        });
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(
+            (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect(),
+            &mut ledger,
+        );
+        settle(&mut tiles, &mut ledger, 1);
+        let at_2: Vec<TileKey> = (0..4).map(|x| key(1, 1, 2.0, x * 512)).collect();
+        tiles.plan(at_2.clone(), &mut ledger);
+        // The painted tiles go back only after a frame without them.
+        assert_eq!((tiles.counts.evicted, tiles.missing()), (3, 4));
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.plan(at_2, &mut ledger);
+        assert_eq!((tiles.counts.evicted, tiles.missing()), (3, 1));
+        assert_eq!(ledger.cpu(), 3 << 20);
+    }
+
+    /// Section 3.6 row 1: open A, request tile 3, close A, open B at the
+    /// same path, A's tile arrives. B's pixels only, A's lease released,
+    /// nothing of A shown.
+    #[test]
+    fn race_row_1_a_late_tile_of_a_closed_document_never_reaches_its_successor() {
+        let mut ledger = ledger();
+        let mut a = Tiles::<u32>::default();
+        let a3 = key(1, 3, 1.0, 0);
+        a.plan(vec![a3.clone()], &mut ledger);
+        assert_eq!(a.next_request(1, &ledger), Some(a3.clone()));
+        a.close(&mut ledger);
+        drop(a);
+        assert!(
+            ledger.is_empty(),
+            "closing A gives its in-flight lease back"
+        );
+        // B is the same path and revision text, but a new open document.
+        let mut b = Tiles::<u32>::default();
+        let b3 = key(2, 3, 1.0, 0);
+        assert_ne!(a3, b3);
+        b.plan(vec![b3.clone()], &mut ledger);
+        // A's tile cannot be taken for B's request: B has sent nothing.
+        assert_eq!(b.delivered(1, true, &mut ledger), Delivery::Unexpected);
+        assert!(b.image(&b3).is_none());
+        assert_eq!(b.next_request(1, &ledger), Some(b3.clone()));
+        assert_eq!(
+            b.delivered(1, true, &mut ledger),
+            Delivery::Ready(b3.clone())
+        );
+        b.uploaded(&b3, 7);
+        assert_eq!(b.image(&b3), Some(&7));
+        assert_eq!(b.stand_ins(&b3).count(), 0);
+        assert_eq!(ledger.cpu(), b3.bytes());
+    }
+
+    /// Section 3.6 row 2, the residency half: zoom 100 → 210 → 100 before
+    /// the middle draw completes. The tiles of 100% are reused, never
+    /// reserved twice, and the late 210% tile is retired with its lease.
+    #[test]
+    fn race_row_2_a_reversed_zoom_reuses_tiles_and_retires_the_late_one() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let at_100: Vec<TileKey> = (0..2).map(|x| key(1, 1, 2.0, x * 512)).collect();
+        tiles.plan(at_100.clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        let held = ledger.cpu();
+        let at_210: Vec<TileKey> = (0..4).map(|x| key(1, 1, 4.2, x * 512)).collect();
+        tiles.plan(at_210.clone(), &mut ledger);
+        assert_eq!(tiles.next_request(2, &ledger), Some(at_210[0].clone()));
+        tiles.plan(at_100.clone(), &mut ledger);
+        assert_eq!(
+            ledger.cpu(),
+            held + at_210[0].bytes(),
+            "only the request in flight is extra"
+        );
+        assert_eq!(tiles.next_request(3, &ledger), None, "one in flight");
+        assert_eq!(tiles.delivered(2, true, &mut ledger), Delivery::Stale);
+        assert_eq!(ledger.cpu(), held);
+        assert_eq!(
+            tiles.next_request(3, &ledger),
+            None,
+            "nothing to fetch again"
+        );
+        paint(&mut tiles, &mut ledger);
+        assert!(tiles.at_rest());
+        assert_eq!(tiles.counts.requests, 3);
+        assert_eq!(tiles.len(), 2);
+    }
+
+    #[test]
+    fn replies_the_session_dropped_are_retired_when_a_newer_one_arrives() {
+        let mut ledger = Ledger::new(Policy {
+            in_flight: 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let old = key(1, 1, 1.0, 0);
+        tiles.plan(vec![old.clone()], &mut ledger);
+        tiles.next_request(1, &ledger);
+        let new = key(1, 2, 1.0, 0);
+        tiles.plan(vec![new.clone()], &mut ledger);
+        tiles.next_request(2, &ledger);
+        // The generation-1 reply was dropped by the session.
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(new.clone())
+        );
+        assert_eq!(tiles.counts.stale, 1);
+        assert_eq!(ledger.cpu(), new.bytes());
+    }
+
+    #[test]
+    fn a_failed_request_and_a_lost_process_give_their_leases_back() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(vec![key(1, 1, 1.0, 0), key(1, 1, 1.0, 512)], &mut ledger);
+        tiles.next_request(1, &ledger);
+        assert_eq!(tiles.delivered(1, false, &mut ledger), Delivery::Stale);
+        tiles.next_request(1, &ledger);
+        tiles.lost_in_flight(&mut ledger);
+        tiles.close(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+}

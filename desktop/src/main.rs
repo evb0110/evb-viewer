@@ -4,103 +4,21 @@
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
 //! with its window at X,Y on the display attached last when given. M04:
 //! `--view-check FILE LOG` runs the view-session checks without a window.
+//! M05: `[--log LOG] [--tile N] [--size WxH] [--at X,Y] [--edits SLICE]
+//! [--script STEPS] [--pause MS] [--cycles N] FILE` reads the PDF in the
+//! viewport.
 mod engine;
+mod layout;
+mod ledger;
 mod probe;
 mod session;
 mod text_layout;
+mod tiles;
 mod view_check;
+mod viewport;
 
-use gpui::{
-    App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
-};
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use std::path::PathBuf;
-
-enum State {
-    Usage,
-    Reading,
-    Read(engine::PageSizes),
-    Failed(engine::Error),
-}
-
-struct Viewer {
-    file: Option<PathBuf>,
-    state: State,
-}
-
-impl Viewer {
-    fn new(file: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let Some(path) = file.clone() else {
-            return Self {
-                file,
-                state: State::Usage,
-            };
-        };
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { engine::read_page_sizes(&path) })
-                .await;
-            let _ = this.update(cx, |viewer, cx| {
-                viewer.state = match result {
-                    Ok(sizes) => State::Read(sizes),
-                    Err(error) => State::Failed(error),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-        Self {
-            file,
-            state: State::Reading,
-        }
-    }
-
-    fn lines(&self) -> Vec<SharedString> {
-        let mut lines: Vec<SharedString> = Vec::new();
-        if let Some(file) = &self.file {
-            lines.push(file.display().to_string().into());
-        }
-        match &self.state {
-            State::Usage => lines.push("Usage: evb-viewer-next FILE".into()),
-            State::Reading => lines.push("Reading page sizes…".into()),
-            State::Failed(error) => lines.push(format!("Engine error {error}").into()),
-            State::Read(sizes) => {
-                lines.push(format!("Pages: {}", sizes.page_count).into());
-                for page in &sizes.pages {
-                    let rotation = match page.rotation {
-                        0 => String::new(),
-                        degrees => format!(", rotated {degrees}°"),
-                    };
-                    lines.push(
-                        format!(
-                            "Page {}: {} × {} pt{rotation}",
-                            page.page_number, page.width_points, page.height_points
-                        )
-                        .into(),
-                    );
-                }
-            }
-        }
-        lines
-    }
-}
-
-impl Render for Viewer {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("viewer")
-            .size_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_4()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x1f1f1f))
-            .children(self.lines().into_iter().map(|line| div().child(line)))
-    }
-}
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -124,7 +42,66 @@ fn main() {
         }
         return;
     }
-    let file = first.map(PathBuf::from);
+    let mut options = viewport::Options {
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+    };
+    let mut at = None;
+    let mut window_size = (1000.0, 800.0);
+    let mut next = first;
+    while let Some(arg) = next {
+        let mut value = || args.next().and_then(|value| value.into_string().ok());
+        match arg.to_str() {
+            Some("--log") => options.log = value().map(PathBuf::from),
+            Some("--edits") => options.edits = value().map(PathBuf::from),
+            Some("--tile") => {
+                options.tile = value()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(512)
+                    .clamp(64, 4096)
+            }
+            Some("--cycles") => {
+                options.cycles = value().and_then(|v| v.parse().ok());
+                options.script = viewport::Step::cycles(options.cycles.unwrap_or(0));
+            }
+            Some("--script") => {
+                options.script = value()
+                    .unwrap_or_default()
+                    .split(',')
+                    .filter_map(viewport::Step::parse)
+                    .collect();
+            }
+            Some("--pause") => {
+                let millis = value().and_then(|v| v.parse().ok()).unwrap_or(0);
+                options.pause = std::time::Duration::from_millis(millis);
+            }
+            Some("--at") => {
+                at = value().and_then(|v| {
+                    let (x, y) = v.split_once(',')?;
+                    Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))
+                });
+            }
+            Some("--size") => {
+                if let Some((w, h)) = value().as_deref().and_then(|v| v.split_once('x')) {
+                    window_size = (w.parse().unwrap_or(1000.0), h.parse().unwrap_or(800.0));
+                }
+            }
+            _ => options.file = Some(PathBuf::from(arg)),
+        }
+        next = args.next();
+    }
+    // A panic unwinding out of an AppKit callback becomes a crash dialog;
+    // the viewer exits instead, as the probe does.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        std::process::exit(70);
+    }));
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -132,19 +109,32 @@ fn main() {
             }
         })
         .detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(560.0), px(420.0)),
-                cx,
-            ))),
+        let window_size = size(px(window_size.0), px(window_size.1));
+        // GPUI gives display-local bounds, so `--at` places the window on the
+        // display attached last: an agent's virtual display, never the
+        // user's screen.
+        let placed = at.and_then(|(x, y)| {
+            let display = cx.displays().into_iter().last()?;
+            Some((
+                display.id(),
+                Bounds::new(gpui::point(px(x), px(y)), window_size),
+            ))
+        });
+        let options_window = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(match placed {
+                Some((_, bounds)) => bounds,
+                None => Bounds::centered(None, window_size, cx),
+            })),
+            display_id: placed.map(|(id, _)| id),
             titlebar: Some(TitlebarOptions {
                 title: Some("EVB Viewer Next".into()),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let window = cx.open_window(options, |_, cx| cx.new(|cx| Viewer::new(file, cx)));
+        let window = cx.open_window(options_window, |window, cx| {
+            cx.new(|cx| viewport::Viewer::new(options, window, cx))
+        });
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
                 eprintln!("evb-viewer-next: cannot open a window: {error:#}");

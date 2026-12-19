@@ -33,7 +33,8 @@ pub struct Session {
     /// The newest view generation asked for.
     generation: u64,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
-    replies: mpsc::Receiver<(u64, Result<Reply, Error>)>,
+    /// Absent once a caller has taken the stream to wait on it elsewhere.
+    replies: Option<mpsc::Receiver<(u64, Result<Reply, Error>)>>,
 }
 
 impl Session {
@@ -46,7 +47,7 @@ impl Session {
             epoch: 0,
             generation: 0,
             sender,
-            replies,
+            replies: Some(replies),
         };
         session.start()?;
         Ok(session)
@@ -117,17 +118,36 @@ impl Session {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let (epoch, reply) = self.replies.recv_timeout(left).ok()?;
-            if !wanted(self.epoch, self.generation, epoch, &reply) {
-                continue;
+            let (epoch, reply) = self.replies.as_ref()?.recv_timeout(left).ok()?;
+            if let Some(reply) = self.accept(epoch, reply) {
+                return Some(reply);
             }
-            if reply.is_err()
-                && let Some(process) = self.process.take()
-            {
-                let _ = process.kill();
-            }
-            return Some(reply);
         }
+    }
+
+    /// Hands the raw reply stream to a caller that waits on it off the UI
+    /// thread and passes each reply back through `accept`. `next` returns
+    /// nothing afterwards.
+    pub fn take_replies(&mut self) -> Option<mpsc::Receiver<(u64, Result<Reply, Error>)>> {
+        self.replies.take()
+    }
+
+    /// Filters one raw reply: `None` when the session no longer wants it.
+    /// An error means the process ended or broke the protocol, and it is gone.
+    pub fn accept(
+        &mut self,
+        epoch: u64,
+        reply: Result<Reply, Error>,
+    ) -> Option<Result<Reply, Error>> {
+        if !wanted(self.epoch, self.generation, epoch, &reply) {
+            return None;
+        }
+        if reply.is_err()
+            && let Some(process) = self.process.take()
+        {
+            let _ = process.kill();
+        }
+        Some(reply)
     }
 
     /// Ends the session and returns once its engine process is gone.
