@@ -23,7 +23,7 @@
  */
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, loadavg, release, totalmem } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -125,16 +125,19 @@ function laneName() {
     return `${os}-${arch()}`;
 }
 
+/**
+ * Sizes come from the working tree, not `git ls-tree -l`: in CI's blobless
+ * sparse checkout that reads every excluded blob over the network.
+ */
 function locateFixture(fixture: ICaseFixture) {
-    const listing = execFileSync('git', ['ls-tree', '-r', '-l', 'HEAD'], {
+    const listing = execFileSync('git', ['ls-files', '-z'], {
         cwd: projectRoot,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
     });
-    for (const line of listing.split('\n')) {
-        const match = /^\d+ blob [0-9a-f]+\s+(\d+)\t(.+)$/u.exec(line);
-        if (match?.[1] && match[2] && Number(match[1]) === fixture.bytes) {
-            const path = join(projectRoot, match[2]);
+    for (const file of listing.split('\0')) {
+        const path = join(projectRoot, file);
+        if (file && statSync(path, { throwIfNoEntry: false })?.size === fixture.bytes) {
             if (createHash('sha256').update(readFileSync(path)).digest('hex') === fixture.sha256) {
                 return path;
             }
