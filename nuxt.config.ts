@@ -281,6 +281,11 @@ export default defineNuxtConfig({
         // fails a build whose route shells preload a worker script.
         'build:manifest': (manifest) => {
             for (const chunk of Object.values(manifest)) {
+                // Nightly and its temporary previews get frequent cold loads.
+                // Wait for an open or another user action to fetch lazy features.
+                if (isNoIndexBuild) {
+                    chunk.prefetch = false;
+                }
                 for (const asset of chunk.assets ?? []) {
                     const resource = manifest[asset];
                     if (resource?.resourceType === 'script') {
@@ -668,6 +673,18 @@ export default defineNuxtConfig({
                                 name: 'vendor-vueuse',
                                 test: /node_modules[\\/]@vueuse[\\/]core[\\/]/,
                             },
+                            // Group only shared startup modules. Pulling dependencies
+                            // recursively would also move lazy code into this chunk.
+                            ...(isNoIndexBuild
+                                ? [
+                                      {
+                                          name: 'viewer-startup',
+                                          tags: ['$initial' as const],
+                                          minShareCount: 2,
+                                          includeDependenciesRecursively: false,
+                                      },
+                                  ]
+                                : []),
                         ],
                     },
                 },
