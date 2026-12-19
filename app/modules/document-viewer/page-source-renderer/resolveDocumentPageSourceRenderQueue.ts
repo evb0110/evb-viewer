@@ -2,7 +2,6 @@ export interface IDocumentPageSourceRenderQueueInput {
     bufferPages: readonly number[];
     concurrency: number;
     currentPage: number;
-    guardRadius: number;
     inFlightPages: readonly number[];
     mountedPages: readonly number[];
     needsRender: (pageNumber: number) => boolean;
@@ -30,29 +29,31 @@ export function resolveDocumentPageSourceRenderQueue(input: IDocumentPageSourceR
               : false;
     const leadingEdge =
         input.preferredDirection < 0 ? (input.visiblePages.at(0) ?? input.currentPage) : (input.visiblePages.at(-1) ?? input.currentPage);
-    const rankPage = (pageNumber: number) => {
+    // Ranks compare by tier, then distance: the reader's page, the rest of the
+    // viewport, read-ahead nearest the leading edge, then everything else.
+    // A decoder that renders one page at a time paints what is on screen first.
+    const rankPage = (pageNumber: number): readonly [number, number] => {
         if (pageNumber === input.currentPage && !currentPageIsOutsideVisibleBand) {
-            return 0;
+            return [0, 0];
+        }
+        if (visiblePageSet.has(pageNumber)) {
+            return [pageNumber === input.currentPage ? 2 : 1, Math.abs(pageNumber - input.currentPage)];
         }
         const isLeadingBuffer =
             input.preferredDirection !== 0 &&
             bufferPageSet.has(pageNumber) &&
             Math.sign(pageNumber - leadingEdge) === input.preferredDirection;
         if (isLeadingBuffer) {
-            return 1 + input.guardRadius - Math.abs(pageNumber - leadingEdge);
+            return [3, Math.abs(pageNumber - leadingEdge)];
         }
-        if (visiblePageSet.has(pageNumber)) {
-            if (pageNumber === input.currentPage && currentPageIsOutsideVisibleBand) {
-                return 150;
-            }
-            return 100 + Math.abs(pageNumber - input.currentPage);
-        }
-        return 200 + Math.abs(pageNumber - input.currentPage);
+        return [4, Math.abs(pageNumber - input.currentPage)];
     };
     const availableRenderSlots = Math.max(0, input.concurrency - inFlightPageSet.size);
     const pagesToRender = input.residentPages
         .filter((pageNumber) => mountedPageSet.has(pageNumber))
-        .sort((left, right) => rankPage(left) - rankPage(right))
+        .map((pageNumber) => ({ pageNumber, rank: rankPage(pageNumber) }))
+        .sort((left, right) => left.rank[0] - right.rank[0] || left.rank[1] - right.rank[1])
+        .map(({ pageNumber }) => pageNumber)
         .filter((pageNumber) => !inFlightPageSet.has(pageNumber) && input.needsRender(pageNumber))
         .slice(0, availableRenderSlots);
     const pagesToAbort =
