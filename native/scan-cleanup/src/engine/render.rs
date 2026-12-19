@@ -56,9 +56,10 @@ use crate::{
         apply_manual_zones, detect_continuous_tone_mask,
         detect_picture_mask_with_continuous_tone_with_wolf, extend_picture_mask_for_content,
         flat_graphic_tone_preservation_alpha, photo_tone_preservation_alpha,
-        qualify_picture_owner_with_wolf, rectangularize_corroborated_photos,
+        qualify_picture_owner_for_leaf, rectangularize_corroborated_photos,
         refine_line_art_preservation_alpha, refine_tone_preservation_alpha,
         resample_binary_mask_nearest, semantic_tone_preservation_alpha, veto_text_like_regions,
+        LeafFoldContext,
     },
     protocol::{
         manifest_v3::{ContentDiagnostics, DetailRenderGeometry},
@@ -1652,12 +1653,31 @@ fn retain_trusted_mrc_tone_components(mask: BinaryImage, effective_dpi: f64) -> 
     })
 }
 
+#[cfg(test)]
 fn carve_trusted_mrc_tone_owner(
     source: &GrayImage,
     trusted_tone: BinaryImage,
     text_vicinity_mask: Option<&BinaryImage>,
     effective_dpi: f64,
     calibration: PageCalibration,
+) -> BinaryImage {
+    carve_trusted_mrc_tone_owner_for_leaf(
+        source,
+        trusted_tone,
+        text_vicinity_mask,
+        effective_dpi,
+        calibration,
+        None,
+    )
+}
+
+fn carve_trusted_mrc_tone_owner_for_leaf(
+    source: &GrayImage,
+    trusted_tone: BinaryImage,
+    text_vicinity_mask: Option<&BinaryImage>,
+    effective_dpi: f64,
+    calibration: PageCalibration,
+    leaf_fold: Option<LeafFoldContext>,
 ) -> BinaryImage {
     let component_vetoed = veto_text_like_regions(source, trusted_tone, effective_dpi, calibration);
     // Component rejection and the pixel-level text carve are cumulative
@@ -1670,7 +1690,16 @@ fn carve_trusted_mrc_tone_owner(
     } else {
         component_vetoed
     };
-    retain_trusted_mrc_tone_components(carved, effective_dpi)
+    let retained = retain_trusted_mrc_tone_components(carved, effective_dpi);
+    // Producer-authored MRC backgrounds still carry book-spine gutter shadows
+    // along the fold edge of split spread leaves. Pass the retained components
+    // through the same leaf-aware fold-shadow qualifier so smooth fold shading
+    // never promotes a pure text leaf to Mixed/Grayscale.
+    if leaf_fold.is_some() && retained.count_black() > 0 {
+        qualify_picture_owner_for_leaf(source, &retained, None, None, leaf_fold)
+    } else {
+        retained
+    }
 }
 
 fn union_optional_gray_fields(

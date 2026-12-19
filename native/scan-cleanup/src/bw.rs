@@ -2692,6 +2692,163 @@ fn paper_ink_midpoint_threshold(
 /// extremes differ by more than the mark depth would otherwise pass for a
 /// stroke and put the cut inside the paper, and a gutter shadow wider than
 /// the paper window would fall under the page-wide cut.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `base + 32` must not exceed
+/// `src_row.len()`, `paper_row.len()`, or `illum_row.len()` (when `Some`).
+unsafe fn midpoint_candidates_word_avx2(
+    src_row: &[u8],
+    paper_row: &[u8],
+    illum: Option<(&[u8], u8)>,
+    base: usize,
+    max_local_paper: u8,
+    min_drop: Option<u8>,
+) -> u32 {
+    use core::arch::x86_64::{
+        _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_cmpgt_epi8, _mm256_loadu_si256,
+        _mm256_max_epu8, _mm256_min_epu8, _mm256_movemask_epi8, _mm256_set1_epi8, _mm256_subs_epu8,
+        _mm256_xor_si256,
+    };
+    let mut ok = _mm256_set1_epi8(-1);
+    if let Some((irow, floor_u8)) = illum {
+        let sign = _mm256_set1_epi8(0x80u8 as i8);
+        let iv = _mm256_loadu_si256(irow.as_ptr().add(base).cast());
+        let floor_s = _mm256_set1_epi8((floor_u8 ^ 0x80) as i8);
+        ok = _mm256_cmpgt_epi8(floor_s, _mm256_xor_si256(iv, sign));
+    }
+    if let Some(min_drop_u8) = min_drop {
+        let pv = _mm256_loadu_si256(paper_row.as_ptr().add(base).cast());
+        let sv = _mm256_loadu_si256(src_row.as_ptr().add(base).cast());
+        let clamped_paper = _mm256_min_epu8(pv, _mm256_set1_epi8(max_local_paper as i8));
+        let drop = _mm256_subs_epu8(clamped_paper, sv);
+        let v_min = _mm256_set1_epi8(min_drop_u8 as i8);
+        let drop_ok = _mm256_cmpeq_epi8(_mm256_max_epu8(drop, v_min), drop);
+        ok = _mm256_and_si256(ok, drop_ok);
+    }
+    (_mm256_movemask_epi8(ok) as u32).reverse_bits()
+}
+
+#[inline]
+fn midpoint_candidates_word(
+    src_row: &[u8],
+    paper_row: &[u8],
+    illum: Option<(&[u8], u8)>,
+    base: usize,
+    max_local_paper: u8,
+    min_drop: Option<u8>,
+    #[cfg(target_arch = "x86_64")] has_avx2: bool,
+) -> u32 {
+    if illum.is_none() && min_drop.is_none() {
+        return u32::MAX;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vandq_u8, vcgeq_u8, vcltq_u8, vdupq_n_u8, vgetq_lane_u32, vld1q_u8, vminq_u8,
+            vpaddq_u8, vqsubq_u8, vreinterpretq_u32_u8,
+        };
+        const BIT_WEIGHTS: [u8; 16] = [128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1];
+        // SAFETY: `base + 32 <= width == src_row.len() == paper_row.len()`.
+        unsafe {
+            let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
+            let mut ok0 = vdupq_n_u8(0xff);
+            let mut ok1 = vdupq_n_u8(0xff);
+            if let Some((irow, floor_u8)) = illum {
+                let ip = irow.as_ptr();
+                let vf = vdupq_n_u8(floor_u8);
+                ok0 = vcltq_u8(vld1q_u8(ip.add(base)), vf);
+                ok1 = vcltq_u8(vld1q_u8(ip.add(base + 16)), vf);
+            }
+            if let Some(min_drop_u8) = min_drop {
+                let pp = paper_row.as_ptr();
+                let sp = src_row.as_ptr();
+                let v_max_p = vdupq_n_u8(max_local_paper);
+                let v_min_d = vdupq_n_u8(min_drop_u8);
+                let p0 = vminq_u8(vld1q_u8(pp.add(base)), v_max_p);
+                let p1 = vminq_u8(vld1q_u8(pp.add(base + 16)), v_max_p);
+                let s0 = vld1q_u8(sp.add(base));
+                let s1 = vld1q_u8(sp.add(base + 16));
+                ok0 = vandq_u8(ok0, vcgeq_u8(vqsubq_u8(p0, s0), v_min_d));
+                ok1 = vandq_u8(ok1, vcgeq_u8(vqsubq_u8(p1, s1), v_min_d));
+            }
+            let q1 = vpaddq_u8(vandq_u8(ok0, weights), vandq_u8(ok1, weights));
+            let q2 = vpaddq_u8(q1, q1);
+            let q3 = vpaddq_u8(q2, q2);
+            u32::from_be(vgetq_lane_u32::<0>(vreinterpretq_u32_u8(q3)))
+        }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{
+            i8x16_bitmask, u8x16_ge, u8x16_lt, u8x16_min, u8x16_splat, u8x16_sub_sat, v128,
+            v128_and, v128_load,
+        };
+        // SAFETY: `base + 32 <= width == src_row.len() == paper_row.len()`.
+        let (m0, m1) = unsafe {
+            let mut ok0 = u8x16_splat(0xff);
+            let mut ok1 = u8x16_splat(0xff);
+            if let Some((irow, floor_u8)) = illum {
+                let ip = irow.as_ptr();
+                let vf = u8x16_splat(floor_u8);
+                ok0 = u8x16_lt(v128_load(ip.add(base).cast::<v128>()), vf);
+                ok1 = u8x16_lt(v128_load(ip.add(base + 16).cast::<v128>()), vf);
+            }
+            if let Some(min_drop_u8) = min_drop {
+                let pp = paper_row.as_ptr();
+                let sp = src_row.as_ptr();
+                let v_max_p = u8x16_splat(max_local_paper);
+                let v_min_d = u8x16_splat(min_drop_u8);
+                let p0 = u8x16_min(v128_load(pp.add(base).cast::<v128>()), v_max_p);
+                let p1 = u8x16_min(v128_load(pp.add(base + 16).cast::<v128>()), v_max_p);
+                let s0 = v128_load(sp.add(base).cast::<v128>());
+                let s1 = v128_load(sp.add(base + 16).cast::<v128>());
+                ok0 = v128_and(ok0, u8x16_ge(u8x16_sub_sat(p0, s0), v_min_d));
+                ok1 = v128_and(ok1, u8x16_ge(u8x16_sub_sat(p1, s1), v_min_d));
+            }
+            (i8x16_bitmask(ok0), i8x16_bitmask(ok1))
+        };
+        (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits())
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if has_avx2 {
+            // SAFETY: `has_avx2` verified AVX2 support and `base + 32 <= width`.
+            return unsafe {
+                midpoint_candidates_word_avx2(
+                    src_row,
+                    paper_row,
+                    illum,
+                    base,
+                    max_local_paper,
+                    min_drop,
+                )
+            };
+        }
+        let mut mask = 0u32;
+        for bit in 0..32 {
+            let x = base + bit;
+            if let Some((irow, floor_u8)) = illum {
+                if irow[x] >= floor_u8 {
+                    continue;
+                }
+            }
+            if let Some(min_drop_u8) = min_drop {
+                let lp = paper_row[x].min(max_local_paper);
+                if lp.saturating_sub(src_row[x]) < min_drop_u8 {
+                    continue;
+                }
+            }
+            mask |= 1u32 << (31 - bit);
+        }
+        mask
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn threshold_local_midpoint(
     source: &GrayImage,
@@ -2711,7 +2868,7 @@ fn threshold_local_midpoint(
         let paper = paper_ink_midpoint_threshold(plane, exclusion).paper;
         (
             plane,
-            (i16::from(paper) - minimum_depth + bias).clamp(0, 255),
+            (i16::from(paper) - minimum_depth + bias).clamp(0, 255) as u8,
         )
     });
     let smoothed = precomputed_smoothed.map_or_else(
@@ -2723,10 +2880,27 @@ fn threshold_local_midpoint(
         None => Cow::Borrowed(smoothed.as_ref()),
         Some(mask) => {
             let mut image = smoothed.as_ref().clone();
+            let img_w = image.width();
             for y in 0..image.height() {
-                for x in 0..image.width() {
-                    if mask.get(x, y) {
-                        image.set(x, y, value);
+                let row = image.row_mut(y);
+                for (wi, &word) in mask.row_words(y).iter().enumerate() {
+                    if word == 0 {
+                        continue;
+                    }
+                    let x0 = wi * 32;
+                    let x1 = (x0 + 32).min(img_w);
+                    if word == u32::MAX {
+                        row[x0..x1].fill(value);
+                    } else {
+                        let mut rem = word;
+                        while rem != 0 {
+                            let bit = rem.leading_zeros() as usize;
+                            rem &= !(1u32 << (31 - bit));
+                            let x = x0 + bit;
+                            if x < img_w {
+                                row[x] = value;
+                            }
+                        }
                     }
                 }
             }
@@ -2761,11 +2935,20 @@ fn threshold_local_midpoint(
     } else {
         i16::MIN
     };
-    let mut local_cut_lut = [0.0f32; 256];
-    let mut own_cut_lut = [0.0f32; 256];
+    // If `pixel_depth_floor > 0` and `min_pixel_drop > 255`, no pixel can satisfy
+    // `local_paper - src_val >= min_pixel_drop`, so the output is all white.
+    if pixel_depth_floor > 0 && min_pixel_drop > 255 {
+        return BinaryImage::new(width, height);
+    }
+    let min_drop_u8 = (pixel_depth_floor > 0).then_some(min_pixel_drop as u8);
+    // `round()` is monotone on non-negative floats, so rounding each LUT entry
+    // upfront matches `cut.min(own_cut).round() as i16` bit-for-bit with zero
+    // floating-point operations in the inner pixel loop.
+    let mut local_cut_i16 = [0i16; 256];
+    let mut own_cut_i16 = [0i16; 256];
     for d in 0..256 {
-        local_cut_lut[d] = f32::from(d as u8) * LOCAL_CUT_DEPTH_FRACTION;
-        own_cut_lut[d] = f32::from(d as u8) * OWN_CUT_DEPTH_FRACTION;
+        local_cut_i16[d] = (f32::from(d as u8) * LOCAL_CUT_DEPTH_FRACTION).round() as i16;
+        own_cut_i16[d] = (f32::from(d as u8) * OWN_CUT_DEPTH_FRACTION).round() as i16;
     }
     let page_threshold_clamped = (i16::from(page_threshold) + bias).clamp(0, 255);
     // Stream paper, ink, and own_ink extremes per horizontal band in L2-resident
@@ -2788,6 +2971,8 @@ fn threshold_local_midpoint(
     } else {
         height
     };
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
     #[derive(Default)]
     struct MidpointBandScratch {
         morph: BandedGrayScratch,
@@ -2845,25 +3030,17 @@ fn threshold_local_midpoint(
             let own_row = &scratch.own_band[row_off..row_off + width];
             let illum_row = illuminated_paper.map(|(plane, floor)| (plane.row(y), floor));
             let out_row = &mut out_words[local_y * wpl..(local_y + 1) * wpl];
-            let eval = |x: usize| -> bool {
-                if let Some((irow, floor)) = illum_row {
-                    if i16::from(irow[x]) >= floor {
-                        return false;
-                    }
-                }
+            let eval_candidate = |x: usize| -> bool {
                 let local_paper = i16::from(paper_row[x].min(max_local_paper));
                 let src_val = i16::from(src_row[x]);
-                if pixel_depth_floor > 0 && (local_paper - src_val) < min_pixel_drop {
-                    return false;
-                }
                 let local_depth_i = local_paper - i16::from(ink_row[x]);
                 let threshold_clamped = if local_depth_i >= minimum_depth {
-                    let mut cut = local_cut_lut[local_depth_i as usize];
+                    let mut cut = local_cut_i16[local_depth_i as usize];
                     let own_i = local_paper - i16::from(own_row[x]);
                     if own_i >= minimum_depth {
-                        cut = cut.min(own_cut_lut[own_i as usize]);
+                        cut = cut.min(own_cut_i16[own_i as usize]);
                     }
-                    (local_paper - cut.round() as i16 + bias).clamp(0, 255)
+                    (local_paper - cut + bias).clamp(0, 255)
                 } else {
                     page_threshold_clamped
                 };
@@ -2871,16 +3048,49 @@ fn threshold_local_midpoint(
             };
             for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
                 let base = wi * 32;
+                let mut candidates = midpoint_candidates_word(
+                    src_row,
+                    paper_row,
+                    illum_row,
+                    base,
+                    max_local_paper,
+                    min_drop_u8,
+                    #[cfg(target_arch = "x86_64")]
+                    has_avx2,
+                );
+                if candidates == 0 {
+                    continue;
+                }
                 let mut word = 0u32;
-                for bit in 0..32 {
-                    word |= u32::from(eval(base + bit)) << (31 - bit);
+                while candidates != 0 {
+                    let bit = candidates.leading_zeros() as usize;
+                    let bm = 1u32 << (31 - bit);
+                    candidates &= !bm;
+                    if eval_candidate(base + bit) {
+                        word |= bm;
+                    }
                 }
                 *target = word;
             }
             if rem_base < width {
                 let mut word = 0u32;
                 for bit in 0..(width - rem_base) {
-                    word |= u32::from(eval(rem_base + bit)) << (31 - bit);
+                    let x = rem_base + bit;
+                    if let Some((irow, floor_u8)) = illum_row {
+                        if irow[x] >= floor_u8 {
+                            continue;
+                        }
+                    }
+                    if let Some(min_drop_u8) = min_drop_u8 {
+                        if paper_row[x].min(max_local_paper).saturating_sub(src_row[x])
+                            < min_drop_u8
+                        {
+                            continue;
+                        }
+                    }
+                    if eval_candidate(x) {
+                        word |= 1u32 << (31 - bit);
+                    }
                 }
                 out_row[full_words] = word;
             }
@@ -3661,64 +3871,134 @@ fn tile_paper_deviation(image: &GrayImage) -> f64 {
     paper_spread(&tile_paper_values(image, None))
 }
 
+#[inline]
+fn accumulate_histogram_u32_4way(
+    slice: &[u8],
+    h0: &mut [u32; 256],
+    h1: &mut [u32; 256],
+    h2: &mut [u32; 256],
+    h3: &mut [u32; 256],
+) {
+    let chunks16 = slice.chunks_exact(16);
+    let rem16 = chunks16.remainder();
+    for chunk in chunks16 {
+        let w0 = u64::from_ne_bytes(chunk[0..8].try_into().unwrap());
+        let w1 = u64::from_ne_bytes(chunk[8..16].try_into().unwrap());
+        let b0 = w0 & 0xff;
+        if w0 == w1 && w0 == b0.wrapping_mul(0x0101_0101_0101_0101) {
+            let idx = b0 as usize;
+            h0[idx] = h0[idx].wrapping_add(16);
+            continue;
+        }
+        let i0 = b0 as usize;
+        let i1 = ((w0 >> 8) & 0xff) as usize;
+        let i2 = ((w0 >> 16) & 0xff) as usize;
+        let i3 = ((w0 >> 24) & 0xff) as usize;
+        h0[i0] = h0[i0].wrapping_add(1);
+        h1[i1] = h1[i1].wrapping_add(1);
+        h2[i2] = h2[i2].wrapping_add(1);
+        h3[i3] = h3[i3].wrapping_add(1);
+
+        let i4 = ((w0 >> 32) & 0xff) as usize;
+        let i5 = ((w0 >> 40) & 0xff) as usize;
+        let i6 = ((w0 >> 48) & 0xff) as usize;
+        let i7 = (w0 >> 56) as usize;
+        h0[i4] = h0[i4].wrapping_add(1);
+        h1[i5] = h1[i5].wrapping_add(1);
+        h2[i6] = h2[i6].wrapping_add(1);
+        h3[i7] = h3[i7].wrapping_add(1);
+
+        let j0 = (w1 & 0xff) as usize;
+        let j1 = ((w1 >> 8) & 0xff) as usize;
+        let j2 = ((w1 >> 16) & 0xff) as usize;
+        let j3 = ((w1 >> 24) & 0xff) as usize;
+        h0[j0] = h0[j0].wrapping_add(1);
+        h1[j1] = h1[j1].wrapping_add(1);
+        h2[j2] = h2[j2].wrapping_add(1);
+        h3[j3] = h3[j3].wrapping_add(1);
+
+        let j4 = ((w1 >> 32) & 0xff) as usize;
+        let j5 = ((w1 >> 40) & 0xff) as usize;
+        let j6 = ((w1 >> 48) & 0xff) as usize;
+        let j7 = (w1 >> 56) as usize;
+        h0[j4] = h0[j4].wrapping_add(1);
+        h1[j5] = h1[j5].wrapping_add(1);
+        h2[j6] = h2[j6].wrapping_add(1);
+        h3[j7] = h3[j7].wrapping_add(1);
+    }
+    for &value in rem16 {
+        let idx = value as usize;
+        h0[idx] = h0[idx].wrapping_add(1);
+    }
+}
+
 fn histogram_gray(image: &GrayImage) -> [usize; 256] {
+    let width = image.width();
+    let height = image.height();
+    let pixels = width.saturating_mul(height);
+    if pixels == 0 {
+        return [0usize; 256];
+    }
+    let threads = scan_primitives::parallel::current_num_threads();
+    if image.stride() == width {
+        let data = &image.data()[..pixels];
+        if threads > 1 && pixels >= 262_144 {
+            let chunk_size = pixels.div_ceil(threads).max(65_536);
+            return data
+                .par_chunks(chunk_size)
+                .map(|chunk| {
+                    let mut h0 = [0u32; 256];
+                    let mut h1 = [0u32; 256];
+                    let mut h2 = [0u32; 256];
+                    let mut h3 = [0u32; 256];
+                    accumulate_histogram_u32_4way(chunk, &mut h0, &mut h1, &mut h2, &mut h3);
+                    let mut out = [0usize; 256];
+                    for i in 0..256 {
+                        out[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
+                    }
+                    out
+                })
+                .reduce(
+                    || [0usize; 256],
+                    |mut a, b| {
+                        for i in 0..256 {
+                            a[i] = a[i].wrapping_add(b[i]);
+                        }
+                        a
+                    },
+                );
+        }
+        let mut h0 = [0u32; 256];
+        let mut h1 = [0u32; 256];
+        let mut h2 = [0u32; 256];
+        let mut h3 = [0u32; 256];
+        accumulate_histogram_u32_4way(data, &mut h0, &mut h1, &mut h2, &mut h3);
+        let mut out = [0usize; 256];
+        for i in 0..256 {
+            out[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
+        }
+        out
+    } else {
+        let mut h0 = [0u32; 256];
+        let mut h1 = [0u32; 256];
+        let mut h2 = [0u32; 256];
+        let mut h3 = [0u32; 256];
+        for y in 0..height {
+            accumulate_histogram_u32_4way(image.row(y), &mut h0, &mut h1, &mut h2, &mut h3);
+        }
+        let mut out = [0usize; 256];
+        for i in 0..256 {
+            out[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
+        }
+        out
+    }
+}
+
+fn histogram_gray_excluding(image: &GrayImage, mask: &BinaryImage) -> [usize; 256] {
     let mut h0 = [0u32; 256];
     let mut h1 = [0u32; 256];
     let mut h2 = [0u32; 256];
     let mut h3 = [0u32; 256];
-    if image.stride() == image.width() {
-        let data = &image.data()[..image.width() * image.height()];
-        let chunks = data.chunks_exact(8);
-        let remainder = chunks.remainder();
-        for chunk in chunks {
-            let i0 = chunk[0] as usize;
-            let i1 = chunk[1] as usize;
-            let i2 = chunk[2] as usize;
-            let i3 = chunk[3] as usize;
-            h0[i0] = h0[i0].wrapping_add(1);
-            h1[i1] = h1[i1].wrapping_add(1);
-            h2[i2] = h2[i2].wrapping_add(1);
-            h3[i3] = h3[i3].wrapping_add(1);
-            let i4 = chunk[4] as usize;
-            let i5 = chunk[5] as usize;
-            let i6 = chunk[6] as usize;
-            let i7 = chunk[7] as usize;
-            h0[i4] = h0[i4].wrapping_add(1);
-            h1[i5] = h1[i5].wrapping_add(1);
-            h2[i6] = h2[i6].wrapping_add(1);
-            h3[i7] = h3[i7].wrapping_add(1);
-        }
-        for &value in remainder {
-            let idx = value as usize;
-            h0[idx] = h0[idx].wrapping_add(1);
-        }
-    } else {
-        for y in 0..image.height() {
-            let chunks = image.row(y).chunks_exact(4);
-            let remainder = chunks.remainder();
-            for chunk in chunks {
-                h0[chunk[0] as usize] += 1;
-                h1[chunk[1] as usize] += 1;
-                h2[chunk[2] as usize] += 1;
-                h3[chunk[3] as usize] += 1;
-            }
-            for &value in remainder {
-                h0[value as usize] += 1;
-            }
-        }
-    }
-    let mut out = [0usize; 256];
-    for i in 0..256 {
-        out[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
-    }
-    out
-}
-
-fn histogram_gray_excluding(image: &GrayImage, mask: &BinaryImage) -> [usize; 256] {
-    let mut h0 = [0usize; 256];
-    let mut h1 = [0usize; 256];
-    let mut h2 = [0usize; 256];
-    let mut h3 = [0usize; 256];
     let width = image.width();
     let words_per_line = mask.words_per_line();
     let mask_words = mask.words();
@@ -3732,21 +4012,7 @@ fn histogram_gray_excluding(image: &GrayImage, mask: &BinaryImage) -> [usize; 25
             let x0 = word_idx * 32;
             let x1 = (x0 + 32).min(width);
             if word == 0 {
-                let chunks = row[x0..x1].chunks_exact(4);
-                let remainder = chunks.remainder();
-                for chunk in chunks {
-                    let i0 = chunk[0] as usize;
-                    let i1 = chunk[1] as usize;
-                    let i2 = chunk[2] as usize;
-                    let i3 = chunk[3] as usize;
-                    h0[i0] = h0[i0].wrapping_add(1);
-                    h1[i1] = h1[i1].wrapping_add(1);
-                    h2[i2] = h2[i2].wrapping_add(1);
-                    h3[i3] = h3[i3].wrapping_add(1);
-                }
-                for &value in remainder {
-                    h0[value as usize] += 1;
-                }
+                accumulate_histogram_u32_4way(&row[x0..x1], &mut h0, &mut h1, &mut h2, &mut h3);
             } else {
                 let valid_bits = x1 - x0;
                 let valid_mask = if valid_bits == 32 {
@@ -3757,16 +4023,18 @@ fn histogram_gray_excluding(image: &GrayImage, mask: &BinaryImage) -> [usize; 25
                 let mut included = (!word) & valid_mask;
                 while included != 0 {
                     let bit = included.leading_zeros() as usize;
-                    h0[row[x0 + bit] as usize] += 1;
+                    let idx = row[x0 + bit] as usize;
+                    h0[idx] = h0[idx].wrapping_add(1);
                     included &= !(1u32 << (31 - bit));
                 }
             }
         }
     }
+    let mut out = [0usize; 256];
     for i in 0..256 {
-        h0[i] += h1[i] + h2[i] + h3[i];
+        out[i] = h0[i] as usize + h1[i] as usize + h2[i] as usize + h3[i] as usize;
     }
-    h0
+    out
 }
 
 pub(crate) fn paper_reference(image: &GrayImage) -> u8 {
@@ -4520,6 +4788,39 @@ fn median_u8_in_place(values: &mut [u8]) -> Option<u8> {
     })
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `raw.len() == raw_gradient.len()`.
+unsafe fn count_raw_text_signals_slice_avx2(
+    raw: &[u8],
+    raw_gradient: &[u8],
+    depth_threshold: u8,
+    crisp_threshold: u8,
+) -> (usize, usize) {
+    use core::arch::x86_64::{
+        _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_min_epu8,
+        _mm256_movemask_epi8, _mm256_or_si256, _mm256_set1_epi8,
+    };
+    let len = raw.len();
+    let v_depth = _mm256_set1_epi8(depth_threshold as i8);
+    let v_crisp = _mm256_set1_epi8(crisp_threshold as i8);
+    let rp = raw.as_ptr();
+    let gp = raw_gradient.as_ptr();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let r = _mm256_loadu_si256(rp.add(i).cast());
+        let g = _mm256_loadu_si256(gp.add(i).cast());
+        let dark = _mm256_cmpeq_epi8(_mm256_min_epu8(r, v_depth), r);
+        let crisp = _mm256_cmpeq_epi8(_mm256_max_epu8(g, v_crisp), g);
+        let hit = _mm256_or_si256(dark, crisp);
+        count = count.wrapping_add((_mm256_movemask_epi8(hit) as u32).count_ones() as usize);
+        i = i.wrapping_add(32);
+    }
+    (count, i)
+}
+
 #[inline]
 fn count_raw_text_signals_slice(
     raw: &[u8],
@@ -4527,7 +4828,7 @@ fn count_raw_text_signals_slice(
     depth_threshold: u8,
     crisp_threshold: u8,
 ) -> usize {
-    let len = raw.len();
+    let len = raw.len().min(raw_gradient.len());
     let mut count = 0usize;
     let mut i = 0usize;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -4545,11 +4846,52 @@ fn count_raw_text_signals_slice(
             i += 16;
         }
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddlvq_u8, vcgeq_u8, vcleq_u8, vdupq_n_u8, vld1q_u8, vorrq_u8, vsubq_u8,
+        };
+        let rp = raw.as_ptr();
+        let gp = raw_gradient.as_ptr();
+        // SAFETY: `i + 16 <= len <= raw.len().min(raw_gradient.len())`.
+        unsafe {
+            let v_depth = vdupq_n_u8(depth_threshold);
+            let v_crisp = vdupq_n_u8(crisp_threshold);
+            let zero = vdupq_n_u8(0);
+            while i + 16 <= len {
+                let mut acc = zero;
+                let end = (i + 255 * 16).min(len & !15);
+                while i < end {
+                    let r = vld1q_u8(rp.add(i));
+                    let g = vld1q_u8(gp.add(i));
+                    let hit = vorrq_u8(vcleq_u8(r, v_depth), vcgeq_u8(g, v_crisp));
+                    acc = vsubq_u8(acc, hit);
+                    i = i.wrapping_add(16);
+                }
+                count = count.wrapping_add(usize::from(vaddlvq_u8(acc)));
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if len >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support and
+        // `raw[..len].len() == raw_gradient[..len].len()`.
+        let (simd_count, consumed) = unsafe {
+            count_raw_text_signals_slice_avx2(
+                &raw[..len],
+                &raw_gradient[..len],
+                depth_threshold,
+                crisp_threshold,
+            )
+        };
+        count = count.wrapping_add(simd_count);
+        i = consumed;
+    }
     while i < len {
         if raw[i] <= depth_threshold || raw_gradient[i] >= crisp_threshold {
-            count += 1;
+            count = count.wrapping_add(1);
         }
-        i += 1;
+        i = i.wrapping_add(1);
     }
     count
 }

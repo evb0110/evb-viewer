@@ -428,6 +428,45 @@ pub(crate) fn derive_halftone_zones(gray: &GrayImage, dpi: f64) -> BinaryImage {
     derive_halftone_zones_with_wolf(gray, dpi, None)
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `full_words * 32` must not exceed
+/// `g_row.len()`, `max_row.len()`, `min_row.len()`, and `full_words <= out_row.len()`.
+unsafe fn smooth_candidates_row_avx2(
+    out_row: &mut [u32],
+    g_row: &[u8],
+    max_row: &[u8],
+    min_row: &[u8],
+    full_words: usize,
+    smooth_ceiling: u8,
+) {
+    use core::arch::x86_64::{
+        _mm256_and_si256, _mm256_cmpgt_epi8, _mm256_loadu_si256, _mm256_movemask_epi8,
+        _mm256_set1_epi8, _mm256_subs_epu8, _mm256_xor_si256,
+    };
+    let sign = _mm256_set1_epi8(0x80u8 as i8);
+    let v_lo_s = _mm256_set1_epi8((8u8 ^ 0x80) as i8);
+    let v_hi_s = _mm256_set1_epi8((smooth_ceiling ^ 0x80) as i8);
+    let v_edge_s = _mm256_set1_epi8((48u8 ^ 0x80) as i8);
+    let gp = g_row.as_ptr();
+    let mxp = max_row.as_ptr();
+    let mnp = min_row.as_ptr();
+    for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+        let base = wi * 32;
+        let g = _mm256_loadu_si256(gp.add(base).cast());
+        let mx = _mm256_loadu_si256(mxp.add(base).cast());
+        let mn = _mm256_loadu_si256(mnp.add(base).cast());
+        let gs = _mm256_xor_si256(g, sign);
+        let diff_s = _mm256_xor_si256(_mm256_subs_epu8(mx, mn), sign);
+        let ok = _mm256_and_si256(
+            _mm256_and_si256(_mm256_cmpgt_epi8(gs, v_lo_s), _mm256_cmpgt_epi8(v_hi_s, gs)),
+            _mm256_cmpgt_epi8(v_edge_s, diff_s),
+        );
+        *target = (_mm256_movemask_epi8(ok) as u32).reverse_bits();
+    }
+}
+
 pub(crate) fn derive_halftone_zones_with_wolf(
     gray: &GrayImage,
     dpi: f64,
@@ -499,6 +538,8 @@ pub(crate) fn derive_halftone_zones_with_wolf(
     // reconstruct across its caption into the text column, where typeset
     // labels then misclassify the merged region as a map. Photo mottle
     // stays below this gradient almost everywhere, so photos keep seeding.
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
     let smooth_candidates =
         BinaryImage::from_row_words(gray.width(), gray.height(), |y, out_row| {
             let g_row = gray.row(y);
@@ -540,19 +581,84 @@ pub(crate) fn derive_halftone_zones_with_wolf(
                     *target = (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits());
                 }
             }
-            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-            for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
-                let base = wi * 32;
-                let mut word = 0u32;
-                for bit in 0..32 {
-                    let x = base + bit;
-                    let value = g_row[x];
-                    let ok = value > 8
-                        && value < smooth_ceiling
-                        && max_row[x].saturating_sub(min_row[x]) < 48;
-                    word |= u32::from(ok) << (31 - bit);
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            {
+                use core::arch::aarch64::{
+                    vandq_u8, vcgtq_u8, vcltq_u8, vdupq_n_u8, vgetq_lane_u32, vld1q_u8, vpaddq_u8,
+                    vqsubq_u8, vreinterpretq_u32_u8,
+                };
+                const BIT_WEIGHTS: [u8; 16] =
+                    [128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1];
+                let gp = g_row.as_ptr();
+                let mxp = max_row.as_ptr();
+                let mnp = min_row.as_ptr();
+                // SAFETY: `full_words * 32 <= width == g_row.len() == max_row.len() == min_row.len()`.
+                unsafe {
+                    let v_lo = vdupq_n_u8(8);
+                    let v_hi = vdupq_n_u8(smooth_ceiling);
+                    let v_edge = vdupq_n_u8(48);
+                    let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
+                    for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+                        let base = wi * 32;
+                        let g0 = vld1q_u8(gp.add(base));
+                        let g1 = vld1q_u8(gp.add(base + 16));
+                        let mx0 = vld1q_u8(mxp.add(base));
+                        let mx1 = vld1q_u8(mxp.add(base + 16));
+                        let mn0 = vld1q_u8(mnp.add(base));
+                        let mn1 = vld1q_u8(mnp.add(base + 16));
+                        let ok0 = vandq_u8(
+                            vandq_u8(vcgtq_u8(g0, v_lo), vcltq_u8(g0, v_hi)),
+                            vcltq_u8(vqsubq_u8(mx0, mn0), v_edge),
+                        );
+                        let ok1 = vandq_u8(
+                            vandq_u8(vcgtq_u8(g1, v_lo), vcltq_u8(g1, v_hi)),
+                            vcltq_u8(vqsubq_u8(mx1, mn1), v_edge),
+                        );
+                        let p1 = vpaddq_u8(vandq_u8(ok0, weights), vandq_u8(ok1, weights));
+                        let p2 = vpaddq_u8(p1, p1);
+                        let p3 = vpaddq_u8(p2, p2);
+                        *target = u32::from_be(vgetq_lane_u32::<0>(vreinterpretq_u32_u8(p3)));
+                    }
                 }
-                *target = word;
+            }
+            #[cfg(not(any(
+                all(target_arch = "wasm32", target_feature = "simd128"),
+                all(target_arch = "aarch64", target_feature = "neon")
+            )))]
+            {
+                let scalar_row = |out_row: &mut [u32]| {
+                    for (wi, target) in out_row.iter_mut().enumerate().take(full_words) {
+                        let base = wi * 32;
+                        let mut word = 0u32;
+                        for bit in 0..32 {
+                            let x = base + bit;
+                            let value = g_row[x];
+                            let ok = value > 8
+                                && value < smooth_ceiling
+                                && max_row[x].saturating_sub(min_row[x]) < 48;
+                            word |= u32::from(ok) << (31 - bit);
+                        }
+                        *target = word;
+                    }
+                };
+                #[cfg(target_arch = "x86_64")]
+                if has_avx2 {
+                    // SAFETY: `has_avx2` verified AVX2 support and `full_words * 32 <= width`.
+                    unsafe {
+                        smooth_candidates_row_avx2(
+                            out_row,
+                            g_row,
+                            max_row,
+                            min_row,
+                            full_words,
+                            smooth_ceiling,
+                        );
+                    }
+                } else {
+                    scalar_row(out_row);
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                scalar_row(out_row);
             }
             let rem_base = full_words * 32;
             if rem_base < width {

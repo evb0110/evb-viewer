@@ -2815,8 +2815,56 @@ fn fold_line_candidate_in_footprint(
     })
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `row.len() >= width`,
+/// `row_up.len() >= width`, `row_dn.len() >= width`, and `width >= 8`.
+unsafe fn collect_fold_row_votes_avx2(
+    row: &[u8],
+    row_up: &[u8],
+    row_dn: &[u8],
+    width: usize,
+    row_votes: &mut Vec<(usize, u64)>,
+) -> usize {
+    use core::arch::x86_64::{
+        _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_movemask_epi8,
+        _mm256_or_si256, _mm256_set1_epi8, _mm256_storeu_si256, _mm256_subs_epu8,
+    };
+    let v8 = _mm256_set1_epi8(8);
+    let rp = row.as_ptr();
+    let up = row_up.as_ptr();
+    let dp = row_dn.as_ptr();
+    let end = width - 2;
+    let mut x = 2usize;
+    let mut buf = [0u8; 32];
+    while x + 32 <= end {
+        let hr = _mm256_loadu_si256(rp.add(x + 2).cast());
+        let hl = _mm256_loadu_si256(rp.add(x - 2).cast());
+        let vd = _mm256_loadu_si256(dp.add(x).cast());
+        let vu = _mm256_loadu_si256(up.add(x).cast());
+        let h_abs = _mm256_or_si256(_mm256_subs_epu8(hr, hl), _mm256_subs_epu8(hl, hr));
+        let v_abs = _mm256_or_si256(_mm256_subs_epu8(vd, vu), _mm256_subs_epu8(vu, vd));
+        let w = _mm256_subs_epu8(h_abs, v_abs);
+        let hit = _mm256_cmpeq_epi8(_mm256_max_epu8(w, v8), w);
+        let mut mask = _mm256_movemask_epi8(hit) as u32;
+        if mask != 0 {
+            _mm256_storeu_si256(buf.as_mut_ptr().cast(), w);
+            while mask != 0 {
+                let k = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                row_votes.push((x + k, u64::from(buf[k])));
+            }
+        }
+        x = x.wrapping_add(32);
+    }
+    x
+}
+
 fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
-    if gray.width() < 8 || gray.height() < 8 {
+    let width = gray.width();
+    let height = gray.height();
+    if width < 8 || height < 8 {
         return FoldVotes {
             accumulator: Vec::new(),
             slopes: Vec::new(),
@@ -2833,21 +2881,91 @@ fn build_fold_votes(gray: &GrayImage) -> FoldVotes {
                 .tan()
         })
         .collect::<Vec<_>>();
-    let mut accumulator = vec![0u64; angle_steps * gray.width()];
-    let center_y = gray.height() as f64 * 0.5;
-    for y in 1..gray.height() - 1 {
-        for x in 2..gray.width() - 2 {
-            let horizontal = i16::from(gray.get(x + 2, y)) - i16::from(gray.get(x - 2, y));
-            let vertical = i16::from(gray.get(x, y + 1)) - i16::from(gray.get(x, y - 1));
-            let weight = horizontal.abs().saturating_sub(vertical.abs());
-            if weight < 8 {
-                continue;
+    let mut accumulator = vec![0u64; angle_steps * width];
+    let center_y = height as f64 * 0.5;
+    let mut row_votes: Vec<(usize, u64)> = Vec::with_capacity(width);
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
+    for y in 1..height - 1 {
+        row_votes.clear();
+        let row = gray.row(y);
+        let row_up = gray.row(y - 1);
+        let row_dn = gray.row(y + 1);
+        let end = width - 2;
+        let mut x = 2usize;
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            use core::arch::aarch64::{vabdq_u8, vld1q_u8, vmaxvq_u8, vqsubq_u8, vst1q_u8};
+            let rp = row.as_ptr();
+            let up = row_up.as_ptr();
+            let dp = row_dn.as_ptr();
+            let mut buf = [0u8; 16];
+            // SAFETY: `x >= 2` and `x + 16 <= width - 2`, so `x - 2 >= 0` and
+            // `x + 2 + 16 <= width`.
+            unsafe {
+                while x + 16 <= end {
+                    let hr = vld1q_u8(rp.add(x + 2));
+                    let hl = vld1q_u8(rp.add(x - 2));
+                    let vd = vld1q_u8(dp.add(x));
+                    let vu = vld1q_u8(up.add(x));
+                    let w = vqsubq_u8(vabdq_u8(hr, hl), vabdq_u8(vd, vu));
+                    if vmaxvq_u8(w) >= 8 {
+                        vst1q_u8(buf.as_mut_ptr(), w);
+                        for (k, &weight) in buf.iter().enumerate() {
+                            if weight >= 8 {
+                                row_votes.push((x + k, u64::from(weight)));
+                            }
+                        }
+                    }
+                    x = x.wrapping_add(16);
+                }
             }
-            for (angle_index, slope) in slopes.iter().enumerate() {
-                let center_x = x as f64 - slope * (y as f64 - center_y);
-                let bin = center_x.round() as isize;
-                if bin >= 0 && bin < gray.width() as isize {
-                    accumulator[angle_index * gray.width() + bin as usize] += weight as u64;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if has_avx2 && end >= 34 {
+            // SAFETY: `has_avx2` verified AVX2 support and rows have length `width >= 8`.
+            x = unsafe { collect_fold_row_votes_avx2(row, row_up, row_dn, width, &mut row_votes) };
+        }
+        while x < end {
+            let weight = row[x + 2]
+                .abs_diff(row[x - 2])
+                .saturating_sub(row_dn[x].abs_diff(row_up[x]));
+            if weight >= 8 {
+                row_votes.push((x, u64::from(weight)));
+            }
+            x = x.wrapping_add(1);
+        }
+        if row_votes.is_empty() {
+            continue;
+        }
+        let dy = y as f64 - center_y;
+        for (angle_index, &slope) in slopes.iter().enumerate() {
+            let acc_row = &mut accumulator[angle_index * width..(angle_index + 1) * width];
+            let offset = slope * dy;
+            let floor = offset.floor();
+            let frac = offset - floor;
+            // When `offset` is well away from a half-integer, `(x as f64 - offset).round()`
+            // is a constant integer shift `x + shift` for every integer `x` in the row.
+            if (frac - 0.5).abs() > 1e-6 {
+                let shift = -(if frac < 0.5 {
+                    floor as isize
+                } else {
+                    floor as isize + 1
+                });
+                for &(vx, weight) in &row_votes {
+                    let bin = (vx as isize).wrapping_add(shift);
+                    if (bin as usize) < width {
+                        let slot = &mut acc_row[bin as usize];
+                        *slot = slot.wrapping_add(weight);
+                    }
+                }
+            } else {
+                for &(vx, weight) in &row_votes {
+                    let bin = (vx as f64 - offset).round() as isize;
+                    if bin >= 0 && (bin as usize) < width {
+                        let slot = &mut acc_row[bin as usize];
+                        *slot = slot.wrapping_add(weight);
+                    }
                 }
             }
         }
@@ -3401,27 +3519,186 @@ fn column_counts(binary: &BinaryImage) -> Vec<usize> {
 }
 
 fn column_counts_range(binary: &BinaryImage, left: usize, right: usize) -> Vec<usize> {
-    let mut columns = vec![0usize; right.saturating_sub(left)];
+    let span = right.saturating_sub(left);
+    let mut columns = vec![0usize; span];
+    if span == 0 || binary.height() == 0 {
+        return columns;
+    }
+    let wpl = binary.words_per_line();
+    let words = binary.words();
+    let first_word = left >> 5;
+    let last_word = (right - 1) >> 5;
+    let first_mask = u32::MAX >> (left & 31);
+    let end_rem = right & 31;
+    let last_mask = if end_rem == 0 {
+        u32::MAX
+    } else {
+        u32::MAX << (32 - end_rem)
+    };
     for y in 0..binary.height() {
-        for (offset, count) in columns.iter_mut().enumerate() {
-            *count += usize::from(binary.get(left + offset, y));
+        let row = &words[y * wpl..(y + 1) * wpl];
+        if first_word == last_word {
+            let mut w = row[first_word] & first_mask & last_mask;
+            while w != 0 {
+                let bit = w.leading_zeros() as usize;
+                w &= !(1u32 << (31 - bit));
+                let idx = (first_word << 5) + bit - left;
+                columns[idx] = columns[idx].wrapping_add(1);
+            }
+            continue;
+        }
+        let mut w0 = row[first_word] & first_mask;
+        while w0 != 0 {
+            let bit = w0.leading_zeros() as usize;
+            w0 &= !(1u32 << (31 - bit));
+            let idx = (first_word << 5) + bit - left;
+            columns[idx] = columns[idx].wrapping_add(1);
+        }
+        for (wi, &word_val) in row.iter().enumerate().take(last_word).skip(first_word + 1) {
+            let mut w = word_val;
+            if w == 0 {
+                continue;
+            }
+            let base = (wi << 5) - left;
+            while w != 0 {
+                let bit = w.leading_zeros() as usize;
+                w &= !(1u32 << (31 - bit));
+                let idx = base + bit;
+                columns[idx] = columns[idx].wrapping_add(1);
+            }
+        }
+        let mut wl = row[last_word] & last_mask;
+        let last_base = (last_word << 5) - left;
+        while wl != 0 {
+            let bit = wl.leading_zeros() as usize;
+            wl &= !(1u32 << (31 - bit));
+            let idx = last_base + bit;
+            columns[idx] = columns[idx].wrapping_add(1);
         }
     }
     columns
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime.
+unsafe fn sum_u8_slice_avx2(slice: &[u8]) -> (u64, usize) {
+    use core::arch::x86_64::{
+        _mm256_add_epi64, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256,
+        _mm256_sad_epu8, _mm256_setzero_si256, _mm_add_epi64, _mm_cvtsi128_si64,
+        _mm_unpackhi_epi64,
+    };
+    let len = slice.len();
+    let ptr = slice.as_ptr();
+    let zero = _mm256_setzero_si256();
+    let mut acc = zero;
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let v = _mm256_loadu_si256(ptr.add(i).cast());
+        acc = _mm256_add_epi64(acc, _mm256_sad_epu8(v, zero));
+        i = i.wrapping_add(32);
+    }
+    let lo128 = _mm256_castsi256_si128(acc);
+    let hi128 = _mm256_extracti128_si256::<1>(acc);
+    let sum128 = _mm_add_epi64(lo128, hi128);
+    let hi64 = _mm_unpackhi_epi64(sum128, sum128);
+    let total = _mm_cvtsi128_si64(_mm_add_epi64(sum128, hi64)) as u64;
+    (total, i)
+}
+
+#[inline]
+fn sum_u8_slice(slice: &[u8], #[cfg(target_arch = "x86_64")] has_avx2: bool) -> u64 {
+    let mut sum = 0u64;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let consumed = {
+        use core::arch::aarch64::{vaddvq_u32, vdupq_n_u32, vld1q_u8, vpadalq_u16, vpaddlq_u8};
+        let len = slice.len();
+        let ptr = slice.as_ptr();
+        let mut i = 0usize;
+        // SAFETY: `i + 16 <= len == slice.len()`.
+        unsafe {
+            let zero = vdupq_n_u32(0);
+            while i + 16 <= len {
+                let mut acc32 = zero;
+                let end = (i + 16_384 * 16).min(len & !15);
+                while i < end {
+                    let v = vld1q_u8(ptr.add(i));
+                    acc32 = vpadalq_u16(acc32, vpaddlq_u8(v));
+                    i = i.wrapping_add(16);
+                }
+                sum = sum.wrapping_add(u64::from(vaddvq_u32(acc32)));
+            }
+        }
+        i
+    };
+    #[cfg(target_arch = "x86_64")]
+    let consumed = if has_avx2 && slice.len() >= 32 {
+        // SAFETY: `has_avx2` verified AVX2 support.
+        let (simd_sum, done) = unsafe { sum_u8_slice_avx2(slice) };
+        sum = sum.wrapping_add(simd_sum);
+        done
+    } else {
+        0usize
+    };
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
+    let consumed = 0usize;
+    let rem = &slice[consumed..];
+    let chunks = rem.chunks_exact(4);
+    let tail = chunks.remainder();
+    let mut s0 = 0u64;
+    let mut s1 = 0u64;
+    let mut s2 = 0u64;
+    let mut s3 = 0u64;
+    for c in chunks {
+        s0 = s0.wrapping_add(u64::from(c[0]));
+        s1 = s1.wrapping_add(u64::from(c[1]));
+        s2 = s2.wrapping_add(u64::from(c[2]));
+        s3 = s3.wrapping_add(u64::from(c[3]));
+    }
+    sum = sum
+        .wrapping_add(s0)
+        .wrapping_add(s1)
+        .wrapping_add(s2)
+        .wrapping_add(s3);
+    for &v in tail {
+        sum = sum.wrapping_add(u64::from(v));
+    }
+    sum
 }
 
 fn mean_luminance(gray: &GrayImage, left: usize, right: usize) -> f64 {
     if left >= right || right > gray.width() {
         return 255.0;
     }
-    let mut sum = 0u64;
-    let mut count = 0usize;
-    for y in 0..gray.height() {
-        for x in left..right {
-            sum += u64::from(gray.get(x, y));
-            count += 1;
-        }
+    let width = gray.width();
+    let height = gray.height();
+    let count = height.saturating_mul(right - left);
+    if count == 0 {
+        return 0.0;
     }
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
+    let sum = if left == 0 && right == width && gray.stride() == width {
+        sum_u8_slice(
+            &gray.data()[..width * height],
+            #[cfg(target_arch = "x86_64")]
+            has_avx2,
+        )
+    } else {
+        let mut total = 0u64;
+        for y in 0..height {
+            total = total.wrapping_add(sum_u8_slice(
+                &gray.row(y)[left..right],
+                #[cfg(target_arch = "x86_64")]
+                has_avx2,
+            ));
+        }
+        total
+    };
     sum as f64 / count.max(1) as f64
 }
 

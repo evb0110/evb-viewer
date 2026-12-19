@@ -638,6 +638,7 @@ fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidence
 }
 
 struct LeafEvidenceInput<'a, 'p> {
+    half: PageHalf,
     rotated: &'a GrayImage,
     native_source: Option<&'a GrayImage>,
     layout_plane: &'a GrayImage,
@@ -730,6 +731,7 @@ fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'
 
 fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let LeafEvidenceInput {
+        half,
         rotated,
         native_source,
         layout_plane,
@@ -842,6 +844,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         text_vicinity_mask,
         trusted_mrc_owned_tone_mask,
     } = prepare_content_text_evidence(ContentTextEvidenceInput {
+        half,
         rotated,
         layout_normalized: layout_plane,
         layout_wolf,
@@ -866,6 +869,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         picture_mask,
         content_picture_mask,
     } = finalize_picture_ownership(FinalPictureOwnershipInput {
+        half,
         rotated,
         rotated_wolf: &rotated_wolf,
         automatic_picture_mask: automatic_picture_mask.as_deref(),
@@ -900,6 +904,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         picture_mask,
         content_picture_mask,
     } = prepare_tonal_evidence(TonalEvidenceInput {
+        half,
         rotated,
         layout_normalized: layout_plane,
         rotated_wolf: &rotated_wolf,
@@ -990,6 +995,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
 }
 
 struct ContentTextEvidenceInput<'a, 'p> {
+    half: PageHalf,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     layout_wolf: &'a OnceCell<BinaryImage>,
@@ -1015,6 +1021,7 @@ fn prepare_content_text_evidence(
     input: ContentTextEvidenceInput<'_, '_>,
 ) -> ContentTextEvidenceOutput {
     let ContentTextEvidenceInput {
+        half,
         rotated,
         layout_normalized,
         layout_wolf,
@@ -1053,12 +1060,13 @@ fn prepare_content_text_evidence(
         });
     let mut trusted_mrc_owned_tone_mask = None;
     if let Some(trusted_tone) = trusted_mrc_tone_mask {
-        let carved = carve_trusted_mrc_tone_owner(
+        let carved = carve_trusted_mrc_tone_owner_for_leaf(
             rotated,
             trusted_tone.clone(),
             text_vicinity_mask.as_deref(),
             effective_dpi,
             calibration,
+            Some(LeafFoldContext { half }),
         );
         if carved.count_black() > 0 {
             trusted_mrc_owned_tone_mask = Some(Arc::new(carved));
@@ -1076,6 +1084,7 @@ fn prepare_content_text_evidence(
 }
 
 struct FinalPictureOwnershipInput<'a> {
+    half: PageHalf,
     rotated: &'a GrayImage,
     rotated_wolf: &'a OnceCell<BinaryImage>,
     /// The detector's owner, already through the artifact qualifier.
@@ -1102,6 +1111,7 @@ fn finalize_picture_ownership(
     input: FinalPictureOwnershipInput<'_>,
 ) -> FinalPictureOwnershipOutput {
     let FinalPictureOwnershipInput {
+        half,
         rotated,
         rotated_wolf,
         automatic_picture_mask,
@@ -1127,7 +1137,7 @@ fn finalize_picture_ownership(
         let mut owner = automatic_picture_mask.map_or_else(
             || BinaryImage::new(rotated.width(), rotated.height()),
             |candidate| {
-                qualify_picture_owner_with_wolf(
+                qualify_picture_owner_for_leaf(
                     rotated,
                     candidate,
                     text_mask
@@ -1135,6 +1145,7 @@ fn finalize_picture_ownership(
                         .zip(permissive_tone_mask)
                         .map(|((text, vicinity), tone)| (text, vicinity, tone)),
                     (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
+                    Some(LeafFoldContext { half }),
                 )
             },
         );
@@ -1195,6 +1206,7 @@ fn finalize_picture_ownership(
 }
 
 struct TonalEvidenceInput<'a> {
+    half: PageHalf,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     rotated_wolf: &'a OnceCell<BinaryImage>,
@@ -1233,6 +1245,7 @@ struct TonalEvidenceOutput {
 }
 
 struct TonalCandidateInput<'a> {
+    half: PageHalf,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     rotated_wolf: &'a OnceCell<BinaryImage>,
@@ -1257,6 +1270,7 @@ struct TonalCandidateOutput {
 
 fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOutput {
     let TonalCandidateInput {
+        half,
         rotated,
         layout_normalized,
         rotated_wolf,
@@ -1335,11 +1349,12 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         .filter(|mask| mask.count_black() > 0)
         .map(|mask| dilate(mask, 1, 1));
     let spatial_tone_mask = flat_graphic_picture_mask.as_deref().and_then(|candidate| {
-        let mut qualified = qualify_picture_owner_with_wolf(
+        let mut qualified = qualify_picture_owner_for_leaf(
             rotated,
             candidate,
             None,
             (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
+            Some(LeafFoldContext { half }),
         );
         if let Some(acq) = acq_dilated.as_ref() {
             qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
@@ -1360,11 +1375,12 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
         // other automatic owner crosses. A flat-shaded plate is a dense,
         // page-interior component and clears it unchanged.
         let qualified_tone_mask = structural_tone_mask.as_deref().and_then(|tone| {
-            let mut qualified = qualify_picture_owner_with_wolf(
+            let mut qualified = qualify_picture_owner_for_leaf(
                 rotated,
                 tone,
                 None,
                 (tone.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
+                Some(LeafFoldContext { half }),
             );
             if let Some(acq) = acq_dilated.as_ref() {
                 qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
@@ -1385,6 +1401,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
 
 fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput {
     let TonalEvidenceInput {
+        half,
         rotated,
         layout_normalized,
         rotated_wolf,
@@ -1413,6 +1430,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         spatial_tone_mask,
         content_picture_mask,
     } = prepare_tonal_candidates(TonalCandidateInput {
+        half,
         rotated,
         layout_normalized,
         rotated_wolf,
@@ -2179,6 +2197,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .filter(|p| p.tone_mask.count_black() > 0)
         .map(|p| Arc::new(p.tone_mask.clone()));
     struct LeafPlanes<'a> {
+        half: PageHalf,
         rotated: Cow<'a, GrayImage>,
         layout: Option<Cow<'a, GrayImage>>,
         rgb: Option<Cow<'a, RgbImage>>,
@@ -2190,9 +2209,10 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     // reads the same pixels through the same code as before.
     let leaf_planes: Vec<LeafPlanes<'_>> = domain_specs
         .iter()
-        .map(|&(domain, _)| {
+        .map(|&(domain, half)| {
             let crop = (domain != page).then_some(domain);
             LeafPlanes {
+                half,
                 rotated: domain_plane(&rotated, crop, crop_gray),
                 layout: layout_normalized
                     .as_ref()
@@ -2216,6 +2236,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         let run_leaf = |planes: &LeafPlanes<'_>| {
             let mut leaf_timings = PageStageTimings::default();
             let leaf = prepare_leaf_evidence(LeafEvidenceInput {
+                half: planes.half,
                 rotated: &planes.rotated,
                 native_source: None,
                 layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
@@ -2244,6 +2265,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             .iter()
             .map(|planes| {
                 prepare_leaf_evidence(LeafEvidenceInput {
+                    half: planes.half,
                     rotated: &planes.rotated,
                     // Only a full page can borrow the original as this
                     // leaf's tone evidence. Never count a discarded offcut
