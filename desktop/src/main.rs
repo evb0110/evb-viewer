@@ -129,10 +129,27 @@ fn main() {
             }),
             ..Default::default()
         };
-        let opened = cx.open_window(options_window, |window, cx| {
-            cx.new(|cx| viewport::Viewer::new(options, window, cx))
-        });
+        // Xwayland can keep the loading frame on screen after a failed
+        // open with no tiles to follow. Resolve the initial DjVu session
+        // off the UI thread so the first frame already knows the outcome.
+        let initial = options
+            .file
+            .as_ref()
+            .filter(|path| djvu::is_djvu(path))
+            .map(|path| {
+                let path = path.clone();
+                let edits = options.edits.clone();
+                cx.background_executor()
+                    .spawn(async move { viewport::Opened::open(path, edits) })
+            });
         cx.spawn(async move |cx| {
+            let initial = match initial {
+                Some(task) => Some(task.await),
+                None => None,
+            };
+            let opened = cx.open_window(options_window, |window, cx| {
+                cx.new(|cx| viewport::Viewer::new(options, initial, window, cx))
+            });
             if let Err(error) = opened.await {
                 eprintln!("evb-viewer-next: cannot open a window: {error}");
                 cx.update(|cx| cx.quit());

@@ -144,7 +144,7 @@ impl Source {
     }
 }
 
-struct Opened {
+pub struct Opened {
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
@@ -153,12 +153,31 @@ struct Opened {
 }
 
 impl Opened {
-    fn open(path: PathBuf, revision: String, slice: Value) -> Result<Self, Error> {
+    pub fn open(path: PathBuf, edits: Option<PathBuf>) -> Result<Self, Error> {
+        // Pin the session to the length and modification time at open.
+        // The engine fences its open handle on the same pair.
+        let metadata = fs::metadata(&path)?;
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |time| time.as_nanos());
+        let revision = format!("{}-{modified}", metadata.len());
         let (source, pages, session) = if djvu::is_djvu(&path) {
+            if edits.is_some() {
+                return Err(Error::new("edits", "Edits require a PDF"));
+            }
             let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
             let (view, pages) = Djvu::new(opened.document)?;
             (Source::Djvu(view), pages, opened.session)
         } else {
+            let slice = match edits {
+                None => json!({"intent": "display"}),
+                Some(file) => {
+                    let bytes = fs::read(file).map_err(|error| Error::new("edits", error))?;
+                    serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
+                }
+            };
             let sizes = engine::read_page_sizes(&path)?;
             let pages = sizes
                 .pages
@@ -293,7 +312,12 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        options: Options,
+        initial: Option<Result<Opened, Error>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let log = options
             .log
             .as_ref()
@@ -335,7 +359,10 @@ impl Viewer {
             "cpuBytes": viewer.ledger.policy.cpu_bytes, "gpuBytes": viewer.ledger.policy.gpu_bytes,
             "inFlight": viewer.ledger.policy.in_flight}}),
         );
-        if let Some(file) = viewer.options.file.clone() {
+        if let Some(result) = initial {
+            viewer.next_document += 1;
+            viewer.opened(viewer.next_document, result, cx);
+        } else if let Some(file) = viewer.options.file.clone() {
             viewer.open(file, cx);
         }
         if viewer.log.is_some() {
@@ -403,40 +430,10 @@ impl Viewer {
         self.status = Status::Opening;
         self.next_document += 1;
         let id = self.next_document;
-        if djvu::is_djvu(&path) && self.options.edits.is_some() {
-            self.status = Status::Failed("Edits require a PDF".into());
-            cx.notify();
-            return;
-        }
-        let slice = match &self.options.edits {
-            None => json!({"intent": "display"}),
-            Some(file) => {
-                match fs::read(file)
-                    .map_err(|error| error.to_string())
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
-                    }) {
-                    Ok(slice) => slice,
-                    Err(error) => {
-                        self.status = Status::Failed(format!("edits: {error}"));
-                        return;
-                    }
-                }
-            }
-        };
-        let task = cx.background_executor().spawn(async move {
-            // The revision this session reads: the file's length and
-            // modification time when it was opened. The engine fences its
-            // open handle on the same pair.
-            let metadata = fs::metadata(&path)?;
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |time| time.as_nanos());
-            let revision = format!("{}-{modified}", metadata.len());
-            Opened::open(path, revision, slice)
-        });
+        let edits = self.options.edits.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { Opened::open(path, edits) });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
