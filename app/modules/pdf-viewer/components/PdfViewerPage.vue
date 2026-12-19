@@ -20,7 +20,7 @@
     >
         <div class="page_presentation">
             <div
-                class="page_canvas"
+                class="page_canvas document-page-shadow"
                 :class="{ 'page_canvas--shell-owned': paintMode === 'shell-owned' }"
             >
                 <DocumentPageSkeleton v-if="showSkeleton && raster === null && !renderFailed" />

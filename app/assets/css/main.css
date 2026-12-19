@@ -842,6 +842,12 @@
     --app-pdf-link-hover-bg: rgb(255 255 0 / 0.25);
 }
 
+/* Keep the same paper shadow from the opening shell through pinch release. */
+.document-page-shadow {
+    box-shadow: 0 calc(1px * var(--scale-factor, 1)) calc(var(--app-document-page-shadow-blur) * var(--scale-factor, 1))
+        var(--app-document-page-shadow-color);
+}
+
 .document-viewer-viewport {
     position: relative;
     width: 100%;
