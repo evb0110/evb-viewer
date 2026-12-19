@@ -1183,7 +1183,10 @@ mod tests {
         // system need not be.
         #[cfg(target_os = "macos")]
         let platform_text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
-        #[cfg(not(target_os = "macos"))]
+        // A headless Windows platform has no real text system.
+        #[cfg(target_os = "windows")]
+        let platform_text = gpui_platform::current_platform(false).text_system();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let platform_text = gpui_platform::current_platform(true).text_system();
         let text_system = std::sync::Arc::new(gpui::TextSystem::new(platform_text));
         text_system
