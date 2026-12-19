@@ -6,7 +6,7 @@ Canonical tokens live in `app/assets/css/main.css`, and `stylelint.config.mjs` e
 
 The file is the primary surface. Keep the page white unless the document or a reading mode supplies another color. The light canvas is warm gray (`--app-document-viewer-bg`), the controls sit on `--app-chrome`, and menus and dialogs use `--app-surface-overlay`. The ink accent (`--app-primary`) marks the current position, selected values, links and the main action. Use semantic colors for warnings, failures and completion. A document annotation keeps its own color.
 
-Use the UI face (`--app-font-ui`) for controls, filenames, labels, numbers and body copy. Reserve `--app-font-display` for page, panel and dialog headings. The active file has a ribbon. An unsaved change has its own dot and a save action in the status bar.
+Use the UI face (`--app-font-ui`) for controls, filenames, labels, numbers and body copy. Reserve `--app-font-display` for page, panel and dialog headings. A thin line along the top edge marks the active tab. An unsaved change has its own dot and a save action in the status bar.
 
 A single pane puts the file strip first. Each split pane keeps its own tabs, and the document toolbar is shared. Desktop uses the operating system's menu. A wide browser puts File, Edit, Pages, View and Help beside the tabs. Narrow windows and splits gather them under Menu. Keep the controls that operate on a file out of Start.
 

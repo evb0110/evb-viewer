@@ -610,8 +610,6 @@ function runContextCommand(command: TTabContextCommand) {
     --app-tab-dirty-dot-size: 0.4375rem;
     --app-tab-new-radius: var(--app-control-radius);
     --app-tab-max-width: 15rem;
-    --app-tab-ribbon-width: 0.625rem;
-    --app-tab-ribbon-height: 1.25rem;
     --app-tab-active-overlap: -1px;
     --app-tab-busy-mark-size: 0.625rem;
     --app-tab-busy-mark-stroke: 0.09375rem;
@@ -727,7 +725,6 @@ html.dark .tab-bar {
 }
 
 .tab.is-active {
-    padding-inline-start: calc(2 * var(--app-space-6xl) + var(--app-tab-ribbon-width));
     max-width: var(--app-content-width-xs);
     font-weight: var(--app-font-weight-medium);
     color: var(--app-text);
@@ -741,22 +738,19 @@ html.dark .tab-bar {
 .tab.is-active::after {
     content: '';
     position: absolute;
-    inset-block-start: 0;
-    inset-inline-start: var(--app-space-6xl);
-    inline-size: var(--app-tab-ribbon-width);
-    block-size: var(--app-tab-ribbon-height);
-    background: var(--app-primary);
-    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+    inset: 0;
+    border-block-start: calc(2 * var(--app-hairline-height)) solid var(--app-primary);
+    border-radius: inherit;
     pointer-events: none;
 }
 
 .tab-bar.is-split-pane:not(.is-split-active-pane) .tab.is-active::after {
-    background: var(--app-text-dimmed);
+    border-block-start-color: var(--app-text-dimmed);
 }
 
 @media (forced-colors: active) {
-    .tab.is-active {
-        border-block-end: 2px solid Highlight;
+    .tab.is-active::after {
+        border-block-start-color: Highlight;
     }
 
     .tab:focus-visible,
