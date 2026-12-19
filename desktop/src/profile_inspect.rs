@@ -13,6 +13,7 @@
 //! `electron/settings.ts`, `recentFiles.ts`, `updateHealthMarker.ts`, `file-access/` and the feature
 //! stores for the user-data files. Each file is validated once, here, when it is read (W2 item 3).
 
+use crate::store::witness;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -1193,7 +1194,7 @@ fn manifest_summary(manifest: &Manifest, dir: &Path) -> Value {
         || manifest.pending.is_some()
         || !manifest.unsettled.is_empty()
         || current.is_some_and(|current| {
-            !same_witness_opt(current.witness.as_deref(), manifest.baseline.as_deref())
+            !witness::same(current.witness.as_deref(), manifest.baseline.as_deref())
         });
     let open_only = current.is_some_and(|current| current.open_only)
         && manifest.drafts.is_none()
@@ -1330,7 +1331,7 @@ fn revision_file(
     let checks: Vec<Value> = revisions
         .iter()
         .map(|revision| {
-            let content = revision.witness.as_deref().and_then(content_of);
+            let content = revision.witness.as_deref().and_then(witness::content_fact);
             let matches = match content {
                 Some(expected) if meta.is_file() && size >= revision.length => File::open(path)
                     .and_then(|mut file| digest(&mut file, Some(revision.length)))
@@ -1364,7 +1365,7 @@ fn drafts_summary(value: &Value) -> Value {
                 return false;
             };
             decode_base64(data).is_some_and(|bytes| {
-                bytes.len() as u64 == length && hex(&Sha256::digest(&bytes)) == expected
+                bytes.len() as u64 == length && witness::hex(&Sha256::digest(&bytes)) == expected
             })
         })
         .count();
@@ -1410,7 +1411,7 @@ fn external(role: &str, raw: &str, compare: &[(&str, Option<&str>)]) -> Value {
         Ok(meta) if meta.file_type().is_symlink() => "symlink, not followed".to_string(),
         Ok(meta) if !meta.is_file() => "not a regular file".to_string(),
         Ok(_) => match File::open(path).and_then(|mut file| {
-            let fact = metadata_fact(&file);
+            let fact = witness::metadata_fact(&file).ok();
             digest(&mut file, None).map(|digest| (fact, digest))
         }) {
             Err(error) => format!("unreadable: {error}"),
@@ -1424,7 +1425,7 @@ fn external(role: &str, raw: &str, compare: &[(&str, Option<&str>)]) -> Value {
                     matches.insert(
                         (*label).to_string(),
                         witness.map_or(Value::Null, |witness| {
-                            Value::Bool(same_witness(&found, witness))
+                            Value::Bool(witness::same(Some(&found), Some(witness)))
                         }),
                     );
                 }
@@ -1453,7 +1454,7 @@ struct Digests {
 /// One read of the first `limit` bytes (all when `None`): their plain SHA-256 and `content-v2` witness.
 fn digest(file: &mut File, limit: Option<u64>) -> io::Result<Digests> {
     let mut plain = Sha256::new();
-    let mut chain: Option<Vec<u8>> = None;
+    let mut chain = witness::ContentHasher::default();
     let mut block = vec![0; BLOCK_BYTES];
     let mut length = 0u64;
     loop {
@@ -1473,99 +1474,17 @@ fn digest(file: &mut File, limit: Option<u64>) -> io::Result<Digests> {
         }
         let bytes = &block[..filled];
         plain.update(bytes);
-        let mut link = Sha256::new();
-        if let Some(previous) = &chain {
-            link.update(previous);
-        }
-        link.update(bytes);
-        chain = Some(link.finalize().to_vec());
+        chain.update(bytes);
         length += filled as u64;
         if filled < want {
             break;
         }
     }
-    let chained = chain.as_deref().map(hex).unwrap_or_default();
     Ok(Digests {
         length,
-        sha256: hex(&plain.finalize()),
-        content: format!("content-v2:{length}:{chained}"),
+        sha256: witness::hex(&plain.finalize()),
+        content: chain.finish(),
     })
-}
-
-/// `documentPublication.ts` `metadataFact`: size, modification time in ns, device and file id, as Node's
-/// `stat` reports them.
-#[cfg(unix)]
-fn metadata_fact(file: &File) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata().ok()?;
-    let mtime_ns = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
-    Some(format!(
-        "file-v2:{}:{mtime_ns}:{}:{}",
-        meta.size(),
-        meta.dev(),
-        meta.ino()
-    ))
-}
-
-/// On Windows Node reports the volume serial number as the device and the file index as the id.
-#[cfg(windows)]
-fn metadata_fact(file: &File) -> Option<String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-    };
-    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is a valid value of this plain C struct.
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: the handle stays open for the call and `info` is a valid, writable out pointer.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return None;
-    }
-    let join = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
-    let size = join(info.nFileSizeHigh, info.nFileSizeLow);
-    let written = join(
-        info.ftLastWriteTime.dwHighDateTime,
-        info.ftLastWriteTime.dwLowDateTime,
-    );
-    let mtime_ns = (i128::from(written) - 116_444_736_000_000_000) * 100;
-    let id = join(info.nFileIndexHigh, info.nFileIndexLow);
-    Some(format!(
-        "file-v2:{size}:{mtime_ns}:{}:{id}",
-        info.dwVolumeSerialNumber
-    ))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn metadata_fact(_file: &File) -> Option<String> {
-    None
-}
-
-fn content_of(witness: &str) -> Option<&str> {
-    witness
-        .split(' ')
-        .find(|fact| fact.starts_with("content-v2:"))
-}
-
-/// `contentWitness.ts` `sameWitness`: by content when both carry it, else by their other facts.
-fn same_witness(left: &str, right: &str) -> bool {
-    if left.is_empty() || right.is_empty() {
-        return false;
-    }
-    if let (Some(left), Some(right)) = (content_of(left), content_of(right)) {
-        return left == right;
-    }
-    let other = |witness: &str| {
-        witness
-            .split(' ')
-            .filter(|fact| !fact.starts_with("content-v2:"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let left = other(left);
-    !left.is_empty() && left == other(right)
-}
-
-fn same_witness_opt(left: Option<&str>, right: Option<&str>) -> bool {
-    matches!((left, right), (Some(left), Some(right)) if same_witness(left, right))
 }
 
 /// Which facts a witness carries, without printing file identities.
@@ -1626,10 +1545,6 @@ fn is_hex(text: &str, length: usize) -> bool {
         && text
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
@@ -1700,7 +1615,7 @@ mod tests {
             let file = File::open(outside.join(&name)).unwrap();
             facts.push((
                 format!("{{{{FACT:{}}}}}", name.to_string_lossy()),
-                metadata_fact(&file).unwrap(),
+                witness::metadata_fact(&file).unwrap(),
             ));
         }
         let (external_text, profile_text) = (json_path(&outside), json_path(&profile));
@@ -1751,7 +1666,10 @@ mod tests {
             } else if meta.is_dir() {
                 ("dir", String::new())
             } else {
-                ("file", hex(&Sha256::digest(fs::read(&path).unwrap())))
+                (
+                    "file",
+                    witness::hex(&Sha256::digest(fs::read(&path).unwrap())),
+                )
             };
             into.insert(
                 rel.clone(),

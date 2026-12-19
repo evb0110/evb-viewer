@@ -8,7 +8,8 @@
 //! `--djvu-check FIXTURES LOG` runs workloads P05 and P06 without a window.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
-//! holds without changing it (U1).
+//! holds without changing it (U1). M12: `store` is the document store of D14; the
+//! save path wires it in, and until then only its own checks call it.
 mod djvu;
 mod djvu_check;
 mod engine;
@@ -16,6 +17,8 @@ mod print;
 mod probe;
 mod profile_inspect;
 mod session;
+#[allow(dead_code)]
+mod store;
 mod text_layout;
 mod view_check;
 
