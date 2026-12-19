@@ -29,7 +29,7 @@ import {
     type IAppUnderTest,
     type IVisualSample,
 } from '@scripts/diagnostics/desktopBaselineElectronApp';
-import { matchCaptureToEnginePage, stopReferenceEngine, type IPageMatchResult } from '@scripts/diagnostics/pageCaptureMatch';
+import { matchCaptureToEnginePage, type IPageMatchResult } from '@scripts/diagnostics/pageCaptureMatch';
 import { memoryMethodForPlatform, sampleProcessTreeMemory, type IProcessTreeMemorySample } from '@scripts/diagnostics/processTreeMemory';
 
 const execFileAsync = promisify(execFile);
@@ -542,33 +542,29 @@ async function main() {
     const lane = laneName();
     const laneDir = join(outDir, lane);
     const runs: IRunRecord[] = [];
-    try {
-        for (const caseId of readCases(values.cases)) {
-            const fixture = CASE_FIXTURES[caseId];
-            const caseDir = join(laneDir, caseId);
-            mkdirSync(caseDir, { recursive: true });
-            // A disposable copy named by case ID keeps document names out of window titles and evidence.
-            const documentPath = fixture ? join(caseDir, `${caseId}${extname(locateFixture(fixture))}`) : null;
-            if (fixture && documentPath) {
-                copyFileSync(locateFixture(fixture), documentPath);
-            }
-            const warmups = Number(values.warmup);
-            const total = warmups + Number(values.runs);
-            for (let index = 0; index < total; index += 1) {
-                const warmup = index < warmups;
-                const run = warmup ? index + 1 : index - warmups + 1;
-                const record = await measureRun({ app, caseId, run, warmup, documentPath, referenceDir: join(caseDir, 'reference') });
-                runs.push(record);
-                writeFileSync(join(caseDir, `${warmup ? 'warmup' : 'run'}-${run}.json`), `${JSON.stringify(record, null, 2)}\n`);
-                console.log(
-                    `[${lane}] ${caseId} ${warmup ? 'warm-up' : 'run'} ${run}: signal=${record.firstSignal?.msFromProcessStart ?? 'n/a'}ms ` +
-                        `blank=${record.blankOrStale?.longestMs ?? 'n/a'}ms settled=${mib(record.memory.settled45s) ?? 'n/a'}MiB` +
-                        (record.failure ? ` FAILED: ${record.failure}` : ''),
-                );
-            }
+    for (const caseId of readCases(values.cases)) {
+        const fixture = CASE_FIXTURES[caseId];
+        const caseDir = join(laneDir, caseId);
+        mkdirSync(caseDir, { recursive: true });
+        // A disposable copy named by case ID keeps document names out of window titles and evidence.
+        const documentPath = fixture ? join(caseDir, `${caseId}${extname(locateFixture(fixture))}`) : null;
+        if (fixture && documentPath) {
+            copyFileSync(locateFixture(fixture), documentPath);
         }
-    } finally {
-        await stopReferenceEngine();
+        const warmups = Number(values.warmup);
+        const total = warmups + Number(values.runs);
+        for (let index = 0; index < total; index += 1) {
+            const warmup = index < warmups;
+            const run = warmup ? index + 1 : index - warmups + 1;
+            const record = await measureRun({ app, caseId, run, warmup, documentPath, referenceDir: join(caseDir, 'reference') });
+            runs.push(record);
+            writeFileSync(join(caseDir, `${warmup ? 'warmup' : 'run'}-${run}.json`), `${JSON.stringify(record, null, 2)}\n`);
+            console.log(
+                `[${lane}] ${caseId} ${warmup ? 'warm-up' : 'run'} ${run}: signal=${record.firstSignal?.msFromProcessStart ?? 'n/a'}ms ` +
+                    `blank=${record.blankOrStale?.longestMs ?? 'n/a'}ms settled=${mib(record.memory.settled45s) ?? 'n/a'}MiB` +
+                    (record.failure ? ` FAILED: ${record.failure}` : ''),
+            );
+        }
     }
     const summary = summarize(runs);
     writeFileSync(join(laneDir, 'summary.json'), `${JSON.stringify({ lane, app: app.name, summary }, null, 2)}\n`);

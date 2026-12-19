@@ -1,9 +1,10 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import * as v from 'valibot';
-import { runDesktopEngine, shutdownDesktopEngine } from '@electron/engine';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { resolveEvbEngineBinary, runEvbEngineJob } from '@scripts/ocrQualityEngine.mjs';
 
 /** Fraction of the page that the capture shows, in page coordinates (0..1). */
 export interface IPageFraction {
@@ -43,16 +44,30 @@ async function renderReferencePage(documentPath: string, page: number, cacheDir:
     }
     await mkdir(cacheDir, { recursive: true });
     const source = extname(documentPath).toLowerCase() === '.djvu' ? 'djvu' : 'pdf';
-    const result = await runDesktopEngine(
-        { kind: 'image-export', options: { source, format: 'png', pageNumbers: [page], desktop: false } },
-        [documentPath],
-        { outputPath: join(cacheDir, `export-${page}.bin`) },
-    );
-    const file = v.parse(exportReportSchema, result.report).files[0];
-    if (!result.output || !file) {
-        throw new Error(`The engine rendered no image for page ${page}`);
+    const { binaryPath, searchedPaths } = resolveEvbEngineBinary(projectRoot);
+    if (!binaryPath) {
+        throw new Error(`The document engine is missing; searched ${searchedPaths.join(', ')}`);
     }
-    const png = (await readFile(result.output)).subarray(file.offset, file.offset + file.length);
+    const scratch = await mkdtemp(join(cacheDir, 'scratch-'));
+    let png: Buffer;
+    try {
+        const { result } = await runEvbEngineJob(
+            binaryPath,
+            {
+                inputs: [documentPath],
+                scratch,
+                job: { kind: 'image-export', options: { source, format: 'png', pageNumbers: [page], desktop: false } },
+            },
+            { timeoutMs: 120_000 },
+        );
+        const file = v.parse(exportReportSchema, result.report).files[0];
+        if (!result.output || !file) {
+            throw new Error(`The engine rendered no image for page ${page}`);
+        }
+        png = (await readFile(join(scratch, result.output))).subarray(file.offset, file.offset + file.length);
+    } finally {
+        await rm(scratch, { recursive: true, force: true });
+    }
     await writeFile(cachePath, png);
     return png;
 }
@@ -141,5 +156,3 @@ export async function matchCaptureToEnginePage(options: {
         neighbourScores,
     };
 }
-
-export const stopReferenceEngine = shutdownDesktopEngine;
