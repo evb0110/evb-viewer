@@ -169,6 +169,14 @@ describe('nightly release planning', () => {
         expect(assertNightlyCandidate(sha, next, runCommand)).toBe(nightlyTag);
         expect(() => assertNightlyCandidate('e'.repeat(40), next, runCommand)).toThrow('origin/main');
     });
+    it('keeps a slot for the earliest of two dispatches naming the same tag', () => {
+        const next = '0.1.605-nightly.20261216.2';
+        const { runCommand } = repository({ attempts: ['v' + next] });
+        vi.stubEnv('GITHUB_RUN_ID', '119');
+        expect(assertNightlyCandidate(sha, next, runCommand)).toBe(nightlyTag);
+        vi.stubEnv('GITHUB_RUN_ID', '121');
+        expect(() => assertNightlyCandidate(sha, next, runCommand)).toThrow('reserved');
+    });
     it('requires a public Stable frontier, not merely a current branch or an unpromoted tag', () => {
         expect(() => planNightly({ date, ...repository({ latestStable: 'v0.1.603' }) })).toThrow('pending');
         expect(() => planNightly({ date, ...repository({ mainSha: 'e'.repeat(40) }) })).toThrow('gates_ok');
