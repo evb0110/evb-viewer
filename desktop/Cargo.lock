@@ -1448,10 +1448,12 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "futures-lite",
+ "getrandom 0.3.4",
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
  "image",
+ "libc",
  "log",
  "objc2-metal 0.3.2",
  "serde",
