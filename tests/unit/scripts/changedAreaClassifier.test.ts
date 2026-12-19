@@ -1130,7 +1130,9 @@ describe('changed-area classifier', () => {
             '.github/workflows/ci-nightly.yml',
             '.github/workflows/dependency-audit.yml',
             '.github/workflows/cache-cleanup.yml',
+            '.github/workflows/offload.yml',
             '.github/workflows/process-safety-platform.yml',
+            'scripts/ci/ghaOffload.ts',
         ]) {
             const selection = classifyChangedFiles([file], { event: 'pull_request' });
             expect(selection.selected, file).toEqual(['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm']);

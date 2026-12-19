@@ -1,0 +1,1088 @@
+//! Store checks on disposable copies (M12): the Save transaction, Appendix A rows A20 and A21, and the
+//! interruption table of section 10.2 with real process kills. Each drill starts this test binary again as
+//! a child that runs one Save up to a named point and waits there; the parent kills it, then opens the copy
+//! as the next start would and checks the destination bytes, the kept files and the document's state.
+
+use super::directory::{
+    Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, MutationResult, Name,
+    RestoreResult, SaveOptions, SaveResult, Source,
+};
+use super::drill::{self, testing as hooks};
+use super::{Store, StoreError, manifest, replace, signed, testing, witness};
+use serde_json::{Value, json};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const ORIGINAL: &[u8] = b"%PDF-1.7\n% original bytes of the person's file\n%%EOF\n";
+const EDIT_A: &[u8] = b"\n% edit A appended by the native app\n%%EOF\n";
+const EDIT_B: &[u8] = b"\n% edit B, made while A was publishing\n%%EOF\n";
+const EXTERNAL: &[u8] =
+    b"%PDF-1.7\n% another program rewrote this file, and it is longer now\n%%EOF\n";
+
+struct Fixture {
+    base: PathBuf,
+    files: PathBuf,
+    store: Store,
+    /// A scratch copy this test made, removed when it ends; a drill child's or an exported copy stays.
+    owned: bool,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if self.owned && !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.base);
+        }
+    }
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let mut fixture = Self::at(testing::scratch(label));
+        fixture.owned = true;
+        fixture
+    }
+
+    fn at(base: PathBuf) -> Self {
+        let files = base.join("files");
+        fs::create_dir_all(&files).unwrap();
+        let store = Store::open(&base.join("profile-copy").join("document-store")).unwrap();
+        Self {
+            base,
+            files,
+            store,
+            owned: false,
+        }
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.files.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn open_from(&self, path: &Path) -> DocumentDirectory {
+        DocumentDirectory::create(
+            &self.store,
+            Name::File(&path.file_name().unwrap().to_string_lossy()),
+            Some("doc".into()),
+            Init::Destination(path),
+        )
+        .unwrap()
+    }
+
+    fn reopen(&self) -> DocumentDirectory {
+        DocumentDirectory::open(&self.store, "doc").unwrap()
+    }
+
+    /// Every entry beside the person's files, sorted.
+    fn beside(&self) -> Vec<String> {
+        let mut names = super::fsio::list(&self.files).unwrap();
+        names.sort();
+        names
+    }
+
+    fn doc_dir(&self) -> PathBuf {
+        self.store.root().join("documents").join("doc")
+    }
+}
+
+/// The spelling the store keeps a destination under: its folder resolved.
+fn resolved(path: &Path) -> String {
+    super::fsio::resolve_destination(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A symbolic link at `link` to `target`; false where this system or account cannot make one.
+fn make_link(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    } else {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    };
+    #[cfg(not(any(unix, windows)))]
+    return false;
+}
+
+fn concat(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
+}
+
+fn append(doc: &mut DocumentDirectory, bytes: &[u8]) -> manifest::Revision {
+    let expected = doc.state().current.map(|current| current.id);
+    match doc
+        .mutate(expected, Mutation::new(Change::Append(bytes)))
+        .unwrap()
+    {
+        MutationResult::Committed(revision) => revision,
+        other => panic!("the edit did not commit: {other:?}"),
+    }
+}
+
+fn save(doc: &mut DocumentDirectory) -> SaveResult {
+    let state = doc.state();
+    doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    })
+    .unwrap()
+}
+
+fn save_as(doc: &mut DocumentDirectory, target: &Path) -> Result<SaveResult, StoreError> {
+    let state = doc.state();
+    doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: Some(target),
+        ..SaveOptions::default()
+    })
+}
+
+fn current_bytes(doc: &DocumentDirectory) -> Vec<u8> {
+    let current = doc.state().current.expect("bytes of its own");
+    doc.read(0, current.length).unwrap()
+}
+
+fn assert_saved(result: &SaveResult) {
+    assert!(
+        matches!(
+            result,
+            SaveResult::Saved {
+                kept_original: None,
+                acknowledgment_error: None,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+}
+
+/// Files of a document directory other than the manifest, sorted.
+fn store_files(fixture: &Fixture) -> Vec<String> {
+    let mut names: Vec<_> = super::fsio::list(&fixture.doc_dir())
+        .unwrap()
+        .into_iter()
+        .filter(|name| name != manifest::MANIFEST_NAME)
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_edit_saves_exactly_once_and_reopens_clean() {
+    let fixture = Fixture::new("save");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    assert!(!doc.state().dirty);
+    assert!(
+        doc.state().current.is_none(),
+        "nothing is copied before an edit"
+    );
+    let edited = append(&mut doc, EDIT_A);
+    assert!(doc.state().dirty);
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+    let state = doc.state();
+    assert!(!state.dirty);
+    assert_eq!(state.current.as_ref().unwrap().id, edited.id);
+    // A second Save has nothing to write: the file is not touched again.
+    let fact = witness::path_fact(&book).unwrap();
+    assert_saved(&save(&mut doc));
+    assert_eq!(witness::path_fact(&book).unwrap(), fact);
+    drop(doc);
+    let reopened = fixture.reopen();
+    assert!(!reopened.state().dirty);
+    assert_eq!(current_bytes(&reopened), concat(&[ORIGINAL, EDIT_A]));
+}
+
+#[test]
+fn undo_returns_to_the_destination_and_redo_to_the_edit() {
+    let fixture = Fixture::new("undo");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = append(&mut doc, EDIT_A);
+    doc.retain(&[1]).unwrap();
+    let second = append(&mut doc, EDIT_B);
+    doc.retain(&[1, first.id]).unwrap();
+    assert_eq!(
+        doc.restore(Some(second.id), first.id).unwrap(),
+        RestoreResult::Committed(Some(first.clone()))
+    );
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    let original = doc
+        .state()
+        .history
+        .iter()
+        .find_map(|revision| {
+            revision
+                .as_file()
+                .filter(|revision| revision.id == 1)
+                .cloned()
+        })
+        .expect("revision 1 has a file of its own");
+    assert_eq!(
+        doc.restore(Some(first.id), 1).unwrap(),
+        RestoreResult::Committed(Some(original))
+    );
+    assert_eq!(current_bytes(&doc), ORIGINAL);
+}
+
+#[test]
+fn drafts_belong_to_their_revision() {
+    let fixture = Fixture::new("drafts");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let drafts = json!({"annotations": [{"id": "a1", "page": 1}]});
+    assert_eq!(
+        doc.set_drafts(None, Some(drafts.clone()), DraftGuard::default())
+            .unwrap(),
+        DraftResult::Stored(None)
+    );
+    assert!(doc.state().dirty);
+    assert!(matches!(
+        doc.set_drafts(Some(7), Some(json!({})), DraftGuard::default())
+            .unwrap(),
+        DraftResult::Stale { .. }
+    ));
+    drop(doc);
+    assert_eq!(fixture.reopen().state().drafts, Some(drafts));
+}
+
+/// A20: a dirty edit, then another program changes the file. Save refuses, the file keeps the other
+/// program's bytes, the edit stays dirty and available for Save As.
+#[test]
+fn a20_save_refuses_a_file_changed_elsewhere_and_keeps_the_edit() {
+    let fixture = Fixture::new("a20");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    fs::write(&book, EXTERNAL).unwrap();
+    assert!(matches!(
+        save(&mut doc),
+        SaveResult::Conflict {
+            kept_original: None,
+            ..
+        }
+    ));
+    assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+    assert!(doc.state().dirty);
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    drop(doc);
+    let mut doc = fixture.reopen();
+    assert!(doc.state().dirty, "the refusal survives a restart");
+    let copy = fixture.files.join("Book copy.pdf");
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    assert_eq!(fs::read(&copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
+}
+
+/// A20, race: another program rewrites the file after the check accepted it and before the replacement.
+/// Its bytes are kept beside the file as "(original)" and the result names that file.
+#[test]
+fn a20_bytes_written_during_the_replacement_are_kept_as_original() {
+    for exchange in [true, false] {
+        let fixture = Fixture::new("a20-race");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let racing = book.clone();
+        hooks::on("s4-checked", move || {
+            fs::remove_file(&racing)?;
+            fs::write(&racing, EXTERNAL)
+        });
+        if !exchange {
+            hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        }
+        let result = save(&mut doc);
+        hooks::clear();
+        let SaveResult::Saved {
+            kept_original: Some(kept),
+            ..
+        } = &result
+        else {
+            panic!("the racing bytes were not kept: {result:?}");
+        };
+        assert_eq!(kept.file_name().unwrap(), "Book (original).pdf");
+        assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+        assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
+    }
+}
+
+/// A21: Save As to the protected signed original, by any spelling, is refused before any effect; a plain
+/// Save asks for Save As; a cancelled picker never reaches the store; Save As elsewhere publishes.
+#[test]
+fn a21_save_as_keeps_the_edit_and_never_replaces_a_signed_original() {
+    let fixture = Fixture::new("a21");
+    let signed_pdf = fixture.file("Signed.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&signed_pdf);
+    doc.protect_signed_original(&signed_pdf).unwrap();
+    append(&mut doc, EDIT_A);
+    let before = doc.state();
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    let mut spellings = vec![
+        signed_pdf.clone(),
+        fixture.files.join(".").join("Signed.pdf"),
+    ];
+    if cfg!(any(windows, target_vendor = "apple")) {
+        spellings.push(fixture.files.join("SIGNED.PDF"));
+    }
+    let linked = fixture.files.join("Linked.pdf");
+    if fs::hard_link(&signed_pdf, &linked).is_ok() {
+        spellings.push(linked.clone());
+    }
+    for target in &spellings {
+        assert!(
+            matches!(save_as(&mut doc, target), Err(StoreError::SignedOriginal)),
+            "{}",
+            target.display()
+        );
+    }
+    for target in [
+        fixture.store.root().join("documents").join("inside.pdf"),
+        PathBuf::from("relative.pdf"),
+        fixture.files.join("notes.txt"),
+    ] {
+        assert!(matches!(
+            save_as(&mut doc, &target),
+            Err(StoreError::ReservedTarget(_))
+        ));
+    }
+    // Each refusal, like a cancelled picker, left the document exactly as it was.
+    assert_eq!(doc.state(), before);
+    assert_eq!(fs::read(&signed_pdf).unwrap(), ORIGINAL);
+    let copy = fixture.files.join("Signed edited.pdf");
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    assert_eq!(fs::read(&copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&signed_pdf).unwrap(), ORIGINAL);
+    assert!(doc.state().protected_original.is_none());
+    assert!(signed::read(fixture.store.root(), "doc").is_none());
+    assert_eq!(doc.state().destination, Some(resolved(&copy)));
+    append(&mut doc, EDIT_B);
+    assert_saved(&save(&mut doc));
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+}
+
+#[test]
+fn a_protection_record_survives_a_restart() {
+    let fixture = Fixture::new("signed");
+    let signed_pdf = fixture.file("Signed.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&signed_pdf);
+    doc.protect_signed_original(&signed_pdf).unwrap();
+    drop(doc);
+    let mut doc = fixture.reopen();
+    append(&mut doc, EDIT_A);
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert!(matches!(
+        save_as(&mut doc, &signed_pdf),
+        Err(StoreError::SignedOriginal)
+    ));
+}
+
+/// A folder reached through a symbolic link saves where the link points, by Save and by Save As. A
+/// destination that is itself a link is refused before anything is written, as in the old app.
+#[test]
+fn a_folder_reached_through_a_link_saves_where_it_points() {
+    #[cfg(target_vendor = "apple")]
+    {
+        // The macOS system links the old app's rule admits, which every temp folder lies under.
+        super::fsio::assert_no_symlink(Path::new("/var/folders/missing/Book.pdf")).unwrap();
+        super::fsio::assert_no_symlink(Path::new("/tmp/missing/Book.pdf")).unwrap();
+    }
+    let fixture = Fixture::new("linked");
+    let real = fixture.files.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let linked = fixture.files.join("linked");
+    if !make_link(&real, &linked) {
+        eprintln!("this account cannot create symbolic links: skipped");
+        return;
+    }
+    let book = real.join("Book.pdf");
+    fs::write(&book, ORIGINAL).unwrap();
+    let mut doc = fixture.open_from(&linked.join("Book.pdf"));
+    assert_eq!(doc.state().destination, Some(resolved(&book)));
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert!(
+        fs::symlink_metadata(&linked)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let copy = real.join("Copy.pdf");
+    assert_saved(&save_as(&mut doc, &linked.join("Copy.pdf")).unwrap());
+    assert_eq!(fs::read(&copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(doc.state().destination, Some(resolved(&copy)));
+
+    let other = Fixture::new("leaf-link");
+    let target = other.file("Target.pdf", ORIGINAL);
+    let leaf = other.files.join("Leaf.pdf");
+    assert!(make_link(&target, &leaf));
+    let mut doc = other.open_from(&leaf);
+    append(&mut doc, EDIT_A);
+    let state = doc.state();
+    let refused = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    });
+    assert!(
+        matches!(&refused, Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(false)),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), ORIGINAL);
+    assert!(
+        fs::symlink_metadata(&leaf)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(doc.state().dirty);
+    assert_eq!(other.beside(), ["Leaf.pdf", "Target.pdf"]);
+}
+
+/// Section 10.2, row 6: edit B lands after A published. Reopen shows A on disk and B dirty; the next Save
+/// persists A+B once.
+#[test]
+fn a_later_edit_stays_dirty_and_saves_once() {
+    let fixture = Fixture::new("frontier");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let state = doc.state();
+    let result = doc
+        .save(SaveOptions {
+            expected: None,
+            byte_revision: Some(state.byte_revision),
+            commit: Some(Mutation::new(Change::Append(EDIT_A))),
+            ..SaveOptions::default()
+        })
+        .unwrap();
+    assert_saved(&result);
+    append(&mut doc, EDIT_B);
+    drop(doc);
+    let mut doc = fixture.reopen();
+    assert!(doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_saved(&save(&mut doc));
+    assert_eq!(
+        fs::read(&book).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+    let fact = witness::path_fact(&book).unwrap();
+    assert_saved(&save(&mut doc));
+    assert_eq!(witness::path_fact(&book).unwrap(), fact, "saved once");
+}
+
+/// Section 10.2, row 8: while the destination's folder cannot be read, the unresolved record and the
+/// local changes stay; after it comes back, recovery settles them.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_volume_keeps_the_record_until_it_returns() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("volume");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    assert!(save_fails(&mut doc));
+    hooks::clear();
+    assert!(doc.snapshot().pending_publish.is_some());
+    drop(doc);
+    fs::set_permissions(&fixture.files, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&fixture.files).is_ok() {
+        // Running as root: permissions do not hide the folder, so this host cannot stage the outage.
+        fs::set_permissions(&fixture.files, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let doc = fixture.reopen();
+    fs::set_permissions(&fixture.files, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(doc.snapshot().pending_publish.is_some(), "the record stays");
+    assert!(doc.state().dirty);
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    drop(doc);
+    let doc = fixture.reopen();
+    assert!(
+        doc.snapshot().pending_publish.is_none(),
+        "settled after the volume returned"
+    );
+    assert!(!doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+}
+
+#[cfg(unix)]
+fn save_fails(doc: &mut DocumentDirectory) -> bool {
+    let state = doc.state();
+    doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    })
+    .is_err()
+}
+
+#[test]
+fn a_revision_file_stays_while_a_reader_leases_it() {
+    let fixture = Fixture::new("lease");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    doc.mutate(
+        None,
+        Mutation::new(Change::Rewrite {
+            source: Source::Bytes(EXTERNAL),
+            imported: false,
+            open_only: false,
+            destination: None,
+        }),
+    )
+    .unwrap();
+    let lease = doc.lease_current().unwrap();
+    let leased = lease.path.clone();
+    let expected = doc.state().current.map(|current| current.id);
+    doc.mutate(
+        expected,
+        Mutation::new(Change::Rewrite {
+            source: Source::Bytes(ORIGINAL),
+            imported: false,
+            open_only: false,
+            destination: None,
+        }),
+    )
+    .unwrap();
+    doc.retain(&[]).unwrap();
+    let name = leased.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(!doc.snapshot().named_files().contains(&name));
+    assert_eq!(
+        fs::read(&leased).unwrap(),
+        EXTERNAL,
+        "readable while leased"
+    );
+    drop(lease);
+    assert!(!leased.exists(), "retired once released");
+}
+
+#[test]
+fn the_store_refuses_a_live_profile() {
+    let Some(live) = super::guard::live_roots(&super::guard::Environment::current())
+        .into_iter()
+        .next()
+    else {
+        return;
+    };
+    assert!(matches!(
+        Store::open(&live.join("document-store")),
+        Err(StoreError::LiveProfile(_))
+    ));
+}
+
+// ---- The interruption table (section 10.2) with real process kills.
+
+const SCENARIO_ENV: &str = "EVB_STORE_DRILL_SCENARIO";
+const BASE_ENV: &str = "EVB_STORE_DRILL_BASE";
+const CHILD_TEST: &str = "store::tests::drill_child";
+
+/// What a drill child does on the copy until it reaches its point.
+fn run_scenario(scenario: &str, fixture: &Fixture) {
+    let mut doc = fixture.reopen();
+    match scenario {
+        "append" => {
+            append(&mut doc, EDIT_B);
+        }
+        "rewrite" => {
+            let expected = doc.state().current.map(|current| current.id);
+            doc.mutate(
+                expected,
+                Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(EXTERNAL),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                }),
+            )
+            .unwrap();
+        }
+        "save" => {
+            save(&mut doc);
+        }
+        "save-sequence" => {
+            hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+            save(&mut doc);
+        }
+        "save-as-journaled" => {
+            hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced)));
+            save_as(&mut doc, &fixture.files.join("Other.pdf")).unwrap();
+        }
+        other => panic!("unknown drill scenario {other}"),
+    }
+}
+
+/// The child half: runs only when a drill started this binary for it.
+#[test]
+fn drill_child() {
+    let (Ok(scenario), Ok(base)) = (std::env::var(SCENARIO_ENV), std::env::var(BASE_ENV)) else {
+        return;
+    };
+    run_scenario(&scenario, &Fixture::at(PathBuf::from(base)));
+    panic!("the drill finished without reaching its point");
+}
+
+/// Prepares a dirty document with edit A over the original, then kills a child at `point` of `scenario`.
+fn drill(label: &str, scenario: &str, point: &str) -> (Fixture, PathBuf) {
+    let fixture = Fixture::new(label);
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    fixture.file("Other.pdf", EXTERNAL);
+    // A file named like a staging copy that no record of this store names: never deleted.
+    fixture.file(".0123456789abcdef.tmp", b"someone else's");
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    drop(doc);
+    kill_at(&fixture, scenario, point);
+    (fixture, book)
+}
+
+fn kill_at(fixture: &Fixture, scenario: &str, point: &str) {
+    let marker = fixture.base.join("drill-marker");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
+        .env(SCENARIO_ENV, scenario)
+        .env(BASE_ENV, &fixture.base)
+        .env(hooks::PAUSE_ENV, point)
+        .env(hooks::MARKER_ENV, &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !marker.exists() {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut stderr = String::new();
+            io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut stderr).unwrap();
+            panic!("the drill child exited ({status}) before {point}: {stderr}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the drill child never reached {point}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = child.id();
+    child.kill().unwrap();
+    let status = child.wait().unwrap();
+    eprintln!("drill {scenario}: killed child {pid} at {point} ({status})");
+}
+
+fn kept_beside(fixture: &Fixture) -> Vec<String> {
+    fixture.beside()
+}
+
+/// Rows "before S2" and "while writing private output": the original is untouched, the prior revision
+/// and its bytes are what reopens, and the partial bytes are not adopted.
+#[test]
+fn interrupted_edits_leave_the_original_and_the_prior_revision() {
+    for (scenario, point) in [
+        ("append", "s2-appended"),
+        ("rewrite", "s2-revision-written"),
+    ] {
+        let (fixture, book) = drill("edit", scenario, point);
+        let doc = fixture.reopen();
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL, "{scenario}");
+        assert_eq!(
+            current_bytes(&doc),
+            concat(&[ORIGINAL, EDIT_A]),
+            "{scenario}"
+        );
+        assert!(doc.state().dirty);
+        let current = doc.state().current.unwrap();
+        assert_eq!(
+            fs::metadata(doc.path(&current.file)).unwrap().len(),
+            current.length,
+            "{scenario}: the unfinished append is cut"
+        );
+        assert_eq!(store_files(&fixture), [current.file], "{scenario}");
+    }
+}
+
+/// Rows "candidate validated, manifest not ready" and "after intent record, before replacement": the old
+/// reference stays, only the recorded staging copy goes, the destination is not written, nothing retries.
+#[test]
+fn interrupted_staging_never_reaches_the_destination() {
+    for point in ["s3-reserved", "s3-copied", "s3-staged", "s4-checked"] {
+        let (fixture, book) = drill("stage", "save", point);
+        let doc = fixture.reopen();
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL, "{point}");
+        assert!(doc.state().dirty, "{point}");
+        assert!(doc.snapshot().pending_publish.is_none(), "{point}");
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(
+            kept_beside(&fixture),
+            [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"],
+            "{point}"
+        );
+    }
+}
+
+/// Row "replacement done, acknowledgement lost": recovery finds the staged witness at the destination and
+/// settles; a further Save does not publish again.
+#[test]
+fn a_lost_acknowledgement_is_settled_without_a_second_publish() {
+    let mut points = vec![
+        ("save", "s4-replaced"),
+        ("save", "s5-before-acknowledge"),
+        ("save-sequence", "s4-replaced"),
+    ];
+    if exchange_supported() {
+        points.push(("save", "s4-exchanged"));
+    }
+    for (scenario, point) in points {
+        let (fixture, book) = drill("ack", scenario, point);
+        let mut doc = fixture.reopen();
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            concat(&[ORIGINAL, EDIT_A]),
+            "{point}"
+        );
+        assert!(!doc.state().dirty, "{scenario} {point}");
+        assert!(doc.snapshot().pending_publish.is_none());
+        assert_eq!(
+            kept_beside(&fixture),
+            [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"],
+            "{scenario} {point}"
+        );
+        let fact = witness::path_fact(&book).unwrap();
+        assert_saved(&save(&mut doc));
+        assert_eq!(
+            witness::path_fact(&book).unwrap(),
+            fact,
+            "{point}: no second publish"
+        );
+    }
+}
+
+/// The original moved aside and the copy not yet linked in: recovery puts the original back.
+#[test]
+fn a_displaced_original_is_restored() {
+    let (fixture, book) = drill("displaced", "save-sequence", "s4-displaced");
+    let doc = fixture.reopen();
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    assert!(doc.state().dirty);
+    assert_eq!(
+        kept_beside(&fixture),
+        [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"]
+    );
+}
+
+/// Row "power loss with Windows replacement journal": a Save As over an existing file, killed after the
+/// journaled fallback moved that file aside. Recovery restores it from the journal's backup before anything
+/// treats the missing file as new.
+#[test]
+fn a_journaled_replacement_is_recovered_before_the_destination_is_trusted() {
+    let (fixture, book) = drill("journal", "save-as-journaled", "s4-journal-displaced");
+    let other = fixture.files.join("Other.pdf");
+    assert!(!other.exists(), "the kill left the destination moved aside");
+    assert!(replace::journal_path(&other).exists());
+    let doc = fixture.reopen();
+    assert_eq!(fs::read(&other).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    assert!(doc.state().dirty);
+    assert_eq!(doc.state().destination, Some(resolved(&book)));
+    assert_eq!(
+        kept_beside(&fixture),
+        [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"]
+    );
+}
+
+/// A manifest replacement cut short leaves the previous manifest, and its temp file goes on open.
+#[test]
+fn an_interrupted_manifest_write_keeps_the_previous_manifest() {
+    let (fixture, book) = drill("manifest", "append", "manifest-temp-written");
+    let doc = fixture.reopen();
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+    assert_eq!(store_files(&fixture), [doc.state().current.unwrap().file]);
+}
+
+fn exchange_supported() -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    let dir = testing::scratch("exchange");
+    let (left, right) = (dir.join("left"), dir.join("right"));
+    fs::write(&left, b"l").unwrap();
+    fs::write(&right, b"r").unwrap();
+    let supported = replace::exchange(&left, &right);
+    fs::remove_dir_all(&dir).unwrap();
+    supported
+}
+
+// ---- NTFS sharing (D25): another process holds the file open without delete sharing.
+
+#[cfg(windows)]
+const HOLD_ENV: &str = "EVB_STORE_HOLD_FILE";
+#[cfg(windows)]
+const HOLD_SHARE_ENV: &str = "EVB_STORE_HOLD_SHARE";
+#[cfg(windows)]
+const HOLD_MARKER_ENV: &str = "EVB_STORE_HOLD_MARKER";
+
+/// The child half: holds a file open, sharing reads (and writes with `read-write`) but never deletion, as a
+/// reader such as a PDF viewer does, until it is killed.
+#[cfg(windows)]
+#[test]
+fn hold_child() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let (Ok(path), Ok(share), Ok(marker)) = (
+        std::env::var(HOLD_ENV),
+        std::env::var(HOLD_SHARE_ENV),
+        std::env::var(HOLD_MARKER_ENV),
+    ) else {
+        return;
+    };
+    let share = match share.as_str() {
+        "read" => FILE_SHARE_READ,
+        _ => FILE_SHARE_READ | FILE_SHARE_WRITE,
+    };
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(path)
+        .unwrap();
+    fs::write(marker, b"held").unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[cfg(windows)]
+fn hold(fixture: &Fixture, path: &Path, share: &str) -> std::process::Child {
+    let marker = fixture.base.join(format!(
+        "held-{}",
+        path.file_name().unwrap().to_string_lossy()
+    ));
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "store::tests::hold_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HOLD_ENV, path)
+        .env(HOLD_SHARE_ENV, share)
+        .env(HOLD_MARKER_ENV, &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !marker.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the holder exited before holding {}",
+            path.display()
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the holder never held {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+/// Save and Save As over a file another process holds open without delete sharing fail as in the old app:
+/// the replacement (and the journaled fallback) cannot move the file, the original keeps its bytes, and no
+/// staging copy, backup or journal stays beside it. Once the holder lets go, the next Save settles the
+/// records and publishes.
+#[cfg(windows)]
+#[test]
+fn a_file_held_without_delete_sharing_is_never_replaced() {
+    for share in ["read", "read-write"] {
+        let fixture = Fixture::new("held");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let other = fixture.file("Other.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let holders = [hold(&fixture, &book, share), hold(&fixture, &other, share)];
+        let state = doc.state();
+        let saved = doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        assert!(
+            matches!(saved, Err(StoreError::Publication(_))),
+            "{share}: {saved:?}"
+        );
+        let state = doc.state();
+        let saved_as = doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            save_as: Some(&other),
+            ..SaveOptions::default()
+        });
+        assert!(
+            matches!(saved_as, Err(StoreError::Publication(_))),
+            "{share}: {saved_as:?}"
+        );
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL, "{share}");
+        assert_eq!(fs::read(&other).unwrap(), EXTERNAL, "{share}");
+        assert_eq!(fixture.beside(), ["Book.pdf", "Other.pdf"], "{share}");
+        assert!(doc.state().dirty, "{share}");
+        for mut holder in holders {
+            holder.kill().unwrap();
+            holder.wait().unwrap();
+        }
+        assert_saved(&save(&mut doc));
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            concat(&[ORIGINAL, EDIT_A]),
+            "{share}"
+        );
+        assert_eq!(fs::read(&other).unwrap(), EXTERNAL, "{share}");
+        assert_eq!(fixture.beside(), ["Book.pdf", "Other.pdf"], "{share}");
+        assert!(!doc.state().dirty, "{share}");
+    }
+}
+
+// ---- Copies for the old reader (D14): `desktop/scripts/old-reader-check.mjs` opens them with the
+// TypeScript store and the Electron publication.
+
+const COPIES_ENV: &str = "EVB_STORE_COPIES_OUT";
+const RETURNED_ENV: &str = "EVB_STORE_COPIES_RETURNED";
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    witness::hex(&Sha256::digest(bytes))
+}
+
+fn expectation(case: &str, fixture: &Fixture, doc: &DocumentDirectory) -> Value {
+    let state = doc.state();
+    json!({
+        "case": case,
+        "base": fixture.base,
+        "storeRoot": fixture.store.root(),
+        "id": doc.id(),
+        "currentId": state.current.as_ref().map(|current| current.id),
+        "currentSha256": state.current.as_ref().map(|_| sha256(&current_bytes(doc))),
+        "destination": state.destination,
+        "dirty": state.dirty,
+        "drafts": state.drafts,
+        "historyIds": state.history.iter().map(|revision| revision.id()).collect::<Vec<_>>(),
+        "pendingPublish": doc.snapshot().pending_publish.is_some(),
+        "protectedOriginal": state.protected_original.as_ref().map(|protected| &protected.raw_path),
+    })
+}
+
+/// Writes native copies for the old reader when `EVB_STORE_COPIES_OUT` names a folder.
+#[test]
+fn writes_copies_for_the_old_reader() {
+    let Ok(out) = std::env::var(COPIES_ENV) else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    let mut cases = Vec::new();
+    let mut case = |name: &str, build: &dyn Fn(&Fixture) -> DocumentDirectory| {
+        let base = out.join(name);
+        fs::create_dir_all(&base).unwrap();
+        let fixture = Fixture::at(base);
+        let doc = build(&fixture);
+        cases.push(expectation(name, &fixture, &doc));
+    };
+    case("saved", &|fixture| {
+        let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        doc
+    });
+    case("dirty-append", &|fixture| {
+        let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
+        append(&mut doc, EDIT_A);
+        doc.retain(&[1]).unwrap();
+        append(&mut doc, EDIT_B);
+        doc
+    });
+    case("drafts", &|fixture| {
+        let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
+        doc.set_drafts(
+            None,
+            Some(json!({"notes": ["kept"]})),
+            DraftGuard::default(),
+        )
+        .unwrap();
+        doc
+    });
+    case("unacknowledged-publish", &|fixture| {
+        let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
+        append(&mut doc, EDIT_A);
+        hooks::on("s5-before-acknowledge", || {
+            Err(io::Error::other(drill::Forced))
+        });
+        let state = doc.state();
+        let failed = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert!(failed.is_err());
+        assert!(doc.snapshot().pending_publish.is_some());
+        doc
+    });
+    case("signed-original", &|fixture| {
+        let signed_pdf = fixture.file("Signed.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&signed_pdf);
+        doc.protect_signed_original(&signed_pdf).unwrap();
+        append(&mut doc, EDIT_A);
+        doc
+    });
+    fs::write(
+        out.join("expect.json"),
+        serde_json::to_vec_pretty(&cases).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Opens what the old reader saved back, when `EVB_STORE_COPIES_RETURNED` names its report.
+#[test]
+fn reads_copies_the_old_reader_saved() {
+    let Ok(report) = std::env::var(RETURNED_ENV) else {
+        return;
+    };
+    let report: Vec<Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert!(!report.is_empty());
+    for entry in report {
+        let store = Store::open(Path::new(entry["storeRoot"].as_str().unwrap())).unwrap();
+        let doc = DocumentDirectory::open(&store, entry["id"].as_str().unwrap()).unwrap();
+        let state = doc.state();
+        assert_eq!(state.dirty, entry["dirty"].as_bool().unwrap(), "{entry}");
+        assert_eq!(
+            state.current.as_ref().map(|current| current.id),
+            entry["currentId"].as_u64(),
+            "{entry}"
+        );
+        if let Some(digest) = entry["currentSha256"].as_str() {
+            assert_eq!(sha256(&current_bytes(&doc)), digest, "{entry}");
+        }
+        if let Some(destination) = entry["destination"].as_str() {
+            assert_eq!(state.destination.as_deref(), Some(destination), "{entry}");
+            if let Some(digest) = entry["destinationSha256"].as_str() {
+                assert_eq!(sha256(&fs::read(destination).unwrap()), digest, "{entry}");
+            }
+        }
+    }
+}

@@ -590,7 +590,7 @@ async function run() {
         // while it is active so evb-engine, the UI surface, and preview
         // rendering run without paying the 3-page hybrid fixture raster cost.
         phaseTracker.setPhase('run scan-cleanup detection and preview');
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
         await page.waitForSelector('.scan-cleanup-surface', {
             timeout: OPERATION_TIMEOUT_MS,
             visible: true,

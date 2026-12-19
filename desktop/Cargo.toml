@@ -20,6 +20,7 @@ path = "src/main.rs"
 accesskit = "0.24"
 base64 = "0.23"
 futures = "0.3"
+getrandom = "0.3.4"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -30,6 +31,10 @@ sha2 = { version = "0.11.3", default-features = false }
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 unicode-segmentation = "1.14"
+
+[target.'cfg(unix)'.dependencies]
+# The exchange-in-place calls of the store's atomic replacement (renameat2, renamex_np).
+libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }

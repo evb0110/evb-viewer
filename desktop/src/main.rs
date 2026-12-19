@@ -10,11 +10,19 @@
 //! without a window.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
-//! holds without changing it (U1).
+//! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
+//! job supervisor's lifecycle checks against the real engine. M12: `store`
+//! is the document store of D14; the save path wires it in, and until then
+//! only its own checks call it.
 mod djvu;
 mod djvu_check;
 mod engine;
 pub mod field;
+mod job_check;
+// The windows start submitting jobs with M20 to M22; `--job-check` drives
+// the supervisor until then, and its lifecycle tests run on Unix.
+#[cfg_attr(any(not(test), not(unix)), allow(dead_code))]
+mod jobs;
 mod layout;
 mod ledger;
 mod pilot_edit;
@@ -26,6 +34,8 @@ mod probe;
 mod profile_inspect;
 pub mod selection;
 mod session;
+#[allow(dead_code)]
+mod store;
 mod text_layout;
 mod tiles;
 mod view_check;
@@ -59,6 +69,17 @@ fn main() {
         };
         if let Err(error) = view_check::run(file.into(), log.into()) {
             eprintln!("evb-viewer-next: view check failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if first.as_deref() == Some("--job-check".as_ref()) {
+        let (Some(file), Some(log)) = (args.next(), args.next()) else {
+            eprintln!("Usage: evb-viewer-next --job-check FILE LOG");
+            std::process::exit(2);
+        };
+        if let Err(error) = job_check::run(file.into(), log.into()) {
+            eprintln!("evb-viewer-next: job check failed: {error}");
             std::process::exit(1);
         }
         return;

@@ -738,7 +738,7 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
         await openPdfInApp(page, sourceCopyPath, STARTUP_TIMEOUT_MS);
         await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
         await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
         await page.waitForSelector('.scan-cleanup-surface', {
             timeout: STARTUP_TIMEOUT_MS,
             visible: true,

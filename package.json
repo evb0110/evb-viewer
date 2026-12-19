@@ -45,6 +45,7 @@
     "fetch:runtime-binaries": "node --import tsx scripts/fetchRuntimeBinaries.ts",
     "verify": "node scripts/verify.mjs",
     "prepush": "fleet-preland --prepush",
+    "ci:offload": "node --import tsx scripts/ci/ghaOffload.ts",
     "verify:pdfjs-provenance": "node scripts/verify-pdfjs-provenance.mjs",
     "typecheck": "node scripts/run-nuxt-typecheck.mjs --all",
     "typecheck:clean": "node scripts/run-nuxt-typecheck.mjs --cold --all",
