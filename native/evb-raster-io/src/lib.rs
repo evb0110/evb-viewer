@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+mod unfilter;
+
 use std::{
     borrow::Cow,
     io::{self, Cursor, Read, Write},
@@ -9,6 +11,7 @@ use crc32fast::Hasher;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use scan_primitives::{BinaryImage, GrayImage, RgbImage};
 use thiserror::Error;
+use unfilter::{filter_up_row, unfilter};
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const METERS_PER_INCH: f64 = 0.0254;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -553,9 +556,7 @@ fn write_png_row(
                 let len = gray_row.len();
                 gray_row.copy_from_slice(&source[..len]);
                 if let Some(rgb_row) = rgb_row {
-                    for (target, &value) in rgb_row.chunks_exact_mut(3).zip(gray_row.iter()) {
-                        target.fill(value);
-                    }
+                    expand_gray_to_rgb(rgb_row, gray_row);
                 }
             }
             PngColorType::GrayAlpha8 => {
@@ -563,18 +564,14 @@ fn write_png_row(
                     *target = pixel[0];
                 }
                 if let Some(rgb_row) = rgb_row {
-                    for (target, &value) in rgb_row.chunks_exact_mut(3).zip(gray_row.iter()) {
-                        target.fill(value);
-                    }
+                    expand_gray_to_rgb(rgb_row, gray_row);
                 }
             }
             PngColorType::Indexed => {
                 unreachable!("indexed PNG pixels are normalized before row conversion")
             }
             PngColorType::Rgb8 => {
-                for (target, pixel) in gray_row.iter_mut().zip(source.chunks_exact(3)) {
-                    *target = luma(pixel);
-                }
+                luma_rgb_slice(gray_row, source);
                 if let Some(rgb_row) = rgb_row {
                     let len = rgb_row.len();
                     rgb_row.copy_from_slice(&source[..len]);
@@ -638,7 +635,9 @@ fn write_png_row(
 }
 
 fn composite_channel(value: u8, alpha: u8) -> u8 {
-    ((u32::from(value) * u32::from(alpha) + 255 * u32::from(255 - alpha) + 127) / 255) as u8
+    let fg = u32::from(value).wrapping_mul(u32::from(alpha));
+    let bg = 255u32.wrapping_mul(u32::from(255u8.wrapping_sub(alpha)));
+    (fg.wrapping_add(bg).wrapping_add(127) / 255) as u8
 }
 
 fn write_composited_rgb_row(
@@ -684,9 +683,92 @@ fn write_composited_rgb_row(
     }
 }
 
+#[inline(always)]
 fn luma(pixel: &[u8]) -> u8 {
-    ((u32::from(pixel[0]) * 77 + u32::from(pixel[1]) * 150 + u32::from(pixel[2]) * 29 + 128) >> 8)
-        as u8
+    (u32::from(pixel[0])
+        .wrapping_mul(77)
+        .wrapping_add(u32::from(pixel[1]).wrapping_mul(150))
+        .wrapping_add(u32::from(pixel[2]).wrapping_mul(29))
+        .wrapping_add(128)
+        >> 8) as u8
+}
+
+#[inline]
+fn expand_gray_to_rgb(rgb_row: &mut [u8], gray_row: &[u8]) {
+    let pixels = gray_row.len().min(rgb_row.len() / 3);
+    #[cfg(target_arch = "aarch64")]
+    let done = {
+        use core::arch::aarch64::*;
+        let simd_blocks = pixels / 16;
+        let mut src_ptr = gray_row.as_ptr();
+        let mut dst_ptr = rgb_row.as_mut_ptr();
+        for _ in 0..simd_blocks {
+            // SAFETY: `simd_blocks * 16 <= gray_row.len()` and `simd_blocks * 48 <= rgb_row.len()`.
+            unsafe {
+                let g = vld1q_u8(src_ptr);
+                vst3q_u8(dst_ptr, uint8x16x3_t(g, g, g));
+                src_ptr = src_ptr.add(16);
+                dst_ptr = dst_ptr.add(48);
+            }
+        }
+        simd_blocks * 16
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let done = 0usize;
+
+    for (target, &value) in rgb_row[done * 3..]
+        .chunks_exact_mut(3)
+        .zip(&gray_row[done..pixels])
+    {
+        target[0] = value;
+        target[1] = value;
+        target[2] = value;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn luma_rgb_slice_neon(dst: &mut [u8], rgb: &[u8]) -> usize {
+    use core::arch::aarch64::*;
+    let pixels = dst.len().min(rgb.len() / 3);
+    let simd_blocks = pixels / 16;
+    if simd_blocks == 0 {
+        return 0;
+    }
+    // SAFETY: NEON is always available on aarch64 and bounds are verified by `simd_blocks`.
+    unsafe {
+        let w77 = vdup_n_u8(77);
+        let w150 = vdup_n_u8(150);
+        let w29 = vdup_n_u8(29);
+        let mut src_ptr = rgb.as_ptr();
+        let mut dst_ptr = dst.as_mut_ptr();
+        for _ in 0..simd_blocks {
+            let channels = vld3q_u8(src_ptr);
+            let lo = vmlal_u8(
+                vmlal_u8(
+                    vmull_u8(vget_low_u8(channels.0), w77),
+                    vget_low_u8(channels.1),
+                    w150,
+                ),
+                vget_low_u8(channels.2),
+                w29,
+            );
+            let hi = vmlal_u8(
+                vmlal_u8(
+                    vmull_u8(vget_high_u8(channels.0), w77),
+                    vget_high_u8(channels.1),
+                    w150,
+                ),
+                vget_high_u8(channels.2),
+                w29,
+            );
+            let out = vcombine_u8(vrshrn_n_u16::<8>(lo), vrshrn_n_u16::<8>(hi));
+            vst1q_u8(dst_ptr, out);
+            src_ptr = src_ptr.add(48);
+            dst_ptr = dst_ptr.add(16);
+        }
+    }
+    simd_blocks * 16
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -751,23 +833,24 @@ fn luma_rgb_slice_wasm_simd(dst: &mut [u8], rgb: &[u8]) -> usize {
 
 #[inline]
 fn luma_rgb_slice(dst: &mut [u8], rgb: &[u8]) {
+    #[cfg(target_arch = "aarch64")]
+    let done = luma_rgb_slice_neon(dst, rgb);
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     let done = luma_rgb_slice_wasm_simd(dst, rgb);
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
     let done = 0usize;
 
     let mut dst_rem = &mut dst[done..];
     let mut rgb_rem = &rgb[done * 3..];
     while dst_rem.len() >= 4 && rgb_rem.len() >= 12 {
         let p = &rgb_rem[..12];
-        dst_rem[0] = ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128)
-            >> 8) as u8;
-        dst_rem[1] = ((u32::from(p[3]) * 77 + u32::from(p[4]) * 150 + u32::from(p[5]) * 29 + 128)
-            >> 8) as u8;
-        dst_rem[2] = ((u32::from(p[6]) * 77 + u32::from(p[7]) * 150 + u32::from(p[8]) * 29 + 128)
-            >> 8) as u8;
-        dst_rem[3] = ((u32::from(p[9]) * 77 + u32::from(p[10]) * 150 + u32::from(p[11]) * 29 + 128)
-            >> 8) as u8;
+        dst_rem[0] = luma(&p[0..3]);
+        dst_rem[1] = luma(&p[3..6]);
+        dst_rem[2] = luma(&p[6..9]);
+        dst_rem[3] = luma(&p[9..12]);
         dst_rem = &mut dst_rem[4..];
         rgb_rem = &rgb_rem[12..];
     }
@@ -862,9 +945,7 @@ fn write_png_impl<W: Write>(
             } else {
                 let previous_start = (y - 1) * stride;
                 let previous = &data[previous_start..previous_start + row_bytes];
-                for ((dst, &cur), &prev) in filtered_row.iter_mut().zip(current).zip(previous) {
-                    *dst = cur.wrapping_sub(prev);
-                }
+                filter_up_row(&mut filtered_row, current, previous);
                 encoder.write_all(&filtered_row)?;
             }
         } else {
@@ -934,13 +1015,7 @@ pub fn encode_tiff_rgba_strip_deflate(
     );
     for row in rgba.chunks_exact(row_bytes) {
         predicted_row[..4].copy_from_slice(&row[..4]);
-        for ((out, &cur), &prev) in predicted_row[4..]
-            .iter_mut()
-            .zip(&row[4..])
-            .zip(&row[..row_bytes - 4])
-        {
-            *out = cur.wrapping_sub(prev);
-        }
+        filter_up_row(&mut predicted_row[4..], &row[4..], &row[..row_bytes - 4]);
         encoder.write_all(&predicted_row)?;
     }
     Ok(encoder.finish()?)
@@ -1917,73 +1992,6 @@ fn read_phys_density(data: &[u8; 9]) -> Option<PngDensity> {
         None
     }
 }
-fn unfilter(
-    row: &mut [u8],
-    previous: &[u8],
-    channels: usize,
-    filter: u8,
-) -> Result<(), RasterError> {
-    debug_assert_eq!(row.len(), previous.len());
-    match filter {
-        0 => {}
-        1 => {
-            for index in channels..row.len() {
-                row[index] = row[index].wrapping_add(row[index - channels]);
-            }
-        }
-        2 => {
-            for (target, &up) in row.iter_mut().zip(previous) {
-                *target = target.wrapping_add(up);
-            }
-        }
-        3 => {
-            let prefix = channels.min(row.len());
-            for (target, &up) in row[..prefix].iter_mut().zip(&previous[..prefix]) {
-                *target = target.wrapping_add(up >> 1);
-            }
-            for index in prefix..row.len() {
-                let avg =
-                    ((u16::from(row[index - channels]) + u16::from(previous[index])) >> 1) as u8;
-                row[index] = row[index].wrapping_add(avg);
-            }
-        }
-        4 => {
-            let prefix = channels.min(row.len());
-            for (target, &up) in row[..prefix].iter_mut().zip(&previous[..prefix]) {
-                *target = target.wrapping_add(paeth(0, up, 0));
-            }
-            for index in prefix..row.len() {
-                let left = row[index - channels];
-                let up = previous[index];
-                let upper_left = previous[index - channels];
-                row[index] = row[index].wrapping_add(paeth(left, up, upper_left));
-            }
-        }
-        _ => {
-            return Err(RasterError::invalid(format!(
-                "Unsupported PNG filter: {filter}"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn paeth(left: u8, up: u8, upper_left: u8) -> u8 {
-    let prediction = i32::from(left) + i32::from(up) - i32::from(upper_left);
-    let distances = (
-        (prediction - i32::from(left)).abs(),
-        (prediction - i32::from(up)).abs(),
-        (prediction - i32::from(upper_left)).abs(),
-    );
-    if distances.0 <= distances.1 && distances.0 <= distances.2 {
-        left
-    } else if distances.1 <= distances.2 {
-        up
-    } else {
-        upper_left
-    }
-}
-
 fn write_chunk<W: Write>(writer: &mut W, kind: &[u8; 4], data: &[u8]) -> Result<(), RasterError> {
     let length =
         u32::try_from(data.len()).map_err(|_| RasterError::invalid("PNG chunk exceeds u32"))?;
@@ -2003,6 +2011,23 @@ mod tests {
 
     #[test]
     fn unfilter_matches_reference_across_all_png_filters() {
+        fn ref_paeth(left: u8, up: u8, upper_left: u8) -> u8 {
+            let a = i32::from(left);
+            let b = i32::from(up);
+            let c = i32::from(upper_left);
+            let p = a + b - c;
+            let pa = (p - a).abs();
+            let pb = (p - b).abs();
+            let pc = (p - c).abs();
+            if pa <= pb && pa <= pc {
+                left
+            } else if pb <= pc {
+                up
+            } else {
+                upper_left
+            }
+        }
+
         fn ref_unfilter(row: &mut [u8], previous: &[u8], channels: usize, filter: u8) {
             for index in 0..row.len() {
                 let prior = index.checked_sub(channels);
@@ -2014,24 +2039,110 @@ mod tests {
                     1 => left,
                     2 => up,
                     3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-                    4 => paeth(left, up, ul),
+                    4 => ref_paeth(left, up, ul),
                     _ => unreachable!(),
                 });
             }
         }
 
-        let previous: Vec<u8> = (0..37).map(|i| (i * 29 + 7) as u8).collect();
-        let raw: Vec<u8> = (0..37).map(|i| (i * 53 + 13) as u8).collect();
-        for channels in [1usize, 2, 3, 4] {
-            for filter in 0u8..=4 {
-                let mut actual = raw.clone();
-                let mut expected = raw.clone();
-                unfilter(&mut actual, &previous, channels, filter).unwrap();
-                ref_unfilter(&mut expected, &previous, channels, filter);
-                assert_eq!(actual, expected, "channels={channels} filter={filter}");
+        // Verify scalar Paeth on dense grid including every boundary & tie value.
+        let samples = [0u8, 1, 2, 3, 63, 64, 127, 128, 129, 191, 253, 254, 255];
+        for &a in &samples {
+            for &b in &samples {
+                for &c in &samples {
+                    assert_eq!(
+                        unfilter::paeth_scalar(a, b, c),
+                        ref_paeth(a, b, c),
+                        "paeth({a}, {b}, {c})"
+                    );
+                }
             }
-            let mut bad = raw.clone();
-            assert!(unfilter(&mut bad, &previous, channels, 5).is_err());
+        }
+
+        // Verify every filter (0..=4), every bpp (1, 2, 3, 4, 6, 8), every edge length,
+        // and both odd-aligned (offset 1, matching PNG scanlines) and even-aligned slices.
+        let lengths = [
+            0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 15, 16, 17, 23, 24, 25, 31, 32, 33, 47,
+            48, 63, 64, 65, 97, 127, 128, 129,
+        ];
+        for &len in &lengths {
+            let patterns: [(Vec<u8>, Vec<u8>); 3] = [
+                (
+                    (0..len).map(|i| ((i * 53 + 13) & 0xFF) as u8).collect(),
+                    (0..len).map(|i| ((i * 29 + 7) & 0xFF) as u8).collect(),
+                ),
+                (vec![0xFF; len], vec![0xFF; len]),
+                (
+                    (0..len)
+                        .map(|i| if i % 2 == 0 { 0x00 } else { 0xFF })
+                        .collect(),
+                    (0..len)
+                        .map(|i| if i % 3 == 0 { 0xFF } else { 0x00 })
+                        .collect(),
+                ),
+            ];
+            for (pat_idx, (raw, previous)) in patterns.iter().enumerate() {
+                for channels in [1usize, 2, 3, 4, 6, 8] {
+                    for filter in 0u8..=4 {
+                        // Test with a 1-byte leading prefix (odd alignment, like PNG scanlines).
+                        let mut actual_buf = Vec::with_capacity(len + 1);
+                        actual_buf.push(filter);
+                        actual_buf.extend_from_slice(raw);
+                        let mut prev_buf = Vec::with_capacity(len + 1);
+                        prev_buf.push(0);
+                        prev_buf.extend_from_slice(previous);
+                        let mut expected = raw.clone();
+
+                        unfilter(&mut actual_buf[1..], &prev_buf[1..], channels, filter).unwrap();
+                        ref_unfilter(&mut expected, previous, channels, filter);
+                        assert_eq!(
+                            &actual_buf[1..],
+                            expected.as_slice(),
+                            "len={len} pat={pat_idx} channels={channels} filter={filter}"
+                        );
+                    }
+                    let mut bad = raw.clone();
+                    assert!(unfilter(&mut bad, previous, channels, 5).is_err());
+                    assert!(unfilter(&mut bad, previous, channels, 255).is_err());
+                }
+
+                // Also verify SIMD filter_up_row matches wrapping_sub across all edge lengths.
+                let mut filtered = vec![0u8; len];
+                filter_up_row(&mut filtered, raw, previous);
+                let expected_up: Vec<u8> = raw
+                    .iter()
+                    .zip(previous.iter())
+                    .map(|(&c, &p)| c.wrapping_sub(p))
+                    .collect();
+                assert_eq!(
+                    filtered, expected_up,
+                    "filter_up_row len={len} pat={pat_idx}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn simd_luma_and_gray_expansion_match_scalar_across_edge_lengths() {
+        for pixels in [0usize, 1, 2, 3, 4, 7, 15, 16, 17, 31, 32, 33, 65] {
+            let rgb: Vec<u8> = (0..pixels * 3)
+                .map(|i| ((i * 73 + 19) & 0xFF) as u8)
+                .collect();
+            let mut actual = vec![0u8; pixels];
+            luma_rgb_slice(&mut actual, &rgb);
+            let expected: Vec<u8> = rgb
+                .chunks_exact(3)
+                .map(|p| {
+                    ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128)
+                        >> 8) as u8
+                })
+                .collect();
+            assert_eq!(actual, expected, "luma_rgb_slice pixels={pixels}");
+
+            let mut expanded = vec![0u8; pixels * 3];
+            expand_gray_to_rgb(&mut expanded, &actual);
+            let expected_rgb: Vec<u8> = actual.iter().flat_map(|&g| [g, g, g]).collect();
+            assert_eq!(expanded, expected_rgb, "expand_gray_to_rgb pixels={pixels}");
         }
     }
 

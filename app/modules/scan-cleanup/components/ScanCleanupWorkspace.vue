@@ -143,6 +143,7 @@
                             :detected-skew-degrees="scopeDetectedSkewDegrees"
                             :margins="scopeMargins"
                             :margins-linked="scopeMarginsLinked"
+                            :matched-size-review="matchedSizeReview"
                             :output-items="outputItems"
                             :output-mode-override="scopeOutputModeOverride"
                             :output-mode-override-items="scopeOutputModeOverrideItems"
@@ -181,6 +182,7 @@
                             @update-setting="updateDocumentSetting"
                             @update:tab="setSettingsTab"
                             @check-crop="checkCrop"
+                            @inspect-page="inspectPage"
                             @keep-size="keepSize"
                             @keep-half="keepSuggestedHalf"
                         />
@@ -605,7 +607,7 @@ const {
     layoutReviewByPage,
     textAxisByPage: detectedTextAxisByPage,
 } = workspaceSession.detection;
-const { acknowledgeSizeOutlier, sizeReviewByPage } = workspaceSession.review;
+const { acknowledgeSizeOutlier, matchedSizeReview, sizeReviewByPage } = workspaceSession.review;
 const {
     clearDetail: clearPreviewDetail,
     error: previewError,

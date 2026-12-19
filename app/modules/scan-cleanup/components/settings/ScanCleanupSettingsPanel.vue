@@ -130,6 +130,12 @@
                             :aria-label="t('scanCleanup.output.pageLabel')"
                             @update:model-value="emit('update-output-mode', $event)"
                         />
+                        <p
+                            v-if="pageAutoOutputNote"
+                            class="app-inspector-note"
+                            data-page-output-reason
+                            >{{ pageAutoOutputNote }}</p
+                        >
                     </div>
                 </section>
 
@@ -348,6 +354,40 @@
                         :label="t('scanCleanup.pageSize.match')"
                         @update:model-value="updateDocument('matchPageSize', $event === true)"
                     />
+
+                    <div
+                        v-if="documentTab && settings.matchPageSize && matchedSizeSummary"
+                        class="scan-cleanup-matched-size-summary app-inspector-note"
+                        data-matched-size-summary
+                    >
+                        <span data-matched-size-dimensions>{{ matchedSizeSummary.dimensionsText }}</span>
+                        <div
+                            v-if="matchedSizeSummary.drivers.length > 0"
+                            class="scan-cleanup-matched-size-drivers"
+                        >
+                            <template
+                                v-for="(driver, index) in matchedSizeSummary.drivers"
+                                :key="driver.key"
+                            >
+                                <span
+                                    v-if="index > 0"
+                                    aria-hidden="true"
+                                    >·</span
+                                >
+                                <span class="scan-cleanup-matched-size-driver">
+                                    <span>{{ driver.prefix }}</span>
+                                    <button
+                                        type="button"
+                                        class="scan-cleanup-matched-size-link"
+                                        :data-matched-size-driver="driver.key"
+                                        :disabled="disabled"
+                                        @click="emit('inspect-page', driver.pageNumber)"
+                                        >{{ driver.pageLabel }}</button
+                                    >
+                                </span>
+                            </template>
+                        </div>
+                    </div>
 
                     <div
                         v-if="settings.matchPageSize"
@@ -775,10 +815,12 @@ import type {
     IScanCleanupOptions,
     TScanCleanupOutputHalf,
     TScanCleanupOutputMode,
+    TScanCleanupOutputModeRecommendationReason,
     TScanCleanupPageAlignment,
     TScanCleanupPageLayoutOverride,
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupMatchedSizeDriver, IScanCleanupMatchedSizeReview } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 import {
     SCAN_CLEANUP_ALIGNMENTS,
     SCAN_CLEANUP_AUTO_DEWARP_DEPTH_MAX,
@@ -795,7 +837,9 @@ import ScanCleanupAutoValueRow from '@app/modules/scan-cleanup/components/settin
 import ScanCleanupPageFindings from '@app/modules/scan-cleanup/components/settings/ScanCleanupPageFindings.vue';
 import ScanCleanupSettingLabel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingLabel.vue';
 import type { TScanCleanupOverrideControl, TScanCleanupSettingsTab } from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
+import type { TTranslationKey } from '@i18n-app';
 import type { IScanCleanupPageFacts } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import { scanCleanupOutputModeLabel } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import type { IScanCleanupMixedValue } from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 import type { TScanCleanupMarginTarget } from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
 import {
@@ -836,6 +880,7 @@ const {
     manualSkew,
     margins,
     marginsLinked,
+    matchedSizeReview = null,
     outputEstimate,
     outputItems,
     outputModeOverride,
@@ -892,6 +937,7 @@ const {
     manualSkew: IScanCleanupMixedValue<number | undefined>;
     margins: IScanCleanupMixedValue<IScanCleanupMarginsMm>;
     marginsLinked: boolean;
+    matchedSizeReview?: IScanCleanupMatchedSizeReview | null;
     outputItems: Array<ISelectItem<IScanCleanupOptions['outputMode']> & { fullLabel: string }>;
     outputModeOverride: IScanCleanupMixedValue<TScanCleanupOutputMode | undefined>;
     outputModeOverrideItems: ISelectItem[];
@@ -916,6 +962,7 @@ const {
 }>();
 const emit = defineEmits<{
     'check-crop': [half: TScanCleanupOutputHalf];
+    'inspect-page': [page: number];
     'keep-size': [];
     'keep-half': [suggestion: IScanCleanupKeepHalfSuggestion];
     'margin-interaction': [active: boolean];
@@ -1102,6 +1149,110 @@ const autoDewarpDepthModelValue = computed(() => settings.autoDewarpDepth ?? nul
 const outputDescription = computed(() =>
     lossless.value ? t('scanCleanup.output.losslessDisabledOptions') : t(`scanCleanup.output.description.${settings.outputMode}`),
 );
+const MODE_REASON_KEYS = {
+    blank: 'scanCleanup.pages.diagnostics.modeReason.blank',
+    'color-chroma': 'scanCleanup.pages.diagnostics.modeReason.color-chroma',
+    'text-with-pictures': 'scanCleanup.pages.diagnostics.modeReason.text-with-pictures',
+    'continuous-tone': 'scanCleanup.pages.diagnostics.modeReason.continuous-tone',
+    'bimodal-text': 'scanCleanup.pages.diagnostics.modeReason.bimodal-text',
+    'uncertain-tonal': 'scanCleanup.pages.diagnostics.modeReason.uncertain-tonal',
+} as const satisfies Record<TScanCleanupOutputModeRecommendationReason, TTranslationKey>;
+const pageAutoOutputNote = computed(() => {
+    if (
+        documentTab.value ||
+        isMultiPageTab.value ||
+        lossless.value ||
+        outputModeOverride.mixed ||
+        outputModeOverride.value !== undefined ||
+        settings.outputMode !== 'auto'
+    ) {
+        return '';
+    }
+    const recommended = pageFacts?.recommendedOutputMode ?? pageFacts?.diagnostics?.recommendedOutputMode;
+    if (recommended === undefined) {
+        return '';
+    }
+    const modeLabel = scanCleanupOutputModeLabel(t, recommended);
+    const reason = pageFacts?.recommendedOutputModeReason ?? pageFacts?.diagnostics?.recommendedOutputModeReason;
+    return reason === undefined ? modeLabel : `${modeLabel} · ${t(MODE_REASON_KEYS[reason])}`;
+});
+const POINTS_PER_MM = 72 / 25.4;
+const MATCHED_SIZE_TYPICAL_DELTA_RATIO = 1.04;
+function pointsToRoundedMm(points: number) {
+    return Math.round(points / POINTS_PER_MM);
+}
+function formatMatchedSizeDriverPage(driver: IScanCleanupMatchedSizeDriver) {
+    if (driver.half === 'left' || driver.half === 'right') {
+        return t('scanCleanup.pageSize.driverPageHalf', {
+            page: driver.pageNumber,
+            half: t(driver.half === 'left' ? 'scanCleanup.pageSize.halfLeft' : 'scanCleanup.pageSize.halfRight'),
+        });
+    }
+    return t('scanCleanup.pageSize.driverPage', { page: driver.pageNumber });
+}
+const matchedSizeSummary = computed(() => {
+    const review = matchedSizeReview;
+    if (!review) {
+        return null;
+    }
+    const widthMm = pointsToRoundedMm(review.targetWidthPoints);
+    const heightMm = pointsToRoundedMm(review.targetHeightPoints);
+    const refWidthPoints = review.referenceWidthPoints;
+    const refHeightPoints = review.referenceHeightPoints;
+    const refWidthMm = refWidthPoints === undefined ? undefined : pointsToRoundedMm(refWidthPoints);
+    const refHeightMm = refHeightPoints === undefined ? undefined : pointsToRoundedMm(refHeightPoints);
+    const showTypical =
+        refWidthPoints !== undefined &&
+        refHeightPoints !== undefined &&
+        refWidthMm !== undefined &&
+        refHeightMm !== undefined &&
+        (review.targetWidthPoints >= refWidthPoints * MATCHED_SIZE_TYPICAL_DELTA_RATIO ||
+            review.targetHeightPoints >= refHeightPoints * MATCHED_SIZE_TYPICAL_DELTA_RATIO) &&
+        (widthMm !== refWidthMm || heightMm !== refHeightMm);
+    const dimensionsText = showTypical
+        ? t('scanCleanup.pageSize.dimensionsWithTypical', {
+              width: widthMm,
+              height: heightMm,
+              refWidth: refWidthMm,
+              refHeight: refHeightMm,
+          })
+        : t('scanCleanup.pageSize.dimensions', {
+              width: widthMm,
+              height: heightMm,
+          });
+    const widthDriver = review.widthDriver;
+    const heightDriver = review.heightDriver;
+    const drivers: Array<{ key: 'both' | 'width' | 'height'; prefix: string; pageNumber: number; pageLabel: string }> = [];
+    if (widthDriver && heightDriver && widthDriver.pageNumber === heightDriver.pageNumber && widthDriver.half === heightDriver.half) {
+        drivers.push({
+            key: 'both',
+            prefix: t('scanCleanup.pageSize.driverSame'),
+            pageNumber: widthDriver.pageNumber,
+            pageLabel: formatMatchedSizeDriverPage(widthDriver),
+        });
+    } else {
+        if (widthDriver) {
+            drivers.push({
+                key: 'width',
+                prefix: t('scanCleanup.pageSize.driverWidest'),
+                pageNumber: widthDriver.pageNumber,
+                pageLabel: formatMatchedSizeDriverPage(widthDriver),
+            });
+        }
+        if (heightDriver) {
+            drivers.push({
+                key: 'height',
+                prefix: t('scanCleanup.pageSize.driverTallest'),
+                pageNumber: heightDriver.pageNumber,
+                pageLabel: formatMatchedSizeDriverPage(heightDriver),
+            });
+        }
+    }
+    return {
+        dimensionsText,
+        drivers,
+    };
+});
 // Automatic dewarping replaces the detected content boxes with a reshaped
 // page, so `ink` has nothing to anchor to and every output falls back to the
 // top-centre position. Say so where the choice is made rather than letting the
@@ -1688,6 +1839,52 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
     --app-form-field-label-size: var(--app-text-size-kicker);
     --app-form-field-label-weight: var(--app-font-weight-medium);
     --app-input-number-padding-inline: var(--scan-cleanup-stepper-inset);
+}
+
+.scan-cleanup-matched-size-summary {
+    display: grid;
+    gap: var(--app-space-xs);
+    font-variant-numeric: tabular-nums;
+}
+
+.scan-cleanup-matched-size-drivers {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--app-space-xs) var(--app-space-sm);
+}
+
+.scan-cleanup-matched-size-driver {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--app-space-xs);
+}
+
+.scan-cleanup-matched-size-link {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--app-primary);
+    cursor: pointer;
+    font: inherit;
+    font-weight: var(--app-font-weight-semibold);
+    text-align: start;
+}
+
+.scan-cleanup-matched-size-link:hover:not(:disabled) {
+    text-decoration: underline;
+}
+
+.scan-cleanup-matched-size-link:focus-visible {
+    border-radius: var(--app-radius-xs);
+    outline: var(--app-hairline-height) solid var(--app-primary);
+    outline-offset: var(--app-space-3xs);
+}
+
+.scan-cleanup-matched-size-link:disabled {
+    cursor: default;
+    color: var(--app-text-dimmed);
 }
 
 /* Content placement trigger: compact field reading out the active placement

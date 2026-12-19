@@ -177,37 +177,7 @@ impl PageLayoutModel {
             let out_c = &mut col_feat[c * LAYOUT_OUT_W..(c + 1) * LAYOUT_OUT_W];
             let mut sums = [0.0f32; LAYOUT_OUT_W];
             let mut maxs = [f32::NEG_INFINITY; LAYOUT_OUT_W];
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            {
-                use core::arch::wasm32::{f32x4_add, f32x4_max, v128_load, v128_store};
-                let sp = sums.as_mut_ptr();
-                let mp = maxs.as_mut_ptr();
-                for y in 0..LAYOUT_OUT_H {
-                    let rp = p[y * LAYOUT_OUT_W..(y + 1) * LAYOUT_OUT_W].as_ptr();
-                    let mut x = 0usize;
-                    while x + 4 <= LAYOUT_OUT_W {
-                        unsafe {
-                            let v = v128_load(rp.add(x).cast());
-                            let s = v128_load(sp.add(x).cast());
-                            let m = v128_load(mp.add(x).cast());
-                            v128_store(sp.add(x).cast(), f32x4_add(s, v));
-                            v128_store(mp.add(x).cast(), f32x4_max(m, v));
-                        }
-                        x += 4;
-                    }
-                }
-            }
-            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-            for y in 0..LAYOUT_OUT_H {
-                let row = &p[y * LAYOUT_OUT_W..(y + 1) * LAYOUT_OUT_W];
-                for x in 0..LAYOUT_OUT_W {
-                    let v = row[x];
-                    sums[x] += v;
-                    if v > maxs[x] {
-                        maxs[x] = v;
-                    }
-                }
-            }
+            reduce_layout_cols(p, &mut sums, &mut maxs);
             let inv_h = 1.0 / LAYOUT_OUT_H as f32;
             for x in 0..LAYOUT_OUT_W {
                 out_c[x] = 0.5 * (sums[x] * inv_h) + 0.5 * maxs[x];
@@ -265,6 +235,109 @@ impl PageLayoutModel {
             column_gutters,
             table_boxes,
             figure_boxes,
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `p` must contain at least
+/// `LAYOUT_OUT_H * LAYOUT_OUT_W` elements.
+unsafe fn reduce_layout_cols_avx2(
+    p: &[f32],
+    sums: &mut [f32; LAYOUT_OUT_W],
+    maxs: &mut [f32; LAYOUT_OUT_W],
+) {
+    use core::arch::x86_64::{_mm256_add_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_storeu_ps};
+    assert!(p.len() >= LAYOUT_OUT_H * LAYOUT_OUT_W);
+    let sp = sums.as_mut_ptr();
+    let mp = maxs.as_mut_ptr();
+    for y in 0..LAYOUT_OUT_H {
+        let rp = p.as_ptr().add(y.wrapping_mul(LAYOUT_OUT_W));
+        let mut x = 0usize;
+        while x < LAYOUT_OUT_W {
+            let v = _mm256_loadu_ps(rp.add(x));
+            let s = _mm256_loadu_ps(sp.add(x));
+            let m = _mm256_loadu_ps(mp.add(x));
+            _mm256_storeu_ps(sp.add(x), _mm256_add_ps(s, v));
+            // `_mm256_max_ps(v, m)` selects `(v > m) ? v : m`, matching scalar `if v > maxs[x]`.
+            _mm256_storeu_ps(mp.add(x), _mm256_max_ps(v, m));
+            x = x.wrapping_add(8);
+        }
+    }
+}
+
+#[inline(always)]
+fn reduce_layout_cols(p: &[f32], sums: &mut [f32; LAYOUT_OUT_W], maxs: &mut [f32; LAYOUT_OUT_W]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::{f32x4_add, f32x4_max, v128_load, v128_store};
+        assert!(p.len() >= LAYOUT_OUT_H * LAYOUT_OUT_W);
+        let sp = sums.as_mut_ptr();
+        let mp = maxs.as_mut_ptr();
+        for y in 0..LAYOUT_OUT_H {
+            let rp = p[y * LAYOUT_OUT_W..(y + 1) * LAYOUT_OUT_W].as_ptr();
+            let mut x = 0usize;
+            while x + 4 <= LAYOUT_OUT_W {
+                // SAFETY: `x + 4 <= LAYOUT_OUT_W` and `p.len() >= LAYOUT_OUT_H * LAYOUT_OUT_W`.
+                unsafe {
+                    let v = v128_load(rp.add(x).cast());
+                    let s = v128_load(sp.add(x).cast());
+                    let m = v128_load(mp.add(x).cast());
+                    v128_store(sp.add(x).cast(), f32x4_add(s, v));
+                    v128_store(mp.add(x).cast(), f32x4_max(m, v));
+                }
+                x += 4;
+            }
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{vaddq_f32, vld1q_f32, vmaxq_f32, vst1q_f32};
+        assert!(p.len() >= LAYOUT_OUT_H * LAYOUT_OUT_W);
+        let sp = sums.as_mut_ptr();
+        let mp = maxs.as_mut_ptr();
+        for y in 0..LAYOUT_OUT_H {
+            // SAFETY: `y < LAYOUT_OUT_H` and `p.len() >= LAYOUT_OUT_H * LAYOUT_OUT_W`.
+            let rp = unsafe { p.as_ptr().add(y.wrapping_mul(LAYOUT_OUT_W)) };
+            let mut x = 0usize;
+            while x < LAYOUT_OUT_W {
+                // SAFETY: `LAYOUT_OUT_W` (96) is a multiple of 4, so `x + 4 <= LAYOUT_OUT_W`
+                // stays within `rp`, `sums`, and `maxs`.
+                unsafe {
+                    let v = vld1q_f32(rp.add(x));
+                    let s = vld1q_f32(sp.add(x));
+                    let m = vld1q_f32(mp.add(x));
+                    vst1q_f32(sp.add(x), vaddq_f32(s, v));
+                    vst1q_f32(mp.add(x), vmaxq_f32(m, v));
+                }
+                x = x.wrapping_add(4);
+            }
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
+            unsafe {
+                reduce_layout_cols_avx2(p, sums, maxs);
+            }
+            return;
+        }
+        for y in 0..LAYOUT_OUT_H {
+            let row = &p[y * LAYOUT_OUT_W..(y + 1) * LAYOUT_OUT_W];
+            for x in 0..LAYOUT_OUT_W {
+                let v = row[x];
+                sums[x] += v;
+                if v > maxs[x] {
+                    maxs[x] = v;
+                }
+            }
         }
     }
 }

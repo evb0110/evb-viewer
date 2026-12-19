@@ -807,11 +807,13 @@ fn only_a_stencil_over_a_coarser_background_counts_as_bilevel_source_glyphs() {
             source_background_dpi: background_dpi,
             ..CleanupOptions::default()
         };
+    // Pure 1-bit scan (CCITT/JBIG2) with no tonal background layer.
+    assert!(options(true, 400.0, None).source_glyphs_are_bilevel());
     // Compact MRC/JBIG2: 400 ppi stencil over a 100 ppi background.
     assert!(options(true, 400.0, Some(100.0)).source_glyphs_are_bilevel());
     // A full-resolution background may carry text the stencil omits.
     assert!(!options(true, 400.0, Some(400.0)).source_glyphs_are_bilevel());
-    // A gray scan, or a page whose background resolution is unknown.
+    // A gray/color scan with no bilevel layer.
     assert!(!options(false, 400.0, Some(100.0)).source_glyphs_are_bilevel());
-    assert!(!options(true, 400.0, None).source_glyphs_are_bilevel());
+    assert!(!options(false, 400.0, None).source_glyphs_are_bilevel());
 }

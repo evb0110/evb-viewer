@@ -557,7 +557,37 @@ fn row_extreme(src: &[u8], maximum: bool) -> u8 {
     {
         row_extreme_wasm_simd(src, maximum)
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if maximum {
+            row_extreme_neon::<true>(src)
+        } else {
+            row_extreme_neon::<false>(src)
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            return unsafe {
+                if maximum {
+                    row_extreme_avx2::<true>(src)
+                } else {
+                    row_extreme_avx2::<false>(src)
+                }
+            };
+        }
+        if maximum {
+            src.iter().copied().max().unwrap_or(0)
+        } else {
+            src.iter().copied().min().unwrap_or(255)
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
     {
         if maximum {
             src.iter().copied().max().unwrap_or(0)
@@ -565,6 +595,122 @@ fn row_extreme(src: &[u8], maximum: bool) -> u8 {
             src.iter().copied().min().unwrap_or(255)
         }
     }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn row_extreme_neon<const MAXIMUM: bool>(src: &[u8]) -> u8 {
+    use core::arch::aarch64::{
+        uint8x16_t, vdupq_n_u8, vld1q_u8, vmaxq_u8, vmaxvq_u8, vminq_u8, vminvq_u8,
+    };
+
+    #[inline(always)]
+    unsafe fn op<const MAXIMUM: bool>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+        if MAXIMUM {
+            vmaxq_u8(a, b)
+        } else {
+            vminq_u8(a, b)
+        }
+    }
+
+    let len = src.len();
+    let init = if MAXIMUM { 0u8 } else { 255u8 };
+    let mut acc = init;
+    let mut i = 0usize;
+    if len >= 16 {
+        let ptr = src.as_ptr();
+        // SAFETY: `i + 64 <= len` / `i + 16 <= len` keeps every load within `src`.
+        unsafe {
+            let mut a0 = vdupq_n_u8(init);
+            if len >= 64 {
+                let mut a1 = a0;
+                let mut a2 = a0;
+                let mut a3 = a0;
+                while i + 64 <= len {
+                    a0 = op::<MAXIMUM>(a0, vld1q_u8(ptr.add(i)));
+                    a1 = op::<MAXIMUM>(a1, vld1q_u8(ptr.add(i + 16)));
+                    a2 = op::<MAXIMUM>(a2, vld1q_u8(ptr.add(i + 32)));
+                    a3 = op::<MAXIMUM>(a3, vld1q_u8(ptr.add(i + 48)));
+                    i = i.wrapping_add(64);
+                }
+                a0 = op::<MAXIMUM>(op::<MAXIMUM>(a0, a1), op::<MAXIMUM>(a2, a3));
+            }
+            while i + 16 <= len {
+                a0 = op::<MAXIMUM>(a0, vld1q_u8(ptr.add(i)));
+                i = i.wrapping_add(16);
+            }
+            acc = if MAXIMUM {
+                vmaxvq_u8(a0)
+            } else {
+                vminvq_u8(a0)
+            };
+        }
+    }
+    for &v in &src[i..] {
+        acc = if MAXIMUM { acc.max(v) } else { acc.min(v) };
+    }
+    acc
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn row_extreme_avx2<const MAXIMUM: bool>(src: &[u8]) -> u8 {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_loadu_si256,
+        _mm256_max_epu8, _mm256_min_epu8, _mm256_set1_epi8, _mm_max_epu8, _mm_min_epu8,
+        _mm_storeu_si128,
+    };
+
+    #[inline(always)]
+    unsafe fn op<const MAXIMUM: bool>(a: __m256i, b: __m256i) -> __m256i {
+        if MAXIMUM {
+            _mm256_max_epu8(a, b)
+        } else {
+            _mm256_min_epu8(a, b)
+        }
+    }
+
+    let len = src.len();
+    let init = if MAXIMUM { 0u8 } else { 255u8 };
+    let mut acc = init;
+    let mut i = 0usize;
+    if len >= 32 {
+        let ptr = src.as_ptr();
+        let mut a0 = _mm256_set1_epi8(init as i8);
+        if len >= 128 {
+            let mut a1 = a0;
+            let mut a2 = a0;
+            let mut a3 = a0;
+            while i + 128 <= len {
+                a0 = op::<MAXIMUM>(a0, _mm256_loadu_si256(ptr.add(i).cast::<__m256i>()));
+                a1 = op::<MAXIMUM>(a1, _mm256_loadu_si256(ptr.add(i + 32).cast::<__m256i>()));
+                a2 = op::<MAXIMUM>(a2, _mm256_loadu_si256(ptr.add(i + 64).cast::<__m256i>()));
+                a3 = op::<MAXIMUM>(a3, _mm256_loadu_si256(ptr.add(i + 96).cast::<__m256i>()));
+                i = i.wrapping_add(128);
+            }
+            a0 = op::<MAXIMUM>(op::<MAXIMUM>(a0, a1), op::<MAXIMUM>(a2, a3));
+        }
+        while i + 32 <= len {
+            a0 = op::<MAXIMUM>(a0, _mm256_loadu_si256(ptr.add(i).cast::<__m256i>()));
+            i = i.wrapping_add(32);
+        }
+        let lo = _mm256_castsi256_si128(a0);
+        let hi = _mm256_extracti128_si256(a0, 1);
+        let folded = if MAXIMUM {
+            _mm_max_epu8(lo, hi)
+        } else {
+            _mm_min_epu8(lo, hi)
+        };
+        let mut lanes = [0u8; 16];
+        _mm_storeu_si128(lanes.as_mut_ptr().cast::<__m128i>(), folded);
+        for &v in &lanes {
+            acc = if MAXIMUM { acc.max(v) } else { acc.min(v) };
+        }
+    }
+    for &v in &src[i..] {
+        acc = if MAXIMUM { acc.max(v) } else { acc.min(v) };
+    }
+    acc
 }
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -616,7 +762,42 @@ fn combine_gray_in_place(dst: &mut [u8], src: &[u8], maximum: bool) {
             combine_gray_in_place_wasm_simd::<false>(dst, src);
         }
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if maximum {
+            combine_gray_in_place_neon::<true>(dst, src);
+        } else {
+            combine_gray_in_place_neon::<false>(dst, src);
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                if maximum {
+                    combine_gray_in_place_avx2::<true>(dst, src);
+                } else {
+                    combine_gray_in_place_avx2::<false>(dst, src);
+                }
+            }
+            return;
+        }
+        if maximum {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = (*d).max(s);
+            }
+        } else {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = (*d).min(s);
+            }
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
     if maximum {
         for (d, &s) in dst.iter_mut().zip(src) {
             *d = (*d).max(s);
@@ -625,6 +806,92 @@ fn combine_gray_in_place(dst: &mut [u8], src: &[u8], maximum: bool) {
         for (d, &s) in dst.iter_mut().zip(src) {
             *d = (*d).min(s);
         }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn combine_gray_in_place_neon<const MAXIMUM: bool>(dst: &mut [u8], src: &[u8]) {
+    use core::arch::aarch64::{uint8x16_t, vld1q_u8, vmaxq_u8, vminq_u8, vst1q_u8};
+
+    #[inline(always)]
+    unsafe fn op<const MAXIMUM: bool>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+        if MAXIMUM {
+            vmaxq_u8(a, b)
+        } else {
+            vminq_u8(a, b)
+        }
+    }
+
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    let mut i = 0usize;
+    // SAFETY: `dst.len() == src.len() == len`; every `i + 64 <= len` / `i + 16 <= len`
+    // stays strictly within both slices.
+    unsafe {
+        while i + 64 <= len {
+            for off in [0usize, 16, 32, 48] {
+                let dp = d_ptr.add(i.wrapping_add(off));
+                let sp = s_ptr.add(i.wrapping_add(off));
+                vst1q_u8(dp, op::<MAXIMUM>(vld1q_u8(dp), vld1q_u8(sp)));
+            }
+            i = i.wrapping_add(64);
+        }
+        while i + 16 <= len {
+            let dp = d_ptr.add(i);
+            let sp = s_ptr.add(i);
+            vst1q_u8(dp, op::<MAXIMUM>(vld1q_u8(dp), vld1q_u8(sp)));
+            i = i.wrapping_add(16);
+        }
+    }
+    for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
+        *d = if MAXIMUM { (*d).max(s) } else { (*d).min(s) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn combine_gray_in_place_avx2<const MAXIMUM: bool>(dst: &mut [u8], src: &[u8]) {
+    use core::arch::x86_64::{
+        __m256i, _mm256_loadu_si256, _mm256_max_epu8, _mm256_min_epu8, _mm256_storeu_si256,
+    };
+
+    #[inline(always)]
+    unsafe fn op<const MAXIMUM: bool>(a: __m256i, b: __m256i) -> __m256i {
+        if MAXIMUM {
+            _mm256_max_epu8(a, b)
+        } else {
+            _mm256_min_epu8(a, b)
+        }
+    }
+
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    let mut i = 0usize;
+    while i + 128 <= len {
+        for off in [0usize, 32, 64, 96] {
+            let dp = d_ptr.add(i.wrapping_add(off)).cast::<__m256i>();
+            let sp = s_ptr.add(i.wrapping_add(off)).cast::<__m256i>();
+            _mm256_storeu_si256(
+                dp,
+                op::<MAXIMUM>(_mm256_loadu_si256(dp), _mm256_loadu_si256(sp)),
+            );
+        }
+        i = i.wrapping_add(128);
+    }
+    while i + 32 <= len {
+        let dp = d_ptr.add(i).cast::<__m256i>();
+        let sp = s_ptr.add(i).cast::<__m256i>();
+        _mm256_storeu_si256(
+            dp,
+            op::<MAXIMUM>(_mm256_loadu_si256(dp), _mm256_loadu_si256(sp)),
+        );
+        i = i.wrapping_add(32);
+    }
+    for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
+        *d = if MAXIMUM { (*d).max(s) } else { (*d).min(s) };
     }
 }
 
@@ -683,7 +950,42 @@ fn combine_gray_into(dst: &mut [u8], left: &[u8], right: &[u8], maximum: bool) {
             combine_gray_into_wasm_simd::<false>(dst, left, right);
         }
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if maximum {
+            combine_gray_into_neon::<true>(dst, left, right);
+        } else {
+            combine_gray_into_neon::<false>(dst, left, right);
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                if maximum {
+                    combine_gray_into_avx2::<true>(dst, left, right);
+                } else {
+                    combine_gray_into_avx2::<false>(dst, left, right);
+                }
+            }
+            return;
+        }
+        if maximum {
+            for ((d, &l), &r) in dst.iter_mut().zip(left).zip(right) {
+                *d = l.max(r);
+            }
+        } else {
+            for ((d, &l), &r) in dst.iter_mut().zip(left).zip(right) {
+                *d = l.min(r);
+            }
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
     if maximum {
         for ((d, &l), &r) in dst.iter_mut().zip(left).zip(right) {
             *d = l.max(r);
@@ -692,6 +994,91 @@ fn combine_gray_into(dst: &mut [u8], left: &[u8], right: &[u8], maximum: bool) {
         for ((d, &l), &r) in dst.iter_mut().zip(left).zip(right) {
             *d = l.min(r);
         }
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn combine_gray_into_neon<const MAXIMUM: bool>(dst: &mut [u8], left: &[u8], right: &[u8]) {
+    use core::arch::aarch64::{uint8x16_t, vld1q_u8, vmaxq_u8, vminq_u8, vst1q_u8};
+
+    #[inline(always)]
+    unsafe fn op<const MAXIMUM: bool>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+        if MAXIMUM {
+            vmaxq_u8(a, b)
+        } else {
+            vminq_u8(a, b)
+        }
+    }
+
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let l_ptr = left.as_ptr();
+    let r_ptr = right.as_ptr();
+    let mut i = 0usize;
+    // SAFETY: `dst.len() == left.len() == right.len() == len`; every `i + 64 <= len`
+    // and `i + 16 <= len` stays strictly within all three slices.
+    unsafe {
+        while i + 64 <= len {
+            for off in [0usize, 16, 32, 48] {
+                let l = vld1q_u8(l_ptr.add(i.wrapping_add(off)));
+                let r = vld1q_u8(r_ptr.add(i.wrapping_add(off)));
+                vst1q_u8(d_ptr.add(i.wrapping_add(off)), op::<MAXIMUM>(l, r));
+            }
+            i = i.wrapping_add(64);
+        }
+        while i + 16 <= len {
+            let l = vld1q_u8(l_ptr.add(i));
+            let r = vld1q_u8(r_ptr.add(i));
+            vst1q_u8(d_ptr.add(i), op::<MAXIMUM>(l, r));
+            i = i.wrapping_add(16);
+        }
+    }
+    for ((d, &l), &r) in dst[i..].iter_mut().zip(&left[i..]).zip(&right[i..]) {
+        *d = if MAXIMUM { l.max(r) } else { l.min(r) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn combine_gray_into_avx2<const MAXIMUM: bool>(dst: &mut [u8], left: &[u8], right: &[u8]) {
+    use core::arch::x86_64::{
+        __m256i, _mm256_loadu_si256, _mm256_max_epu8, _mm256_min_epu8, _mm256_storeu_si256,
+    };
+
+    #[inline(always)]
+    unsafe fn op<const MAXIMUM: bool>(a: __m256i, b: __m256i) -> __m256i {
+        if MAXIMUM {
+            _mm256_max_epu8(a, b)
+        } else {
+            _mm256_min_epu8(a, b)
+        }
+    }
+
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let l_ptr = left.as_ptr();
+    let r_ptr = right.as_ptr();
+    let mut i = 0usize;
+    while i + 128 <= len {
+        for off in [0usize, 32, 64, 96] {
+            let l = _mm256_loadu_si256(l_ptr.add(i.wrapping_add(off)).cast::<__m256i>());
+            let r = _mm256_loadu_si256(r_ptr.add(i.wrapping_add(off)).cast::<__m256i>());
+            _mm256_storeu_si256(
+                d_ptr.add(i.wrapping_add(off)).cast::<__m256i>(),
+                op::<MAXIMUM>(l, r),
+            );
+        }
+        i = i.wrapping_add(128);
+    }
+    while i + 32 <= len {
+        let l = _mm256_loadu_si256(l_ptr.add(i).cast::<__m256i>());
+        let r = _mm256_loadu_si256(r_ptr.add(i).cast::<__m256i>());
+        _mm256_storeu_si256(d_ptr.add(i).cast::<__m256i>(), op::<MAXIMUM>(l, r));
+        i = i.wrapping_add(32);
+    }
+    for ((d, &l), &r) in dst[i..].iter_mut().zip(&left[i..]).zip(&right[i..]) {
+        *d = if MAXIMUM { l.max(r) } else { l.min(r) };
     }
 }
 
@@ -1401,15 +1788,7 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
         let dst_out = &mut out[dst_off..dst_off + width];
         let dst_msk = &mut msk[dst_off..dst_off + width];
         dst_msk.copy_from_slice(src_msk);
-        if EROSION {
-            for ((d, &o), &m) in dst_out.iter_mut().zip(src_out).zip(src_msk) {
-                *d = o.max(m);
-            }
-        } else {
-            for ((d, &o), &m) in dst_out.iter_mut().zip(src_out).zip(src_msk) {
-                *d = o.min(m);
-            }
-        }
+        combine_gray_into(dst_out, src_out, src_msk, EROSION);
     }
 
     // Two causal + anti-causal sweeps on the 1-pixel sentinel-bordered buffer
@@ -1421,58 +1800,58 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
         for y in 1..=height {
             let up_start = (y - 1) * stride;
             let (before, rest) = out.split_at_mut(y * stride);
-            let up = &before[up_start..up_start + stride];
+            let up = &before[up_start + 1..up_start + 1 + width];
             let cur_row = &mut rest[..stride];
-            let msk_row = &msk[y * stride..(y + 1) * stride];
+            let msk_row = &msk[y * stride + 1..y * stride + 1 + width];
             let mut left = cur_row[0];
+            let mut diff = 0u8;
             if EROSION {
-                for x in 1..=width {
-                    let cur = cur_row[x];
-                    let next = cur.min(left).min(up[x]).max(msk_row[x]);
-                    if next != cur {
-                        cur_row[x] = next;
-                        changed = true;
-                    }
+                for ((c, &u), &m) in cur_row[1..=width].iter_mut().zip(up).zip(msk_row) {
+                    let cur = *c;
+                    let next = cur.min(left).min(u).max(m);
+                    diff |= next ^ cur;
+                    *c = next;
                     left = next;
                 }
             } else {
-                for x in 1..=width {
-                    let cur = cur_row[x];
-                    let next = cur.max(left).max(up[x]).min(msk_row[x]);
-                    if next != cur {
-                        cur_row[x] = next;
-                        changed = true;
-                    }
+                for ((c, &u), &m) in cur_row[1..=width].iter_mut().zip(up).zip(msk_row) {
+                    let cur = *c;
+                    let next = cur.max(left).max(u).min(m);
+                    diff |= next ^ cur;
+                    *c = next;
                     left = next;
                 }
+            }
+            if diff != 0 {
+                changed = true;
             }
         }
         for y in (1..=height).rev() {
             let (before, after) = out.split_at_mut((y + 1) * stride);
             let cur_row = &mut before[y * stride..(y + 1) * stride];
-            let dn = &after[..stride];
-            let msk_row = &msk[y * stride..(y + 1) * stride];
+            let dn = &after[1..1 + width];
+            let msk_row = &msk[y * stride + 1..y * stride + 1 + width];
             let mut right = cur_row[width + 1];
+            let mut diff = 0u8;
             if EROSION {
-                for x in (1..=width).rev() {
-                    let cur = cur_row[x];
-                    let next = cur.min(right).min(dn[x]).max(msk_row[x]);
-                    if next != cur {
-                        cur_row[x] = next;
-                        changed = true;
-                    }
+                for ((c, &d), &m) in cur_row[1..=width].iter_mut().zip(dn).zip(msk_row).rev() {
+                    let cur = *c;
+                    let next = cur.min(right).min(d).max(m);
+                    diff |= next ^ cur;
+                    *c = next;
                     right = next;
                 }
             } else {
-                for x in (1..=width).rev() {
-                    let cur = cur_row[x];
-                    let next = cur.max(right).max(dn[x]).min(msk_row[x]);
-                    if next != cur {
-                        cur_row[x] = next;
-                        changed = true;
-                    }
+                for ((c, &d), &m) in cur_row[1..=width].iter_mut().zip(dn).zip(msk_row).rev() {
+                    let cur = *c;
+                    let next = cur.max(right).max(d).min(m);
+                    diff |= next ^ cur;
+                    *c = next;
                     right = next;
                 }
+            }
+            if diff != 0 {
+                changed = true;
             }
         }
         if !changed {
@@ -1489,6 +1868,8 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
     // Vincent's 256-bucket hierarchical queue: monotonic level order guarantees
     // every remaining pixel settles on its first pop (O(N), bit-exact).
     let mut buckets: [Vec<u32>; 256] = std::array::from_fn(|_| Vec::new());
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
     for y in 1..=height {
         let row = y * stride;
         let up_out = &out[(y - 1) * stride..row];
@@ -1497,27 +1878,61 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
         let up_msk = &msk[(y - 1) * stride..row];
         let cur_msk = &msk[row..row + stride];
         let dn_msk = &msk[(y + 1) * stride..(y + 2) * stride];
+        let end_x = width + 1;
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        let mut x = seed_reconstruct_row_neon::<EROSION>(
+            row,
+            end_x,
+            up_out,
+            cur_out,
+            dn_out,
+            up_msk,
+            cur_msk,
+            dn_msk,
+            &mut buckets,
+        );
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+        let mut x = 1usize;
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            // SAFETY: AVX2 availability was checked before the row loop.
+            unsafe {
+                x = seed_reconstruct_row_avx2::<EROSION>(
+                    row,
+                    end_x,
+                    up_out,
+                    cur_out,
+                    dn_out,
+                    up_msk,
+                    cur_msk,
+                    dn_msk,
+                    &mut buckets,
+                );
+            }
+        }
         if EROSION {
-            for x in 1..=width {
+            while x < end_x {
                 let v = cur_out[x];
                 if (v.max(cur_msk[x - 1]) < cur_out[x - 1])
                     || (v.max(cur_msk[x + 1]) < cur_out[x + 1])
                     || (v.max(up_msk[x]) < up_out[x])
                     || (v.max(dn_msk[x]) < dn_out[x])
                 {
-                    buckets[usize::from(v)].push((row + x) as u32);
+                    buckets[usize::from(v)].push((row.wrapping_add(x)) as u32);
                 }
+                x = x.wrapping_add(1);
             }
         } else {
-            for x in 1..=width {
+            while x < end_x {
                 let v = cur_out[x];
                 if (v.min(cur_msk[x - 1]) > cur_out[x - 1])
                     || (v.min(cur_msk[x + 1]) > cur_out[x + 1])
                     || (v.min(up_msk[x]) > up_out[x])
                     || (v.min(dn_msk[x]) > dn_out[x])
                 {
-                    buckets[usize::from(v)].push((row + x) as u32);
+                    buckets[usize::from(v)].push((row.wrapping_add(x)) as u32);
                 }
+                x = x.wrapping_add(1);
             }
         }
     }
@@ -1530,7 +1945,12 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
                 if out[idx] != v {
                     continue;
                 }
-                for nidx in [idx - 1, idx + 1, idx - stride, idx + stride] {
+                for nidx in [
+                    idx.wrapping_sub(1),
+                    idx.wrapping_add(1),
+                    idx.wrapping_sub(stride),
+                    idx.wrapping_add(stride),
+                ] {
                     let cand = v.max(msk[nidx]);
                     if cand < out[nidx] {
                         out[nidx] = cand;
@@ -1547,7 +1967,12 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
                 if out[idx] != v {
                     continue;
                 }
-                for nidx in [idx - 1, idx + 1, idx - stride, idx + stride] {
+                for nidx in [
+                    idx.wrapping_sub(1),
+                    idx.wrapping_add(1),
+                    idx.wrapping_sub(stride),
+                    idx.wrapping_add(stride),
+                ] {
                     let cand = v.min(msk[nidx]);
                     if cand > out[nidx] {
                         out[nidx] = cand;
@@ -1564,6 +1989,156 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
             .row_mut(y)
             .copy_from_slice(&out[src_off..src_off + width]);
     }
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn seed_reconstruct_row_neon<const EROSION: bool>(
+    row: usize,
+    end_x: usize,
+    up_out: &[u8],
+    cur_out: &[u8],
+    dn_out: &[u8],
+    up_msk: &[u8],
+    cur_msk: &[u8],
+    dn_msk: &[u8],
+    buckets: &mut [Vec<u32>; 256],
+) -> usize {
+    use core::arch::aarch64::{
+        vld1q_u8, vmaxq_u8, vmaxvq_u8, vminq_u8, vorrq_u8, vqsubq_u8, vst1q_u8,
+    };
+    let uo = up_out.as_ptr();
+    let co = cur_out.as_ptr();
+    let do_ = dn_out.as_ptr();
+    let um = up_msk.as_ptr();
+    let cm = cur_msk.as_ptr();
+    let dm = dn_msk.as_ptr();
+    let mut x = 1usize;
+    // SAFETY: `1 <= x` and `x + 16 <= end_x == width + 1`, while each padded row has
+    // length `stride == width + 2`, so `x - 1..x + 17` stays strictly in bounds.
+    unsafe {
+        while x + 16 <= end_x {
+            let v = vld1q_u8(co.add(x));
+            let any = if EROSION {
+                let d_l = vqsubq_u8(
+                    vld1q_u8(co.add(x - 1)),
+                    vmaxq_u8(v, vld1q_u8(cm.add(x - 1))),
+                );
+                let d_r = vqsubq_u8(
+                    vld1q_u8(co.add(x + 1)),
+                    vmaxq_u8(v, vld1q_u8(cm.add(x + 1))),
+                );
+                let d_u = vqsubq_u8(vld1q_u8(uo.add(x)), vmaxq_u8(v, vld1q_u8(um.add(x))));
+                let d_d = vqsubq_u8(vld1q_u8(do_.add(x)), vmaxq_u8(v, vld1q_u8(dm.add(x))));
+                vorrq_u8(vorrq_u8(d_l, d_r), vorrq_u8(d_u, d_d))
+            } else {
+                let d_l = vqsubq_u8(
+                    vminq_u8(v, vld1q_u8(cm.add(x - 1))),
+                    vld1q_u8(co.add(x - 1)),
+                );
+                let d_r = vqsubq_u8(
+                    vminq_u8(v, vld1q_u8(cm.add(x + 1))),
+                    vld1q_u8(co.add(x + 1)),
+                );
+                let d_u = vqsubq_u8(vminq_u8(v, vld1q_u8(um.add(x))), vld1q_u8(uo.add(x)));
+                let d_d = vqsubq_u8(vminq_u8(v, vld1q_u8(dm.add(x))), vld1q_u8(do_.add(x)));
+                vorrq_u8(vorrq_u8(d_l, d_r), vorrq_u8(d_u, d_d))
+            };
+            if vmaxvq_u8(any) != 0 {
+                let mut flags = [0u8; 16];
+                vst1q_u8(flags.as_mut_ptr(), any);
+                for (k, &flag) in flags.iter().enumerate() {
+                    if flag != 0 {
+                        let ix = x.wrapping_add(k);
+                        buckets[usize::from(cur_out[ix])].push((row.wrapping_add(ix)) as u32);
+                    }
+                }
+            }
+            x = x.wrapping_add(16);
+        }
+    }
+    x
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn seed_reconstruct_row_avx2<const EROSION: bool>(
+    row: usize,
+    end_x: usize,
+    up_out: &[u8],
+    cur_out: &[u8],
+    dn_out: &[u8],
+    up_msk: &[u8],
+    cur_msk: &[u8],
+    dn_msk: &[u8],
+    buckets: &mut [Vec<u32>; 256],
+) -> usize {
+    use core::arch::x86_64::{
+        __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_min_epu8,
+        _mm256_movemask_epi8, _mm256_or_si256, _mm256_setzero_si256, _mm256_subs_epu8,
+        _mm256_testz_si256,
+    };
+    let uo = up_out.as_ptr();
+    let co = cur_out.as_ptr();
+    let do_ = dn_out.as_ptr();
+    let um = up_msk.as_ptr();
+    let cm = cur_msk.as_ptr();
+    let dm = dn_msk.as_ptr();
+    let zero = _mm256_setzero_si256();
+    let mut x = 1usize;
+    while x + 32 <= end_x {
+        let v = _mm256_loadu_si256(co.add(x).cast::<__m256i>());
+        let any = if EROSION {
+            let d_l = _mm256_subs_epu8(
+                _mm256_loadu_si256(co.add(x - 1).cast::<__m256i>()),
+                _mm256_max_epu8(v, _mm256_loadu_si256(cm.add(x - 1).cast::<__m256i>())),
+            );
+            let d_r = _mm256_subs_epu8(
+                _mm256_loadu_si256(co.add(x + 1).cast::<__m256i>()),
+                _mm256_max_epu8(v, _mm256_loadu_si256(cm.add(x + 1).cast::<__m256i>())),
+            );
+            let d_u = _mm256_subs_epu8(
+                _mm256_loadu_si256(uo.add(x).cast::<__m256i>()),
+                _mm256_max_epu8(v, _mm256_loadu_si256(um.add(x).cast::<__m256i>())),
+            );
+            let d_d = _mm256_subs_epu8(
+                _mm256_loadu_si256(do_.add(x).cast::<__m256i>()),
+                _mm256_max_epu8(v, _mm256_loadu_si256(dm.add(x).cast::<__m256i>())),
+            );
+            _mm256_or_si256(_mm256_or_si256(d_l, d_r), _mm256_or_si256(d_u, d_d))
+        } else {
+            let d_l = _mm256_subs_epu8(
+                _mm256_min_epu8(v, _mm256_loadu_si256(cm.add(x - 1).cast::<__m256i>())),
+                _mm256_loadu_si256(co.add(x - 1).cast::<__m256i>()),
+            );
+            let d_r = _mm256_subs_epu8(
+                _mm256_min_epu8(v, _mm256_loadu_si256(cm.add(x + 1).cast::<__m256i>())),
+                _mm256_loadu_si256(co.add(x + 1).cast::<__m256i>()),
+            );
+            let d_u = _mm256_subs_epu8(
+                _mm256_min_epu8(v, _mm256_loadu_si256(um.add(x).cast::<__m256i>())),
+                _mm256_loadu_si256(uo.add(x).cast::<__m256i>()),
+            );
+            let d_d = _mm256_subs_epu8(
+                _mm256_min_epu8(v, _mm256_loadu_si256(dm.add(x).cast::<__m256i>())),
+                _mm256_loadu_si256(do_.add(x).cast::<__m256i>()),
+            );
+            _mm256_or_si256(_mm256_or_si256(d_l, d_r), _mm256_or_si256(d_u, d_d))
+        };
+        if _mm256_testz_si256(any, any) == 0 {
+            let mut mask = !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(any, zero)) as u32);
+            while mask != 0 {
+                let k = mask.trailing_zeros() as usize;
+                mask &= mask.wrapping_sub(1);
+                let ix = x.wrapping_add(k);
+                buckets[usize::from(cur_out[ix])].push((row.wrapping_add(ix)) as u32);
+            }
+        }
+        x = x.wrapping_add(32);
+    }
+    x
 }
 
 /// Fills grayscale minima that are not connected to the image frame.

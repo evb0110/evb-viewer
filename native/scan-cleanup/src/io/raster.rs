@@ -3,7 +3,7 @@
 use super::{decode_limits, MAX_COMPRESSED_BYTES};
 use evb_native_support::{bounded_io::read_file_bounded, NativeError, NativeErrorCode};
 use evb_raster_io::{
-    decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, png_may_have_chroma,
+    decode_p4, decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, png_may_have_chroma,
     read_png_dimensions, read_ppm_dimensions,
 };
 use jbig2_codec::{decode_pdf_generic_source, DecodeLimits, Jbig2Error};
@@ -191,6 +191,9 @@ pub fn decode_gray_bytes(
     max_pixels: u64,
     max_dimension: u32,
 ) -> Result<GrayImage, RasterReadError> {
+    if bytes.starts_with(b"P4\n") {
+        return decode_p4(bytes, max_pixels, max_dimension).map_err(map_decoder_error);
+    }
     let limits = decode_limits(max_pixels, max_dimension);
     if is_ppm_signature(bytes) {
         if let Some(gray) = try_decode_ppm_gray_slice_fast(bytes, max_pixels, max_dimension) {
@@ -273,6 +276,74 @@ fn try_decode_ppm_gray_slice_fast(
     GrayImage::from_vec(w, h, w, gray_data)
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `pixels <= dst.len()` and `pixels * 3 <= rgb.len()`.
+unsafe fn luma_rgb_slice_exact_avx2(dst: &mut [u8], rgb: &[u8], pixels: usize) -> usize {
+    use core::arch::x86_64::{
+        _mm256_add_epi16, _mm256_castsi256_si128, _mm256_cvtepu8_epi16, _mm256_extracti128_si256,
+        _mm256_mullo_epi16, _mm256_set1_epi16, _mm256_srli_epi16, _mm_loadu_si128, _mm_or_si128,
+        _mm_packus_epi16, _mm_setr_epi8, _mm_shuffle_epi8, _mm_storeu_si128,
+    };
+    let simd_blocks = pixels / 16;
+    if simd_blocks == 0 {
+        return 0;
+    }
+    let r_mask_a = _mm_setr_epi8(0, 3, 6, 9, 12, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    let r_mask_b = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, 2, 5, 8, 11, 14, -1, -1, -1, -1, -1);
+    let r_mask_c = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1, 4, 7, 10, 13);
+
+    let g_mask_a = _mm_setr_epi8(1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    let g_mask_b = _mm_setr_epi8(-1, -1, -1, -1, -1, 0, 3, 6, 9, 12, 15, -1, -1, -1, -1, -1);
+    let g_mask_c = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 2, 5, 8, 11, 14);
+
+    let b_mask_a = _mm_setr_epi8(2, 5, 8, 11, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    let b_mask_b = _mm_setr_epi8(-1, -1, -1, -1, -1, 1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1);
+    let b_mask_c = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 3, 6, 9, 12, 15);
+
+    let w77 = _mm256_set1_epi16(77);
+    let w150 = _mm256_set1_epi16(150);
+    let w29 = _mm256_set1_epi16(29);
+    let w128 = _mm256_set1_epi16(128);
+
+    let mut src_ptr = rgb.as_ptr();
+    let mut dst_ptr = dst.as_mut_ptr();
+    for _ in 0..simd_blocks {
+        let a = _mm_loadu_si128(src_ptr.cast());
+        let b = _mm_loadu_si128(src_ptr.add(16).cast());
+        let c = _mm_loadu_si128(src_ptr.add(32).cast());
+
+        let r = _mm_or_si128(
+            _mm_or_si128(_mm_shuffle_epi8(a, r_mask_a), _mm_shuffle_epi8(b, r_mask_b)),
+            _mm_shuffle_epi8(c, r_mask_c),
+        );
+        let g = _mm_or_si128(
+            _mm_or_si128(_mm_shuffle_epi8(a, g_mask_a), _mm_shuffle_epi8(b, g_mask_b)),
+            _mm_shuffle_epi8(c, g_mask_c),
+        );
+        let bl = _mm_or_si128(
+            _mm_or_si128(_mm_shuffle_epi8(a, b_mask_a), _mm_shuffle_epi8(b, b_mask_b)),
+            _mm_shuffle_epi8(c, b_mask_c),
+        );
+
+        let r16 = _mm256_cvtepu8_epi16(r);
+        let g16 = _mm256_cvtepu8_epi16(g);
+        let b16 = _mm256_cvtepu8_epi16(bl);
+        let sum = _mm256_add_epi16(
+            _mm256_add_epi16(_mm256_mullo_epi16(r16, w77), _mm256_mullo_epi16(g16, w150)),
+            _mm256_add_epi16(_mm256_mullo_epi16(b16, w29), w128),
+        );
+        let shifted = _mm256_srli_epi16::<8>(sum);
+        let lo128 = _mm256_castsi256_si128(shifted);
+        let hi128 = _mm256_extracti128_si256::<1>(shifted);
+        _mm_storeu_si128(dst_ptr.cast(), _mm_packus_epi16(lo128, hi128));
+        src_ptr = src_ptr.add(48);
+        dst_ptr = dst_ptr.add(16);
+    }
+    simd_blocks * 16
+}
+
 #[inline]
 fn luma_rgb_slice_exact(dst: &mut [u8], rgb: &[u8]) {
     let pixels = dst.len().min(rgb.len() / 3);
@@ -347,8 +418,64 @@ fn luma_rgb_slice_exact(dst: &mut [u8], rgb: &[u8]) {
         }
         simd_blocks * 16
     };
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-    let done = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let done = {
+        use core::arch::aarch64::{
+            vcombine_u8, vdup_n_u8, vdupq_n_u8, vget_low_u8, vld3q_u8, vmlal_high_u8, vmlal_u8,
+            vmull_high_u8, vmull_u8, vrshrn_n_u16, vst1q_u8,
+        };
+        let simd_blocks = pixels / 16;
+        if simd_blocks > 0 {
+            let mut src_ptr = rgb.as_ptr();
+            let mut dst_ptr = dst.as_mut_ptr();
+            // SAFETY: `simd_blocks * 48 <= rgb.len()` and `simd_blocks * 16 <= dst.len()`.
+            unsafe {
+                let w77_lo = vdup_n_u8(77);
+                let w150_lo = vdup_n_u8(150);
+                let w29_lo = vdup_n_u8(29);
+                let w77_hi = vdupq_n_u8(77);
+                let w150_hi = vdupq_n_u8(150);
+                let w29_hi = vdupq_n_u8(29);
+                for _ in 0..simd_blocks {
+                    let rgb_v = vld3q_u8(src_ptr);
+                    let mut acc_lo = vmull_u8(vget_low_u8(rgb_v.0), w77_lo);
+                    acc_lo = vmlal_u8(acc_lo, vget_low_u8(rgb_v.1), w150_lo);
+                    acc_lo = vmlal_u8(acc_lo, vget_low_u8(rgb_v.2), w29_lo);
+                    let out_lo = vrshrn_n_u16::<8>(acc_lo);
+
+                    let mut acc_hi = vmull_high_u8(rgb_v.0, w77_hi);
+                    acc_hi = vmlal_high_u8(acc_hi, rgb_v.1, w150_hi);
+                    acc_hi = vmlal_high_u8(acc_hi, rgb_v.2, w29_hi);
+                    let out_hi = vrshrn_n_u16::<8>(acc_hi);
+
+                    vst1q_u8(dst_ptr, vcombine_u8(out_lo, out_hi));
+                    src_ptr = src_ptr.add(48);
+                    dst_ptr = dst_ptr.add(16);
+                }
+            }
+        }
+        simd_blocks * 16
+    };
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    let done = {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support and
+                // `pixels <= dst.len()` and `pixels * 3 <= rgb.len()`.
+                unsafe { luma_rgb_slice_exact_avx2(dst, rgb, pixels) }
+            } else {
+                0usize
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            0usize
+        }
+    };
     let mut dst_rem = &mut dst[done..pixels];
     let mut rgb_rem = &rgb[done * 3..pixels * 3];
     while dst_rem.len() >= 4 && rgb_rem.len() >= 12 {
@@ -740,5 +867,31 @@ mod tests {
         source.set(1, 0, 231);
         let bytes = encode_gray_pgm(&source).unwrap();
         assert_eq!(bytes, b"P5\n2 1\n255\n\x11\xe7");
+    }
+
+    #[test]
+    fn luma_rgb_slice_exact_matches_scalar_formula_across_simd_and_tail() {
+        let pixels = 71usize;
+        let mut rgb = vec![0u8; pixels * 3];
+        for i in 0..pixels {
+            rgb[i * 3] = ((i * 37 + 13) % 256) as u8;
+            rgb[i * 3 + 1] = ((i * 73 + 191) % 256) as u8;
+            rgb[i * 3 + 2] = ((i * 113 + 7) % 256) as u8;
+        }
+        rgb[0..3].copy_from_slice(&[0, 0, 0]);
+        rgb[3..6].copy_from_slice(&[255, 255, 255]);
+        rgb[6..9].copy_from_slice(&[255, 0, 0]);
+        rgb[9..12].copy_from_slice(&[0, 255, 0]);
+        rgb[12..15].copy_from_slice(&[0, 0, 255]);
+        let mut actual = vec![0u8; pixels];
+        luma_rgb_slice_exact(&mut actual, &rgb);
+        let expected: Vec<u8> = rgb
+            .chunks_exact(3)
+            .map(|p| {
+                ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128) >> 8)
+                    as u8
+            })
+            .collect();
+        assert_eq!(actual, expected);
     }
 }

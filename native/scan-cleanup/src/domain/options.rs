@@ -1062,16 +1062,17 @@ impl CleanupOptions {
         self.source_background_dpi.unwrap_or(self.source_dpi())
     }
 
-    /// Whether the page's glyphs come from a source bilevel stencil laid over
-    /// a coarser tonal background, as in a compact MRC/JBIG2 scan. Such glyphs
-    /// carry no antialiased edge samples. Soft edges on the analysis grid only
-    /// show the stencil being downsampled, so they are no reason to keep the
-    /// text continuous-tone.
+    /// Whether the page's glyphs come from a source bilevel stencil — either a
+    /// pure 1-bit scan (CCITT/JBIG2 with no tonal background) or a compact MRC
+    /// scan whose foreground stencil is laid over a coarser tonal background.
+    /// Such glyphs carry no antialiased edge samples; soft edges on the
+    /// analysis grid only show the stencil being downsampled, so they are no
+    /// reason to keep the text continuous-tone.
     pub fn source_glyphs_are_bilevel(&self) -> bool {
         self.source_has_bilevel_layer
             && self
                 .source_background_dpi
-                .is_some_and(|dpi| dpi.is_finite() && dpi > 0.0 && dpi < self.source_dpi())
+                .is_none_or(|dpi| dpi.is_finite() && dpi > 0.0 && dpi < self.source_dpi())
     }
 
     pub fn requested_render_dpi(&self) -> f64 {

@@ -454,6 +454,8 @@ struct ReviewTracker {
     dominant_target: Size,
     ref_size: Size,
     canvas: Size,
+    width_driver: Option<CroppedOutput>,
+    height_driver: Option<CroppedOutput>,
     width_setters: Vec<ReviewEntry>,
     height_setters: Vec<ReviewEntry>,
     first_entries: Vec<ReviewEntry>,
@@ -475,6 +477,21 @@ impl ReviewTracker {
         let (axes, role) = if let Some(axes) = fitted {
             (axes, ReviewRole::FittedToCanvas)
         } else {
+            // Track the first page/half reaching the largest width and height
+            // in the sizing cohort so the UI can always explain the matched
+            // page dimensions, even when no page crosses the 1.2x outlier gate.
+            if self
+                .width_driver
+                .is_none_or(|best| size.0 > best.width_points)
+            {
+                self.width_driver = Some(output);
+            }
+            if self
+                .height_driver
+                .is_none_or(|best| size.1 > best.height_points)
+            {
+                self.height_driver = Some(output);
+            }
             // A moderately larger minority crop can enlarge the canvas, but
             // the threshold for fitting its peers stays fixed for the book.
             if size.0 > self.canvas.0 {
@@ -515,7 +532,15 @@ impl ReviewTracker {
         }
     }
 
-    fn finish(self) -> (Size, Vec<ReviewEntry>, usize) {
+    fn finish(
+        self,
+    ) -> (
+        Size,
+        Vec<ReviewEntry>,
+        usize,
+        Option<CroppedOutput>,
+        Option<CroppedOutput>,
+    ) {
         // Reserve the first setter of each axis, then any other setters,
         // then remaining slots in reading order. A half can set both axes.
         let key = |e: &ReviewEntry| (e.output.page_number, e.output.half);
@@ -552,7 +577,13 @@ impl ReviewTracker {
         });
         entries.truncate(MATCHED_SIZE_REVIEW_MAX_ENTRIES);
         entries.sort_unstable_by_key(key);
-        (self.canvas, entries, self.total_count)
+        (
+            self.canvas,
+            entries,
+            self.total_count,
+            self.width_driver,
+            self.height_driver,
+        )
     }
 }
 
@@ -871,17 +902,25 @@ impl CanvasAccumulator {
             return (None, None);
         }
         debug_assert!(self.cropped_cohorts.is_empty() || self.review.is_some());
-        let (applied_policy, reference, named, total_count) = if let Some(tracker) = self.review {
-            let ref_size = tracker.ref_size;
-            let (canvas_size, entries, count) = tracker.finish();
-            (self.w, self.h) = canvas_size;
-            ("cropped-matched", Some(ref_size), entries, count)
-        } else {
-            if let Some((_, size)) = self.votes.dominant() {
-                (self.w, self.h) = size;
-            }
-            ("paper-matched", None, Vec::new(), 0)
-        };
+        let (applied_policy, reference, named, total_count, width_driver, height_driver) =
+            if let Some(tracker) = self.review {
+                let ref_size = tracker.ref_size;
+                let (canvas_size, entries, count, width_driver, height_driver) = tracker.finish();
+                (self.w, self.h) = canvas_size;
+                (
+                    "cropped-matched",
+                    Some(ref_size),
+                    entries,
+                    count,
+                    width_driver,
+                    height_driver,
+                )
+            } else {
+                if let Some((_, size)) = self.votes.dominant() {
+                    (self.w, self.h) = size;
+                }
+                ("paper-matched", None, Vec::new(), 0, None, None)
+            };
         if self.w <= 0. || self.h <= 0. {
             return (None, None);
         }
@@ -908,6 +947,20 @@ impl CanvasAccumulator {
             })).collect::<Vec<_>>(),
             "totalCount": total_count,
         });
+        let driver_json = |d: CroppedOutput| {
+            json!({
+                "pageNumber": d.page_number,
+                "half": d.half.review_label(),
+                "widthPoints": d.width_points,
+                "heightPoints": d.height_points,
+            })
+        };
+        if let Some(driver) = width_driver {
+            review["widthDriver"] = driver_json(driver);
+        }
+        if let Some(driver) = height_driver {
+            review["heightDriver"] = driver_json(driver);
+        }
         if let Some((rw, rh)) = reference {
             if rw > 0. && rh > 0. {
                 review["referenceWidthPoints"] = json!(rw);
@@ -1003,4 +1056,56 @@ pub fn region(
         matrix[5] -= count as f64;
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_tracker_emits_width_and_height_drivers_without_outliers() {
+        let mut tracker = ReviewTracker {
+            dominant: None,
+            dominant_target: (0.0, 0.0),
+            ref_size: (400.0, 600.0),
+            ..ReviewTracker::default()
+        };
+        let outputs = [
+            CroppedOutput {
+                page_number: 1,
+                half: CanvasHalf::Full,
+                width_points: 400.0,
+                height_points: 600.0,
+            },
+            CroppedOutput {
+                page_number: 2,
+                half: CanvasHalf::Left,
+                width_points: 440.0, // within 1.2x of ref_size, widest
+                height_points: 610.0,
+            },
+            CroppedOutput {
+                page_number: 3,
+                half: CanvasHalf::Right,
+                width_points: 410.0,
+                height_points: 650.0, // within 1.2x of ref_size, tallest
+            },
+        ];
+        for output in outputs {
+            tracker.push(None, output);
+        }
+        let mut acc = CanvasAccumulator::new(false);
+        acc.dpi = 150.0;
+        acc.votes.total = 3;
+        acc.review = Some(tracker);
+        let (_canvas, review) = acc.finish_with_review(true);
+        let review = review.expect("expected matchedSizeReview JSON");
+        assert_eq!(review["entries"].as_array().map(Vec::len), Some(0));
+        assert_eq!(review["totalCount"], 0);
+        assert_eq!(review["widthDriver"]["pageNumber"], 2);
+        assert_eq!(review["widthDriver"]["half"], "left");
+        assert_eq!(review["widthDriver"]["widthPoints"], 440.0);
+        assert_eq!(review["heightDriver"]["pageNumber"], 3);
+        assert_eq!(review["heightDriver"]["half"], "right");
+        assert_eq!(review["heightDriver"]["heightPoints"], 650.0);
+    }
 }
