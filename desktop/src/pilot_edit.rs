@@ -5,12 +5,16 @@ use crate::{
     engine::{self, Error, Scratch},
     layout::PageBox,
 };
-use serde::Deserialize;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -24,6 +28,7 @@ struct Identity {
     page_index: u32,
 }
 
+#[derive(Clone)]
 struct Command {
     id: Identity,
     created_at: u64,
@@ -49,7 +54,7 @@ impl Command {
         let Identity { page_index, name } = &self.id;
         let created = self.created_at;
         match &self.edit {
-            Edit::Highlight { bounds, lines } => json!({
+            Edit::Highlight { bounds, lines, .. } => json!({
                 "source": "editor", "appAnnotationId": name, "subtype": "Highlight",
                 "pageIndex": page_index, "markerRect": bounds, "markupGeometry": lines,
                 "color": "#ffdf40", "opacity": 0.5, "createdAt": created, "modifiedAt": created
@@ -58,6 +63,7 @@ impl Command {
                 text,
                 rect,
                 font_size,
+                ..
             } => json!({
                 "stableKey": name, "pageIndex": page_index, "text": text, "rect": rect,
                 "rotation": 0, "fontSize": font_size, "color": [17, 24, 39],
@@ -67,25 +73,65 @@ impl Command {
     }
 }
 
+#[derive(Clone)]
 enum Edit {
     Highlight {
         bounds: geometry::Rect,
         lines: Vec<geometry::Rect>,
+        quads: Vec<[f64; 8]>,
     },
     FreeText {
         text: String,
         rect: [f64; 4],
         font_size: f64,
+        appearance: Option<Arc<Appearance>>,
     },
 }
 
+pub struct Appearance {
+    pub digest: String,
+    pub document: String,
+}
+
+#[derive(Clone)]
+pub struct Note {
+    pub name: String,
+    pub page: usize,
+    pub rect: [f64; 4],
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Target {
+    page_index: u32,
+    object_number: u32,
+    generation_number: u16,
+}
+
+impl Target {
+    fn reference(self) -> String {
+        match self.generation_number {
+            0 => format!("{}R", self.object_number),
+            generation => format!("{}R{generation}", self.object_number),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Saved {
+    id: Identity,
+    target: Target,
+}
+
+#[derive(Clone)]
 pub struct PilotEdit {
     source: PathBuf,
     commands: Vec<Command>,
     cursor: usize,
     // Independent of the redo tail: a new edit after undo may discard a
     // command whose annotation still needs deleting from the saved PDF.
-    saved: Vec<Identity>,
+    saved: Vec<Saved>,
 }
 
 impl PilotEdit {
@@ -106,7 +152,14 @@ impl PilotEdit {
         quads: &[[f64; 8]],
     ) -> Result<(), Error> {
         let (bounds, lines) = geometry::markers(page, quads)?;
-        self.push(Command::new(page_index, Edit::Highlight { bounds, lines }))
+        self.push(Command::new(
+            page_index,
+            Edit::Highlight {
+                bounds,
+                lines,
+                quads: quads.to_vec(),
+            },
+        ))
     }
 
     /// A committed field value, never preedit. Borrow the draft so a refusal
@@ -122,12 +175,13 @@ impl PilotEdit {
         if draft.trim().is_empty() {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
-        let command = Command::new(
+        let mut command = Command::new(
             page_index,
             Edit::FreeText {
                 text: draft.to_owned(),
                 rect,
                 font_size,
+                appearance: None,
             },
         );
         // Ask the same portable font shaper that will write the annotation.
@@ -147,6 +201,16 @@ impl PilotEdit {
             .output
             .ok_or_else(|| Error::new("protocol", "Missing FreeText preview"))?;
         let bytes = fs::read(preview)?;
+        let document = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        if let Edit::FreeText { appearance, .. } = &mut command.edit {
+            *appearance = Some(Arc::new(Appearance {
+                digest: Sha256::digest(document.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+                document,
+            }));
+        }
         self.push(command)?;
         Ok(bytes)
     }
@@ -183,23 +247,131 @@ impl PilotEdit {
         true
     }
 
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.commands[..self.cursor]
+            .iter()
+            .map(|c| &c.id)
+            .ne(self.saved.iter().map(|s| &s.id))
+    }
+
+    fn pending(&self) -> impl Iterator<Item = &Command> {
+        self.commands[..self.cursor]
+            .iter()
+            .filter(|c| !self.saved.iter().any(|s| s.id == c.id))
+    }
+
+    pub fn highlight_overlay(&self) -> Option<(usize, &[[f64; 8]])> {
+        self.pending().find_map(|command| match &command.edit {
+            Edit::Highlight { quads, .. } => {
+                Some((command.id.page_index as usize + 1, quads.as_slice()))
+            }
+            _ => None,
+        })
+    }
+
+    pub fn note(&self) -> Option<Note> {
+        self.commands[..self.cursor]
+            .iter()
+            .find_map(|command| match &command.edit {
+                Edit::FreeText { text, rect, .. } => Some(Note {
+                    name: command.id.name.clone(),
+                    page: command.id.page_index as usize + 1,
+                    rect: *rect,
+                    text: text.clone(),
+                }),
+                _ => None,
+            })
+    }
+
+    /// Only the page that owns an annotation may receive its edit slice.
+    /// The view engine resolves saved objects against this open revision.
+    pub fn displays(&self) -> impl Iterator<Item = (u32, Value)> + '_ {
+        self.saved
+            .iter()
+            .map(|s| &s.id)
+            .chain(self.pending().map(|c| &c.id))
+            .map(|id| id.page_index + 1)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|page| self.display(page).map(|slice| (page, slice)))
+    }
+
+    pub fn appearance(&self) -> Option<(&str, &str)> {
+        self.pending().find_map(|command| match &command.edit {
+            Edit::FreeText {
+                appearance: Some(pdf),
+                ..
+            } => Some((pdf.digest.as_str(), pdf.document.as_str())),
+            _ => None,
+        })
+    }
+
+    fn display(&self, page: u32) -> Option<Value> {
+        let on_page = |id: &Identity| id.page_index + 1 == page;
+        let mut entries = Vec::new();
+        for saved in &self.saved {
+            if on_page(&saved.id)
+                && !self.commands[..self.cursor]
+                    .iter()
+                    .any(|c| c.id == saved.id)
+            {
+                entries.push(json!({"action":"delete", "id":saved.target.reference()}));
+            }
+        }
+        let mut documents = Vec::new();
+        for command in self.pending().filter(|c| on_page(&c.id)) {
+            if let Edit::FreeText {
+                appearance: Some(pdf),
+                ..
+            } = &command.edit
+            {
+                documents.push(format!("sha256:{}", pdf.digest));
+                entries.push(json!({"action":"append", "id":command.id.name,
+                    "appearanceDocument":0, "appearanceIndex":0}));
+            }
+        }
+        (!entries.is_empty()).then(|| {
+            json!({"intent":"display",
+            "edits":{"documents":documents,"entries":entries}})
+        })
+    }
+
     /// Publish to a fresh name. A failed job or publication leaves the same
     /// commands pending against the same input. Never rewrite an earlier file.
-    pub fn save_copy(&mut self, destination: &Path) -> Result<(), Error> {
+    pub fn save_copy(&mut self, destination: &Path, revision: &str) -> Result<(), Error> {
+        let check_source = || {
+            if engine::file_revision(&self.source)? != revision {
+                return Err(Error::new(
+                    "revision",
+                    "The source changed. Your edits are still open.",
+                ));
+            }
+            Ok(())
+        };
+        check_source()?;
         let active = &self.commands[..self.cursor];
         let next: Vec<_> = active.iter().map(|c| c.id.clone()).collect();
-        if self.saved == next {
+        if !self.dirty() {
             return Err(Error::new(
                 "unchanged",
                 "There are no pending edits to save",
             ));
         }
-        let removed: Vec<_> = self.saved.iter().filter(|id| !next.contains(id)).collect();
+        let removed: Vec<_> = self
+            .saved
+            .iter()
+            .map(|s| &s.id)
+            .filter(|id| !next.contains(id))
+            .collect();
         let mut payload = json!({});
         if !removed.is_empty() {
-            payload["deletes"] = delete_targets(&self.source, &removed)?;
+            payload["deletes"] = json!(resolve_targets(&self.source, &removed)?);
         }
-        for command in active.iter().filter(|c| !self.saved.contains(&c.id)) {
+        for command in self.pending() {
             match command.edit {
                 Edit::Highlight { .. } => {
                     payload["markup"] = json!({"hints": [command.mutation()]})
@@ -215,21 +387,32 @@ impl PilotEdit {
         let output = result
             .output
             .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
-        let mut file = File::open(output)?;
+        let mut file = File::open(&output)?;
         let bytes = file.metadata()?.len();
         if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
             return Err(Error::new("protocol", "Incomplete PDF save result"));
         }
+        // Bind against the new bytes before publication. An unresolved
+        // annotation must not advance the save frontier or lose the draft.
+        let targets = resolve_targets(&output, &next.iter().collect::<Vec<_>>())?;
+        check_source()?;
         publish(destination, &mut file, bytes)?;
         self.source = destination.to_owned();
-        self.saved = next;
+        self.saved = next
+            .into_iter()
+            .zip(targets)
+            .map(|(id, target)| Saved { id, target })
+            .collect();
         Ok(())
     }
 }
 
 // Reopen by durable /NM on the actual latest copy. Object references can
 // change after a saved undo/redo. Never delete by a remembered object number.
-fn delete_targets(source: &Path, removed: &[&Identity]) -> Result<Value, Error> {
+fn resolve_targets(source: &Path, identities: &[&Identity]) -> Result<Vec<Target>, Error> {
+    if identities.is_empty() {
+        return Ok(Vec::new());
+    }
     #[derive(Deserialize)]
     struct Chunk {
         entries: Vec<Entry>,
@@ -248,7 +431,7 @@ fn delete_targets(source: &Path, removed: &[&Identity]) -> Result<Value, Error> 
     let index = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation index"))?;
-    let mut targets = vec![None; removed.len()];
+    let mut targets = vec![None; identities.len()];
     let mut lines = BufReader::new(File::open(index)?).lines();
     let header = lines
         .next()
@@ -261,23 +444,24 @@ fn delete_targets(source: &Path, removed: &[&Identity]) -> Result<Value, Error> 
     for line in lines {
         let chunk: Chunk = serde_json::from_str(&line?).map_err(|e| Error::new("protocol", e))?;
         for entry in chunk.entries {
-            if let Some(i) = removed.iter().position(|id| {
+            if let Some(i) = identities.iter().position(|id| {
                 entry.page_index == id.page_index && entry.name.as_ref() == Some(&id.name)
             }) {
                 if targets[i].is_some() || entry.object_number == 0 {
                     return Err(Error::new("revision", "Ambiguous saved annotation"));
                 }
-                targets[i] = Some(
-                    json!({"pageIndex": entry.page_index, "objectNumber": entry.object_number, "generationNumber": entry.generation_number}),
-                );
+                targets[i] = Some(Target {
+                    page_index: entry.page_index,
+                    object_number: entry.object_number,
+                    generation_number: entry.generation_number,
+                });
             }
         }
     }
     targets
         .into_iter()
         .collect::<Option<Vec<_>>>()
-        .map(Value::Array)
-        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations to undo"))
+        .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))
 }
 
 fn unique_name() -> String {

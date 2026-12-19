@@ -46,9 +46,16 @@ pub struct Session {
     epoch: u64,
     /// The newest view generation asked for.
     generation: u64,
+    // The pilot admits one FreeText command. Never send its PDF once per tile.
+    appearance: Option<Intern>,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
     /// Absent once a caller has taken the stream to wait on it elsewhere.
     replies: Option<mpsc::Receiver<(u64, Result<Reply, Error>)>>,
+}
+
+enum Intern {
+    Pending(String),
+    Ready(String),
 }
 
 impl Session {
@@ -61,6 +68,7 @@ impl Session {
             process: None,
             epoch: 0,
             generation: 0,
+            appearance: None,
             sender,
             replies: Some(replies),
         };
@@ -76,6 +84,7 @@ impl Session {
     }
 
     fn send_open(&mut self) -> Result<(), Error> {
+        self.appearance = None;
         let request = Request::Open {
             path: self.path.clone(),
             revision: self.revision.clone(),
@@ -150,7 +159,34 @@ impl Session {
 
     /// Drops what the engine retains for this document.
     pub fn release(&mut self) -> Result<(), Error> {
-        self.send(self.generation, &Request::Release)
+        self.send(self.generation, &Request::Release)?;
+        self.appearance = None;
+        Ok(())
+    }
+
+    /// Return false while waiting for the engine to confirm the new PDF.
+    /// An undo or a new draft may supersede it before its acknowledgement.
+    pub fn prepare_appearance(&mut self, next: Option<(&str, &str)>) -> Result<bool, Error> {
+        match &self.appearance {
+            Some(Intern::Pending(_)) => return Ok(false),
+            Some(Intern::Ready(old)) if next.is_some_and(|(digest, _)| digest == old) => {
+                return Ok(true);
+            }
+            Some(Intern::Ready(_)) => self.release()?,
+            None => {}
+        }
+        let Some((digest, document)) = next else {
+            return Ok(true);
+        };
+        self.send(
+            self.generation,
+            &Request::Intern {
+                digest: digest.to_owned(),
+                document: document.to_owned(),
+            },
+        )?;
+        self.appearance = Some(Intern::Pending(digest.to_owned()));
+        Ok(false)
     }
 
     pub fn read_viewer_data(&mut self, generation: u64, query: Value) -> Result<(), Error> {
@@ -192,6 +228,28 @@ impl Session {
     ) -> Option<Result<Reply, Error>> {
         if !wanted(self.epoch, self.generation, epoch, &reply) {
             return None;
+        }
+        if let Ok(Reply::Interned(digest)) = &reply {
+            match &self.appearance {
+                Some(Intern::Pending(expected)) if expected == digest => {
+                    self.appearance = Some(Intern::Ready(digest.clone()));
+                }
+                _ => {
+                    return Some(Err(Error::new(
+                        "protocol",
+                        "Unexpected appearance acknowledgement",
+                    )));
+                }
+            }
+        } else if matches!(
+            &reply,
+            Ok(Reply::Failed {
+                generation: None,
+                ..
+            })
+        ) && matches!(self.appearance, Some(Intern::Pending(_)))
+        {
+            self.appearance = None;
         }
         if reply.is_err()
             && let Some(process) = self.process.take()

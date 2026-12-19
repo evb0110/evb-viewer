@@ -127,20 +127,20 @@ pub struct Selection<'a> {
 
 impl Selection<'_> {
     /// Pass M05's unrounded page_transform, including the crop and UserUnit.
-    pub fn project(&self, [a, b, c, d, e, f]: [f64; 6]) -> Vec<[f64; 8]> {
-        self.quads
-            .iter()
-            .copied()
-            .map(|mut quad| {
-                for point in quad.as_chunks_mut::<2>().0 {
-                    let (x, y) = (point[0], point[1]);
-                    point[0] = a * x + c * y + e;
-                    point[1] = b * x + d * y + f;
-                }
-                quad
-            })
-            .collect()
+    pub fn project(&self, matrix: [f64; 6]) -> Vec<[f64; 8]> {
+        project(&self.quads, matrix).collect()
     }
+}
+
+fn project(quads: &[[f64; 8]], [a, b, c, d, e, f]: [f64; 6]) -> impl Iterator<Item = [f64; 8]> {
+    quads.iter().copied().map(move |mut quad| {
+        for point in quad.as_chunks_mut::<2>().0 {
+            let (x, y) = (point[0], point[1]);
+            point[0] = a * x + c * y + e;
+            point[1] = b * x + d * y + f;
+        }
+        quad
+    })
 }
 
 impl Inventory {

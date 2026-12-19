@@ -11,14 +11,17 @@
 //! text readiness separately, plus the ledger after a close. `--script STEPS` drives the viewer without
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
+mod editor;
 use crate::{
     djvu,
     engine::{self, Error, Reply},
+    field,
     layout::{
         self, Anchor, Geometry, LayoutInput, PageBox, Scroll, fit_height_scale, fit_width_scale,
         page_transform, pixel_grid, read_edge_hold, step_zoom,
     },
     ledger::{Ledger, Policy},
+    pilot_edit::PilotEdit,
     selection::{
         self, Inventory,
         layer::{Layer, Placement},
@@ -43,7 +46,7 @@ use std::{
     rc::Rc,
     sync::Arc,
     thread,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
@@ -110,10 +113,29 @@ struct Document {
     tiles: Tiles<Arc<RenderImage>>,
     source: Source,
     appearance: u64,
+    edits: Option<PilotEdit>,
+    changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     _pump: Task<()>,
 }
 
 impl Document {
+    fn appearance_on(&self, page: u32) -> u64 {
+        self.changed_pages
+            .get(&page)
+            .map_or(self.appearance, |(_, digest)| *digest)
+    }
+
+    fn set_edits(&mut self, edits: PilotEdit) {
+        self.changed_pages = edits
+            .displays()
+            .map(|(page, slice)| {
+                let digest = tiles::digest(slice.to_string().as_bytes());
+                (page, (slice, digest))
+            })
+            .collect();
+        self.edits = Some(edits);
+    }
+
     fn upload(
         &mut self,
         generation: u64,
@@ -165,13 +187,7 @@ impl Opened {
     pub fn open(path: PathBuf, edits: Option<PathBuf>) -> Result<Self, Error> {
         // Pin the session to the length and modification time at open.
         // The engine fences its open handle on the same pair.
-        let metadata = fs::metadata(&path)?;
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |time| time.as_nanos());
-        let revision = format!("{}-{modified}", metadata.len());
+        let revision = engine::file_revision(&path)?;
         let (source, pages, session) = if djvu::is_djvu(&path) {
             if edits.is_some() {
                 return Err(Error::new("edits", "Edits require a PDF"));
@@ -283,6 +299,7 @@ impl Step {
 }
 
 pub struct Viewer {
+    editor: editor::Editor,
     focus: FocusHandle,
     options: Options,
     ledger: Ledger,
@@ -333,7 +350,13 @@ impl Viewer {
             .and_then(|path| File::create(path).ok());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |viewer, cx| viewer.may_close(true, window, cx))
+                .unwrap_or(true)
+        });
         let mut viewer = Self {
+            editor: editor::Editor::default(),
             focus,
             options: options.clone(),
             ledger: Ledger::new(Policy::CONSTRAINED),
@@ -486,6 +509,10 @@ impl Viewer {
             json!({"event": "opened", "document": id, "name": name, "pages": pages.len(),
             "pid": session.process_id(), "edits": self.options.edits.is_some()}),
         );
+        let edits = (matches!(source, Source::Pdf(_))
+            && self.options.edits.is_none()
+            && self.options.script.is_empty())
+        .then(|| PilotEdit::new(path));
         self.document = Some(Document {
             id,
             name,
@@ -496,6 +523,8 @@ impl Viewer {
             source,
             text: Layer::default(),
             appearance,
+            edits,
+            changed_pages: Default::default(),
             _pump: pump,
         });
         self.status = Status::Open;
@@ -674,6 +703,7 @@ impl Viewer {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.editor = editor::Editor::default();
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
                 self.next_document += 1;
@@ -925,7 +955,11 @@ impl Viewer {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.composing() {
+            // A note owns its shortcuts and its contents never enter the diagnostics log.
+            return;
+        }
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         let secondary = if cfg!(target_os = "macos") {
@@ -948,7 +982,16 @@ impl Viewer {
                     }
                 }
             }
-            (true, "w") => self.close(cx),
+            (true, "w") => {
+                if self.may_close(false, window, cx) {
+                    self.close(cx);
+                }
+            }
+            (true, "s") => self.save_copy(cx),
+            (true, "h") if modifiers.shift => self.highlight(cx),
+            (true, "n") if modifiers.shift => self.place_note(cx),
+            (true, "z") => self.history(modifiers.shift, cx),
+            (true, "y") => self.history(true, cx),
             (true, "=" | "+") => {
                 let next = step_zoom(self.scale(self.viewport), 1);
                 self.zoom_to(Zoom::Manual(next), centre);
@@ -969,6 +1012,7 @@ impl Viewer {
                 self.entry.pop();
             }
             (false, "escape") => {
+                self.editor.reset_tools();
                 self.entry.clear();
                 if let Some(document) = &mut self.document {
                     document.text.clear();
@@ -1118,7 +1162,7 @@ impl Viewer {
         Some(TileKey {
             document: document.id,
             revision: document.revision.clone(),
-            appearance: document.appearance,
+            appearance: document.appearance_on(page.page as u32),
             page: page.page as u32,
             rotation: page.rotation,
             scale: page.scale.to_bits(),
@@ -1169,6 +1213,24 @@ impl Viewer {
         if document.text.reading() {
             return;
         }
+        if self
+            .planned
+            .iter()
+            .any(|key| key.appearance != document.appearance_on(key.page))
+        {
+            // A reply for the old plan raced an edit. Prepare the next frame first.
+            return;
+        }
+        if let Some(edits) = &document.edits {
+            match document.session.prepare_appearance(edits.appearance()) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    self.fault(&error.to_string(), cx);
+                    return;
+                }
+            }
+        }
         let mut failed = None;
         while let Some(key) = document.tiles.next_request(generation, &self.ledger) {
             let Source::Pdf(slice) = &document.source else {
@@ -1198,7 +1260,11 @@ impl Viewer {
                 matrix,
                 width: key.rect[2],
                 height: key.rect[3],
-                slice: slice.clone(),
+                slice: document
+                    .changed_pages
+                    .get(&key.page)
+                    .map_or(slice, |(edited, _)| edited)
+                    .clone(),
             };
             if let Err(error) = document.session.render(request) {
                 failed = Some(error.to_string());
@@ -1539,6 +1605,9 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
 
 impl Viewer {
     fn header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(header) = self.edit_header(cx) {
+            return header;
+        }
         let entity = cx.entity();
         let status: SharedString = match &self.status {
             Status::Empty => "No document. Run: evb-viewer-next FILE".into(),
@@ -1661,7 +1730,19 @@ impl Viewer {
             ))
             .child(div().id("page").px_2().child(status))
             .child(div().flex_1())
-            .child(div().id("title").text_color(rgb(0x5a5a5a)).child(title))
+            .child(
+                div()
+                    .id("title")
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(0x5a5a5a))
+                    .child(title),
+            )
+            .when(self.editable(), |bar| {
+                bar.child(Self::button("edit", "Edit", "Edit PDF", cx, |viewer, _| {
+                    viewer.editor.show()
+                }))
+            })
             .into_any_element()
     }
 }
@@ -1672,7 +1753,9 @@ impl Render for Viewer {
         let toolbar = self.header(cx);
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
-        let accessible = Rc::new(Cell::new(None::<(u64, f32, Layer)>));
+        let accessible = Rc::new(Cell::new(
+            None::<(u64, f32, Layer, Option<crate::pilot_edit::Note>)>,
+        ));
         let area = div()
             .id("pages")
             .role(Role::Document)
@@ -1680,14 +1763,20 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 move |builder| {
-                    if let Some((id, scale, text)) = accessible.take() {
-                        text.accessible(id, scale, builder);
+                    if let Some((id, scale, text, note)) = accessible.take() {
+                        text.accessible(id, scale, note, builder);
                     }
                 }
             })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                    if viewer.note_pointer(event.position, window, cx) {
+                        // The reader's focusable ancestor receives this mouse-down
+                        // next. Let the newly opened field keep keyboard focus.
+                        window.prevent_default();
+                        return;
+                    }
                     window.focus(&viewer.focus, cx);
                     if let Some(document) = &mut viewer.document {
                         document.text.begin(event.position);
@@ -1725,6 +1814,7 @@ impl Render for Viewer {
                                         document.id,
                                         scale_factor,
                                         document.text.clone(),
+                                        document.edits.as_ref().and_then(PilotEdit::note),
                                     )));
                                 }
                                 frame
@@ -1758,7 +1848,13 @@ impl Render for Viewer {
                             keys.extend(key);
                         }
                         if let Some(document) = &entity.read(cx).document {
-                            document.text.paint(window);
+                            document.text.paint(
+                                window,
+                                document
+                                    .edits
+                                    .as_ref()
+                                    .and_then(PilotEdit::highlight_overlay),
+                            );
                         }
                         let dropped = entity.update(cx, |viewer, cx| viewer.painted(keys, cx));
                         for image in dropped {
@@ -1775,9 +1871,13 @@ impl Render for Viewer {
         div()
             .id("viewer")
             .track_focus(&self.focus)
-            .on_key_down(
-                cx.listener(|viewer, event: &KeyDownEvent, _, cx| viewer.on_key(event, cx)),
-            )
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
+                viewer.commit_note(window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CancelNote, window, cx| {
+                viewer.cancel_note(window, cx)
+            }))
             .size_full()
             .flex()
             .flex_col()

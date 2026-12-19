@@ -228,29 +228,45 @@ impl Layer {
             .join("\n")
     }
 
-    pub fn paint(&self, window: &mut Window) {
-        for (number, selection) in self.selected() {
-            let Placement { matrix, bounds, .. } = self.pages[&number].placement;
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                for [x0, y0, x1, y1, x2, y2, x3, y3] in selection.project(matrix) {
-                    let p = |x: f64, y: f64| point(px(x as f32), px(y as f32));
-                    let mut path = PathBuilder::fill();
-                    path.move_to(p(x0, y0));
-                    path.line_to(p(x1, y1));
-                    path.line_to(p(x3, y3));
-                    path.line_to(p(x2, y2));
-                    path.close();
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, rgba(0x357cf56b));
-                    }
-                }
-            });
+    pub fn paint(&self, window: &mut Window, highlight: Option<(usize, &[[f64; 8]])>) {
+        if let Some((number, quads)) = highlight {
+            self.paint_quads(window, number, quads, 0xffdf4080);
         }
+        for (number, selection) in self.selected() {
+            self.paint_quads(window, number, &selection.quads, 0x357cf56b);
+        }
+    }
+
+    fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
+        let Some(page) = self.pages.get(&number) else {
+            return;
+        };
+        let Placement { matrix, bounds, .. } = page.placement;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for [x0, y0, x1, y1, x2, y2, x3, y3] in super::project(quads, matrix) {
+                let p = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+                let mut path = PathBuilder::fill();
+                path.move_to(p(x0, y0));
+                path.line_to(p(x1, y1));
+                path.line_to(p(x3, y3));
+                path.line_to(p(x2, y2));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgba(color));
+                }
+            }
+        });
     }
 
     /// As in M03, supply real TextRun descendants for the platform text
     /// interface. Node IDs stay stable through zoom and view rotation.
-    pub fn accessible(&self, document: u64, scale: f32, builder: &mut A11ySubtreeBuilder) {
+    pub fn accessible(
+        &self,
+        document: u64,
+        scale: f32,
+        note: Option<crate::pilot_edit::Note>,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
         for (&number, page) in &self.pages {
             let id = builder.synthetic_node_id((document, number));
             let mut node = match &page.state {
@@ -281,6 +297,35 @@ impl Layer {
                 y0: device(b.top()),
                 x1: device(b.right()),
                 y1: device(b.bottom()),
+            });
+            builder.push_child(id, node);
+        }
+        if let Some(note) = note
+            && let Some(page) = self.pages.get(&note.page)
+        {
+            let id = builder.synthetic_node_id((document, "note", note.name));
+            let mut node = accesskit::Node::new(Role::Note);
+            node.set_label("FreeText note");
+            // AT-SPI exposes a Note as a comment without the Text interface.
+            // Its description is readable independently of the page text.
+            node.set_description(note.text.clone());
+            node.set_value(note.text);
+            let [l, b, r, t] = note.rect;
+            let [a, c, d, e, x, y] = page.placement.matrix;
+            // View transforms are quarter-turns. Opposite corners bound the note.
+            let device = |u, v| {
+                (
+                    (a * u + d * v + x) * f64::from(scale),
+                    (c * u + e * v + y) * f64::from(scale),
+                )
+            };
+            let (x0, y0) = device(l, b);
+            let (x1, y1) = device(r, t);
+            node.set_bounds(accesskit::Rect {
+                x0: x0.min(x1),
+                y0: y0.min(y1),
+                x1: x0.max(x1),
+                y1: y0.max(y1),
             });
             builder.push_child(id, node);
         }

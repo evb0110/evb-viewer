@@ -7,6 +7,7 @@ use std::{env, fs, path::PathBuf};
 const NOTE: &str = "ܫܠܳܡܳܐ · שלום · café";
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable and a fresh PILOT_EDIT_DIR with original.pdf"]
 fn saved_undo_and_redo() {
     let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
     let source = root.join("original.pdf");
@@ -35,7 +36,19 @@ fn saved_undo_and_redo() {
     assert_eq!(draft, "ܫܠܳܡܳܐ 日本語");
     let preview = session.free_text(0, page, rect, 14., NOTE).unwrap();
     fs::write(root.join("preview.pdf"), preview).unwrap();
-    assert!(session.save_copy(&source).is_err());
+    assert!(session.dirty());
+    assert_eq!(session.displays().count(), 1);
+    let changed = root.join("changed.pdf");
+    assert_eq!(
+        session.save_copy(&changed, "stale").unwrap_err().code,
+        "revision"
+    );
+    assert!(!changed.exists());
+    assert!(
+        session
+            .save_copy(&source, &engine::file_revision(&source).unwrap())
+            .is_err()
+    );
     assert_eq!(fs::read(&source).unwrap(), original);
 
     let mut previous = source.clone();
@@ -55,7 +68,15 @@ fn saved_undo_and_redo() {
         }
         let before = fs::read(&previous).unwrap();
         let output = root.join(format!("{step}.pdf"));
-        session.save_copy(&output).unwrap();
+        assert!(session.dirty());
+        assert_eq!(session.source(), previous);
+        session
+            .save_copy(&output, &engine::file_revision(&previous).unwrap())
+            .unwrap();
+        assert!(!session.dirty());
+        assert!(session.appearance().is_none());
+        assert!(session.highlight_overlay().is_none());
+        assert_eq!(session.displays().count(), 0);
         assert_eq!(fs::read(&source).unwrap(), original);
         assert_eq!(fs::read(&previous).unwrap(), before);
         let bytes = fs::read(&output).unwrap();
@@ -95,7 +116,13 @@ fn saved_undo_and_redo() {
         previous = output;
     }
     let unchanged = root.join("unchanged.pdf");
-    assert_eq!(session.save_copy(&unchanged).unwrap_err().code, "unchanged");
+    assert_eq!(
+        session
+            .save_copy(&unchanged, &engine::file_revision(&previous).unwrap())
+            .unwrap_err()
+            .code,
+        "unchanged"
+    );
     assert!(!unchanged.exists());
 }
 
@@ -108,6 +135,7 @@ fn page() -> PageBox {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable"]
 fn refused_drafts_leave_history_and_redo_intact() {
     let mut session = PilotEdit::new("unused.pdf".into());
     let rect = [10., 20., 100., 70.];
