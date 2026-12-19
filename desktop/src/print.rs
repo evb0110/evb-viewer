@@ -419,7 +419,7 @@ mod platform {
                 .to_rgba8();
             let (width, height) = image.dimensions();
             let mut bgra = image.into_raw();
-            for pixel in bgra.chunks_exact_mut(4) {
+            for pixel in bgra.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
             let cap = |index| f64::from(self.cap(index));
