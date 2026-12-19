@@ -219,7 +219,17 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         }
         Ok(())
     })?;
-    let (_, matched_size_review) = canvas_acc.finish_with_review(true);
+    let (_, matched_size_review) = canvas_acc.finish_with_review(true, |visit| {
+        for i in 0..count {
+            let bytes = host
+                .scratch(&format!("record-{i}"))?
+                .ok_or("Missing record")?;
+            let record: V = serde_json::from_slice(&bytes)?;
+            let page = sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
+            visit(&page, &record);
+        }
+        Ok(())
+    })?;
     Ok(Report {
         page_count: count,
         placement_anchor_summary: Some(serde_json::to_value(&summary)?),
