@@ -82,6 +82,7 @@
         :active-tab="sidebarTabs.effectiveTab.value"
         :available-tabs="sidebarTabs.availableTabs.value"
         :document-opening="documentOpening"
+        :is-open="isOpen"
         :is-active="isActive"
         :source="view.documentPageSource.value"
         :current-page="view.currentPage.value"

@@ -50,6 +50,7 @@ import {
     saveWorkingBytesToSource,
     saveWorkingBytesToSourceStructured,
 } from '@app/platform/browser-api/browserSaveTargets';
+import { tagBrowserEngineSourceBlob } from '@app/platform/browser-api/browserEngineBlobMetadata';
 import {
     appendBrowserPdfMutationsToStoreFile,
     blobToUint8Array,
@@ -123,6 +124,50 @@ export function createBrowserDocumentsFileCapability(
     const { clearSearchCaches } = options;
     const browserNativeMutationLeases = new Map<string, IBrowserNativeMutationLease>();
     const docxStreams = new Map<TSessionId, IBrowserOutputSink>();
+    const viewerSourceIds = new Map<string, number>();
+    const inFlightCatalogReads = new Map<string, Promise<NonNullable<ReturnType<typeof decodeBrowserPdfCatalog>>>>();
+    let nextViewerSourceId = 1;
+
+    function resolveViewerSourceId(sourceCacheKey: string): number {
+        let id = viewerSourceIds.get(sourceCacheKey);
+        if (id === undefined) {
+            if (viewerSourceIds.size >= 32) {
+                const oldest = viewerSourceIds.keys().next().value;
+                if (oldest !== undefined) {
+                    viewerSourceIds.delete(oldest);
+                }
+            }
+            id = nextViewerSourceId++;
+            viewerSourceIds.set(sourceCacheKey, id);
+        }
+        return id;
+    }
+
+    async function readBrowserCatalogShared(path: string) {
+        const { blob: source, token, byteRevision } = await browserDocumentStore.readableRevision(path);
+        const cacheKey = `${path}\0${token}\0${String(byteRevision ?? '')}`;
+        tagBrowserEngineSourceBlob(source, cacheKey);
+        const existing = inFlightCatalogReads.get(cacheKey);
+        if (existing) {
+            return existing;
+        }
+        const pending = (async () => {
+            const { report } = await runBrowserPdfOperation({ operation: 'readCatalog' }, [source]);
+            const catalog = decodeBrowserPdfCatalog(report.data);
+            if (!catalog) {
+                throw new Error('Document engine returned a malformed PDF catalog');
+            }
+            return catalog;
+        })();
+        inFlightCatalogReads.set(cacheKey, pending);
+        try {
+            return await pending;
+        } finally {
+            if (inFlightCatalogReads.get(cacheKey) === pending) {
+                inFlightCatalogReads.delete(cacheKey);
+            }
+        }
+    }
 
     function requireDocxStream(sessionId: TSessionId) {
         const sink = docxStreams.get(sessionId);
@@ -252,6 +297,7 @@ export function createBrowserDocumentsFileCapability(
             source: Blob,
             parsedOptions: v.InferOutput<TSchema>,
             signal: AbortSignal | undefined,
+            sourceCacheKey: string,
         ) => Promise<TWorkerResult | IBrowserPageOpsWasmFailure>,
     ): Promise<TWorkerResult> {
         const signal = options?.signal;
@@ -270,7 +316,9 @@ export function createBrowserDocumentsFileCapability(
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
-        const result = await run(source, parsedOptions, signal);
+        const sourceCacheKey = `${path}\0${token}\0${String(byteRevision ?? '')}`;
+        tagBrowserEngineSourceBlob(source, sourceCacheKey);
+        const result = await run(source, parsedOptions, signal, sourceCacheKey);
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
@@ -375,12 +423,7 @@ export function createBrowserDocumentsFileCapability(
         saveDocxAs: (workingCopyPath) => pickOutputTarget(getBrowserDocumentFileName(workingCopyPath).replace(/\.pdf$/iu, ''), 'docx'),
         readFile: (path) => browserDocumentStore.read(path),
         async readPdfPageLabelRanges(path) {
-            const source = await browserDocumentStore.readableBlob(path);
-            const { report } = await runBrowserPdfOperation({ operation: 'readCatalog' }, [source]);
-            const catalog = decodeBrowserPdfCatalog(report.data);
-            if (!catalog) {
-                throw new Error('Document engine returned a malformed PDF catalog');
-            }
+            const catalog = await readBrowserCatalogShared(path);
             return readBrowserPdfCatalogPart(catalog, 'pageLabels').map((range): IPdfPageLabelRange => ({
                 startPage: range.pageIndex + 1,
                 style: range.style !== undefined && isOneOf(PDF_PAGE_LABEL_STYLE_VALUES, range.style) ? range.style : null,
@@ -389,12 +432,7 @@ export function createBrowserDocumentsFileCapability(
             }));
         },
         async readPdfOpeningPage(path) {
-            const source = await browserDocumentStore.readableBlob(path);
-            const { report } = await runBrowserPdfOperation({ operation: 'readCatalog' }, [source]);
-            const catalog = decodeBrowserPdfCatalog(report.data);
-            if (!catalog) {
-                throw new Error('Document engine returned a malformed PDF catalog');
-            }
+            const catalog = await readBrowserCatalogShared(path);
             return readBrowserPdfCatalogOpeningPage(catalog);
         },
         async applyPdfNativeMutationsToWorkingCopy(path, mutations, modifiedAt, options: IDocumentMutationRevisionOptions) {
@@ -575,6 +613,8 @@ export function createBrowserDocumentsFileCapability(
             } = await browserDocumentStore.readableRevision(path, {
                 token: parsedOptions.expectedDocumentRevisionToken,
             });
+            const sourceCacheKey = `${path}\0${token}\0${String(byteRevision ?? '')}`;
+            tagBrowserEngineSourceBlob(source, sourceCacheKey);
             const { report } = await runBrowserPdfOperation({ operation: 'readPageSizes' }, [source]);
             const result = v.parse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageSizes, report.data, { abortEarly: true });
             if (isBrowserPageOpsWasmFailure(result)) {
@@ -614,16 +654,20 @@ export function createBrowserDocumentsFileCapability(
             return { commands: result.commands };
         },
         async getPdfPageImage(path, options) {
-            const result = await runRevisionFencedPageRead(path, options, PDF_PAGE_IMAGE_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
-                tryRunBrowserPageOpsWithWasm(
-                    'decodePageImage',
-                    { source, request: parsedOptions.request },
-                    undefined,
-                    undefined,
-                    undefined,
-                    undefined,
-                    signal,
-                ),
+            const result = await runRevisionFencedPageRead(
+                path,
+                options,
+                PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
+                (source, parsedOptions, signal, sourceCacheKey) =>
+                    tryRunBrowserPageOpsWithWasm(
+                        'decodePageImage',
+                        { source, request: parsedOptions.request },
+                        undefined,
+                        undefined,
+                        undefined,
+                        resolveViewerSourceId(sourceCacheKey),
+                        signal,
+                    ),
             );
             return { pixels: result.pixels };
         },

@@ -340,6 +340,8 @@ it('keeps the DjVu banner and conversion dialog usable on a compact touch screen
             .evaluate((element) => element.getBoundingClientRect().top);
         const bannerBottom = await banner.evaluate((element) => element.getBoundingClientRect().bottom);
         expect(bannerBottom).toBeLessThanOrEqual(pageTop);
+        // The phone reader shows the DjVu page position as it does for a PDF.
+        await expect.poll(() => page.getByRole('button', { name: '1 / 5, Jump to page', exact: true }).isVisible()).toBe(true);
         const convert = banner.getByRole('button', { name: 'Convert to PDF...', exact: true });
         const close = banner.getByRole('button', { name: 'Close', exact: true });
         for (const button of [convert, close]) {

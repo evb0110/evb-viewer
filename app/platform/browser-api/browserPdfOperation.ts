@@ -1,6 +1,7 @@
 import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
 import { openStoreFileBlob } from '@app/platform/browser/browserStorePort';
+import { takeTransferredEngineBlobBytes } from '@app/platform/browser-api/browserEngineBlobMetadata';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { getErrorMessage } from '@app/utils/error';
 import type { IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
@@ -102,6 +103,10 @@ export function toPdfBlob(bytes: Uint8Array): Blob {
 }
 
 export async function blobToUint8Array(blob: Blob): Promise<Uint8Array<ArrayBuffer>> {
+    const transferred = takeTransferredEngineBlobBytes(blob);
+    if (transferred) {
+        return transferred;
+    }
     return new Uint8Array(await blob.arrayBuffer());
 }
 

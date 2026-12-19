@@ -125,17 +125,21 @@ internal data class InstallSessionAudit(
     val clearTracking: Boolean,
 )
 
+// Android deactivates a committed session while its confirmation prompt waits
+// and reactivates it once the user approves, until the install finishes.
+// `allowAwaitingPrompt = false` therefore drops only a prompt nobody answered;
+// an approved install is never abandoned, so its own result decides the state.
 internal fun auditInstallSessions(
     sessions: List<InstallSession>,
     packageName: String,
     trackedSessionId: Int,
     trackedInstallingCode: Int,
     installedVersionCode: Int,
-    allowTrackedPending: Boolean = true,
+    allowAwaitingPrompt: Boolean = true,
 ): InstallSessionAudit {
     val own = sessions.filter { it.appPackageName == packageName }
-    val activePending = if (allowTrackedPending && trackedSessionId >= 0 && trackedInstallingCode > installedVersionCode) {
-        own.firstOrNull { it.sessionId == trackedSessionId && (it.committed || it.active) }
+    val activePending = if (trackedSessionId >= 0 && trackedInstallingCode > installedVersionCode) {
+        own.firstOrNull { it.sessionId == trackedSessionId && (it.active || (allowAwaitingPrompt && it.committed)) }
     } else null
     val staleIds = own.filter { it.sessionId != activePending?.sessionId }.map { it.sessionId }
     val clearTracking = activePending == null && trackedInstallingCode != installedVersionCode &&
@@ -148,7 +152,7 @@ internal class ApkUpdater(private val activity: Activity) {
     private val cache = ApkCache(activity)
     fun canInstall() = permissionFailure(pm) == null
 
-    private fun reconcileSessions(allowTrackedPending: Boolean): Boolean {
+    private fun reconcileSessions(allowAwaitingPrompt: Boolean): Boolean {
         val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
         val installer = pm.packageInstaller
         val sessions = installer.mySessions.map {
@@ -160,7 +164,7 @@ internal class ApkUpdater(private val activity: Activity) {
             trackedSessionId = prefs.getInt("sessionId", -1),
             trackedInstallingCode = prefs.getInt("installing", -1),
             installedVersionCode = BuildConfig.VERSION_CODE,
-            allowTrackedPending = allowTrackedPending,
+            allowAwaitingPrompt = allowAwaitingPrompt,
         )
         for (id in audit.staleIds) runCatching { installer.abandonSession(id) }
         if (audit.clearTracking) {
@@ -169,11 +173,10 @@ internal class ApkUpdater(private val activity: Activity) {
         return audit.pending
     }
 
-    fun clearStaleSessions() {
-        reconcileSessions(allowTrackedPending = false)
-    }
+    /** Drops unanswered prompts and leftovers; returns whether an approved install is still running. */
+    fun clearStaleSessions() = reconcileSessions(allowAwaitingPrompt = false)
 
-    fun hasPendingInstall() = reconcileSessions(allowTrackedPending = true)
+    fun hasPendingInstall() = reconcileSessions(allowAwaitingPrompt = true)
 
     fun permission(): Boolean {
         if (!activity.canPrompt()) throw InstallDeferred()
@@ -224,12 +227,12 @@ class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
         val installer = context.packageManager.packageInstaller
+        val requestedIsRunning = prefs.getInt("installing", -1) == BuildConfig.VERSION_CODE
+        fun reportApplied() = prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED)
+            .putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0))
+            .remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            if (prefs.getInt("installing", -1) == BuildConfig.VERSION_CODE) {
-                prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED)
-                    .putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0))
-                    .remove("installing").remove("sessionId").remove("installSelectionEpoch").apply()
-            }
+            if (requestedIsRunning) reportApplied()
             installer.mySessions.filter { it.appPackageName == PACKAGE }
                 .forEach { runCatching { installer.abandonSession(it.sessionId) } }
             return
@@ -246,6 +249,12 @@ class InstallReceiver : BroadcastReceiver() {
             }
         }
         runCatching { installer.abandonSession(sessionId) }
+        // A leftover session for the version that is already running cannot
+        // undo that update. Its abort is not an update failure.
+        if (requestedIsRunning) {
+            reportApplied()
+            return
+        }
         prefs.edit().remove("installing").remove("sessionId").remove("installSelectionEpoch")
             .putString("result", "install-failed").putLong("resultSelectionEpoch", prefs.getLong("installSelectionEpoch", 0)).apply()
     }
