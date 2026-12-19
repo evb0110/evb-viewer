@@ -68,7 +68,9 @@ jobs:
         run: |
           if [ -f scripts/release/restore-store-inputs.mjs ]; then
             echo "shared=true" >> "$GITHUB_OUTPUT"
-            if grep -q 'registerHooks' scripts/wasm-transfer.mjs 2>/dev/null; then
+            # Plain Node restores the inputs once wasm-transfer.mjs either maps its
+            # TypeScript contract import itself or no longer imports one.
+            if grep -q 'registerHooks' scripts/wasm-transfer.mjs 2>/dev/null || ! grep -q 'ocrLanguages' scripts/wasm-transfer.mjs 2>/dev/null; then
               echo "native_restore=true" >> "$GITHUB_OUTPUT"
             else
               echo "native_restore=false" >> "$GITHUB_OUTPUT"

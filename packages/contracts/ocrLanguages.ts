@@ -525,11 +525,6 @@ export function withOcrModelSublanguages(codes: readonly TOcrModelCode[]): TOcrM
     ];
 }
 
-/** Models seeded into an offline installation; every other supported model is downloaded on demand. */
-export const BUNDLED_OCR_LANGUAGE_CODES = withOcrModelSublanguages(['eng', 'rus']);
-
-export const BUNDLED_OCR_LANGUAGE_CODE_SET = new Set<string>(BUNDLED_OCR_LANGUAGE_CODES);
-
 /** The script a language's text is written in, or `undefined` for a code the registry does not offer. */
 export function getOcrLanguageScript(code: string): TOcrLanguageScript | undefined {
     return findOcrLanguage(code)?.script;

@@ -246,7 +246,7 @@ export default {
                 },
                 languages: {
                     question: "Quelles langues l'OCR reconnaît-il ?",
-                    answer: 'Plus de 30, dont le français, l’anglais, l’allemand, le russe, le grec, l’hébreu, l’arabe et le syriaque. L’application de bureau inclut les modèles anglais et russe et télécharge les autres à la demande. Dans le navigateur, chaque modèle est téléchargé à la première utilisation.',
+                    answer: 'Plus de 30, dont le français, l’anglais, l’allemand, le russe, le grec, l’hébreu, l’arabe et le syriaque. Chaque modèle de langue est téléchargé une seule fois, à la première utilisation, puis fonctionne hors ligne.',
                 },
                 formats: {
                     question: 'Quels fichiers ouvre-t-il ?',

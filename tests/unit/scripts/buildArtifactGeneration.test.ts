@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { AVAILABLE_OCR_LANGUAGES, BUNDLED_OCR_LANGUAGE_CODES, BUNDLED_OCR_LANGUAGE_CODE_SET } from '@contracts/ocrLanguages';
 import { generateBuildArtifacts } from '@scripts/generateBuildArtifacts';
 import { createElectronBuilderResourcePlan, renderElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
 import { NATIVE_TOOL_RESOURCE_FAMILIES } from '@scripts/nativeResourceManifest';
@@ -19,6 +19,16 @@ describe('build artifact generation', () => {
         expect(await generateBuildArtifacts({ env: { VERCEL: '1' } })).toBe(false);
     });
 
+    it('generates release packaging without staged OCR models', async () => {
+        const projectRoot = await mkdtemp(path.join(tmpdir(), 'evb-release-packaging-'));
+        try {
+            const plan = await createElectronBuilderResourcePlan({ projectRoot, releasePackaging: true });
+            expect(plan.content).not.toContain('traineddata');
+        } finally {
+            await rm(projectRoot, { recursive: true, force: true });
+        }
+    });
+
     it('generates Electron Builder OCR and native resource manifests from their registries', async () => {
         const plan = await createElectronBuilderResourcePlan();
         const rendered = renderElectronBuilderResources();
@@ -29,14 +39,9 @@ describe('build artifact generation', () => {
             relativePath: '.tmp/generated-electron-builder-resources.yml',
         });
         expect(builderConfig).toContain('extends: ./.tmp/generated-electron-builder-resources.yml');
-        for (const code of BUNDLED_OCR_LANGUAGE_CODES) {
-            expect(rendered).toContain(`      - ${code}.traineddata`);
-        }
-        for (const { code } of AVAILABLE_OCR_LANGUAGES) {
-            if (!BUNDLED_OCR_LANGUAGE_CODE_SET.has(code)) {
-                expect(rendered).not.toContain(`      - ${code}.traineddata`);
-            }
-        }
+        // OCR language models download on demand; installers package none.
+        expect(rendered).not.toContain('tessdata');
+        expect(rendered).not.toContain('traineddata');
         for (const family of NATIVE_TOOL_RESOURCE_FAMILIES) {
             expect(family.packagedEntries, family.id).not.toHaveLength(0);
             for (const platform of ['darwin', 'linux', 'win32'] as const) {

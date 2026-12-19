@@ -1,6 +1,6 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { ensureRuntimeTessdataSeeded, ensureTessdataLanguages, getRuntimeTessdataDir } from '@electron/features/ocr/languageModels';
+import { ensureTessdataLanguages, getRuntimeTessdataDir } from '@electron/features/ocr/languageModels';
 import { createLogger } from '@electron/utils/createLogger';
 import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 
@@ -20,7 +20,6 @@ export async function prepareLanguageModelsForJob(
     signal: AbortSignal,
     onProgress: (progress: IOcrModelDownloadProgress) => void,
 ) {
-    await ensureRuntimeTessdataSeeded({ signal });
     logMissingLanguageModels(languages);
     await ensureTessdataLanguages([...languages], {
         signal,

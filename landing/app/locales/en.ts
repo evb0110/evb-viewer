@@ -242,7 +242,7 @@ export default {
                 },
                 languages: {
                     question: 'Which languages can OCR read?',
-                    answer: 'Over 30, including English, German, French, Russian, Greek, Hebrew, Arabic and Syriac. The desktop app includes English and Russian. Other languages download on first use. In the browser, all languages download on demand.',
+                    answer: 'Over 30, including English, German, French, Russian, Greek, Hebrew, Arabic and Syriac. Each language model downloads once, the first time you use it, and then works offline.',
                 },
                 formats: {
                     question: 'Which files does it open?',

@@ -65,9 +65,11 @@ and Syriac selected together measured about 5% character error on clean
 synthetic pages, against under 1.3% for any single language. Recognizing such a
 document one script at a time gives better text.
 
-On desktop, English and Russian work offline out of the box and other supported
-models download on demand the first time they are selected. In the browser and
-on Android, every language model downloads on demand:
+Every language model downloads on demand, on desktop, in the browser and on
+Android. The OCR dialog marks a language that is not installed yet as needing a
+download, and its start button reads "Download and start OCR". Each model is
+verified against its pinned digest, downloaded once, and then used offline.
+The supported languages are:
 
 - English
 - French

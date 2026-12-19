@@ -24,7 +24,7 @@ export async function generateBuildArtifacts({
             : [
                   generateElectronBuilderResources({
                       projectRoot: targetRoot,
-                      bundledTessdataOnly: env.EVB_RELEASE_BUNDLED_TESSDATA === '1',
+                      releasePackaging: env.EVB_RELEASE_BUNDLED_TESSDATA === '1',
                   }),
                   generateFirstUnsupportedAnnotationCharacter({ projectRoot: targetRoot }),
                   generateOcrLanguageProfiles({ projectRoot: targetRoot }),

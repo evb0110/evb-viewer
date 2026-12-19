@@ -152,9 +152,8 @@ crates; no C or C++ PDF, OCR, DjVu, or image libraries ship.
   and EVB's Syriac model, hosted at https://github.com/evb0110/evb-ocr-models
   (commit `2fa989c591b7ea28b54d956878ab3a995a319912`).
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
-- Bundled as: default languages (`eng`, `rus`) under `tesseract/tessdata/` in
-  packaged desktop builds; additional languages download on demand (browser and
-  Android download all verified models on demand).
+- Distributed as: verified on-demand downloads on desktop, browser and
+  Android; no build packages a model.
 
 ## djvu-rs 0.46.0
 

@@ -244,7 +244,7 @@ export default {
                 },
                 languages: {
                     question: 'Quais idiomas o OCR reconhece?',
-                    answer: 'Mais de 30, incluindo português, inglês, alemão, francês, russo, grego, hebraico, árabe e siríaco. O aplicativo para computador já inclui os modelos de inglês e russo e baixa os demais quando necessário. No navegador, cada modelo é baixado no primeiro uso.',
+                    answer: 'Mais de 30, incluindo português, inglês, alemão, francês, russo, grego, hebraico, árabe e siríaco. Cada modelo de idioma é baixado uma única vez, no primeiro uso, e depois funciona offline.',
                 },
                 formats: {
                     question: 'Quais arquivos ele abre?',

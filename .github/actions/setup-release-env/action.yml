@@ -18,7 +18,10 @@ inputs:
     description: Restore ~/.cache/electron for electron-builder even when skip-install-scripts skips extracting node_modules/electron/dist.
     default: 'true'
   bundled-tessdata:
-    description: Runtime models and generated resource configuration are staged after install.
+    description: >-
+      Package from a restored shared build: generated resource configuration is
+      staged after install. Current releases stage no OCR models (they download
+      on demand); older tags restore their bundled defaults with the shared build.
     default: 'false'
   rust-targets:
     description: Space-separated rustup targets to add.

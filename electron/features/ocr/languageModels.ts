@@ -1,8 +1,8 @@
 import { homedir } from 'os';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { compact, uniq } from 'es-toolkit/array';
 import { createWriteStream, existsSync, openSync, readSync, closeSync, statSync } from 'fs';
-import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'fs/promises';
+import { mkdir, readdir, rm } from 'fs/promises';
 import { dirname, join } from 'path';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
@@ -13,9 +13,7 @@ import * as electron from 'electron';
 import { abortErrorFromSignal, createAbortError, isAbortError } from '@electron/utils/abort';
 import { createLogger } from '@electron/utils/createLogger';
 import { forEachConcurrent } from '@electron/utils/concurrency';
-import { measureElectronPerfAsync } from '@electron/utils/measureElectronPerfAsync';
 import { getErrorMessage } from '@electron/utils/error';
-import { isErrnoException } from '@contracts/runtimeGuards';
 import { atomicReplace } from '@electron/utils/atomicReplace';
 import { hashFileSha256 } from '@electron/utils/hashFileSha256';
 import { getOcrRuntimePolicy } from '@electron/features/ocr/main/ocrRuntimePolicy';
@@ -23,7 +21,6 @@ import { resolveOcrResourcesBase } from '@electron/features/ocr/main/resolveOcrR
 import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 import {
     AVAILABLE_OCR_LANGUAGES,
-    EVB_OCR_MODELS_REF,
     getOcrModelDownloadUrl,
     isAvailableOcrLanguageCode,
     OCR_LANGUAGE_MODEL_SHA256,
@@ -42,7 +39,6 @@ const DOWNLOAD_RETRIES = 3;
 const RETRY_DELAY_MS = 1_500;
 const PRECHECK_TIMEOUT_MS = 4_000;
 const MIN_TRAINEDDATA_BYTES = 1024;
-const TESSDATA_SEED_MARKER_PREFIX = '.evb-seeded-';
 const NON_RETRYABLE_HTTP_STATUSES = new Set([400, 401, 403, 404, 410]);
 const NETWORK_UNREACHABLE_CODES = new Set([
     'ENETUNREACH',
@@ -83,7 +79,6 @@ const globalDownloadWaiters: Array<{
 }> = [];
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-let runtimeTessdataSeedPromise: Promise<void> | null = null;
 let activeModelDownloads = 0;
 const verifiedModels = new Map<string, IVerifiedModel>();
 
@@ -341,16 +336,17 @@ function classifyDownloadError(languageCode: string, error: unknown, timeoutMs =
     });
 }
 
-function getBundledTessdataDir() {
-    return join(resolveOcrResourcesBase(__dirname, isElectronAppPackaged()), 'tesseract', 'tessdata');
-}
-
+/**
+ * Where OCR runs read their models. An installed app ships none: each model
+ * downloads on demand into user data, verified against its pin, and stays
+ * there for offline runs. Development reads the staged source checkout set.
+ */
 export function getRuntimeTessdataDir() {
     if (isElectronAppPackaged()) {
         return join(getElectronUserDataPath(), 'tessdata');
     }
 
-    return getBundledTessdataDir();
+    return join(resolveOcrResourcesBase(__dirname, false), 'tesseract', 'tessdata');
 }
 
 function getModelPath(baseDir: string, languageCode: string) {
@@ -518,147 +514,6 @@ async function verifyInstalledLanguageModel(languageCode: string, modelPath: str
  */
 function promoteModelFile(stagedPath: string, modelPath: string) {
     return atomicReplace(stagedPath, modelPath, { durable: false, markMutationCommitStarted: false });
-}
-
-/** A reader holding the runtime model (Windows EPERM, EBUSY, EACCES) refuses its replacement. */
-const MODEL_DESTINATION_LOCK_CODES = new Set<string | number>(['EACCES', 'EBUSY', 'EPERM']);
-
-function isModelDestinationLockError(error: unknown) {
-    return isErrnoException(error) && MODEL_DESTINATION_LOCK_CODES.has(error.code);
-}
-
-async function stageVerifiedModel(languageCode: string, sourcePath: string, temporaryPath: string, signal?: AbortSignal) {
-    await copyFile(sourcePath, temporaryPath);
-    throwIfAborted(signal);
-    if (!(await verifyInstalledLanguageModel(languageCode, temporaryPath, signal))) {
-        throw new Error(`OCR language model "${languageCode}" failed SHA-256 verification before publication`);
-    }
-}
-
-async function promoteVerifiedModel(languageCode: string, destinationPath: string, temporaryPath: string, signal?: AbortSignal) {
-    await promoteModelFile(temporaryPath, destinationPath);
-    verifiedModels.delete(destinationPath);
-    if (!(await verifyInstalledLanguageModel(languageCode, destinationPath, signal))) {
-        throw new Error(`OCR language model "${languageCode}" failed SHA-256 verification after publication`);
-    }
-}
-
-/**
- * Copies the packaged models into the runtime directory. One model that cannot
- * be put in place (a Windows reader holding the old file: EPERM, EBUSY) does
- * not stop the others; the answer is whether every model is in place.
- */
-async function seedBundledModels(runtimeDir: string) {
-    if (!isElectronAppPackaged()) {
-        return true;
-    }
-
-    const bundledDir = getBundledTessdataDir();
-    if (!existsSync(bundledDir)) {
-        return true;
-    }
-
-    await mkdir(runtimeDir, { recursive: true });
-    const bundledFiles = (await readdir(bundledDir)).filter((fileName) => fileName.endsWith('.traineddata')).sort();
-    const bundledRegistryFingerprint = createHash('sha256')
-        .update(
-            JSON.stringify({
-                ref: EVB_OCR_MODELS_REF,
-                bundledFiles,
-            }),
-        )
-        .digest('hex')
-        .slice(0, 16);
-    const seedMarkerPath = join(runtimeDir, `${TESSDATA_SEED_MARKER_PREFIX}${EVB_OCR_MODELS_REF}-${bundledRegistryFingerprint}`);
-    let complete = true;
-    for (const fileName of bundledFiles) {
-        const languageCode = fileName.slice(0, -'.traineddata'.length);
-        if (!isOcrLanguageModelCode(languageCode)) {
-            log.warn('Skipping unsupported bundled OCR language model', { fileName });
-            continue;
-        }
-        const sourcePath = join(bundledDir, fileName);
-        const destinationPath = join(runtimeDir, fileName);
-        const stagingPath = `${destinationPath}.seed-${randomUUID()}`;
-        try {
-            if (!(await verifyInstalledLanguageModel(languageCode, sourcePath))) {
-                log.warn('Skipping invalid bundled OCR language model', { fileName });
-                continue;
-            }
-            if (await verifyInstalledLanguageModel(languageCode, destinationPath)) {
-                continue;
-            }
-            await stageVerifiedModel(languageCode, sourcePath, stagingPath);
-            await promoteVerifiedModel(languageCode, destinationPath, stagingPath);
-        } catch (error) {
-            complete = false;
-            log.warn('Could not seed bundled OCR language model, will retry on a later request', {
-                fileName,
-                error: getErrorMessage(error),
-            });
-        } finally {
-            await rm(stagingPath, { force: true }).catch(() => {});
-        }
-    }
-    if (!complete || existsSync(seedMarkerPath)) {
-        return complete;
-    }
-    const pendingSeedMarkerPath = `${seedMarkerPath}.${randomUUID()}.tmp`;
-    await writeFile(
-        pendingSeedMarkerPath,
-        JSON.stringify({
-            ref: EVB_OCR_MODELS_REF,
-            registryFingerprint: bundledRegistryFingerprint,
-            bundledFiles,
-        }),
-        {
-            encoding: 'utf8',
-            mode: 0o600,
-        },
-    );
-    await rename(pendingSeedMarkerPath, seedMarkerPath);
-    return true;
-}
-
-export async function ensureRuntimeTessdataSeeded(options: IEnsureTessdataLanguagesOptions = {}) {
-    if (!isElectronAppPackaged()) {
-        return;
-    }
-
-    const runtimeDir = getRuntimeTessdataDir();
-    if (runtimeTessdataSeedPromise) {
-        throwIfAborted(options.signal);
-        await waitForPromiseOrAbort(runtimeTessdataSeedPromise, options.signal);
-        return;
-    }
-
-    if (options.signal?.aborted) {
-        throw abortErrorFromSignal(options.signal);
-    }
-
-    // A seed that failed, or left a model out, is forgotten once it settles:
-    // the next request seeds again, and only the models still missing.
-    const forgetSeed = () => {
-        if (runtimeTessdataSeedPromise === seedPromise) {
-            runtimeTessdataSeedPromise = null;
-        }
-    };
-    const seedPromise: Promise<void> = measureElectronPerfAsync('ocr:seed-runtime-tessdata', () => seedBundledModels(runtimeDir), {
-        thresholdMs: 25,
-        details: { runtimeDir },
-    }).then(
-        (complete) => {
-            if (!complete) {
-                forgetSeed();
-            }
-        },
-        (error: unknown) => {
-            forgetSeed();
-            throw error;
-        },
-    );
-    runtimeTessdataSeedPromise = seedPromise;
-    await waitForPromiseOrAbort(seedPromise, options.signal);
 }
 
 async function precheckLanguageDownload(languageCode: string, languageUrl: string, options: IEnsureTessdataLanguagesOptions = {}) {
@@ -858,46 +713,6 @@ async function downloadLanguageModel(languageCode: TOcrModelCode, runtimeDir: st
     }
 }
 
-async function restoreBundledLanguageModel(languageCode: string, runtimeDir: string, options: IEnsureTessdataLanguagesOptions = {}) {
-    if (!isElectronAppPackaged()) {
-        return false;
-    }
-
-    const bundledPath = getModelPath(getBundledTessdataDir(), languageCode);
-    if (!(await verifyInstalledLanguageModel(languageCode, bundledPath, options.signal))) {
-        log.warn('Bundled OCR language model is unavailable for offline restore', { languageCode });
-        return false;
-    }
-
-    // A packaged model that cannot be copied or verified leaves the request to
-    // the download. One a reader keeps from being put in place (a Windows
-    // reader holding the old file: EPERM, EBUSY) fails this request instead; a
-    // download would meet the same lock. The next request tries again.
-    const modelPath = getModelPath(runtimeDir, languageCode);
-    const stagingPath = `${modelPath}.restore-${randomUUID()}`;
-    let promoting = false;
-    try {
-        throwIfAborted(options.signal);
-        await mkdir(runtimeDir, { recursive: true });
-        await stageVerifiedModel(languageCode, bundledPath, stagingPath, options.signal);
-        promoting = true;
-        await promoteVerifiedModel(languageCode, modelPath, stagingPath, options.signal);
-        log.info('Restored OCR language model from the packaged bundle', { languageCode });
-        return true;
-    } catch (error) {
-        if (options.signal?.aborted) {
-            throw abortErrorFromSignal(options.signal);
-        }
-        log.warn('Could not restore bundled OCR language model', { languageCode, error: getErrorMessage(error) });
-        if (promoting && isModelDestinationLockError(error)) {
-            throw error;
-        }
-        return false;
-    } finally {
-        await rm(stagingPath, { force: true }).catch(() => {});
-    }
-}
-
 function releaseDownloadWaiter(languageCode: string, waiterId: symbol, task: ISharedDownloadTask) {
     task.waiters.delete(waiterId);
     if (task.waiters.size === 0 && inFlightDownloads.get(languageCode) === task && !task.controller.signal.aborted) {
@@ -948,14 +763,11 @@ async function ensureLanguageModel(languageCode: TOcrModelCode, runtimeDir: stri
             if (await verifyInstalledLanguageModel(languageCode, modelPath, task.controller.signal)) {
                 return;
             }
-            const restored = await restoreBundledLanguageModel(languageCode, runtimeDir, { signal: task.controller.signal });
-            if (!restored && !(await verifyInstalledLanguageModel(languageCode, modelPath, task.controller.signal))) {
-                releaseSlot = await acquireGlobalModelDownloadSlot(task.controller.signal);
-                await downloadLanguageModel(languageCode, runtimeDir, {
-                    signal: task.controller.signal,
-                    onProgress,
-                });
-            }
+            releaseSlot = await acquireGlobalModelDownloadSlot(task.controller.signal);
+            await downloadLanguageModel(languageCode, runtimeDir, {
+                signal: task.controller.signal,
+                onProgress,
+            });
         } finally {
             releaseSlot?.();
             if (inFlightDownloads.get(languageCode) === task) {
@@ -1050,7 +862,6 @@ export async function ensureTessdataLanguages(languageCodes: string[], options: 
 
 export async function ensureTessdataModels(modelCodes: readonly TOcrModelCode[], options: IEnsureTessdataLanguagesOptions = {}) {
     const runtimeDir = getRuntimeTessdataDir();
-    await ensureRuntimeTessdataSeeded(options);
     // Bound parallel model downloads so OCR requests cannot flood network/disk resources.
     await forEachConcurrent(withOcrModelSublanguages(modelCodes), getModelDownloadConcurrency(), async (modelCode) => {
         await ensureLanguageModel(modelCode, runtimeDir, options);
@@ -1058,7 +869,6 @@ export async function ensureTessdataModels(modelCodes: readonly TOcrModelCode[],
 }
 
 export async function getOcrLanguageModelStates() {
-    await ensureRuntimeTessdataSeeded();
     const runtimeDir = getRuntimeTessdataDir();
     await ensureTessdataInventoryReadable(runtimeDir);
     const modelStates = new Map(

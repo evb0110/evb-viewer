@@ -31,7 +31,7 @@ Packaged desktop builds ship the full notice index and upstream license texts un
   - **Leptonica 1.87.0** (BSD-2-Clause; Copyright (C) 2001-2020 Leptonica; Copyright (C) 2017 Milner Technologies, Inc.; `resources/third-party-notices/licenses/Leptonica.txt`).
   - **C++ standard library sorting algorithms** (`cxxsort.rs`, `page/sort.rs`): LLVM `libc++` and Microsoft STL (Apache-2.0 WITH LLVM-exception; Copyright (c) Microsoft Corporation) and HP/SGI STL 3.x (Copyright (c) 1994 Hewlett-Packard Company; Copyright (c) 1996, 1997 Silicon Graphics Computer Systems, Inc.).
 
-- **OCR language models**: Float32 re-encodings of the pinned upstream `tessdata_best` models (Apache-2.0, modified: LSTM weights re-encoded as float32) and EVB's Syriac model, hosted at [evb0110/evb-ocr-models](https://github.com/evb0110/evb-ocr-models) (commit `2fa989c591b7ea28b54d956878ab3a995a319912`). Packaged desktop builds bundle default languages (`eng`, `rus`) under `resources/tesseract/tessdata/` and download additional languages on demand; browser and Android download models on demand and verify them against pinned sizes and SHA-256 digests (Android stores them under app `filesDir/ocr-models`).
+- **OCR language models**: Float32 re-encodings of the pinned upstream `tessdata_best` models (Apache-2.0, modified: LSTM weights re-encoded as float32) and EVB's Syriac model, hosted at [evb0110/evb-ocr-models](https://github.com/evb0110/evb-ocr-models) (commit `2fa989c591b7ea28b54d956878ab3a995a319912`). Desktop, browser and Android builds ship no models: each downloads on demand and is verified against its pinned size and SHA-256 digest (desktop stores them under the user data `tessdata/` directory, Android under app `filesDir/ocr-models`).
 
 - **Shared Rust document engine (`evb-engine`: desktop `evb-engine` executable, Android `libevb_engine.so`, and browser `public/wasm/evb-engine.wasm` / `public/wasm/evb-engine-threads.wasm`)** links `native/pdf-page-ops` and the Rust document crates (no C or C++ PDF, OCR, DjVu, or image libraries ship) and compiles in:
   - Multi-character mappings from the [Adobe Glyph List 2.0](https://github.com/adobe-type-tools/agl-aglfn), Copyright 2002-2019 Adobe, BSD-3-Clause (`resources/third-party-notices/licenses/Adobe-Glyph-List.txt`).
@@ -43,7 +43,6 @@ Packaged desktop builds ship the full notice index and upstream license texts un
 
 ## Desktop Native Resources
 
-- Default OCR models (`eng`, `rus`; float32 re-encodings of pinned `tessdata_best` from `evb0110/evb-ocr-models`, Apache-2.0) are bundled under `resources/tesseract/tessdata/`.
 - On Windows, the Microsoft Visual C++ runtime DLLs are bundled unmodified beside each Windows native executable (`evb-engine.exe`, `evb-windows-job-launcher.exe`) that imports them, copied at packaging time from the build host's installed redistributable.
 
 ## Annotation and UI fonts
