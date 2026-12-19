@@ -198,11 +198,16 @@ export class BrowserWorkerClient<
             },
         };
 
+        try {
+            worker.addEventListener('message', workerEventListeners.message);
+            worker.addEventListener('error', workerEventListeners.error);
+        } catch (error) {
+            worker.terminate();
+            throw error;
+        }
         this.worker = worker;
         this.workerGeneration = generation;
         this.workerEventListeners = workerEventListeners;
-        worker.addEventListener('message', workerEventListeners.message);
-        worker.addEventListener('error', workerEventListeners.error);
         this.lifecycle.register(() => this.resetWorker());
         const preloadPaths = this.options.preloadWasmPaths?.();
         if (preloadPaths && preloadPaths.length > 0) {

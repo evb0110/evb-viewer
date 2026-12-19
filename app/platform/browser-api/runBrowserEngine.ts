@@ -39,7 +39,6 @@ const INTERACTIVE_PDF_OPERATIONS: ReadonlySet<PdfOptions['operation']> = new Set
     'appendAdmission',
     'conformance',
     'ocrTextVisibility',
-    'textBoxAppearance',
 ]);
 
 const INTERACTIVE_PDF_STRUCTURES: ReadonlySet<string> = new Set(['page-count', 'check', 'inspect']);
@@ -60,7 +59,7 @@ function wrapTransferredOutput(output: Blob | null, outputBytes?: Uint8Array<Arr
 }
 
 function isInteractivePoolJob(job: Job, options: IBrowserOptions): boolean {
-    if (options.outputPath !== undefined || typeof Worker !== 'function') {
+    if (options.outputPath !== undefined || typeof Worker !== 'function' || typeof Worker.prototype?.addEventListener !== 'function') {
         return false;
     }
     if (job.kind === 'pdf-operation') {
