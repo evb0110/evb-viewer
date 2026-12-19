@@ -104,6 +104,8 @@ D01–D07 are in section 1.3. The decisions below settle every item that draft 4
 
 **D18. Packaging and updates.** Installers must keep today's identities so old clients can update into the native build: NSIS per user on Windows, DMG and update ZIP on macOS, deb on Linux, AppX for the Store. In M09 try `electron-builder --prepackaged` on the native app directory first, because it reproduces the current installer identity and update metadata. If it cannot package a non-Electron directory, write the NSIS, deb and AppX scripts that reproduce the same identities. The native updater is a Rust selector that verifies metadata, digest and publisher, then hands off to the verified installer (section 13.1). At M26 rehearse the production identity privately on disposable accounts only (U2 and U3). The native app first ships and takes over updates and shell registrations at M28.
 
+**D18 implementation (M26, partial).** The standalone `desktop/updater` crate rechecks eligibility, GitHub asset records, digests and publisher policy at handoff. It has separate Windows launcher and macOS helper binaries. App startup and preservation integration remain open.
+
 **D19. Comparison scope.** A, the shipped Electron app, is the baseline. E is what gets built. B, C, D and F in section 3.4 are not built unless a named measurement in section 15.4 calls for one.
 
 **D20. Measurement.** One scripted harness drives both apps the same way. Default is five warm runs per case per host, reported as raw values and medians (W11). The full protocol in section 6.2 applies only when a result lands within 10% of a gate, or when the owner asks.
@@ -1127,6 +1129,10 @@ The public Windows signing policy supports an unenrolled stage and an enrolled p
 | Native to native on macOS | Use a separately signed, versioned helper outside the bundle being replaced. Verify archive provenance, extracted code identity, designated requirement, nested signatures and OS assessment. Stage on the destination volume, wait for the app to exit, use an authorized recoverable bundle swap and verify launch. | Test read-only DMG, protected Applications directory, declined elevation, quarantine, invalid team, partial swap and restart. Preserve OS security checks. The old Electron framework cannot be assumed present. |
 | Native to recovery | Offer an authenticated higher-version package through the same supported selector, reopen an edited and a recoverable document and verify provider disablement. | Interrupt after each durable step. Prove the recovery helper or an independently installable repair can resume even when the new UI never starts. |
 
+**M26 checks, 19 December 2026.** On Linux, the selector authenticated production metadata for 6/6 combinations of `v0.1.630` and `v0.1.630-nightly.20261219.2` with macOS ARM64 and Windows x64/ARM64. Both channel preferences selected Stable. The probe checked each tag separately and fetched no installer bytes.
+
+Against `scripts/release/rehearsal/privateUpdateFeed.ts` (`b4f28f55a0`), 12/12 Rust selector invocations passed on Linux across the primary and mirror routes for unenrolled Windows x64 and ARM64. Each combination staged synthetic bytes, rechecked them and discarded the file and receipt on withdrawal. The Windows launcher passed 30 handoff tests with simulated platform calls. MSVC x64 and ARM64 Rust type checks skipped native dependency builds, linking and execution. Private receipts under `.devkit/gpui/M26/` include `production-metadata/`, `feed-interop/` and `windows-launcher/`.
+
 **Windows executable ownership.** [installer.nsh L4-L33](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235cbd3424521bf6a9c93b075cba3464/build/installer.nsh#L4-L33) checks the executable name, waits roughly 30 seconds on upgrade and aborts if still present. Test with a connected external stdio client, an idle worker, an active export and an unrelated same-name process. Prefer distinct helper names and an installed proxy outside the files being replaced. For a legacy launch using the app name, prove a compatible handoff and parent exit while preserving the caller’s pipe lifetime, or require an explicit reconnect and safe retry. A long-lived app-named proxy or multi-role executable must pass this drill. Check remaining file locks even with distinct names. Never bypass the running-app check or kill unrelated processes. If the lock persists, defer installation and leave the working version intact.
 
 **Delivery checks at M26–M29.**
@@ -1148,6 +1154,8 @@ The public Windows signing policy supports an unenrolled stage and an enrolled p
 | U5 wider rollout | Evidence independently reviewed for platform, architecture and distribution route | Observe startup, failed upgrades, recoveries, file association and ordinary workflows through one subsequent update | Freeze only affected route when safe, never strand a user with no supported upgrade. |
 | U6 retirement | Compatible readers and recovery path tested, old supported clients accounted for, remaining consumers audited | Explicit deletion inventory, stable successor, documented support and retained regression evidence | Delay removal of any required reader, bridge, test or update format. |
 
+**U2 legacy control (`2cdafbf310`).** On Linux, `scripts/release/roundtrip/` ran the legacy writer and reader in `tests/fixtures/release/roundtrip/` on isolated synthetic profile copies. Eleven scenarios passed, including nine parent-verified process kills. Two controls correctly blocked activation for incompatible settings and an unresolved external reference. See `.devkit/gpui/M26/roundtrip/RESULTS.md`. Native writes and readback await M12 and M23. U3 remains untested.
+
 ### 13.3 Crash and rollback drill
 
 1. Record the preflight identity, current version, channel, store format, free space and exclusive access. If migration cannot finish safely, offer a reversible exit. Do not require users to delete working data to upgrade.
@@ -1158,6 +1166,8 @@ The public Windows signing policy supports an unenrolled stage and an enrolled p
 6. Rehearse withdrawal before initial release. A feed stop protects users who have not updated. For users already on the new build, offer a compatible higher-version repair or fallback package using the established channel and identity. Rehearse offline repair from a trusted local package when the application cannot start. Store users receive a Store-compatible higher version and Linux users a valid package update.
 7. A pre-migration backup alone is insufficient after a user creates new edits. Require forward recovery of every later revision, draft, media dependency, checkpoint and new destination. Until proven, restrict pilot writes to backwards-compatible state or a clearly isolated test workspace. Never restore an old user file over a newer one during rollback.
 8. Preserve old readers and migration receipts until the support policy allows retirement. No time-based cleanup of user work. Collect only non-sensitive cohort signals. A reproducible data-loss, wrong-document, unauthorized service or unavailable recovery path immediately suspends expansion.
+
+**M26 interruption checks.** The Linux health-store tests passed 36 cases. Across 11 runs, recovery advanced both records after 264 process kills, 132 during each record’s staged write (`.devkit/gpui/health-scratch/`). On macOS, 11 unit and 7 transaction tests passed with ad-hoc signatures. The copied helper recovered across six interruption points, including the gap between atomic exchange and journal update. The test supplied or withheld launch acknowledgement without opening an app (`.devkit/gpui/M26/macos-helper/`). Developer ID acceptance, ShipIt, LaunchServices and installed recovery remain unverified.
 
 ## 14. Stages
 
@@ -1524,7 +1534,7 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 | M09 | OPEN | | |
 | M10 | OPEN | | |
 | M11–M25 | OPEN | | |
-| M26 | ACTIVE | | Inventory only (`inventory/` and `trust/` under `.devkit/gpui/M26/`). Stable `v0.1.630` and Nightly `v0.1.630-nightly.20261219.2` list SHA-256 digests for all 8 sampled Windows assets (4 NSIS installers and 4 update manifests across x64 and arm64). All 4 outer installer headers lack a certificate table. Of 684 desktop registry crates, 58 lack a packaged license file. Enrollment, signing and installer transitions remain unverified. M09, M12 and M23 remain open. |
+| M26 | ACTIVE | | Sections 13.1–13.3 record partial component evidence. The original inventory found SHA-256 digests on 8/8 sampled Windows assets, empty certificate tables on all 4 outer NSIS installers and no packaged license file in 58/684 desktop crates (`.devkit/gpui/M26/{inventory,trust}/`). M09 still awaits merge. M12, M23, native U2, Windows enrollment checks, signed packages, installed U3 transitions, higher-version recovery and section 3.6 row 9 remain open. |
 | M27 | OPEN | | |
 | M28 | OPEN | | After M27, promote EVB Viewer on Nightly under D12 and D24 and verify recovery through a strictly higher Nightly. |
 | M29–M31 | OPEN | | |

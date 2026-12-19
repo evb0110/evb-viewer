@@ -1,0 +1,173 @@
+//! Isolated HTTPS. Every server has its own key, CA, ephemeral port and routes.
+//! No OS trust store, proxy, external network, profile or installer is involved.
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use rustls::{ServerConfig, ServerConnection, StreamOwned, pki_types::PrivatePkcs8KeyDer};
+
+#[derive(Clone)]
+pub struct Response {
+    status: u16,
+    headers: String,
+    declared_len: usize,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn ok(body: impl Into<Vec<u8>>) -> Self {
+        let body = body.into();
+        Self {
+            status: 200,
+            headers: String::new(),
+            declared_len: body.len(),
+            body,
+        }
+    }
+
+    pub fn status(status: u16) -> Self {
+        Self {
+            status,
+            ..Self::ok([])
+        }
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push_str(&format!("{name}: {value}\r\n"));
+        self
+    }
+}
+
+#[derive(Default)]
+struct State {
+    routes: HashMap<String, Response>,
+    requests: Vec<(String, String)>,
+}
+
+pub struct Server {
+    pub origin: String,
+    pub ca: Vec<u8>,
+    address: SocketAddr,
+    state: Arc<Mutex<State>>,
+    stopping: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    pub fn new() -> Self {
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        let ca = params.self_signed(&key).unwrap().der().to_vec();
+        let issuer = Issuer::new(params, key);
+        let key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec!["127.0.0.1".into()])
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        let tls = Arc::new(
+            ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap(),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut server = Self {
+            origin: format!("https://{address}"),
+            ca,
+            address,
+            state: Arc::default(),
+            stopping: Arc::default(),
+            handle: None,
+        };
+        let state = server.state.clone();
+        let stopping = server.stopping.clone();
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stopping.load(Ordering::Acquire) {
+                    break;
+                }
+                let stream = stream.unwrap();
+                let timeout = Some(Duration::from_secs(5));
+                stream.set_read_timeout(timeout).unwrap();
+                stream.set_write_timeout(timeout).unwrap();
+                let mut tls = StreamOwned::new(ServerConnection::new(tls.clone()).unwrap(), stream);
+                let mut lines = BufReader::new(&mut tls).lines();
+                // The unknown-CA test fails the handshake before sending a request.
+                let Some(Ok(first)) = lines.next() else {
+                    continue;
+                };
+                let path = first.split_whitespace().nth(1).unwrap();
+                let headers = lines
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let reply = {
+                    let mut state = state.lock().unwrap();
+                    state.requests.push((path.to_owned(), headers));
+                    state
+                        .routes
+                        .get(path)
+                        .cloned()
+                        .unwrap_or_else(|| Response::status(404))
+                };
+                let head = format!(
+                    "HTTP/1.1 {} Test\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.status, reply.headers, reply.declared_len
+                );
+                // A client refusing length or status may close immediately.
+                let _ = tls
+                    .write_all(head.as_bytes())
+                    .and_then(|()| tls.write_all(&reply.body))
+                    .and_then(|()| tls.flush());
+            }
+        });
+        server.handle = Some(handle);
+        server
+    }
+
+    pub fn set(&self, path: &str, response: Response) {
+        self.state
+            .lock()
+            .unwrap()
+            .routes
+            .insert(path.to_owned(), response);
+    }
+
+    pub fn redirect(&self, path: &str, status: u16, destination: &str) {
+        self.set(
+            path,
+            Response::status(status).header("Location", &format!("{}{destination}", self.origin)),
+        );
+    }
+
+    pub fn requests(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().requests.clone()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(2));
+        if let Some(handle) = self.handle.take() {
+            handle.join().unwrap();
+        }
+    }
+}

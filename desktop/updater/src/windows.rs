@@ -1,0 +1,746 @@
+//! Windows update handoff: the separate launcher that installs a staged NSIS
+//! package after the app has exited (docs/gpui-migration.md D18, section 13.1).
+//!
+//! The app copies `evb-update-launcher.exe` into the selector's staging
+//! directory, outside the installation it replaces, writes `handoff.json`
+//! beside it and exits. Neither the installer's running-app check nor its file
+//! copy sees the launcher there. The launcher trusts nothing it is handed:
+//!
+//! - [`crate::Updater::recheck`] re-runs eligibility and the GitHub release
+//!   authentication and re-hashes the staged bytes, and the returned stage
+//!   keeps them locked until the installer exits;
+//! - an enrolled build also requires a valid Authenticode signature whose
+//!   common name is the publisher pinned at compile time, on the installer and
+//!   again on the installed executable before it is started.
+//!
+//! `handoff.json` only says where the app lives, which process to wait for and
+//! the user's channel. It cannot carry a pin, digest or path to run: unknown
+//! fields are rejected. The launcher never terminates a process. If the app or
+//! another process from the installation is still running, or the executable
+//! is still locked, installation is deferred and the working version stays.
+//!
+//! The failed-attempt count belongs to [`crate::health`]: the app commits the
+//! install there after preservation and before it starts the launcher.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    Channel, CheckRequest, Disposition, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag,
+    Updater,
+};
+
+#[cfg(windows)]
+pub mod sys;
+
+/// Executable name the per-user NSIS package installs and its running-app
+/// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
+pub const APP_EXECUTABLE: &str = "EVB Viewer.exe";
+/// The launcher's name inside the staging directory.
+pub const LAUNCHER_EXECUTABLE: &str = "evb-update-launcher.exe";
+pub const HANDOFF_FILE: &str = "handoff.json";
+pub const LOCK_FILE: &str = "handoff.lock";
+pub const RESULT_FILE: &str = "result.json";
+pub const HANDOFF_SCHEMA: u32 = 1;
+const MAX_HANDOFF_BYTES: u64 = 16 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Timeouts {
+    /// How long the app may take to finish saving and exit.
+    pub app_exit: Duration,
+    /// How long other processes from the installation, or a lock on the
+    /// installation, may linger. The NSIS check itself waits about 30 seconds.
+    pub residual: Duration,
+    /// How long the installer may run before the launcher stops waiting.
+    pub installer: Duration,
+    pub poll: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            app_exit: Duration::from_secs(60),
+            residual: Duration::from_secs(30),
+            installer: Duration::from_secs(15 * 60),
+            poll: Duration::from_millis(500),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HandoffChannel {
+    Stable,
+    Nightly,
+}
+
+/// What the app wrote beside the launcher.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handoff {
+    pub schema: u32,
+    /// Process id of the app that requested the update.
+    pub app_pid: u32,
+    /// Installation directory containing [`APP_EXECUTABLE`].
+    pub install_dir: PathBuf,
+    /// The user's update channel preference.
+    pub channel: HandoffChannel,
+    /// The persisted rollout cohort, as the selector returned it.
+    #[serde(default)]
+    pub cohort: Option<String>,
+}
+
+/// A staged installer that passed the handoff recheck. Dropping it releases
+/// the lock on the bytes, so it must outlive the installer process.
+pub trait StagedInstaller {
+    fn version(&self) -> &str;
+    fn installer(&self) -> &Path;
+}
+
+impl StagedInstaller for crate::VerifiedStage {
+    fn version(&self) -> &str {
+        self.tag().version()
+    }
+
+    fn installer(&self) -> &Path {
+        self.artifact_path()
+    }
+}
+
+/// The selector's handoff recheck ([`crate::Updater::recheck`]).
+pub trait Recheck {
+    fn policy(&self) -> PublisherPolicy;
+
+    fn recheck(
+        &self,
+        staging: &Path,
+        handoff: &Handoff,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<Box<dyn StagedInstaller>, Refusal>;
+}
+
+impl Recheck for Updater {
+    fn policy(&self) -> PublisherPolicy {
+        *Updater::policy(self)
+    }
+
+    fn recheck(
+        &self,
+        staging: &Path,
+        handoff: &Handoff,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<Box<dyn StagedInstaller>, Refusal> {
+        let running = ReleaseTag::this_build().ok_or(Refusal::UnsupportedTrustPath(
+            "no running version was compiled into the launcher",
+        ))?;
+        let channel = match handoff.channel {
+            HandoffChannel::Stable => Channel::Stable,
+            HandoffChannel::Nightly => Channel::Nightly,
+        };
+        let request = CheckRequest {
+            running: &running,
+            channel,
+            cohort: handoff.cohort.as_deref(),
+        };
+        Ok(Box::new(self.recheck(&request, staging, verifier)?))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppExit {
+    Exited,
+    /// The process id is gone or now belongs to another program.
+    NotRunning,
+    StillRunning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallerExit {
+    Code(i64),
+    /// Still running at the deadline. The launcher does not terminate it.
+    TimedOut,
+}
+
+/// Operating-system mechanisms implemented on Windows by `sys::WindowsPlatform`.
+pub trait Platform {
+    /// Waits for `pid` while it is the app at `app_exe`. Never terminates it.
+    fn wait_for_app_exit(&self, pid: u32, app_exe: &Path, timeout: Duration)
+    -> io::Result<AppExit>;
+    /// Image paths of other processes running from inside `dir`.
+    fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>>;
+    /// Whether another handle prevents opening `path` exclusively.
+    fn is_locked(&self, path: &Path) -> io::Result<bool>;
+    /// Checks a valid Authenticode signature from exactly `publisher`.
+    fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String>;
+    fn run_installer(
+        &self,
+        installer: &Path,
+        args: &[String; 3],
+        timeout: Duration,
+    ) -> io::Result<InstallerExit>;
+    fn launch_app(&self, app_exe: &Path) -> io::Result<()>;
+    fn sleep(&self, duration: Duration);
+}
+
+/// Same rule as `requirePublisher` in scripts/release/assert-windows-publisher.mjs:
+/// one exact common name, not a distinguished name.
+fn valid_publisher_pin(pin: &str) -> bool {
+    !pin.is_empty() && pin.trim() == pin && !pin.chars().any(char::is_control) && !pin.contains('=')
+}
+
+/// The launcher's [`PublisherVerifier`]: Authenticode against the pinned
+/// common name. Any other policy is refused.
+pub struct AuthenticodeVerifier<'a> {
+    pub platform: &'a dyn Platform,
+}
+
+impl PublisherVerifier for AuthenticodeVerifier<'_> {
+    fn verify(
+        &self,
+        artifact: &Path,
+        _scratch: &Path,
+        policy: &PublisherPolicy,
+    ) -> Result<String, String> {
+        match policy {
+            PublisherPolicy::WindowsAuthenticode { publisher }
+                if valid_publisher_pin(publisher) =>
+            {
+                self.platform.verify_publisher(artifact, publisher)?;
+                Ok((*publisher).to_owned())
+            }
+            PublisherPolicy::WindowsAuthenticode { .. } => {
+                Err("the compiled Windows publisher pin is malformed".into())
+            }
+            _ => Err("no Windows publisher is pinned for this build".into()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum Outcome {
+    /// The installer finished and the new version was started.
+    Installed { version: String },
+    /// The installer finished but asked for a restart; nothing was started.
+    RebootRequired { version: String, code: i64 },
+    /// Nothing was installed; the working version is intact. Try again later.
+    Deferred { reason: String, relaunched: bool },
+    /// The handoff or the staged package failed verification. Nothing was
+    /// installed. `discarded` says the selector removed the staged files.
+    Rejected {
+        reason: String,
+        discarded: bool,
+        relaunched: bool,
+    },
+    /// The installer ran and failed.
+    InstallerFailed { code: i64, relaunched: bool },
+    /// The installer did not exit in time and was left running.
+    InstallerStillRunning,
+    /// The new version installed but its executable failed verification or
+    /// did not start.
+    InstalledUnverified { version: String, reason: String },
+    /// Another launcher or the selector holds the staging directory. No
+    /// result file is written.
+    Busy,
+}
+
+impl Outcome {
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Installed { .. } => 0,
+            Self::Deferred { .. } => 10,
+            Self::Rejected { .. } => 11,
+            Self::InstallerFailed { .. } => 12,
+            Self::RebootRequired { .. } => 13,
+            Self::Busy => 15,
+            Self::InstallerStillRunning => 16,
+            Self::InstalledUnverified { .. } => 17,
+        }
+    }
+}
+
+/// Arguments for the electron-builder NSIS template. `--updated` selects the
+/// upgrade path, whose running-app check waits instead of prompting; `/S` is
+/// silent; `/D=` must come last and unquoted. `--force-run` is left out: the
+/// launcher starts the app itself once it knows how the installer ended.
+pub fn nsis_arguments(install_dir: &str) -> [String; 3] {
+    [
+        "--updated".to_owned(),
+        "/S".to_owned(),
+        format!("/D={install_dir}"),
+    ]
+}
+
+/// The form of a canonical path NSIS accepts for `/D=`. Strips the `\\?\`
+/// verbatim prefix of a drive path. Network and device paths are refused.
+pub fn installer_directory(canonical: &Path) -> Result<String, String> {
+    let text = canonical
+        .to_str()
+        .ok_or("installation directory is not valid Unicode")?;
+    let not_local = || "installation directory is not on a local drive".to_owned();
+    let text = match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        Some(_) => return Err(not_local()),
+        None if text.starts_with(r"\\") => return Err(not_local()),
+        None => text,
+    };
+    if text.ends_with(':') || text.ends_with('\\') || text.ends_with('.') || text.ends_with(' ') {
+        return Err("installation directory cannot be represented safely by NSIS".to_owned());
+    }
+    if text.contains('"') {
+        return Err("installation directory contains a quote".to_owned());
+    }
+    Ok(text.to_owned())
+}
+
+/// Case-insensitive containment test for Windows image paths that may not be
+/// canonical (mixed separators, verbatim prefix, trailing separator).
+pub fn path_is_inside(child: &str, dir: &str) -> bool {
+    fn normalize(path: &str) -> String {
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        path.replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    }
+    let child = normalize(child);
+    let dir = normalize(dir);
+    !dir.is_empty()
+        && child.len() > dir.len()
+        && child.starts_with(&dir)
+        && child.as_bytes()[dir.len()] == b'\\'
+}
+
+#[derive(Serialize)]
+struct ResultRecord<'a> {
+    finished_at_unix: u64,
+    #[serde(flatten)]
+    outcome: &'a Outcome,
+}
+
+/// Runs one handoff from `staging_dir`, the directory the launcher runs from.
+/// Writes `result.json` there unless another launcher owns the directory.
+pub fn run_handoff(
+    staging_dir: &Path,
+    platform: &dyn Platform,
+    selector: &dyn Recheck,
+    timeouts: Timeouts,
+) -> Outcome {
+    let rejected = |reason: String| Outcome::Rejected {
+        reason,
+        discarded: false,
+        relaunched: false,
+    };
+    let staging = match fs::canonicalize(staging_dir) {
+        Ok(path) => path,
+        Err(error) => return rejected(format!("staging directory: {error}")),
+    };
+    // One launcher per staging directory for the whole handoff, so a second
+    // one cannot run the same installer again after the first finished.
+    let lock = match OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(staging.join(LOCK_FILE))
+    {
+        Ok(file) => file,
+        Err(error) => return rejected(format!("launcher lock: {error}")),
+    };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Outcome::Busy,
+        Err(fs::TryLockError::Error(error)) => return rejected(format!("launcher lock: {error}")),
+    }
+    let launcher = Launcher {
+        staging,
+        platform,
+        selector,
+        timeouts,
+    };
+    let mut launch = None;
+    let mut outcome = match launcher.read_handoff() {
+        Ok(handoff) => launcher.install(&handoff, &mut launch),
+        Err(reason) => rejected(reason),
+    };
+    if outcome != Outcome::Busy {
+        launcher.report(&outcome);
+    }
+    // Startup probes handoff.lock before reading result.json. In particular
+    // the old app would immediately exit if we launched it under this lock.
+    drop(lock);
+    if let Some((path, _read_guard)) = launch
+        && let Err(error) = platform.launch_app(&path)
+    {
+        outcome.launch_failed(format!("starting the app: {error}"));
+        launcher.report(&outcome);
+    }
+    outcome
+}
+
+impl Outcome {
+    fn launch_failed(&mut self, reason: String) {
+        match self {
+            Self::Installed { version } => {
+                *self = Self::InstalledUnverified {
+                    version: version.clone(),
+                    reason,
+                }
+            }
+            Self::Deferred { relaunched, .. }
+            | Self::Rejected { relaunched, .. }
+            | Self::InstallerFailed { relaunched, .. } => *relaunched = false,
+            _ => {}
+        }
+    }
+}
+
+// Only a regular image can be launched. Keep this handle open through
+// CreateProcess so verification and execution refer to the same bytes.
+fn open_image(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("expected a regular executable"));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    options.open(path)
+}
+
+fn fingerprint(mut file: &File) -> io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let mut bytes = [0; 65536];
+    loop {
+        let count = file.read(&mut bytes)?;
+        if count == 0 {
+            return Ok(hash.finalize().into());
+        }
+        hash.update(&bytes[..count]);
+    }
+}
+
+struct Launcher<'a> {
+    staging: PathBuf,
+    platform: &'a dyn Platform,
+    selector: &'a dyn Recheck,
+    timeouts: Timeouts,
+}
+
+impl Launcher<'_> {
+    fn report(&self, outcome: &Outcome) {
+        let record = ResultRecord {
+            finished_at_unix: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            outcome,
+        };
+        // A reporting error cannot undo an install. Never truncate an
+        // existing link or a file belonging to another process.
+        let temp = self.staging.join("result.tmp");
+        let _ = fs::remove_file(&temp);
+        let _ = File::create_new(&temp).and_then(|mut file| {
+            serde_json::to_writer(&mut file, &record)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(temp, self.staging.join(RESULT_FILE))
+        });
+    }
+
+    fn read_handoff(&self) -> Result<Handoff, String> {
+        let path = self.staging.join(HANDOFF_FILE);
+        let file = File::open(&path).map_err(|e| format!("handoff: {e}"))?;
+        // Consume the request under the launcher lock. Only a new app-side
+        // preservation and commit may authorize another installation.
+        fs::remove_file(path).map_err(|e| format!("consuming handoff: {e}"))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_HANDOFF_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("handoff: {e}"))?;
+        if bytes.len() as u64 > MAX_HANDOFF_BYTES {
+            return Err("handoff is too large".to_owned());
+        }
+        let handoff: Handoff =
+            serde_json::from_slice(&bytes).map_err(|e| format!("handoff: {e}"))?;
+        if handoff.schema != HANDOFF_SCHEMA {
+            return Err(format!(
+                "handoff schema {} is not supported",
+                handoff.schema
+            ));
+        }
+        if handoff.app_pid == 0 {
+            return Err("invalid app process id".to_owned());
+        }
+        if !handoff.install_dir.is_absolute() {
+            return Err("installation directory is not absolute".to_owned());
+        }
+        Ok(handoff)
+    }
+
+    fn install(&self, handoff: &Handoff, launch: &mut Option<(PathBuf, File)>) -> Outcome {
+        let refuse = |reason| Outcome::Rejected {
+            reason,
+            discarded: false,
+            relaunched: false,
+        };
+        let install_dir = match fs::canonicalize(&handoff.install_dir) {
+            Ok(path) => path,
+            Err(error) => return refuse(format!("installation directory: {error}")),
+        };
+        if self.staging.starts_with(&install_dir) || install_dir.starts_with(&self.staging) {
+            return refuse("staging and installation directories overlap".to_owned());
+        }
+        let nsis_dir = match installer_directory(&install_dir) {
+            Ok(dir) => dir,
+            Err(reason) => return refuse(reason),
+        };
+        // A stale staged launcher must not apply its older version floor or
+        // publisher policy to an installation that has since been updated.
+        let app_exe = install_dir.join(APP_EXECUTABLE);
+        let original = match self.original_image(&install_dir) {
+            Ok(digest) => digest,
+            #[cfg(windows)]
+            Err(error) if sys::sharing_violation(&error) => {
+                return Outcome::Deferred {
+                    reason: "the installation is still in use".to_owned(),
+                    relaunched: false,
+                };
+            }
+            Err(error) => return refuse(format!("checking the installation: {error}")),
+        };
+        // Ownership: the installation is ours to replace only after the app
+        // that asked for the update has exited on its own.
+        match self
+            .platform
+            .wait_for_app_exit(handoff.app_pid, &app_exe, self.timeouts.app_exit)
+        {
+            Ok(AppExit::Exited | AppExit::NotRunning) => {}
+            Ok(AppExit::StillRunning) => {
+                return Outcome::Deferred {
+                    reason: "the app did not exit".to_owned(),
+                    relaunched: false,
+                };
+            }
+            Err(error) => {
+                return Outcome::Deferred {
+                    reason: format!("waiting for the app: {error}"),
+                    relaunched: false,
+                };
+            }
+        }
+        let mut outcome = self.apply(handoff, &install_dir, &nsis_dir, original);
+        let installed = matches!(outcome, Outcome::Installed { .. });
+        if installed
+            || matches!(
+                outcome,
+                Outcome::Deferred {
+                    relaunched: true,
+                    ..
+                } | Outcome::Rejected {
+                    relaunched: true,
+                    ..
+                } | Outcome::InstallerFailed {
+                    relaunched: true,
+                    ..
+                }
+            )
+        {
+            match self.prepare_launch(&app_exe, original, installed) {
+                Ok(file) => *launch = Some((app_exe, file)),
+                Err(reason) => outcome.launch_failed(reason),
+            }
+        }
+        outcome
+    }
+
+    fn original_image(&self, dir: &Path) -> io::Result<[u8; 32]> {
+        if fingerprint(&open_image(&dir.join(LAUNCHER_EXECUTABLE))?)?
+            != fingerprint(&open_image(&self.staging.join(LAUNCHER_EXECUTABLE))?)?
+        {
+            return Err(io::Error::other(
+                "the staged launcher is not the installed version",
+            ));
+        }
+        fingerprint(&open_image(&dir.join(APP_EXECUTABLE))?)
+    }
+
+    fn prepare_launch(
+        &self,
+        app: &Path,
+        original: [u8; 32],
+        installed: bool,
+    ) -> Result<File, String> {
+        if let Some(dir) = app.parent()
+            && self
+                .platform
+                .processes_inside(dir)
+                .map_err(|e| e.to_string())?
+                .iter()
+                .any(|image| {
+                    image
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(APP_EXECUTABLE))
+                })
+        {
+            return Err("the app is already running".to_owned());
+        }
+        let file = open_image(app).map_err(|e| e.to_string())?;
+        let unchanged = fingerprint(&file).map_err(|e| e.to_string())? == original;
+        if installed && unchanged {
+            return Err("the installer exited successfully but left the old executable".to_owned());
+        }
+        if !installed && !unchanged {
+            return Err("the old executable has been replaced".to_owned());
+        }
+        let policy = self.selector.policy();
+        if policy != PublisherPolicy::WindowsUnenrolled {
+            AuthenticodeVerifier {
+                platform: self.platform,
+            }
+            .verify(app, &self.staging, &policy)?;
+        }
+        Ok(file)
+    }
+
+    fn apply(
+        &self,
+        handoff: &Handoff,
+        install_dir: &Path,
+        nsis_dir: &str,
+        original: [u8; 32],
+    ) -> Outcome {
+        let reject = |reason| Outcome::Rejected {
+            reason,
+            discarded: false,
+            relaunched: true,
+        };
+        let verifier = AuthenticodeVerifier {
+            platform: self.platform,
+        };
+        let stage = match self.selector.recheck(&self.staging, handoff, &verifier) {
+            Ok(stage) => stage,
+            Err(Refusal::Busy) => return Outcome::Busy,
+            Err(refusal) => {
+                return match refusal.disposition() {
+                    Disposition::Retry => Outcome::Deferred {
+                        reason: refusal.to_string(),
+                        relaunched: true,
+                    },
+                    Disposition::Discarded => Outcome::Rejected {
+                        reason: refusal.to_string(),
+                        discarded: true,
+                        relaunched: true,
+                    },
+                    Disposition::Unsupported => reject(refusal.to_string()),
+                };
+            }
+        };
+        let installer = stage.installer();
+        if installer.parent() != Some(self.staging.as_path()) {
+            return reject("the staged installer is outside the staging directory".to_owned());
+        }
+        if let Err(reason) = self.wait_for_quiet_installation(install_dir) {
+            return Outcome::Deferred {
+                reason,
+                relaunched: true,
+            };
+        }
+
+        // Eligibility checks and shutdown can take minutes. A concurrent
+        // upgrade invalidates the version we just used for the selection.
+        if self.original_image(install_dir).ok() != Some(original) {
+            return Outcome::Rejected {
+                reason: "installation changed during handoff".to_owned(),
+                discarded: false,
+                relaunched: false,
+            };
+        }
+        let exit = self.platform.run_installer(
+            installer,
+            &nsis_arguments(nsis_dir),
+            self.timeouts.installer,
+        );
+        let version = stage.version().to_owned();
+        // The installer process has exited or owns the file by now.
+        drop(stage);
+        match exit {
+            Ok(InstallerExit::Code(0)) => Outcome::Installed { version },
+            // ERROR_SUCCESS_REBOOT_REQUIRED and ERROR_SUCCESS_REBOOT_INITIATED.
+            Ok(InstallerExit::Code(code @ (3010 | 1641))) => {
+                Outcome::RebootRequired { version, code }
+            }
+            Ok(InstallerExit::Code(code)) => Outcome::InstallerFailed {
+                code,
+                relaunched: true,
+            },
+            Ok(InstallerExit::TimedOut) => Outcome::InstallerStillRunning,
+            Err(error) => Outcome::Deferred {
+                reason: format!("starting the installer: {error}"),
+                relaunched: true,
+            },
+        }
+    }
+
+    fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), String> {
+        let deadline = Instant::now() + self.timeouts.residual;
+        loop {
+            let running = self
+                .platform
+                .processes_inside(dir)
+                .map_err(|e| format!("listing processes: {e}"))?;
+            let reason = if let Some(image) = running.first() {
+                format!(
+                    "{} is still running from the installation",
+                    image.file_name().unwrap_or_default().to_string_lossy()
+                )
+            } else if let Some(path) = self
+                .locked_file(dir)
+                .map_err(|e| format!("checking installation locks: {e}"))?
+            {
+                format!(
+                    "{} is still in use",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            } else {
+                return Ok(());
+            };
+            if Instant::now() >= deadline {
+                return Err(reason);
+            }
+            self.platform.sleep(self.timeouts.poll);
+        }
+    }
+
+    // A process outside the tree can hold a DLL, worker or resource open.
+    // Never follow junctions into data outside the installation.
+    fn locked_file(&self, dir: &Path) -> io::Result<Option<PathBuf>> {
+        let mut pending = vec![dir.to_owned()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                    if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        return Err(io::Error::other("unexpected reparse point in installation"));
+                    }
+                }
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                } else if !kind.is_file() || self.platform.is_locked(&entry.path())? {
+                    return Ok(Some(entry.path()));
+                }
+            }
+        }
+        Ok(None)
+    }
+}

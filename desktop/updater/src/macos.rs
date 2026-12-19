@@ -1,0 +1,124 @@
+//! macOS native-to-native update handoff: a separately signed, versioned
+//! helper outside the bundle it replaces (docs/gpui-migration.md D18, 13.1
+//! "Native to native on macOS", 13.3 items 4 and 5).
+//!
+//! - [`MacVerifier`] is the selector's [`crate::PublisherVerifier`]: it extracts
+//!   the update ZIP into the staging directory and accepts only a bundle whose
+//!   code identity, designated requirement, nested code and Gatekeeper
+//!   assessment match the Developer ID team pinned at build time and the
+//!   installed bundle's own designated requirement.
+//! - The app copies the helper out of its bundle into the staging directory
+//!   ([`prepare_helper`]) and starts it ([`spawn_helper`]). It commits only
+//!   after preservation. A cancelled quit tells the helper to stop.
+//! - The helper re-verifies the staged copy, waits until no
+//!   process runs from the installed bundle and no ShipIt install is active,
+//!   exchanges the two bundles atomically on one volume, verifies the result,
+//!   relaunches through LaunchServices and swaps back if the new version never
+//!   acknowledges its launch. Every step is journaled, so an interruption is
+//!   resolved by [`acknowledge_launch`] or [`recover`].
+//!
+//! Nothing here asks for elevation, strips quarantine, terminates a process
+//! or bypasses LaunchServices. A bundle the user cannot replace is left in place.
+
+mod bundle;
+mod handoff;
+mod install;
+mod journal;
+mod process;
+mod signature;
+mod swap;
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+pub use handoff::{
+    HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, prepare_helper, run_handoff,
+    spawn_helper, staging_dir,
+};
+pub use install::{
+    LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
+    recover,
+};
+pub use journal::{Journal, Phase};
+pub use process::shipit_install_running;
+pub use signature::MacVerifier;
+
+#[cfg(feature = "fixture")]
+pub use install::fixture;
+
+/// Name of the helper inside `Contents/MacOS` and inside the staging directory.
+pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
+/// Code signing identifier of the helper, embedded in its `__info_plist`.
+pub const HELPER_IDENTIFIER: &str = "com.evb.viewer.update-helper";
+/// What the app writes beside the copied helper.
+pub const HANDOFF_FILE: &str = "handoff.json";
+pub const HANDOFF_SCHEMA: u32 = 1;
+pub const JOURNAL_FILE: &str = "journal.json";
+/// Written by the new version when it starts ([`acknowledge_launch`]).
+pub const ACK_FILE: &str = "launch-ack.json";
+/// The selector's staging lock, shared with the helper.
+pub const LOCK_FILE: &str = ".lock";
+/// The selector's private scratch directory; the bundle is extracted below it.
+pub const SCRATCH_DIR: &str = "scratch";
+
+/// Why the handoff stopped or what an interrupted transaction resolved to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reason {
+    /// A handoff file, journal or archive entry is malformed or unsafe.
+    Invalid,
+    /// No trust pin, or a code signature, requirement or assessment failed.
+    Untrusted,
+    /// The bundle is not the staged version or does not move forward.
+    Version,
+    /// The bundle runs from a read-only volume or a translocated copy.
+    ReadOnly,
+    /// Replacing the bundle needs another user's or an administrator's rights.
+    NeedsAuthorization,
+    /// The staged copy and the installed bundle are on different volumes.
+    CrossVolume,
+    /// The volume cannot exchange two directories atomically.
+    SwapUnsupported,
+    /// The app or another process from the bundle did not exit in time.
+    AppStillRunning,
+    /// Squirrel.Mac's ShipIt is still installing into the bundle.
+    ShipItActive,
+    /// The app cancelled its quit before committing.
+    Cancelled,
+    /// Another process holds the staging directory.
+    Busy,
+    /// The release service could not be reached for the handoff recheck.
+    Unavailable,
+    /// The new version did not start.
+    LaunchFailed,
+    /// The helper stopped before finishing; resolved on recovery.
+    Interrupted,
+    Io,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    pub reason: Reason,
+    pub detail: String,
+}
+
+impl Error {
+    pub(crate) fn new(reason: Reason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+
+    pub(crate) fn io(context: &str, error: std::io::Error) -> Self {
+        Self::new(Reason::Io, format!("{context}: {error}"))
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:?}: {}", self.reason, self.detail)
+    }
+}
+
+impl std::error::Error for Error {}

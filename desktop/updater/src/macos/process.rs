@@ -1,0 +1,231 @@
+//! System tools with a deadline, and which processes run from a bundle.
+
+use std::ffi::{OsStr, c_int, c_void};
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub(crate) struct ToolOutput {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Runs an absolute-path system tool with no stdin and kills it at the
+/// deadline. Its output is drained on threads so a full pipe cannot stall it.
+pub(crate) fn run_tool(
+    program: &str,
+    args: &[&OsStr],
+    timeout: Duration,
+) -> io::Result<ToolOutput> {
+    debug_assert!(program.starts_with('/'));
+    let mut child = Command::new(program)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .envs(std::env::var_os("TMPDIR").map(|dir| ("TMPDIR", dir)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    fn drain(pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<String>> {
+        thread::spawn(move || {
+            let mut text = Vec::new();
+            pipe.take(32 * 1024 * 1024).read_to_end(&mut text)?;
+            if text.len() == 32 * 1024 * 1024 {
+                return Err(io::Error::other("system tool output too large"));
+            }
+            Ok(String::from_utf8_lossy(&text).into_owned())
+        })
+    }
+    let stdout = drain(child.stdout.take().expect("piped stdout"));
+    let stderr = drain(child.stderr.take().expect("piped stderr"));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program} did not finish in {timeout:?}"),
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let read = |thread: thread::JoinHandle<io::Result<String>>| {
+        thread
+            .join()
+            .map_err(|_| io::Error::other("tool reader failed"))?
+    };
+    Ok(ToolOutput {
+        status,
+        stdout: read(stdout)?,
+        stderr: read(stderr)?,
+    })
+}
+
+unsafe extern "C" {
+    // libproc.h, part of libSystem.
+    fn proc_listallpids(buffer: *mut c_void, buffersize: c_int) -> c_int;
+    fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+}
+
+const PROC_PIDPATHINFO_MAXSIZE: usize = 4 * 1024;
+
+/// Executable paths of live processes whose image is inside `dir`, for any
+/// user. Uses the kernel's image path, not `argv[0]`, which a process can set.
+pub(crate) fn processes_inside(dir: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
+    let mut prefix = dir.as_os_str().as_bytes().to_vec();
+    prefix.push(b'/');
+    // SAFETY: a null buffer asks for the current count only.
+    let estimate = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
+    if estimate <= 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut pids = vec![0 as c_int; estimate as usize + 256];
+    let bytes = c_int::try_from(pids.len() * size_of::<c_int>()).map_err(io::Error::other)?;
+    // SAFETY: the buffer holds `bytes` bytes of c_int.
+    let count = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    if count as usize >= pids.len() {
+        return Err(io::Error::other("incomplete process snapshot"));
+    }
+    if count == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut found = Vec::new();
+    let mut path = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+    for &pid in pids.iter().take(count as usize).filter(|&&pid| pid > 0) {
+        // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
+        let length = unsafe {
+            proc_pidpath(
+                pid,
+                path.as_mut_ptr().cast(),
+                PROC_PIDPATHINFO_MAXSIZE as u32,
+            )
+        };
+        // Exited, a zombie, or not ours to inspect: nothing runs from the bundle.
+        let Ok(length) = usize::try_from(length) else {
+            continue;
+        };
+        let image = &path[..length.min(path.len())];
+        if image.starts_with(&prefix) {
+            found.push((pid as u32, PathBuf::from(OsStr::from_bytes(image))));
+        }
+    }
+    Ok(found)
+}
+
+/// Whether Squirrel.Mac's ShipIt is installing into `bundle_id`, from
+/// `ps -axo command=`. Same rule as `parseMacShipItInstallRunning` in
+/// `electron/updates/checkMacShipItInstallInProgress.ts`: an install job runs
+/// `<…/Squirrel.framework/…|…/<bundle_id>.ShipIt>/ShipIt <bundle_id>.ShipIt …`.
+/// Relaunch-only invocations, other apps' jobs and shells mentioning ShipIt
+/// do not count.
+pub(crate) fn parse_shipit_install_running(ps_output: &str, bundle_id: &str) -> bool {
+    let job_label = format!("{bundle_id}.ShipIt");
+    ps_output
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('/'))
+        .any(|line| {
+            // The regex `^(/.*)/ShipIt\s+(.+)$` is greedy: the last `/ShipIt<space>`.
+            let Some(split) = line
+                .match_indices("/ShipIt")
+                .map(|(index, _)| index)
+                .filter(|&index| line[index + 7..].starts_with(char::is_whitespace))
+                .last()
+            else {
+                return false;
+            };
+            let executable_dir = &line[..split];
+            let args = line[split + 7..].trim_start();
+            let squirrel = executable_dir.contains("/Squirrel.framework/")
+                || executable_dir.ends_with(&format!("/{job_label}"))
+                || executable_dir.contains(&format!("/{job_label}/"));
+            squirrel && (args == job_label || args.starts_with(&format!("{job_label} ")))
+        })
+}
+
+const PS: &str = "/bin/ps";
+
+pub fn shipit_install_running(bundle_id: &str) -> io::Result<bool> {
+    let args = [
+        OsStr::new("-axww"),
+        OsStr::new("-o"),
+        OsStr::new("command="),
+    ];
+    let output = run_tool(PS, &args, Duration::from_secs(10))?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "ps failed: {}",
+            output.stderr.trim()
+        )));
+    }
+    Ok(parse_shipit_install_running(&output.stdout, bundle_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipit_install_jobs_match_like_the_electron_check() {
+        let running = [
+            "/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.evb.viewer.ShipIt /Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist",
+            "/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt com.evb.viewer.ShipIt /Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist",
+            "/Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipIt com.evb.viewer.ShipIt /Users/example/Library/Caches/com.evb.viewer.ShipIt/ShipItState.plist",
+        ];
+        for line in running {
+            assert!(
+                parse_shipit_install_running(&format!("/sbin/launchd\n{line}\n"), "com.evb.viewer"),
+                "{line}"
+            );
+        }
+        let idle = [
+            "/sbin/launchd",
+            "/Applications/EVB Viewer.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt file:///Applications/EVB%20Viewer.app/",
+            "/Applications/Other.app/Contents/Frameworks/Squirrel.framework/Resources/ShipIt com.other.app.ShipIt /Users/example/Library/Caches/com.other.app.ShipIt/ShipItState.plist",
+            "/bin/zsh -c grep /ShipIt com.evb.viewer.ShipIt",
+        ]
+        .join("\n");
+        assert!(!parse_shipit_install_running(&idle, "com.evb.viewer"));
+    }
+
+    #[test]
+    fn finds_a_process_by_its_kernel_image_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("sleeper");
+        std::fs::copy("/bin/sleep", &tool).unwrap();
+        let mut child = Command::new(&tool).arg("5").spawn().unwrap();
+        let dir_path = dir.path().canonicalize().unwrap();
+        let found = processes_inside(&dir_path).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(
+            found.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(),
+            vec![child.id()]
+        );
+        assert!(processes_inside(&dir_path).unwrap().is_empty());
+        // A sibling whose name only starts with the directory name is outside.
+        let mut sibling = dir_path.as_os_str().to_owned();
+        sibling.push("-other");
+        assert!(processes_inside(Path::new(&sibling)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn tools_are_killed_at_the_deadline() {
+        let error = run_tool("/bin/sleep", &[OsStr::new("5")], Duration::from_millis(100))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let output = run_tool("/bin/echo", &[OsStr::new("ok")], Duration::from_secs(5)).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, "ok\n");
+    }
+}
