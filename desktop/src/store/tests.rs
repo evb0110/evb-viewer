@@ -829,6 +829,136 @@ fn exchange_supported() -> bool {
     supported
 }
 
+// ---- NTFS sharing (D25): another process holds the file open without delete sharing.
+
+#[cfg(windows)]
+const HOLD_ENV: &str = "EVB_STORE_HOLD_FILE";
+#[cfg(windows)]
+const HOLD_SHARE_ENV: &str = "EVB_STORE_HOLD_SHARE";
+#[cfg(windows)]
+const HOLD_MARKER_ENV: &str = "EVB_STORE_HOLD_MARKER";
+
+/// The child half: holds a file open, sharing reads (and writes with `read-write`) but never deletion, as a
+/// reader such as a PDF viewer does, until it is killed.
+#[cfg(windows)]
+#[test]
+fn hold_child() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let (Ok(path), Ok(share), Ok(marker)) = (
+        std::env::var(HOLD_ENV),
+        std::env::var(HOLD_SHARE_ENV),
+        std::env::var(HOLD_MARKER_ENV),
+    ) else {
+        return;
+    };
+    let share = match share.as_str() {
+        "read" => FILE_SHARE_READ,
+        _ => FILE_SHARE_READ | FILE_SHARE_WRITE,
+    };
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .open(path)
+        .unwrap();
+    fs::write(marker, b"held").unwrap();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[cfg(windows)]
+fn hold(fixture: &Fixture, path: &Path, share: &str) -> std::process::Child {
+    let marker = fixture.base.join(format!(
+        "held-{}",
+        path.file_name().unwrap().to_string_lossy()
+    ));
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "store::tests::hold_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HOLD_ENV, path)
+        .env(HOLD_SHARE_ENV, share)
+        .env(HOLD_MARKER_ENV, &marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !marker.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the holder exited before holding {}",
+            path.display()
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the holder never held {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+/// Save and Save As over a file another process holds open without delete sharing fail as in the old app:
+/// the replacement (and the journaled fallback) cannot move the file, the original keeps its bytes, and no
+/// staging copy, backup or journal stays beside it. Once the holder lets go, the next Save settles the
+/// records and publishes.
+#[cfg(windows)]
+#[test]
+fn a_file_held_without_delete_sharing_is_never_replaced() {
+    for share in ["read", "read-write"] {
+        let fixture = Fixture::new("held");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let other = fixture.file("Other.pdf", EXTERNAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let holders = [hold(&fixture, &book, share), hold(&fixture, &other, share)];
+        let state = doc.state();
+        let saved = doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        assert!(
+            matches!(saved, Err(StoreError::Publication(_))),
+            "{share}: {saved:?}"
+        );
+        let state = doc.state();
+        let saved_as = doc.save(SaveOptions {
+            expected: state.current.as_ref().map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            save_as: Some(&other),
+            ..SaveOptions::default()
+        });
+        assert!(
+            matches!(saved_as, Err(StoreError::Publication(_))),
+            "{share}: {saved_as:?}"
+        );
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL, "{share}");
+        assert_eq!(fs::read(&other).unwrap(), EXTERNAL, "{share}");
+        assert_eq!(fixture.beside(), ["Book.pdf", "Other.pdf"], "{share}");
+        assert!(doc.state().dirty, "{share}");
+        for mut holder in holders {
+            holder.kill().unwrap();
+            holder.wait().unwrap();
+        }
+        assert_saved(&save(&mut doc));
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            concat(&[ORIGINAL, EDIT_A]),
+            "{share}"
+        );
+        assert_eq!(fs::read(&other).unwrap(), EXTERNAL, "{share}");
+        assert_eq!(fixture.beside(), ["Book.pdf", "Other.pdf"], "{share}");
+        assert!(!doc.state().dirty, "{share}");
+    }
+}
+
 // ---- Copies for the old reader (D14): `desktop/scripts/old-reader-check.mjs` opens them with the
 // TypeScript store and the Electron publication.
 
