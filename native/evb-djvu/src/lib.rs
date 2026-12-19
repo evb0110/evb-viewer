@@ -8,6 +8,7 @@ pub use conversion::{
 };
 mod index;
 mod render;
+mod tiles;
 mod viewer;
 #[cfg(all(target_arch = "wasm32", feature = "viewer-wasm"))]
 mod wasm;
@@ -15,6 +16,7 @@ mod wasm;
 pub use djvu_rs::{DjVuBookmark, DjVuPage};
 pub use index::{Document, File};
 pub use render::{dimensions, render, Mode, PixelFormat, Raster, Rectangle, RenderOptions};
+pub use tiles::{Tile, TileCache, TileKey};
 pub use viewer::{page_has_text, page_info, page_text, PageInfo, PageText, Session, TextZoneInfo};
 
 #[derive(Debug, thiserror::Error)]

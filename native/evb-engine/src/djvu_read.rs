@@ -5,7 +5,9 @@
 //! read only authorized sibling inputs passed by the host.
 
 use crate::Result;
-use evb_djvu::{DjVuBookmark, Document, Error as DjvuError, Mode, PixelFormat, RenderOptions};
+use evb_djvu::{
+    DjVuBookmark, DjVuPage, Document, Error as DjvuError, Mode, PixelFormat, RenderOptions,
+};
 use evb_native_support::job::Host;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -241,12 +243,14 @@ enum SourceLayout {
     },
 }
 
-struct OpenedDjvu<'a, H> {
-    host: &'a H,
-    components: &'a [String],
+/// An open DjVu source: its index and how to reach each component. A job
+/// answers one task from it, and a view session keeps it for many requests.
+pub(crate) struct DjvuSource {
     doc: Document,
     doc_type: &'static str,
     layout: SourceLayout,
+    /// Components read since open, counted for the view session.
+    pub(crate) component_reads: u64,
 }
 
 fn read_exact_range(host: &impl Host, index: usize, offset: u64, length: usize) -> Result<Vec<u8>> {
@@ -287,8 +291,8 @@ fn build_indirect_index(dirm_data: &[u8], navm_chunk: Option<&[u8]>) -> Result<V
     Ok(out)
 }
 
-impl<'a, H: Host> OpenedDjvu<'a, H> {
-    fn open(host: &'a H, components: &'a [String]) -> Result<Self> {
+impl DjvuSource {
+    pub(crate) fn open(host: &impl Host) -> Result<Self> {
         let file_len = host.input_len(0)?;
         if file_len < FILE_HEADER_BYTES {
             return Err("The file is too short to be a DjVu document".into());
@@ -309,8 +313,7 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
             let doc = Document::open(&bytes)?;
             let doc_type = doc.doc_type;
             return Ok(Self {
-                host,
-                components,
+                component_reads: 0,
                 doc,
                 doc_type,
                 layout: SourceLayout::Single,
@@ -342,8 +345,7 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
             let doc = Document::open(&bytes)?;
             let doc_type = doc.doc_type;
             return Ok(Self {
-                host,
-                components,
+                component_reads: 0,
                 doc,
                 doc_type,
                 layout: SourceLayout::OldBundled,
@@ -376,8 +378,7 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
             let doc = Document::open(&bytes)?;
             let doc_type = doc.doc_type;
             return Ok(Self {
-                host,
-                components,
+                component_reads: 0,
                 doc,
                 doc_type,
                 layout: SourceLayout::Indirect,
@@ -464,8 +465,7 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
             }
         }
         Ok(Self {
-            host,
-            components,
+            component_reads: 0,
             doc,
             doc_type: "bundled",
             layout: SourceLayout::Bundled {
@@ -477,7 +477,12 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
         })
     }
 
-    fn read_page_size_fast(&self, page_number: usize) -> Option<DjvuPageSizeReport> {
+    fn read_page_size_fast(
+        &self,
+        host: &impl Host,
+        components: &[String],
+        page_number: usize,
+    ) -> Option<DjvuPageSizeReport> {
         match &self.layout {
             SourceLayout::Bundled {
                 offsets,
@@ -492,23 +497,21 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
                 }
                 let to_read = (*file_len - offset).min(PAGE_HEAD_BYTES as u64) as usize;
                 let mut head = [0u8; PAGE_HEAD_BYTES];
-                self.host.read_at(0, offset, &mut head[..to_read]).ok()?;
+                host.read_at(0, offset, &mut head[..to_read]).ok()?;
                 parse_page_head(&head[..to_read])
             }
             SourceLayout::Indirect => {
                 let file = self.doc.page_file(page_number)?;
-                let pos = self.components.iter().position(|name| name == &file.id)?;
+                let pos = components.iter().position(|name| name == &file.id)?;
                 let input_index = pos + 1;
-                let len = self.host.input_len(input_index).ok()?;
+                let len = host.input_len(input_index).ok()?;
                 if len == 0 {
                     return None;
                 }
                 let max_bytes = IFF_MAGIC.len() + PAGE_HEAD_BYTES;
                 let to_read = len.min(max_bytes as u64) as usize;
                 let mut buf = [0u8; 4 + PAGE_HEAD_BYTES];
-                self.host
-                    .read_at(input_index, 0, &mut buf[..to_read])
-                    .ok()?;
+                host.read_at(input_index, 0, &mut buf[..to_read]).ok()?;
                 let slice = if to_read >= 4 && &buf[0..4] == IFF_MAGIC {
                     &buf[4..to_read]
                 } else {
@@ -520,7 +523,38 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
         }
     }
 
-    fn page_size(&mut self, page_number: usize) -> Result<DjvuPageSizeReport> {
+    pub(crate) fn page_count(&self) -> usize {
+        self.doc.page_count
+    }
+
+    pub(crate) fn doc_type(&self) -> &'static str {
+        self.doc_type
+    }
+
+    /// Drops the decoded page this source keeps for its next request.
+    pub(crate) fn clear(&mut self) {
+        self.doc.clear();
+    }
+
+    /// One-based page, reading only components in `components`.
+    pub(crate) fn page(
+        &mut self,
+        host: &impl Host,
+        components: &[String],
+        page_number: usize,
+    ) -> evb_djvu::Result<&DjVuPage> {
+        let (layout, reads) = (&self.layout, &mut self.component_reads);
+        self.doc.page(page_number, |id| {
+            read_component_with(host, components, layout, id).inspect(|_| *reads += 1)
+        })
+    }
+
+    pub(crate) fn page_size(
+        &mut self,
+        host: &impl Host,
+        components: &[String],
+        page_number: usize,
+    ) -> Result<DjvuPageSizeReport> {
         if page_number == 0 || page_number > self.doc.page_count {
             return Err(format!(
                 "Requested DjVu page {page_number} is outside 1..{}",
@@ -528,16 +562,10 @@ impl<'a, H: Host> OpenedDjvu<'a, H> {
             )
             .into());
         }
-        if let Some(size) = self.read_page_size_fast(page_number) {
+        if let Some(size) = self.read_page_size_fast(host, components, page_number) {
             return Ok(size);
         }
-        let host = self.host;
-        let components = self.components;
-        let layout = &self.layout;
-        let page = self.doc.page(page_number, |id| {
-            read_component_with(host, components, layout, id)
-        })?;
-        let info = evb_djvu::page_info(page);
+        let info = evb_djvu::page_info(self.page(host, components, page_number)?);
         Ok(DjvuPageSizeReport {
             width: u32::try_from(info.width)?,
             height: u32::try_from(info.height)?,
@@ -785,184 +813,189 @@ pub fn run(host: &impl Host, options: &DjvuReadOptions, inputs: usize) -> Result
     if components.len() + 1 != inputs {
         return Err("Each DjVu component needs a source".into());
     }
-    let mut source = OpenedDjvu::open(host, components)?;
+    DjvuSource::open(host)?.answer(host, components, &options.task)
+}
 
-    match &options.task {
-        DjvuReadTask::DocInfo => {
-            let source_dpi = source
-                .page_size(1)
-                .map(|size| size.dpi)
-                .unwrap_or(DEFAULT_SOURCE_DPI);
-            let files = source
-                .doc
-                .files
-                .iter()
-                .map(|file| {
-                    Ok(DjvuDocFileReport {
-                        id: file.id.clone(),
-                        name: file.name.clone(),
-                        title: file.title.clone(),
-                        kind: file.kind.to_owned(),
-                        page_number: file.page_number.map(u32::try_from).transpose()?,
-                        size: u64::try_from(file.size)?,
+impl DjvuSource {
+    /// Answers one read task. `render-page` writes the host's `output` file.
+    pub(crate) fn answer(
+        &mut self,
+        host: &impl Host,
+        components: &[String],
+        task: &DjvuReadTask,
+    ) -> Result<DjvuReadReport> {
+        match task {
+            DjvuReadTask::DocInfo => {
+                let source_dpi = self
+                    .page_size(host, components, 1)
+                    .map(|size| size.dpi)
+                    .unwrap_or(DEFAULT_SOURCE_DPI);
+                let files = self
+                    .doc
+                    .files
+                    .iter()
+                    .map(|file| {
+                        Ok(DjvuDocFileReport {
+                            id: file.id.clone(),
+                            name: file.name.clone(),
+                            title: file.title.clone(),
+                            kind: file.kind.to_owned(),
+                            page_number: file.page_number.map(u32::try_from).transpose()?,
+                            size: u64::try_from(file.size)?,
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(DjvuReadReport::DocInfo(DjvuDocInfoReport {
-                page_count: u32::try_from(source.doc.page_count)?,
-                doc_type: source.doc_type.to_owned(),
-                has_outline: !source.doc.outline.is_empty(),
-                files,
-                source_dpi,
-            }))
-        }
-        DjvuReadTask::PageInfo { page_number } => {
-            let page = source.doc.page(*page_number as usize, |id| {
-                read_component_with(source.host, source.components, &source.layout, id)
-            })?;
-            let info = evb_djvu::page_info(page);
-            Ok(DjvuReadReport::PageInfo(DjvuPageInfoReport {
-                width: u32::try_from(info.width)?,
-                height: u32::try_from(info.height)?,
-                raw_width: u32::from(info.raw_width),
-                raw_height: u32::from(info.raw_height),
-                dpi: u32::from(info.dpi),
-                rotation: info.rotation,
-                page_type: info.page_type.to_owned(),
-            }))
-        }
-        DjvuReadTask::PageSizes { page_numbers } => {
-            let pages: Vec<usize> = match page_numbers {
-                Some(list) => list.iter().map(|&p| p as usize).collect(),
-                None => (1..=source.doc.page_count).collect(),
-            };
-            let mut sizes = Vec::with_capacity(pages.len());
-            for (index, page_number) in pages.iter().copied().enumerate() {
-                if index % 128 == 0 {
-                    host.progress(index as u32, pages.len() as u32)?;
-                }
-                sizes.push(source.page_size(page_number)?);
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(DjvuReadReport::DocInfo(DjvuDocInfoReport {
+                    page_count: u32::try_from(self.doc.page_count)?,
+                    doc_type: self.doc_type.to_owned(),
+                    has_outline: !self.doc.outline.is_empty(),
+                    files,
+                    source_dpi,
+                }))
             }
-            Ok(DjvuReadReport::PageSizes(sizes))
-        }
-        DjvuReadTask::Outline => {
-            let raw = convert_bookmarks(&source.doc.outline);
-            let serialized_len = serde_json::to_vec(&raw)?.len();
-            if serialized_len > MAX_OUTLINE_BYTES {
-                return Err(
-                    format!("DjVu outline metadata exceeded {MAX_OUTLINE_BYTES} bytes").into(),
-                );
+            DjvuReadTask::PageInfo { page_number } => {
+                let page = self.page(host, components, *page_number as usize)?;
+                let info = evb_djvu::page_info(page);
+                Ok(DjvuReadReport::PageInfo(DjvuPageInfoReport {
+                    width: u32::try_from(info.width)?,
+                    height: u32::try_from(info.height)?,
+                    raw_width: u32::from(info.raw_width),
+                    raw_height: u32::from(info.raw_height),
+                    dpi: u32::from(info.dpi),
+                    rotation: info.rotation,
+                    page_type: info.page_type.to_owned(),
+                }))
             }
-            let page_components = build_page_components(&source.doc)?;
-            Ok(DjvuReadReport::Outline(DjvuOutlineReport {
-                raw,
-                page_components,
-                page_count: u32::try_from(source.doc.page_count)?,
-            }))
-        }
-        DjvuReadTask::Metadata => {
-            let metadata = source.doc.metadata(|id| {
-                read_component_with(source.host, source.components, &source.layout, id)
-            })?;
-            Ok(DjvuReadReport::Metadata(metadata))
-        }
-        DjvuReadTask::HasText => {
-            let total = source.doc.page_count;
-            for page_number in 1..=total {
-                host.progress((page_number - 1) as u32, total as u32)?;
-                let page = source.doc.page(page_number, |id| {
-                    read_component_with(source.host, source.components, &source.layout, id)
-                })?;
-                if evb_djvu::page_has_text(page)? {
-                    return Ok(DjvuReadReport::HasText(true));
-                }
-            }
-            Ok(DjvuReadReport::HasText(false))
-        }
-        DjvuReadTask::PageText {
-            page_number,
-            include_zones,
-        } => {
-            let page = source.doc.page(*page_number as usize, |id| {
-                read_component_with(source.host, source.components, &source.layout, id)
-            })?;
-            let limit = if *include_zones { MAX_PAGE_ZONES } else { 0 };
-            let extracted = evb_djvu::page_text(page, limit)?;
-            let zones = extracted
-                .zones
-                .into_iter()
-                .map(|z| {
-                    Ok(DjvuTextZoneReport {
-                        kind: z.kind.to_owned(),
-                        line_id: u32::try_from(z.line_id)?,
-                        xmin: z.xmin,
-                        ymin: z.ymin,
-                        xmax: z.xmax,
-                        ymax: z.ymax,
-                        text: z.text,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(DjvuReadReport::PageText(DjvuPageTextReport {
-                text: extracted.text,
-                page_width: u32::from(extracted.page_width),
-                page_height: u32::from(extracted.page_height),
-                zones,
-            }))
-        }
-        DjvuReadTask::RenderPage {
-            page_number,
-            format,
-            mode,
-            subsample,
-            target_width_px,
-            target_height_px,
-        } => {
-            let page = source.doc.page(*page_number as usize, |id| {
-                read_component_with(source.host, source.components, &source.layout, id)
-            })?;
-            let (native_w, native_h, _) = evb_djvu::dimensions(page);
-            let (target_width, target_height) = match (*target_width_px, *target_height_px) {
-                (Some(w), Some(h)) => (Some(w as usize), Some(h as usize)),
-                _ => match subsample.filter(|&s| s > 1) {
-                    Some(s) => {
-                        let sub = s as usize;
-                        (
-                            Some(native_w.div_ceil(sub).max(1)),
-                            Some(native_h.div_ceil(sub).max(1)),
-                        )
+            DjvuReadTask::PageSizes { page_numbers } => {
+                let pages: Vec<usize> = match page_numbers {
+                    Some(list) => list.iter().map(|&p| p as usize).collect(),
+                    None => (1..=self.doc.page_count).collect(),
+                };
+                let mut sizes = Vec::with_capacity(pages.len());
+                for (index, page_number) in pages.iter().copied().enumerate() {
+                    if index % 128 == 0 {
+                        host.progress(index as u32, pages.len() as u32)?;
                     }
-                    None => (None, None),
-                },
-            };
-            let pixel_format = match format {
-                DjvuRenderFormat::Pbm => PixelFormat::Pbm,
-                DjvuRenderFormat::Pgm | DjvuRenderFormat::Ppm | DjvuRenderFormat::Png => {
-                    PixelFormat::Rgb
+                    sizes.push(self.page_size(host, components, page_number)?);
                 }
-            };
-            let render_options = RenderOptions {
-                mode: mode.map_or(Mode::Color, Mode::from),
-                pixel_format,
-                target_width,
-                target_height,
-                rect: None,
-            };
-            let (width, height, present, bytes) = match evb_djvu::render(page, &render_options)? {
-                Some(raster) => (raster.width, raster.height, true, raster.bytes),
-                None => (
-                    target_width.unwrap_or(native_w),
-                    target_height.unwrap_or(native_h),
-                    false,
-                    Vec::new(),
-                ),
-            };
-            write_rendered_output(host, *format, width, height, present, &bytes)?;
-            Ok(DjvuReadReport::RenderPage(DjvuRenderPageReport {
-                width: u32::try_from(width)?,
-                height: u32::try_from(height)?,
-                present,
-            }))
+                Ok(DjvuReadReport::PageSizes(sizes))
+            }
+            DjvuReadTask::Outline => {
+                let raw = convert_bookmarks(&self.doc.outline);
+                let serialized_len = serde_json::to_vec(&raw)?.len();
+                if serialized_len > MAX_OUTLINE_BYTES {
+                    return Err(format!(
+                        "DjVu outline metadata exceeded {MAX_OUTLINE_BYTES} bytes"
+                    )
+                    .into());
+                }
+                let page_components = build_page_components(&self.doc)?;
+                Ok(DjvuReadReport::Outline(DjvuOutlineReport {
+                    raw,
+                    page_components,
+                    page_count: u32::try_from(self.doc.page_count)?,
+                }))
+            }
+            DjvuReadTask::Metadata => {
+                let (layout, reads) = (&self.layout, &mut self.component_reads);
+                let metadata = self.doc.metadata(|id| {
+                    read_component_with(host, components, layout, id).inspect(|_| *reads += 1)
+                })?;
+                Ok(DjvuReadReport::Metadata(metadata))
+            }
+            DjvuReadTask::HasText => {
+                let total = self.doc.page_count;
+                for page_number in 1..=total {
+                    host.progress((page_number - 1) as u32, total as u32)?;
+                    let page = self.page(host, components, page_number)?;
+                    if evb_djvu::page_has_text(page)? {
+                        return Ok(DjvuReadReport::HasText(true));
+                    }
+                }
+                Ok(DjvuReadReport::HasText(false))
+            }
+            DjvuReadTask::PageText {
+                page_number,
+                include_zones,
+            } => {
+                let page = self.page(host, components, *page_number as usize)?;
+                let limit = if *include_zones { MAX_PAGE_ZONES } else { 0 };
+                let extracted = evb_djvu::page_text(page, limit)?;
+                let zones = extracted
+                    .zones
+                    .into_iter()
+                    .map(|z| {
+                        Ok(DjvuTextZoneReport {
+                            kind: z.kind.to_owned(),
+                            line_id: u32::try_from(z.line_id)?,
+                            xmin: z.xmin,
+                            ymin: z.ymin,
+                            xmax: z.xmax,
+                            ymax: z.ymax,
+                            text: z.text,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(DjvuReadReport::PageText(DjvuPageTextReport {
+                    text: extracted.text,
+                    page_width: u32::from(extracted.page_width),
+                    page_height: u32::from(extracted.page_height),
+                    zones,
+                }))
+            }
+            DjvuReadTask::RenderPage {
+                page_number,
+                format,
+                mode,
+                subsample,
+                target_width_px,
+                target_height_px,
+            } => {
+                let page = self.page(host, components, *page_number as usize)?;
+                let (native_w, native_h, _) = evb_djvu::dimensions(page);
+                let (target_width, target_height) = match (*target_width_px, *target_height_px) {
+                    (Some(w), Some(h)) => (Some(w as usize), Some(h as usize)),
+                    _ => match subsample.filter(|&s| s > 1) {
+                        Some(s) => {
+                            let sub = s as usize;
+                            (
+                                Some(native_w.div_ceil(sub).max(1)),
+                                Some(native_h.div_ceil(sub).max(1)),
+                            )
+                        }
+                        None => (None, None),
+                    },
+                };
+                let pixel_format = match format {
+                    DjvuRenderFormat::Pbm => PixelFormat::Pbm,
+                    DjvuRenderFormat::Pgm | DjvuRenderFormat::Ppm | DjvuRenderFormat::Png => {
+                        PixelFormat::Rgb
+                    }
+                };
+                let render_options = RenderOptions {
+                    mode: mode.map_or(Mode::Color, Mode::from),
+                    pixel_format,
+                    target_width,
+                    target_height,
+                    rect: None,
+                };
+                let (width, height, present, bytes) = match evb_djvu::render(page, &render_options)?
+                {
+                    Some(raster) => (raster.width, raster.height, true, raster.bytes),
+                    None => (
+                        target_width.unwrap_or(native_w),
+                        target_height.unwrap_or(native_h),
+                        false,
+                        Vec::new(),
+                    ),
+                };
+                write_rendered_output(host, *format, width, height, present, &bytes)?;
+                Ok(DjvuReadReport::RenderPage(DjvuRenderPageReport {
+                    width: u32::try_from(width)?,
+                    height: u32::try_from(height)?,
+                    present,
+                }))
+            }
         }
     }
 }
