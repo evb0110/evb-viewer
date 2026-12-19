@@ -25,6 +25,11 @@ pub(super) fn load8s(slice: &[i16], phys_off: usize, s: usize) -> i32x8 {
     // the s=1 branch is a single cmp+b (not taken on s≠1) rather than a 5-branch
     // dispatch chain inside load8s_neon.
     if s == 1 {
+        #[cfg(target_arch = "aarch64")]
+        {
+            #[allow(unsafe_code)]
+            return unsafe { load8s_s1_neon(slice, phys_off) };
+        }
         // x86_64 + AVX2 enabled at compile time: `vpmovsxwd ymm, [mem]` is one
         // instruction (movdqu + vpmovsxwd, fused on most µarchs). Compile-time
         // gating keeps the hot loop branch-free; runtime detection in this loop
@@ -96,6 +101,11 @@ pub(super) fn load8s(slice: &[i16], phys_off: usize, s: usize) -> i32x8 {
 pub(super) fn store8s(slice: &mut [i16], phys_off: usize, s: usize, v: i32x8) {
     // s=1 fast path: narrow and store contiguously.  Same reasoning as load8s.
     if s == 1 {
+        #[cfg(target_arch = "aarch64")]
+        {
+            #[allow(unsafe_code)]
+            return unsafe { store8s_s1_neon(slice, phys_off, v) };
+        }
         #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
         {
             #[allow(unsafe_code)]
@@ -157,7 +167,30 @@ pub(super) fn store8s(slice: &mut [i16], phys_off: usize, s: usize, v: i32x8) {
 // On store, we re-interleave the updated even lane with the unchanged odd lanes.
 
 #[cfg(target_arch = "aarch64")]
-// s=1 is now handled directly in load8s/store8s (single ldr/str q without dispatch).
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "neon")]
+#[inline]
+pub(super) unsafe fn load8s_s1_neon(slice: &[i16], phys_off: usize) -> i32x8 {
+    use core::arch::aarch64::*;
+    let v16 = vld1q_s16(slice.as_ptr().add(phys_off));
+    let lo = vmovl_s16(vget_low_s16(v16));
+    let hi = vmovl_high_s16(v16);
+    core::mem::transmute::<[int32x4_t; 2], i32x8>([lo, hi])
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "neon")]
+#[inline]
+pub(super) unsafe fn store8s_s1_neon(slice: &mut [i16], phys_off: usize, v: i32x8) {
+    use core::arch::aarch64::*;
+    let [lo, hi] = core::mem::transmute::<i32x8, [int32x4_t; 2]>(v);
+    let v16 = vcombine_s16(vmovn_s32(lo), vmovn_s32(hi));
+    vst1q_s16(slice.as_mut_ptr().add(phys_off), v16);
+}
+
+#[cfg(target_arch = "aarch64")]
+// s=1 is handled directly by load8s_s1_neon/store8s_s1_neon.
 // This function only needs to handle s=2 and s=4.
 #[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "neon")]
@@ -170,11 +203,9 @@ pub(super) unsafe fn load8s_neon(slice: &[i16], phys_off: usize, s: usize) -> i3
         // s == 4
         vld4q_s16(ptr).0
     };
-    // Widen i16x8 → two i32x4, then reinterpret as [i32;8] → i32x8
     let lo = vmovl_s16(vget_low_s16(target));
     let hi = vmovl_high_s16(target);
-    let arr = core::mem::transmute::<[int32x4_t; 2], [i32; 8]>([lo, hi]);
-    i32x8::from(arr)
+    core::mem::transmute::<[int32x4_t; 2], i32x8>([lo, hi])
 }
 
 // ---- x86_64 AVX2 stride-1 load/store ---------------------------------------
@@ -336,49 +367,6 @@ pub(super) unsafe fn store8s_s1_simd128(slice: &mut [i16], phys_off: usize, v: i
     v128_store(slice.as_mut_ptr().add(phys_off) as *mut v128, out);
 }
 
-/// Load 8 contiguous `i32` values from `slice[off..]` into an `i32x8`.
-///
-/// # Safety
-/// Caller must ensure `off + 7 < slice.len()`.
-#[inline(always)]
-#[allow(unsafe_code)]
-pub(super) fn load8_i32(slice: &[i32], off: usize) -> i32x8 {
-    // SAFETY: caller guarantees off+7 is in bounds.
-    unsafe {
-        i32x8::from([
-            *slice.get_unchecked(off),
-            *slice.get_unchecked(off + 1),
-            *slice.get_unchecked(off + 2),
-            *slice.get_unchecked(off + 3),
-            *slice.get_unchecked(off + 4),
-            *slice.get_unchecked(off + 5),
-            *slice.get_unchecked(off + 6),
-            *slice.get_unchecked(off + 7),
-        ])
-    }
-}
-
-/// Store 8 values from an `i32x8` into contiguous `i32` slots at `slice[off..]`.
-///
-/// # Safety
-/// Caller must ensure `off + 7 < slice.len()`.
-#[inline(always)]
-#[allow(unsafe_code)]
-pub(super) fn store8_i32(slice: &mut [i32], off: usize, v: i32x8) {
-    let a = v.to_array();
-    // SAFETY: caller guarantees off+7 is in bounds.
-    unsafe {
-        *slice.get_unchecked_mut(off) = a[0];
-        *slice.get_unchecked_mut(off + 1) = a[1];
-        *slice.get_unchecked_mut(off + 2) = a[2];
-        *slice.get_unchecked_mut(off + 3) = a[3];
-        *slice.get_unchecked_mut(off + 4) = a[4];
-        *slice.get_unchecked_mut(off + 5) = a[5];
-        *slice.get_unchecked_mut(off + 6) = a[6];
-        *slice.get_unchecked_mut(off + 7) = a[7];
-    }
-}
-
 /// Gather one `i16` value from each of 8 consecutive rows at column index `k`.
 ///
 /// `offs[i]` is the start offset `row_i * stride` for row `i`.
@@ -503,9 +491,13 @@ pub(super) unsafe fn row_pass_neon_s1_row(data: &mut [i16], row_off: usize, widt
     // ── Even pass (lifting) ────────────────────────────────────────────────────
 
     let mut prev_odd = vdupq_n_s16(0i16);
+    let mut curr_pair = if even_chunks > 0 {
+        vld2q_s16(ptr as *const i16)
+    } else {
+        int16x8x2_t(vdupq_n_s16(0), vdupq_n_s16(0))
+    };
 
     for chunk in 0..even_chunks {
-        let curr_pair = vld2q_s16(ptr.add(chunk * 16) as *const i16);
         let next_pair = vld2q_s16(ptr.add((chunk + 1) * 16) as *const i16);
         let curr_even = curr_pair.0;
         let curr_odd = curr_pair.1;
@@ -546,6 +538,7 @@ pub(super) unsafe fn row_pass_neon_s1_row(data: &mut [i16], row_off: usize, widt
         vst2q_s16(ptr.add(chunk * 16), int16x8x2_t(new_evens, curr_odd));
 
         prev_odd = curr_odd;
+        curr_pair = next_pair;
     }
 
     // Scalar even tail: k = even_chunks*16, +2, ... <= kmax.
@@ -716,14 +709,718 @@ pub(super) unsafe fn row_pass_neon_s1_row(data: &mut [i16], row_off: usize, widt
     }
 }
 
+/// x86_64 AVX2 horizontal row pass for s=1.
+///
+/// Structural mirror of `row_pass_neon_s1_row`: deinterleaves 16 contiguous i16
+/// into `(evens, odds)` with `_mm256_shuffle_epi8` + `_mm256_permute4x64_epi64`,
+/// slides neighbors with `_mm_alignr_epi8`, and runs the 8-wide i32 lifting and
+/// prediction arithmetic in 256-bit AVX2 lanes. Carries `curr_pair = next_pair`
+/// across iterations in both the even and odd passes.
+///
+/// # Safety
+/// Caller must verify AVX2 support and ensure `data[row_off..row_off + width]`
+/// is valid with `width >= 1`.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn row_pass_avx2_s1_row(data: &mut [i16], row_off: usize, width: usize) {
+    use core::arch::x86_64::*;
+
+    let kmax = width - 1;
+    let border = kmax.saturating_sub(3);
+    let ptr = data.as_mut_ptr().add(row_off);
+
+    let even_chunks = if width >= 32 { (width - 31) / 16 } else { 0 };
+
+    let deint_shuf = _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7,
+        10, 11, 14, 15,
+    );
+    let pack_shuf = _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 4, 5, 8, 9, 12, 13, -1, -1,
+        -1, -1, -1, -1, -1, -1,
+    );
+    let c16 = _mm256_set1_epi32(16);
+    let c8 = _mm256_set1_epi32(8);
+
+    // ── Even pass (lifting) ────────────────────────────────────────────────────
+
+    let mut prev_odd = _mm_setzero_si128();
+    let mut curr_pair = if even_chunks > 0 {
+        let raw = _mm256_loadu_si256(ptr as *const __m256i);
+        let perm = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_shuffle_epi8(raw, deint_shuf));
+        (
+            _mm256_castsi256_si128(perm),
+            _mm256_extracti128_si256::<1>(perm),
+        )
+    } else {
+        (_mm_setzero_si128(), _mm_setzero_si128())
+    };
+
+    for chunk in 0..even_chunks {
+        let raw_next = _mm256_loadu_si256(ptr.add((chunk + 1) * 16) as *const __m256i);
+        let perm_next =
+            _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_shuffle_epi8(raw_next, deint_shuf));
+        let next_pair = (
+            _mm256_castsi256_si128(perm_next),
+            _mm256_extracti128_si256::<1>(perm_next),
+        );
+
+        let curr_even = curr_pair.0;
+        let curr_odd = curr_pair.1;
+        let next_odd = next_pair.1;
+
+        let p1 = _mm_alignr_epi8::<14>(curr_odd, prev_odd);
+        let n1 = curr_odd;
+        let p3 = _mm_alignr_epi8::<12>(curr_odd, prev_odd);
+        let n3 = _mm_alignr_epi8::<2>(next_odd, curr_odd);
+
+        let ce32 = _mm256_cvtepi16_epi32(curr_even);
+        let a = _mm256_add_epi32(_mm256_cvtepi16_epi32(p1), _mm256_cvtepi16_epi32(n1));
+        let c = _mm256_add_epi32(_mm256_cvtepi16_epi32(p3), _mm256_cvtepi16_epi32(n3));
+        let nine_a = _mm256_add_epi32(_mm256_slli_epi32::<3>(a), a);
+        let delta = _mm256_srai_epi32::<5>(_mm256_sub_epi32(_mm256_add_epi32(nine_a, c16), c));
+        let res32 = _mm256_sub_epi32(ce32, delta);
+
+        let new_evens = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b00_00_10_00>(
+            _mm256_shuffle_epi8(res32, pack_shuf),
+        ));
+
+        let dst = ptr.add(chunk * 16) as *mut __m128i;
+        _mm_storeu_si128(dst, _mm_unpacklo_epi16(new_evens, curr_odd));
+        _mm_storeu_si128(dst.add(1), _mm_unpackhi_epi16(new_evens, curr_odd));
+
+        prev_odd = curr_odd;
+        curr_pair = next_pair;
+    }
+
+    // Scalar even tail: k = even_chunks*16, +2, ... <= kmax.
+    {
+        let k_start = even_chunks * 16;
+        let mut prev1 = if even_chunks > 0 {
+            _mm_extract_epi16::<6>(prev_odd) as i16 as i32
+        } else {
+            0
+        };
+        let mut next1 = if even_chunks > 0 {
+            _mm_extract_epi16::<7>(prev_odd) as i16 as i32
+        } else {
+            0
+        };
+        let mut next3 = if k_start < kmax {
+            *data.get_unchecked(row_off + k_start + 1) as i32
+        } else {
+            0
+        };
+        let mut k = k_start;
+        while k <= kmax {
+            let prev3 = prev1;
+            prev1 = next1;
+            next1 = next3;
+            next3 = if k + 3 <= kmax {
+                *data.get_unchecked(row_off + k + 3) as i32
+            } else if k == 2 || k == 4 {
+                next1
+            } else {
+                0
+            };
+            let a = prev1 + next1;
+            let c = prev3 + next3;
+            let idx = row_off + k;
+            *data.get_unchecked_mut(idx) =
+                (*data.get_unchecked(idx) as i32 - (((a << 3) + a - c + 16) >> 5)) as i16;
+            k += 2;
+        }
+    }
+
+    // ── Odd pass (prediction) ──────────────────────────────────────────────────
+
+    if kmax < 1 {
+        return;
+    }
+
+    {
+        let p1 = *data.get_unchecked(row_off) as i32;
+        let idx1 = row_off + 1;
+        if 1 < kmax {
+            let n1 = *data.get_unchecked(row_off + 2) as i32;
+            *data.get_unchecked_mut(idx1) =
+                (*data.get_unchecked(idx1) as i32 + ((p1 + n1 + 1) >> 1)) as i16;
+        } else {
+            *data.get_unchecked_mut(idx1) = (*data.get_unchecked(idx1) as i32 + p1) as i16;
+        }
+    }
+
+    let odd_chunks = if kmax >= 20 {
+        even_chunks.min((kmax - 20) / 16 + 1)
+    } else {
+        0
+    };
+
+    let mut pair1 = if odd_chunks > 0 {
+        let raw = _mm256_loadu_si256(ptr as *const __m256i);
+        let perm = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_shuffle_epi8(raw, deint_shuf));
+        (
+            _mm256_castsi256_si128(perm),
+            _mm256_extracti128_si256::<1>(perm),
+        )
+    } else {
+        (_mm_setzero_si128(), _mm_setzero_si128())
+    };
+    for chunk in 0..odd_chunks {
+        let raw2 = _mm256_loadu_si256(ptr.add((chunk + 1) * 16) as *const __m256i);
+        let perm2 =
+            _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_shuffle_epi8(raw2, deint_shuf));
+        let pair2 = (
+            _mm256_castsi256_si128(perm2),
+            _mm256_extracti128_si256::<1>(perm2),
+        );
+
+        let curr_odds = _mm_alignr_epi8::<2>(pair2.1, pair1.1);
+        let p3_e = pair1.0;
+        let p1_e = _mm_alignr_epi8::<2>(pair2.0, pair1.0);
+        let n1_e = _mm_alignr_epi8::<4>(pair2.0, pair1.0);
+        let n3_e = _mm_alignr_epi8::<6>(pair2.0, pair1.0);
+
+        let co32 = _mm256_cvtepi16_epi32(curr_odds);
+        let a = _mm256_add_epi32(_mm256_cvtepi16_epi32(p1_e), _mm256_cvtepi16_epi32(n1_e));
+        let c = _mm256_add_epi32(_mm256_cvtepi16_epi32(p3_e), _mm256_cvtepi16_epi32(n3_e));
+        let nine_a = _mm256_add_epi32(_mm256_slli_epi32::<3>(a), a);
+        let delta = _mm256_srai_epi32::<4>(_mm256_sub_epi32(_mm256_add_epi32(nine_a, c8), c));
+        let res32 = _mm256_add_epi32(co32, delta);
+
+        let new_odds = _mm256_castsi256_si128(_mm256_permute4x64_epi64::<0b00_00_10_00>(
+            _mm256_shuffle_epi8(res32, pack_shuf),
+        ));
+
+        let dst = ptr.add(chunk * 16 + 2) as *mut __m128i;
+        _mm_storeu_si128(dst, _mm_unpacklo_epi16(p1_e, new_odds));
+        _mm_storeu_si128(dst.add(1), _mm_unpackhi_epi16(p1_e, new_odds));
+        pair1 = pair2;
+    }
+
+    if kmax >= 3 {
+        let k_scalar = 3 + odd_chunks * 16;
+        let mut prev1 = *data.get_unchecked(row_off + k_scalar - 3) as i32;
+        let mut next1 = *data.get_unchecked(row_off + k_scalar - 1) as i32;
+        let mut next3 = if k_scalar < kmax {
+            *data.get_unchecked(row_off + k_scalar + 1) as i32
+        } else {
+            0
+        };
+        let mut k = k_scalar;
+        while k <= kmax {
+            let prev3 = prev1;
+            prev1 = next1;
+            next1 = next3;
+            next3 = if k + 3 <= kmax {
+                *data.get_unchecked(row_off + k + 3) as i32
+            } else {
+                0
+            };
+            let idx = row_off + k;
+            if k <= border {
+                let a = prev1 + next1;
+                let c = prev3 + next3;
+                *data.get_unchecked_mut(idx) =
+                    (*data.get_unchecked(idx) as i32 + (((a << 3) + a - c + 8) >> 4)) as i16;
+            } else if k < kmax {
+                *data.get_unchecked_mut(idx) =
+                    (*data.get_unchecked(idx) as i32 + ((prev1 + next1 + 1) >> 1)) as i16;
+            } else {
+                *data.get_unchecked_mut(idx) = (*data.get_unchecked(idx) as i32 + prev1) as i16;
+            }
+            k += 2;
+        }
+    }
+}
+
+/// x86_64 baseline SSE2 horizontal row pass for s=1.
+///
+/// Pure SSE2 mirror of `row_pass_neon_s1_row` for non-AVX2 x86_64 CPUs and
+/// `no_std` builds. Deinterleaves 16 i16 using 32-bit shifts + `_mm_packs_epi32`
+/// and slides neighbors via `_mm_srli_si128` / `_mm_slli_si128` + `_mm_or_si128`.
+///
+/// # Safety
+/// `data[row_off..row_off + width]` must be valid and `width >= 1`.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+pub(super) unsafe fn row_pass_sse2_s1_row(data: &mut [i16], row_off: usize, width: usize) {
+    use core::arch::x86_64::*;
+
+    let kmax = width - 1;
+    let border = kmax.saturating_sub(3);
+    let ptr = data.as_mut_ptr().add(row_off);
+
+    let even_chunks = if width >= 32 { (width - 31) / 16 } else { 0 };
+
+    #[inline(always)]
+    unsafe fn load_deint(p: *const i16) -> (__m128i, __m128i) {
+        let v0 = _mm_loadu_si128(p as *const __m128i);
+        let v1 = _mm_loadu_si128(p.add(8) as *const __m128i);
+        let e0 = _mm_srai_epi32::<16>(_mm_slli_epi32::<16>(v0));
+        let e1 = _mm_srai_epi32::<16>(_mm_slli_epi32::<16>(v1));
+        let o0 = _mm_srai_epi32::<16>(v0);
+        let o1 = _mm_srai_epi32::<16>(v1);
+        (_mm_packs_epi32(e0, e1), _mm_packs_epi32(o0, o1))
+    }
+
+    #[inline(always)]
+    unsafe fn widen(v: __m128i) -> (__m128i, __m128i) {
+        let lo = _mm_srai_epi32::<16>(_mm_unpacklo_epi16(v, v));
+        let hi = _mm_srai_epi32::<16>(_mm_unpackhi_epi16(v, v));
+        (lo, hi)
+    }
+
+    #[inline(always)]
+    unsafe fn narrow_trunc(lo: __m128i, hi: __m128i) -> __m128i {
+        let lo = _mm_srai_epi32::<16>(_mm_slli_epi32::<16>(lo));
+        let hi = _mm_srai_epi32::<16>(_mm_slli_epi32::<16>(hi));
+        _mm_packs_epi32(lo, hi)
+    }
+
+    let c16 = _mm_set1_epi32(16);
+    let c8 = _mm_set1_epi32(8);
+
+    // ── Even pass (lifting) ────────────────────────────────────────────────────
+
+    let mut prev_odd = _mm_setzero_si128();
+    let mut curr_pair = if even_chunks > 0 {
+        load_deint(ptr as *const i16)
+    } else {
+        (_mm_setzero_si128(), _mm_setzero_si128())
+    };
+
+    for chunk in 0..even_chunks {
+        let next_pair = load_deint(ptr.add((chunk + 1) * 16) as *const i16);
+        let curr_even = curr_pair.0;
+        let curr_odd = curr_pair.1;
+        let next_odd = next_pair.1;
+
+        let p1 = _mm_or_si128(
+            _mm_srli_si128::<14>(prev_odd),
+            _mm_slli_si128::<2>(curr_odd),
+        );
+        let n1 = curr_odd;
+        let p3 = _mm_or_si128(
+            _mm_srli_si128::<12>(prev_odd),
+            _mm_slli_si128::<4>(curr_odd),
+        );
+        let n3 = _mm_or_si128(
+            _mm_srli_si128::<2>(curr_odd),
+            _mm_slli_si128::<14>(next_odd),
+        );
+
+        let (ce_lo, ce_hi) = widen(curr_even);
+        let (p1_lo, p1_hi) = widen(p1);
+        let (n1_lo, n1_hi) = widen(n1);
+        let (p3_lo, p3_hi) = widen(p3);
+        let (n3_lo, n3_hi) = widen(n3);
+
+        macro_rules! lift4 {
+            ($ce:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+                let a = _mm_add_epi32($p1, $n1);
+                let c = _mm_add_epi32($p3, $n3);
+                let nine_a = _mm_add_epi32(_mm_slli_epi32::<3>(a), a);
+                let delta = _mm_srai_epi32::<5>(_mm_sub_epi32(_mm_add_epi32(nine_a, c16), c));
+                _mm_sub_epi32($ce, delta)
+            }};
+        }
+
+        let new_lo = lift4!(ce_lo, p1_lo, n1_lo, p3_lo, n3_lo);
+        let new_hi = lift4!(ce_hi, p1_hi, n1_hi, p3_hi, n3_hi);
+        let new_evens = narrow_trunc(new_lo, new_hi);
+
+        let dst = ptr.add(chunk * 16) as *mut __m128i;
+        _mm_storeu_si128(dst, _mm_unpacklo_epi16(new_evens, curr_odd));
+        _mm_storeu_si128(dst.add(1), _mm_unpackhi_epi16(new_evens, curr_odd));
+
+        prev_odd = curr_odd;
+        curr_pair = next_pair;
+    }
+
+    {
+        let k_start = even_chunks * 16;
+        let mut prev1 = if even_chunks > 0 {
+            _mm_extract_epi16::<6>(prev_odd) as i16 as i32
+        } else {
+            0
+        };
+        let mut next1 = if even_chunks > 0 {
+            _mm_extract_epi16::<7>(prev_odd) as i16 as i32
+        } else {
+            0
+        };
+        let mut next3 = if k_start < kmax {
+            *data.get_unchecked(row_off + k_start + 1) as i32
+        } else {
+            0
+        };
+        let mut k = k_start;
+        while k <= kmax {
+            let prev3 = prev1;
+            prev1 = next1;
+            next1 = next3;
+            next3 = if k + 3 <= kmax {
+                *data.get_unchecked(row_off + k + 3) as i32
+            } else if k == 2 || k == 4 {
+                next1
+            } else {
+                0
+            };
+            let a = prev1 + next1;
+            let c = prev3 + next3;
+            let idx = row_off + k;
+            *data.get_unchecked_mut(idx) =
+                (*data.get_unchecked(idx) as i32 - (((a << 3) + a - c + 16) >> 5)) as i16;
+            k += 2;
+        }
+    }
+
+    // ── Odd pass (prediction) ──────────────────────────────────────────────────
+
+    if kmax < 1 {
+        return;
+    }
+
+    {
+        let p1 = *data.get_unchecked(row_off) as i32;
+        let idx1 = row_off + 1;
+        if 1 < kmax {
+            let n1 = *data.get_unchecked(row_off + 2) as i32;
+            *data.get_unchecked_mut(idx1) =
+                (*data.get_unchecked(idx1) as i32 + ((p1 + n1 + 1) >> 1)) as i16;
+        } else {
+            *data.get_unchecked_mut(idx1) = (*data.get_unchecked(idx1) as i32 + p1) as i16;
+        }
+    }
+
+    let odd_chunks = if kmax >= 20 {
+        even_chunks.min((kmax - 20) / 16 + 1)
+    } else {
+        0
+    };
+
+    let mut pair1 = if odd_chunks > 0 {
+        load_deint(ptr as *const i16)
+    } else {
+        (_mm_setzero_si128(), _mm_setzero_si128())
+    };
+    for chunk in 0..odd_chunks {
+        let pair2 = load_deint(ptr.add((chunk + 1) * 16) as *const i16);
+
+        let curr_odds = _mm_or_si128(_mm_srli_si128::<2>(pair1.1), _mm_slli_si128::<14>(pair2.1));
+        let p3_e = pair1.0;
+        let p1_e = _mm_or_si128(_mm_srli_si128::<2>(pair1.0), _mm_slli_si128::<14>(pair2.0));
+        let n1_e = _mm_or_si128(_mm_srli_si128::<4>(pair1.0), _mm_slli_si128::<12>(pair2.0));
+        let n3_e = _mm_or_si128(_mm_srli_si128::<6>(pair1.0), _mm_slli_si128::<10>(pair2.0));
+
+        let (co_lo, co_hi) = widen(curr_odds);
+        let (p1_lo, p1_hi) = widen(p1_e);
+        let (n1_lo, n1_hi) = widen(n1_e);
+        let (p3_lo, p3_hi) = widen(p3_e);
+        let (n3_lo, n3_hi) = widen(n3_e);
+
+        macro_rules! predict4 {
+            ($co:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+                let a = _mm_add_epi32($p1, $n1);
+                let c = _mm_add_epi32($p3, $n3);
+                let nine_a = _mm_add_epi32(_mm_slli_epi32::<3>(a), a);
+                let delta = _mm_srai_epi32::<4>(_mm_sub_epi32(_mm_add_epi32(nine_a, c8), c));
+                _mm_add_epi32($co, delta)
+            }};
+        }
+
+        let new_lo = predict4!(co_lo, p1_lo, n1_lo, p3_lo, n3_lo);
+        let new_hi = predict4!(co_hi, p1_hi, n1_hi, p3_hi, n3_hi);
+        let new_odds = narrow_trunc(new_lo, new_hi);
+
+        let dst = ptr.add(chunk * 16 + 2) as *mut __m128i;
+        _mm_storeu_si128(dst, _mm_unpacklo_epi16(p1_e, new_odds));
+        _mm_storeu_si128(dst.add(1), _mm_unpackhi_epi16(p1_e, new_odds));
+        pair1 = pair2;
+    }
+
+    if kmax >= 3 {
+        let k_scalar = 3 + odd_chunks * 16;
+        let mut prev1 = *data.get_unchecked(row_off + k_scalar - 3) as i32;
+        let mut next1 = *data.get_unchecked(row_off + k_scalar - 1) as i32;
+        let mut next3 = if k_scalar < kmax {
+            *data.get_unchecked(row_off + k_scalar + 1) as i32
+        } else {
+            0
+        };
+        let mut k = k_scalar;
+        while k <= kmax {
+            let prev3 = prev1;
+            prev1 = next1;
+            next1 = next3;
+            next3 = if k + 3 <= kmax {
+                *data.get_unchecked(row_off + k + 3) as i32
+            } else {
+                0
+            };
+            let idx = row_off + k;
+            if k <= border {
+                let a = prev1 + next1;
+                let c = prev3 + next3;
+                *data.get_unchecked_mut(idx) =
+                    (*data.get_unchecked(idx) as i32 + (((a << 3) + a - c + 8) >> 4)) as i16;
+            } else if k < kmax {
+                *data.get_unchecked_mut(idx) =
+                    (*data.get_unchecked(idx) as i32 + ((prev1 + next1 + 1) >> 1)) as i16;
+            } else {
+                *data.get_unchecked_mut(idx) = (*data.get_unchecked(idx) as i32 + prev1) as i16;
+            }
+            k += 2;
+        }
+    }
+}
+
+/// WASM simd128 horizontal row pass for s=1.
+///
+/// Structural mirror of `row_pass_neon_s1_row` using `i16x8_shuffle` for
+/// deinterleave, sliding-window neighbor extraction, and interleave.
+///
+/// # Safety
+/// `data[row_off..row_off + width]` must be valid and `width >= 1`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn row_pass_simd128_s1_row(data: &mut [i16], row_off: usize, width: usize) {
+    use core::arch::wasm32::*;
+
+    let kmax = width - 1;
+    let border = kmax.saturating_sub(3);
+    let ptr = data.as_mut_ptr().add(row_off);
+
+    let even_chunks = if width >= 32 { (width - 31) / 16 } else { 0 };
+
+    #[inline(always)]
+    unsafe fn load_deint(p: *const i16) -> (v128, v128) {
+        let v0 = v128_load(p as *const v128);
+        let v1 = v128_load(p.add(8) as *const v128);
+        let evens = i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(v0, v1);
+        let odds = i16x8_shuffle::<1, 3, 5, 7, 9, 11, 13, 15>(v0, v1);
+        (evens, odds)
+    }
+
+    #[inline(always)]
+    unsafe fn store_int(p: *mut i16, evens: v128, odds: v128) {
+        let out0 = i16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(evens, odds);
+        let out1 = i16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(evens, odds);
+        v128_store(p as *mut v128, out0);
+        v128_store(p.add(8) as *mut v128, out1);
+    }
+
+    let c16 = i32x4_splat(16);
+    let c8 = i32x4_splat(8);
+
+    // ── Even pass (lifting) ────────────────────────────────────────────────────
+
+    let mut prev_odd = i16x8_splat(0);
+    let mut curr_pair = if even_chunks > 0 {
+        load_deint(ptr as *const i16)
+    } else {
+        (i16x8_splat(0), i16x8_splat(0))
+    };
+
+    for chunk in 0..even_chunks {
+        let next_pair = load_deint(ptr.add((chunk + 1) * 16) as *const i16);
+        let curr_even = curr_pair.0;
+        let curr_odd = curr_pair.1;
+        let next_odd = next_pair.1;
+
+        let p1 = i16x8_shuffle::<7, 8, 9, 10, 11, 12, 13, 14>(prev_odd, curr_odd);
+        let n1 = curr_odd;
+        let p3 = i16x8_shuffle::<6, 7, 8, 9, 10, 11, 12, 13>(prev_odd, curr_odd);
+        let n3 = i16x8_shuffle::<1, 2, 3, 4, 5, 6, 7, 8>(curr_odd, next_odd);
+
+        macro_rules! lift4 {
+            ($ce:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+                let a = i32x4_add($p1, $n1);
+                let c = i32x4_add($p3, $n3);
+                let nine_a = i32x4_add(i32x4_shl(a, 3), a);
+                let delta = i32x4_shr(i32x4_sub(i32x4_add(nine_a, c16), c), 5);
+                i32x4_sub($ce, delta)
+            }};
+        }
+
+        let new_lo = lift4!(
+            i32x4_extend_low_i16x8(curr_even),
+            i32x4_extend_low_i16x8(p1),
+            i32x4_extend_low_i16x8(n1),
+            i32x4_extend_low_i16x8(p3),
+            i32x4_extend_low_i16x8(n3)
+        );
+        let new_hi = lift4!(
+            i32x4_extend_high_i16x8(curr_even),
+            i32x4_extend_high_i16x8(p1),
+            i32x4_extend_high_i16x8(n1),
+            i32x4_extend_high_i16x8(p3),
+            i32x4_extend_high_i16x8(n3)
+        );
+        let new_evens = i8x16_shuffle::<0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 20, 21, 24, 25, 28, 29>(
+            new_lo, new_hi,
+        );
+
+        store_int(ptr.add(chunk * 16), new_evens, curr_odd);
+
+        prev_odd = curr_odd;
+        curr_pair = next_pair;
+    }
+
+    {
+        let k_start = even_chunks * 16;
+        let mut prev1 = if even_chunks > 0 {
+            i16x8_extract_lane::<6>(prev_odd) as i32
+        } else {
+            0
+        };
+        let mut next1 = if even_chunks > 0 {
+            i16x8_extract_lane::<7>(prev_odd) as i32
+        } else {
+            0
+        };
+        let mut next3 = if k_start < kmax {
+            *data.get_unchecked(row_off + k_start + 1) as i32
+        } else {
+            0
+        };
+        let mut k = k_start;
+        while k <= kmax {
+            let prev3 = prev1;
+            prev1 = next1;
+            next1 = next3;
+            next3 = if k + 3 <= kmax {
+                *data.get_unchecked(row_off + k + 3) as i32
+            } else if k == 2 || k == 4 {
+                next1
+            } else {
+                0
+            };
+            let a = prev1 + next1;
+            let c = prev3 + next3;
+            let idx = row_off + k;
+            *data.get_unchecked_mut(idx) =
+                (*data.get_unchecked(idx) as i32 - (((a << 3) + a - c + 16) >> 5)) as i16;
+            k += 2;
+        }
+    }
+
+    // ── Odd pass (prediction) ──────────────────────────────────────────────────
+
+    if kmax < 1 {
+        return;
+    }
+
+    {
+        let p1 = *data.get_unchecked(row_off) as i32;
+        let idx1 = row_off + 1;
+        if 1 < kmax {
+            let n1 = *data.get_unchecked(row_off + 2) as i32;
+            *data.get_unchecked_mut(idx1) =
+                (*data.get_unchecked(idx1) as i32 + ((p1 + n1 + 1) >> 1)) as i16;
+        } else {
+            *data.get_unchecked_mut(idx1) = (*data.get_unchecked(idx1) as i32 + p1) as i16;
+        }
+    }
+
+    let odd_chunks = if kmax >= 20 {
+        even_chunks.min((kmax - 20) / 16 + 1)
+    } else {
+        0
+    };
+
+    let mut pair1 = if odd_chunks > 0 {
+        load_deint(ptr as *const i16)
+    } else {
+        (i16x8_splat(0), i16x8_splat(0))
+    };
+    for chunk in 0..odd_chunks {
+        let pair2 = load_deint(ptr.add((chunk + 1) * 16) as *const i16);
+
+        let curr_odds = i16x8_shuffle::<1, 2, 3, 4, 5, 6, 7, 8>(pair1.1, pair2.1);
+        let p3_e = pair1.0;
+        let p1_e = i16x8_shuffle::<1, 2, 3, 4, 5, 6, 7, 8>(pair1.0, pair2.0);
+        let n1_e = i16x8_shuffle::<2, 3, 4, 5, 6, 7, 8, 9>(pair1.0, pair2.0);
+        let n3_e = i16x8_shuffle::<3, 4, 5, 6, 7, 8, 9, 10>(pair1.0, pair2.0);
+
+        macro_rules! predict4 {
+            ($co:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+                let a = i32x4_add($p1, $n1);
+                let c = i32x4_add($p3, $n3);
+                let nine_a = i32x4_add(i32x4_shl(a, 3), a);
+                let delta = i32x4_shr(i32x4_sub(i32x4_add(nine_a, c8), c), 4);
+                i32x4_add($co, delta)
+            }};
+        }
+
+        let new_lo = predict4!(
+            i32x4_extend_low_i16x8(curr_odds),
+            i32x4_extend_low_i16x8(p1_e),
+            i32x4_extend_low_i16x8(n1_e),
+            i32x4_extend_low_i16x8(p3_e),
+            i32x4_extend_low_i16x8(n3_e)
+        );
+        let new_hi = predict4!(
+            i32x4_extend_high_i16x8(curr_odds),
+            i32x4_extend_high_i16x8(p1_e),
+            i32x4_extend_high_i16x8(n1_e),
+            i32x4_extend_high_i16x8(p3_e),
+            i32x4_extend_high_i16x8(n3_e)
+        );
+        let new_odds = i8x16_shuffle::<0, 1, 4, 5, 8, 9, 12, 13, 16, 17, 20, 21, 24, 25, 28, 29>(
+            new_lo, new_hi,
+        );
+
+        store_int(ptr.add(chunk * 16 + 2), p1_e, new_odds);
+        pair1 = pair2;
+    }
+
+    if kmax >= 3 {
+        let k_scalar = 3 + odd_chunks * 16;
+        let mut prev1 = *data.get_unchecked(row_off + k_scalar - 3) as i32;
+        let mut next1 = *data.get_unchecked(row_off + k_scalar - 1) as i32;
+        let mut next3 = if k_scalar < kmax {
+            *data.get_unchecked(row_off + k_scalar + 1) as i32
+        } else {
+            0
+        };
+        let mut k = k_scalar;
+        while k <= kmax {
+            let prev3 = prev1;
+            prev1 = next1;
+            next1 = next3;
+            next3 = if k + 3 <= kmax {
+                *data.get_unchecked(row_off + k + 3) as i32
+            } else {
+                0
+            };
+            let idx = row_off + k;
+            if k <= border {
+                let a = prev1 + next1;
+                let c = prev3 + next3;
+                *data.get_unchecked_mut(idx) =
+                    (*data.get_unchecked(idx) as i32 + (((a << 3) + a - c + 8) >> 4)) as i16;
+            } else if k < kmax {
+                *data.get_unchecked_mut(idx) =
+                    (*data.get_unchecked(idx) as i32 + ((prev1 + next1 + 1) >> 1)) as i16;
+            } else {
+                *data.get_unchecked_mut(idx) = (*data.get_unchecked(idx) as i32 + prev1) as i16;
+            }
+            k += 2;
+        }
+    }
+}
+
 /// Apply the row-direction wavelet pass for one resolution level.
 ///
-/// When `use_simd` is `true` and `s == 1` (`sd == 0`), on AArch64 the
-/// horizontal NEON path (`row_pass_neon_s1_row`) is used for each row,
-/// processing 8 even/odd positions at a time with `vld2q_s16` instead of
-/// scatter loads. For `s > 1` and non-AArch64, the vertical 8-rows-at-a-time
-/// `i32x8` path is used. The remaining rows (and all rows when `use_simd` is
-/// false) use the scalar path.
+/// When `use_simd` is `true` and `s == 1` (`sd == 0`), dedicated horizontal
+/// SIMD row passes are used on AArch64 (NEON), x86_64 (AVX2 or SSE2), and
+/// WASM (`simd128`), processing 16 contiguous samples per chunk instead of
+/// 8-row strided scalar gather/scatter. For `s > 1`, the vertical
+/// 8-rows-at-a-time `i32x8` path is used.
 ///
 /// `s` — step between active samples (power of two); `sd = log2(s)`.
 pub(crate) fn row_pass_inner(
@@ -735,17 +1432,49 @@ pub(crate) fn row_pass_inner(
     sd: usize,
     use_simd: bool,
 ) {
-    // AArch64 horizontal NEON path: at s=1, process each row using vld2q_s16
-    // (sequential deinterleave) instead of scatter loads across 8 rows.
-    #[cfg(target_arch = "aarch64")]
+    // Horizontal SIMD paths for s=1: sequential per-row deinterleave instead
+    // of strided 8-row scalar gather/scatter.
     if use_simd && s == 1 {
-        for row in (0..height).step_by(s) {
-            #[allow(unsafe_code)]
-            unsafe {
-                row_pass_neon_s1_row(data, row * stride, width);
+        #[cfg(target_arch = "aarch64")]
+        {
+            for row in 0..height {
+                #[allow(unsafe_code)]
+                unsafe {
+                    row_pass_neon_s1_row(data, row * stride, width);
+                }
             }
+            return;
         }
-        return;
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[cfg(feature = "std")]
+            if std::is_x86_feature_detected!("avx2") {
+                for row in 0..height {
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        row_pass_avx2_s1_row(data, row * stride, width);
+                    }
+                }
+                return;
+            }
+            for row in 0..height {
+                #[allow(unsafe_code)]
+                unsafe {
+                    row_pass_sse2_s1_row(data, row * stride, width);
+                }
+            }
+            return;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            for row in 0..height {
+                #[allow(unsafe_code)]
+                unsafe {
+                    row_pass_simd128_s1_row(data, row * stride, width);
+                }
+            }
+            return;
+        }
     }
 
     let kmax = (width - 1) >> sd;
@@ -928,6 +1657,476 @@ pub(crate) fn row_pass_inner(
     }
 }
 
+/// Number of logical rows per vertical tile band in the allocation-free column
+/// pass. Must be even (256 logical rows = 128 even + 128 odd). At s=1, 256 rows
+/// across a 32-column cache-line tile occupy 16 KB, staying hot in L1.
+const COL_ROW_BAND: usize = 256;
+
+/// Number of columns per horizontal tile in the SIMD column pass (32 columns =
+/// 64 bytes = 1 cache line at s=1, processed as four 8-column SIMD strips).
+const COL_TILE_SIMD: usize = 32;
+
+/// Generates the allocation-free, row-banded, register-carried column pass body.
+///
+/// In the even pass only even logical rows are written (odd rows remain untouched
+/// in `data`), and in the odd pass only odd logical rows are written (even rows
+/// remain untouched in `data`). Carrying `(vp3, vp1, vn1)` in registers across
+/// vertical strips eliminates the three `Vec<i32>` state buffers (`st0/st1/st2`)
+/// and cuts inner-loop memory traffic from 9 ops to 3 ops per 8 columns.
+macro_rules! col_pass_body {
+    (
+        data = $data:expr,
+        width = $width:expr,
+        height = $height:expr,
+        stride = $stride:expr,
+        s = $s:expr,
+        sd = $sd:expr,
+        use_simd = $use_simd:expr,
+        zero = $zero:expr,
+        load = $load:ident,
+        store = $store:ident,
+        lift = $lift:ident,
+        predict_inner = $predict_inner:ident,
+        predict_avg = $predict_avg:ident,
+        add = $add:ident
+    ) => {{
+        let kmax = ($height - 1) >> $sd;
+        let border = kmax.saturating_sub(3);
+        let num_cols = $width.div_ceil($s);
+        let simd_cols = if $use_simd { (num_cols / 8) * 8 } else { 0 };
+        let row_step = $stride << $sd;
+
+        // ── Lifting (even logical rows: k = 0, 2, 4, ..., <= kmax) ───────────
+        {
+            let mut band_start = 0usize;
+            while band_start <= kmax {
+                let band_end = (band_start + COL_ROW_BAND - 2).min(kmax);
+                let mut col_tile = 0usize;
+                while col_tile < simd_cols {
+                    let tile_end = (col_tile + COL_TILE_SIMD).min(simd_cols);
+                    let mut ci = col_tile;
+                    while ci < tile_end {
+                        let col_off = ci * $s;
+                        let mut vp3 = if band_start >= 3 {
+                            $load($data, (band_start - 3) * row_step + col_off, $s)
+                        } else {
+                            $zero
+                        };
+                        let mut vp1 = if band_start >= 1 {
+                            $load($data, (band_start - 1) * row_step + col_off, $s)
+                        } else {
+                            $zero
+                        };
+                        let mut vn1 = if band_start < kmax {
+                            $load($data, (band_start + 1) * row_step + col_off, $s)
+                        } else {
+                            $zero
+                        };
+                        let mut k = band_start;
+                        if kmax >= 3 {
+                            let main_end = band_end.min(kmax - 3);
+                            while k <= main_end {
+                                let k_off = k * row_step + col_off;
+                                let vn3 = $load($data, (k + 3) * row_step + col_off, $s);
+                                let cur = $load($data, k_off, $s);
+                                $store($data, k_off, $s, $lift(cur, vp1, vn1, vp3, vn3));
+                                vp3 = vp1;
+                                vp1 = vn1;
+                                vn1 = vn3;
+                                k += 2;
+                            }
+                        }
+                        while k <= band_end {
+                            let k_off = k * row_step + col_off;
+                            let cur = $load($data, k_off, $s);
+                            $store($data, k_off, $s, $lift(cur, vp1, vn1, vp3, $zero));
+                            vp3 = vp1;
+                            vp1 = vn1;
+                            vn1 = $zero;
+                            k += 2;
+                        }
+                        ci += 8;
+                    }
+                    col_tile += COL_TILE_SIMD;
+                }
+
+                for ci in simd_cols..num_cols {
+                    let col_off = ci * $s;
+                    let mut p3 = if band_start >= 3 {
+                        $data[(band_start - 3) * row_step + col_off] as i32
+                    } else {
+                        0
+                    };
+                    let mut p1 = if band_start >= 1 {
+                        $data[(band_start - 1) * row_step + col_off] as i32
+                    } else {
+                        0
+                    };
+                    let mut n1 = if band_start < kmax {
+                        $data[(band_start + 1) * row_step + col_off] as i32
+                    } else {
+                        0
+                    };
+                    let mut k = band_start;
+                    if kmax >= 3 {
+                        let main_end = band_end.min(kmax - 3);
+                        while k <= main_end {
+                            let k_off = k * row_step + col_off;
+                            let n3 = $data[(k + 3) * row_step + col_off] as i32;
+                            let a = p1 + n1;
+                            $data[k_off] =
+                                ($data[k_off] as i32 - (((a << 3) + a - (p3 + n3) + 16) >> 5))
+                                    as i16;
+                            p3 = p1;
+                            p1 = n1;
+                            n1 = n3;
+                            k += 2;
+                        }
+                    }
+                    while k <= band_end {
+                        let k_off = k * row_step + col_off;
+                        let a = p1 + n1;
+                        $data[k_off] =
+                            ($data[k_off] as i32 - (((a << 3) + a - p3 + 16) >> 5)) as i16;
+                        p3 = p1;
+                        p1 = n1;
+                        n1 = 0;
+                        k += 2;
+                    }
+                }
+
+                band_start += COL_ROW_BAND;
+            }
+        }
+
+        // ── Prediction (odd logical rows: k = 1, 3, 5, ..., <= kmax) ─────────
+        if kmax >= 1 {
+            // k = 1 boundary row
+            {
+                let k_off = row_step;
+                if 2 <= kmax {
+                    let kp1_off = 2 * row_step;
+                    let mut ci = 0usize;
+                    while ci < simd_cols {
+                        let col_off = ci * $s;
+                        let vp = $load($data, col_off, $s);
+                        let vn = $load($data, kp1_off + col_off, $s);
+                        let cur = $load($data, k_off + col_off, $s);
+                        $store($data, k_off + col_off, $s, $predict_avg(cur, vp, vn));
+                        ci += 8;
+                    }
+                    while ci < num_cols {
+                        let col_off = ci * $s;
+                        let p = $data[col_off] as i32;
+                        let n = $data[kp1_off + col_off] as i32;
+                        let idx = k_off + col_off;
+                        $data[idx] = ($data[idx] as i32 + ((p + n + 1) >> 1)) as i16;
+                        ci += 1;
+                    }
+                } else {
+                    let mut ci = 0usize;
+                    while ci < simd_cols {
+                        let col_off = ci * $s;
+                        let vp = $load($data, col_off, $s);
+                        let cur = $load($data, k_off + col_off, $s);
+                        $store($data, k_off + col_off, $s, $add(cur, vp));
+                        ci += 8;
+                    }
+                    while ci < num_cols {
+                        let col_off = ci * $s;
+                        let p = $data[col_off] as i32;
+                        let idx = k_off + col_off;
+                        $data[idx] = ($data[idx] as i32 + p) as i16;
+                        ci += 1;
+                    }
+                }
+            }
+
+            // Inner odd rows: k = 3, 5, ..., <= border (only when kmax >= 6)
+            if kmax >= 6 {
+                let mut band_start = 3usize;
+                while band_start <= border {
+                    let band_end = (band_start + COL_ROW_BAND - 2).min(border);
+                    let mut col_tile = 0usize;
+                    while col_tile < simd_cols {
+                        let tile_end = (col_tile + COL_TILE_SIMD).min(simd_cols);
+                        let mut ci = col_tile;
+                        while ci < tile_end {
+                            let col_off = ci * $s;
+                            let mut vp3 = $load($data, (band_start - 3) * row_step + col_off, $s);
+                            let mut vp1 = $load($data, (band_start - 1) * row_step + col_off, $s);
+                            let mut vn1 = $load($data, (band_start + 1) * row_step + col_off, $s);
+                            let mut k = band_start;
+                            while k <= band_end {
+                                let k_off = k * row_step + col_off;
+                                let vn3 = $load($data, (k + 3) * row_step + col_off, $s);
+                                let cur = $load($data, k_off, $s);
+                                $store($data, k_off, $s, $predict_inner(cur, vp1, vn1, vp3, vn3));
+                                vp3 = vp1;
+                                vp1 = vn1;
+                                vn1 = vn3;
+                                k += 2;
+                            }
+                            ci += 8;
+                        }
+                        col_tile += COL_TILE_SIMD;
+                    }
+
+                    for ci in simd_cols..num_cols {
+                        let col_off = ci * $s;
+                        let mut p3 = $data[(band_start - 3) * row_step + col_off] as i32;
+                        let mut p1 = $data[(band_start - 1) * row_step + col_off] as i32;
+                        let mut n1 = $data[(band_start + 1) * row_step + col_off] as i32;
+                        let mut k = band_start;
+                        while k <= band_end {
+                            let k_off = k * row_step + col_off;
+                            let n3 = $data[(k + 3) * row_step + col_off] as i32;
+                            let a = p1 + n1;
+                            $data[k_off] =
+                                ($data[k_off] as i32 + (((a << 3) + a - (p3 + n3) + 8) >> 4))
+                                    as i16;
+                            p3 = p1;
+                            p1 = n1;
+                            n1 = n3;
+                            k += 2;
+                        }
+                    }
+
+                    band_start += COL_ROW_BAND;
+                }
+            }
+
+            // Odd tail rows: first odd k >= 3 and > border, up to <= kmax (at most 2 rows)
+            let mut k = ((border + 1) | 1).max(3);
+            while k <= kmax {
+                let km1_off = (k - 1) * row_step;
+                let k_off = k * row_step;
+                if k < kmax {
+                    let kp1_off = (k + 1) * row_step;
+                    let mut ci = 0usize;
+                    while ci < simd_cols {
+                        let col_off = ci * $s;
+                        let vp = $load($data, km1_off + col_off, $s);
+                        let vn = $load($data, kp1_off + col_off, $s);
+                        let cur = $load($data, k_off + col_off, $s);
+                        $store($data, k_off + col_off, $s, $predict_avg(cur, vp, vn));
+                        ci += 8;
+                    }
+                    while ci < num_cols {
+                        let col_off = ci * $s;
+                        let p = $data[km1_off + col_off] as i32;
+                        let n = $data[kp1_off + col_off] as i32;
+                        let idx = k_off + col_off;
+                        $data[idx] = ($data[idx] as i32 + ((p + n + 1) >> 1)) as i16;
+                        ci += 1;
+                    }
+                } else {
+                    let mut ci = 0usize;
+                    while ci < simd_cols {
+                        let col_off = ci * $s;
+                        let vp = $load($data, km1_off + col_off, $s);
+                        let cur = $load($data, k_off + col_off, $s);
+                        $store($data, k_off + col_off, $s, $add(cur, vp));
+                        ci += 8;
+                    }
+                    while ci < num_cols {
+                        let col_off = ci * $s;
+                        let p = $data[km1_off + col_off] as i32;
+                        let idx = k_off + col_off;
+                        $data[idx] = ($data[idx] as i32 + p) as i16;
+                        ci += 1;
+                    }
+                }
+                k += 2;
+            }
+        }
+    }};
+}
+
+#[inline(always)]
+fn add_wide(a: i32x8, b: i32x8) -> i32x8 {
+    a + b
+}
+
+pub(super) fn col_pass_wide(
+    data: &mut [i16],
+    width: usize,
+    height: usize,
+    stride: usize,
+    s: usize,
+    sd: usize,
+    use_simd: bool,
+) {
+    col_pass_body!(
+        data = data,
+        width = width,
+        height = height,
+        stride = stride,
+        s = s,
+        sd = sd,
+        use_simd = use_simd,
+        zero = i32x8::splat(0),
+        load = load8s,
+        store = store8s,
+        lift = lifting_even,
+        predict_inner = predict_inner,
+        predict_avg = predict_avg,
+        add = add_wide
+    );
+}
+
+/// Runtime-dispatched x86_64 AVX2 inverse wavelet transform.
+///
+/// Uses genuine 256-bit `__m256i` AVX2 intrinsics for the column pass (even on
+/// portable x86_64 builds without `-C target-feature=+avx2`) and invokes
+/// `row_pass_avx2_s1_row` directly at `s == 1`.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn inverse_wavelet_transform_from_avx2(
+    plane: &mut FlatPlane,
+    width: usize,
+    height: usize,
+    subsample: usize,
+    start_scale: usize,
+) {
+    use core::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn load8s_avx2(slice: &[i16], phys_off: usize, s: usize) -> __m256i {
+        if s == 1 {
+            let v16 = _mm_loadu_si128(slice.as_ptr().add(phys_off) as *const __m128i);
+            return _mm256_cvtepi16_epi32(v16);
+        }
+        if s == 2 && phys_off + 16 <= slice.len() {
+            let raw = _mm256_loadu_si256(slice.as_ptr().add(phys_off) as *const __m256i);
+            return _mm256_srai_epi32::<16>(_mm256_slli_epi32::<16>(raw));
+        }
+        let ptr = slice.as_ptr().add(phys_off);
+        _mm256_setr_epi32(
+            *ptr as i32,
+            *ptr.add(s) as i32,
+            *ptr.add(2 * s) as i32,
+            *ptr.add(3 * s) as i32,
+            *ptr.add(4 * s) as i32,
+            *ptr.add(5 * s) as i32,
+            *ptr.add(6 * s) as i32,
+            *ptr.add(7 * s) as i32,
+        )
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn store8s_avx2(slice: &mut [i16], phys_off: usize, s: usize, v: __m256i) {
+        if s == 1 {
+            let shuf = _mm256_setr_epi8(
+                0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 4, 5, 8, 9, 12, 13,
+                -1, -1, -1, -1, -1, -1, -1, -1,
+            );
+            let shuffled = _mm256_shuffle_epi8(v, shuf);
+            let permuted = _mm256_permute4x64_epi64::<0b00_00_10_00>(shuffled);
+            let result = _mm256_castsi256_si128(permuted);
+            _mm_storeu_si128(slice.as_mut_ptr().add(phys_off) as *mut __m128i, result);
+            return;
+        }
+        let a: [i32; 8] = core::mem::transmute(v);
+        let ptr = slice.as_mut_ptr().add(phys_off);
+        for (j, &val) in a.iter().enumerate() {
+            *ptr.add(j * s) = val as i16;
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn lifting_even_avx2(
+        cur: __m256i,
+        p1: __m256i,
+        n1: __m256i,
+        p3: __m256i,
+        n3: __m256i,
+    ) -> __m256i {
+        let a = _mm256_add_epi32(p1, n1);
+        let c = _mm256_add_epi32(p3, n3);
+        let nine_a = _mm256_add_epi32(_mm256_slli_epi32::<3>(a), a);
+        let delta = _mm256_srai_epi32::<5>(_mm256_sub_epi32(
+            _mm256_add_epi32(nine_a, _mm256_set1_epi32(16)),
+            c,
+        ));
+        _mm256_sub_epi32(cur, delta)
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn predict_inner_avx2(
+        cur: __m256i,
+        p1: __m256i,
+        n1: __m256i,
+        p3: __m256i,
+        n3: __m256i,
+    ) -> __m256i {
+        let a = _mm256_add_epi32(p1, n1);
+        let c = _mm256_add_epi32(p3, n3);
+        let nine_a = _mm256_add_epi32(_mm256_slli_epi32::<3>(a), a);
+        let delta = _mm256_srai_epi32::<4>(_mm256_sub_epi32(
+            _mm256_add_epi32(nine_a, _mm256_set1_epi32(8)),
+            c,
+        ));
+        _mm256_add_epi32(cur, delta)
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn predict_avg_avx2(cur: __m256i, p: __m256i, n: __m256i) -> __m256i {
+        let sum = _mm256_add_epi32(_mm256_add_epi32(p, n), _mm256_set1_epi32(1));
+        _mm256_add_epi32(cur, _mm256_srai_epi32::<1>(sum))
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn add_avx2(a: __m256i, b: __m256i) -> __m256i {
+        _mm256_add_epi32(a, b)
+    }
+
+    let stride = plane.stride;
+    let data = plane.data.as_mut_slice();
+    let mut s = start_scale;
+    let mut s_degree: u32 = start_scale.trailing_zeros();
+
+    while s >= subsample {
+        let sd = s_degree as usize;
+        let use_simd = s <= 4;
+
+        col_pass_body!(
+            data = data,
+            width = width,
+            height = height,
+            stride = stride,
+            s = s,
+            sd = sd,
+            use_simd = use_simd,
+            zero = _mm256_setzero_si256(),
+            load = load8s_avx2,
+            store = store8s_avx2,
+            lift = lifting_even_avx2,
+            predict_inner = predict_inner_avx2,
+            predict_avg = predict_avg_avx2,
+            add = add_avx2
+        );
+
+        if s == 1 {
+            for row in 0..height {
+                row_pass_avx2_s1_row(data, row * stride, width);
+            }
+        } else {
+            row_pass_inner(data, width, height, stride, s, sd, true);
+        }
+
+        s >>= 1;
+        s_degree = s_degree.saturating_sub(1);
+    }
+}
+
 pub(super) fn inverse_wavelet_transform(
     plane: &mut FlatPlane,
     width: usize,
@@ -950,381 +2149,25 @@ pub(super) fn inverse_wavelet_transform_from(
     subsample: usize,
     start_scale: usize,
 ) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if std::is_x86_feature_detected!("avx2") {
+        #[allow(unsafe_code)]
+        unsafe {
+            inverse_wavelet_transform_from_avx2(plane, width, height, subsample, start_scale);
+        }
+        return;
+    }
+
     let stride = plane.stride;
     let data = plane.data.as_mut_slice();
     let mut s = start_scale;
     let mut s_degree: u32 = start_scale.trailing_zeros();
 
-    let mut st0 = vec![0i32; width];
-    let mut st1 = vec![0i32; width];
-    let mut st2 = vec![0i32; width];
-
     while s >= subsample {
         let sd = s_degree as usize;
-
-        // Column pass SIMD: enabled for s=1,2,4 using stride-aware load8s/store8s.
-        // For s=2 the load uses vld2q_s16 (deinterleave even/odd), for s=4 vld4q_s16.
-        // The scalar else-branches below are now only reached for s>4 (s=8, s=16).
         let use_simd = s <= 4;
 
-        // ── Column pass (transposed) ──────────────────────────────────────────
-        {
-            let kmax = (height - 1) >> sd;
-            let border = kmax.saturating_sub(3);
-            let num_cols = width.div_ceil(s);
-            let simd_cols = if use_simd { num_cols / 8 * 8 } else { 0 };
-
-            // Lifting (even samples)
-            for v in &mut st0[..num_cols] {
-                *v = 0;
-            }
-            for v in &mut st1[..num_cols] {
-                *v = 0;
-            }
-            if kmax >= 1 {
-                let off = (1 << sd) * stride;
-                if use_simd {
-                    for ci in (0..simd_cols).step_by(8) {
-                        store8_i32(&mut st2, ci, load8s(data, off + ci * s, s));
-                    }
-                    for ci in simd_cols..num_cols {
-                        st2[ci] = data[off + ci * s] as i32;
-                    }
-                } else {
-                    for (ci, col) in (0..width).step_by(s).enumerate() {
-                        st2[ci] = data[off + col] as i32;
-                    }
-                }
-            } else {
-                for v in &mut st2[..num_cols] {
-                    *v = 0;
-                }
-            }
-
-            // Split even pass into: main (k+3 <= kmax → n3 always in-bounds) and
-            // tail (k+3 > kmax → n3 = 0), mirroring the odd pass structure.
-            // This hoists the `has_n3` branch out of the ci inner loop so that
-            // the hot path (≥97% of k-iterations) has no runtime conditional.
-            let mut k = 0usize;
-            // Main: n3 always available
-            while k + 3 <= kmax {
-                let k_off = (k << sd) * stride;
-                let n3_off = ((k + 3) << sd) * stride;
-                if use_simd {
-                    let mut ci = 0usize;
-                    while ci < simd_cols {
-                        let vp3 = load8_i32(&st0, ci);
-                        let vp1 = load8_i32(&st1, ci);
-                        let vn1 = load8_i32(&st2, ci);
-                        let vn3 = load8s(data, n3_off + ci * s, s);
-                        let cur = load8s(data, k_off + ci * s, s);
-                        store8s(
-                            data,
-                            k_off + ci * s,
-                            s,
-                            lifting_even(cur, vp1, vn1, vp3, vn3),
-                        );
-                        store8_i32(&mut st0, ci, vp1);
-                        store8_i32(&mut st1, ci, vn1);
-                        store8_i32(&mut st2, ci, vn3);
-                        ci += 8;
-                    }
-                    while ci < num_cols {
-                        let p3 = st0[ci];
-                        let p1 = st1[ci];
-                        let n1 = st2[ci];
-                        let n3 = data[n3_off + ci * s] as i32;
-                        let a = p1 + n1;
-                        let idx = k_off + ci * s;
-                        data[idx] =
-                            (data[idx] as i32 - (((a << 3) + a - (p3 + n3) + 16) >> 5)) as i16;
-                        st0[ci] = p1;
-                        st1[ci] = n1;
-                        st2[ci] = n3;
-                        ci += 1;
-                    }
-                } else {
-                    for (ci, col) in (0..width).step_by(s).enumerate() {
-                        let p3 = st0[ci];
-                        let p1 = st1[ci];
-                        let n1 = st2[ci];
-                        let n3 = data[n3_off + col] as i32;
-                        let a = p1 + n1;
-                        let c = p3 + n3;
-                        let idx = k_off + col;
-                        data[idx] = (data[idx] as i32 - (((a << 3) + a - c + 16) >> 5)) as i16;
-                        st0[ci] = p1;
-                        st1[ci] = n1;
-                        st2[ci] = n3;
-                    }
-                }
-                k += 2;
-            }
-            // Tail: k+3 > kmax → n3 = 0
-            while k <= kmax {
-                let k_off = (k << sd) * stride;
-                if use_simd {
-                    let zero8 = i32x8::splat(0);
-                    let mut ci = 0usize;
-                    while ci < simd_cols {
-                        let vp3 = load8_i32(&st0, ci);
-                        let vp1 = load8_i32(&st1, ci);
-                        let vn1 = load8_i32(&st2, ci);
-                        let cur = load8s(data, k_off + ci * s, s);
-                        store8s(
-                            data,
-                            k_off + ci * s,
-                            s,
-                            lifting_even(cur, vp1, vn1, vp3, zero8),
-                        );
-                        store8_i32(&mut st0, ci, vp1);
-                        store8_i32(&mut st1, ci, vn1);
-                        store8_i32(&mut st2, ci, zero8);
-                        ci += 8;
-                    }
-                    while ci < num_cols {
-                        let p3 = st0[ci];
-                        let p1 = st1[ci];
-                        let n1 = st2[ci];
-                        let a = p1 + n1;
-                        let idx = k_off + ci * s;
-                        data[idx] = (data[idx] as i32 - (((a << 3) + a - p3 + 16) >> 5)) as i16;
-                        st0[ci] = p1;
-                        st1[ci] = n1;
-                        st2[ci] = 0;
-                        ci += 1;
-                    }
-                } else {
-                    for (ci, col) in (0..width).step_by(s).enumerate() {
-                        let p3 = st0[ci];
-                        let p1 = st1[ci];
-                        let n1 = st2[ci];
-                        let a = p1 + n1;
-                        let idx = k_off + col;
-                        data[idx] = (data[idx] as i32 - (((a << 3) + a - p3 + 16) >> 5)) as i16;
-                        st0[ci] = p1;
-                        st1[ci] = n1;
-                        st2[ci] = 0;
-                    }
-                }
-                k += 2;
-            }
-
-            // Prediction (odd samples)
-            if kmax >= 1 {
-                // k = 1
-                let km1_off = 0;
-                let k_off = (1 << sd) * stride;
-
-                if 2 <= kmax {
-                    let kp1_off = (2 << sd) * stride;
-                    if use_simd {
-                        let mut ci = 0usize;
-                        while ci < simd_cols {
-                            let vp = load8s(data, km1_off + ci * s, s);
-                            let vn = load8s(data, kp1_off + ci * s, s);
-                            let cur = load8s(data, k_off + ci * s, s);
-                            store8s(data, k_off + ci * s, s, predict_avg(cur, vp, vn));
-                            store8_i32(&mut st0, ci, vp);
-                            store8_i32(&mut st1, ci, vn);
-                            ci += 8;
-                        }
-                        while ci < num_cols {
-                            let p = data[km1_off + ci * s] as i32;
-                            let n = data[kp1_off + ci * s] as i32;
-                            let idx = k_off + ci * s;
-                            data[idx] = (data[idx] as i32 + ((p + n + 1) >> 1)) as i16;
-                            st0[ci] = p;
-                            st1[ci] = n;
-                            ci += 1;
-                        }
-                    } else {
-                        for (ci, col) in (0..width).step_by(s).enumerate() {
-                            let p = data[km1_off + col] as i32;
-                            let n = data[kp1_off + col] as i32;
-                            let idx = k_off + col;
-                            data[idx] = (data[idx] as i32 + ((p + n + 1) >> 1)) as i16;
-                            st0[ci] = p;
-                            st1[ci] = n;
-                        }
-                    }
-                } else if use_simd {
-                    let mut ci = 0usize;
-                    while ci < simd_cols {
-                        let vp = load8s(data, km1_off + ci * s, s);
-                        let cur = load8s(data, k_off + ci * s, s);
-                        store8s(data, k_off + ci * s, s, cur + vp);
-                        store8_i32(&mut st0, ci, vp);
-                        ci += 8;
-                    }
-                    for v in &mut st1[..num_cols] {
-                        *v = 0;
-                    }
-                    while ci < num_cols {
-                        let p = data[km1_off + ci * s] as i32;
-                        let idx = k_off + ci * s;
-                        data[idx] = (data[idx] as i32 + p) as i16;
-                        st0[ci] = p;
-                        st1[ci] = 0;
-                        ci += 1;
-                    }
-                } else {
-                    for (ci, col) in (0..width).step_by(s).enumerate() {
-                        let p = data[km1_off + col] as i32;
-                        let idx = k_off + col;
-                        data[idx] = (data[idx] as i32 + p) as i16;
-                        st0[ci] = p;
-                        st1[ci] = 0;
-                    }
-                }
-
-                if kmax >= 4 {
-                    let off = (4 << sd) * stride;
-                    if use_simd {
-                        let mut ci = 0usize;
-                        while ci < simd_cols {
-                            store8_i32(&mut st2, ci, load8s(data, off + ci * s, s));
-                            ci += 8;
-                        }
-                        while ci < num_cols {
-                            st2[ci] = data[off + ci * s] as i32;
-                            ci += 1;
-                        }
-                    } else {
-                        for (ci, col) in (0..width).step_by(s).enumerate() {
-                            st2[ci] = data[off + col] as i32;
-                        }
-                    }
-                }
-
-                // k = 3, 5, ..., border
-                let mut k = 3usize;
-                while k <= border {
-                    let k_off = (k << sd) * stride;
-                    let n3_off = ((k + 3) << sd) * stride;
-
-                    if use_simd {
-                        let mut ci = 0usize;
-                        while ci < simd_cols {
-                            let vp3 = load8_i32(&st0, ci);
-                            let vp1 = load8_i32(&st1, ci);
-                            let vn1 = load8_i32(&st2, ci);
-                            let vn3 = load8s(data, n3_off + ci * s, s);
-                            let cur = load8s(data, k_off + ci * s, s);
-                            store8s(
-                                data,
-                                k_off + ci * s,
-                                s,
-                                predict_inner(cur, vp1, vn1, vp3, vn3),
-                            );
-                            store8_i32(&mut st0, ci, vp1);
-                            store8_i32(&mut st1, ci, vn1);
-                            store8_i32(&mut st2, ci, vn3);
-                            ci += 8;
-                        }
-                        while ci < num_cols {
-                            let p3 = st0[ci];
-                            let p1 = st1[ci];
-                            let n1 = st2[ci];
-                            let n3 = data[n3_off + ci * s] as i32;
-                            let a = p1 + n1;
-                            let idx = k_off + ci * s;
-                            data[idx] =
-                                (data[idx] as i32 + (((a << 3) + a - (p3 + n3) + 8) >> 4)) as i16;
-                            st0[ci] = p1;
-                            st1[ci] = n1;
-                            st2[ci] = n3;
-                            ci += 1;
-                        }
-                    } else {
-                        for (ci, col) in (0..width).step_by(s).enumerate() {
-                            let p3 = st0[ci];
-                            let p1 = st1[ci];
-                            let n1 = st2[ci];
-                            let n3 = data[n3_off + col] as i32;
-
-                            let a = p1 + n1;
-                            let idx = k_off + col;
-                            data[idx] =
-                                (data[idx] as i32 + (((a << 3) + a - (p3 + n3) + 8) >> 4)) as i16;
-
-                            st0[ci] = p1;
-                            st1[ci] = n1;
-                            st2[ci] = n3;
-                        }
-                    }
-                    k += 2;
-                }
-
-                // tail
-                while k <= kmax {
-                    let k_off = (k << sd) * stride;
-
-                    if k < kmax {
-                        if use_simd {
-                            let mut ci = 0usize;
-                            while ci < simd_cols {
-                                let vp = load8_i32(&st1, ci);
-                                let vn = load8_i32(&st2, ci);
-                                let cur = load8s(data, k_off + ci * s, s);
-                                store8s(data, k_off + ci * s, s, predict_avg(cur, vp, vn));
-                                store8_i32(&mut st1, ci, vn);
-                                store8_i32(&mut st2, ci, i32x8::splat(0));
-                                ci += 8;
-                            }
-                            while ci < num_cols {
-                                let p = st1[ci];
-                                let n = st2[ci];
-                                let idx = k_off + ci * s;
-                                data[idx] = (data[idx] as i32 + ((p + n + 1) >> 1)) as i16;
-                                st1[ci] = n;
-                                st2[ci] = 0;
-                                ci += 1;
-                            }
-                        } else {
-                            for (ci, col) in (0..width).step_by(s).enumerate() {
-                                let p = st1[ci];
-                                let n = st2[ci];
-                                let idx = k_off + col;
-                                data[idx] = (data[idx] as i32 + ((p + n + 1) >> 1)) as i16;
-                                st1[ci] = n;
-                                st2[ci] = 0;
-                            }
-                        }
-                    } else if use_simd {
-                        let mut ci = 0usize;
-                        while ci < simd_cols {
-                            let vp = load8_i32(&st1, ci);
-                            let cur = load8s(data, k_off + ci * s, s);
-                            store8s(data, k_off + ci * s, s, cur + vp);
-                            store8_i32(&mut st1, ci, load8_i32(&st2, ci));
-                            store8_i32(&mut st2, ci, i32x8::splat(0));
-                            ci += 8;
-                        }
-                        while ci < num_cols {
-                            let p = st1[ci];
-                            let idx = k_off + ci * s;
-                            data[idx] = (data[idx] as i32 + p) as i16;
-                            st1[ci] = st2[ci];
-                            st2[ci] = 0;
-                            ci += 1;
-                        }
-                    } else {
-                        for (ci, col) in (0..width).step_by(s).enumerate() {
-                            let p = st1[ci];
-                            let idx = k_off + col;
-                            data[idx] = (data[idx] as i32 + p) as i16;
-                            st1[ci] = st2[ci];
-                            st2[ci] = 0;
-                        }
-                    }
-                    k += 2;
-                }
-            }
-        }
-
-        // ── Row pass ─────────────────────────────────────────────────────────
-        // Row pass SIMD works for any s — always enable it.
+        col_pass_wide(data, width, height, stride, s, sd, use_simd);
         row_pass_inner(data, width, height, stride, s, sd, true);
 
         s >>= 1;

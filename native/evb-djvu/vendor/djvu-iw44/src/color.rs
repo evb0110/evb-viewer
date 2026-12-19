@@ -78,6 +78,16 @@ pub(super) fn ycbcr_row_from_i16(y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u
             return;
         }
     }
+    // Baseline SSE2 (mandatory on x86_64, no `std` required) avoids allocating
+    // three per-row Vec<i32> buffers on non-AVX2 hosts.
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            ycbcr_sse2_raw(y.as_ptr(), cb.as_ptr(), cr.as_ptr(), out.as_mut_ptr(), w);
+        }
+        return;
+    }
     // WASM simd128 is compile-time only; no runtime detection.
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -151,6 +161,20 @@ pub(super) fn ycbcr_row_from_i16_half(
             }
             return;
         }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            ycbcr_sse2_raw_half(
+                y.as_ptr(),
+                cb_half.as_ptr(),
+                cr_half.as_ptr(),
+                out.as_mut_ptr(),
+                w,
+            );
+        }
+        return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -841,5 +865,615 @@ pub(super) unsafe fn ycbcr_neon(
         *outp.add(col * 4 + 1) = (t3 - (t2 >> 1)).clamp(0, 255) as u8;
         *outp.add(col * 4 + 2) = (t3 + (b << 1)).clamp(0, 255) as u8;
         *outp.add(col * 4 + 3) = 255;
+    }
+}
+
+/// x86_64 SSE2 fused normalize + YCbCr→RGBA from raw i16 plane data (non-chroma-half).
+///
+/// 8 pixels per iteration, zero heap allocations. Mirrors `ycbcr_avx2_raw` and
+/// `ycbcr_simd128_raw` using pure baseline SSE2 instructions.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+pub(super) unsafe fn ycbcr_sse2_raw(
+    yp: *const i16,
+    cbp: *const i16,
+    crp: *const i16,
+    outp: *mut u8,
+    w: usize,
+) {
+    use core::arch::x86_64::*;
+    let n_min = _mm_set1_epi16(-128);
+    let n_max = _mm_set1_epi16(127);
+    let c128 = _mm_set1_epi16(128);
+    let one = _mm_set1_epi16(1);
+    let alpha = _mm_set1_epi8(-1i8);
+    let zero = _mm_setzero_si128();
+
+    let full8 = w / 8;
+    for i in 0..full8 {
+        let off = i * 8;
+        let load_norm_clamp = |p: *const i16| -> __m128i {
+            let v = _mm_loadu_si128(p as *const __m128i);
+            let high = _mm_srai_epi16::<6>(v);
+            let bit5 = _mm_and_si128(_mm_srli_epi16::<5>(v), one);
+            let n = _mm_add_epi16(high, bit5);
+            _mm_max_epi16(_mm_min_epi16(n, n_max), n_min)
+        };
+        let yc = load_norm_clamp(yp.add(off));
+        let cbc = load_norm_clamp(cbp.add(off));
+        let crc = load_norm_clamp(crp.add(off));
+
+        let y128 = _mm_add_epi16(yc, c128);
+        let t2 = _mm_add_epi16(crc, _mm_srai_epi16::<1>(crc));
+        let t3 = _mm_sub_epi16(y128, _mm_srai_epi16::<2>(cbc));
+        let r16 = _mm_add_epi16(y128, t2);
+        let g16 = _mm_sub_epi16(t3, _mm_srai_epi16::<1>(t2));
+        let b16 = _mm_add_epi16(t3, _mm_slli_epi16::<1>(cbc));
+
+        let r8 = _mm_packus_epi16(r16, zero);
+        let g8 = _mm_packus_epi16(g16, zero);
+        let b8 = _mm_packus_epi16(b16, zero);
+
+        let rg = _mm_unpacklo_epi8(r8, g8);
+        let ba = _mm_unpacklo_epi8(b8, alpha);
+        let rgba0 = _mm_unpacklo_epi16(rg, ba);
+        let rgba1 = _mm_unpackhi_epi16(rg, ba);
+
+        let dst = outp.add(off * 4) as *mut __m128i;
+        _mm_storeu_si128(dst, rgba0);
+        _mm_storeu_si128(dst.add(1), rgba1);
+    }
+    for col in (full8 * 8)..w {
+        let y = normalize(*yp.add(col));
+        let b = normalize(*cbp.add(col));
+        let r = normalize(*crp.add(col));
+        let t2 = r + (r >> 1);
+        let t3 = y + 128 - (b >> 2);
+        *outp.add(col * 4) = (y + 128 + t2).clamp(0, 255) as u8;
+        *outp.add(col * 4 + 1) = (t3 - (t2 >> 1)).clamp(0, 255) as u8;
+        *outp.add(col * 4 + 2) = (t3 + (b << 1)).clamp(0, 255) as u8;
+        *outp.add(col * 4 + 3) = 255;
+    }
+}
+
+/// x86_64 SSE2 fused normalize + YCbCr→RGBA from raw i16 plane data (chroma-half).
+///
+/// 8 luma + 4 chroma samples per iteration, zero heap allocations.
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+pub(super) unsafe fn ycbcr_sse2_raw_half(
+    yp: *const i16,
+    cbp: *const i16,
+    crp: *const i16,
+    outp: *mut u8,
+    w: usize,
+) {
+    use core::arch::x86_64::*;
+    let n_min = _mm_set1_epi16(-128);
+    let n_max = _mm_set1_epi16(127);
+    let c128 = _mm_set1_epi16(128);
+    let one = _mm_set1_epi16(1);
+    let alpha = _mm_set1_epi8(-1i8);
+    let zero = _mm_setzero_si128();
+
+    let norm_clamp = |v: __m128i| -> __m128i {
+        let high = _mm_srai_epi16::<6>(v);
+        let bit5 = _mm_and_si128(_mm_srli_epi16::<5>(v), one);
+        let n = _mm_add_epi16(high, bit5);
+        _mm_max_epi16(_mm_min_epi16(n, n_max), n_min)
+    };
+
+    let full8 = w / 8;
+    for i in 0..full8 {
+        let off = i * 8;
+        let c_off = i * 4;
+        let yc = norm_clamp(_mm_loadu_si128(yp.add(off) as *const __m128i));
+
+        let cb4 = norm_clamp(_mm_loadl_epi64(cbp.add(c_off) as *const __m128i));
+        let cr4 = norm_clamp(_mm_loadl_epi64(crp.add(c_off) as *const __m128i));
+        let cbc = _mm_unpacklo_epi16(cb4, cb4);
+        let crc = _mm_unpacklo_epi16(cr4, cr4);
+
+        let y128 = _mm_add_epi16(yc, c128);
+        let t2 = _mm_add_epi16(crc, _mm_srai_epi16::<1>(crc));
+        let t3 = _mm_sub_epi16(y128, _mm_srai_epi16::<2>(cbc));
+        let r16 = _mm_add_epi16(y128, t2);
+        let g16 = _mm_sub_epi16(t3, _mm_srai_epi16::<1>(t2));
+        let b16 = _mm_add_epi16(t3, _mm_slli_epi16::<1>(cbc));
+
+        let r8 = _mm_packus_epi16(r16, zero);
+        let g8 = _mm_packus_epi16(g16, zero);
+        let b8 = _mm_packus_epi16(b16, zero);
+
+        let rg = _mm_unpacklo_epi8(r8, g8);
+        let ba = _mm_unpacklo_epi8(b8, alpha);
+        let rgba0 = _mm_unpacklo_epi16(rg, ba);
+        let rgba1 = _mm_unpackhi_epi16(rg, ba);
+
+        let dst = outp.add(off * 4) as *mut __m128i;
+        _mm_storeu_si128(dst, rgba0);
+        _mm_storeu_si128(dst.add(1), rgba1);
+    }
+    for col in (full8 * 8)..w {
+        let y = normalize(*yp.add(col));
+        let b = normalize(*cbp.add(col / 2));
+        let r = normalize(*crp.add(col / 2));
+        let t2 = r + (r >> 1);
+        let t3 = y + 128 - (b >> 2);
+        *outp.add(col * 4) = (y + 128 + t2).clamp(0, 255) as u8;
+        *outp.add(col * 4 + 1) = (t3 - (t2 >> 1)).clamp(0, 255) as u8;
+        *outp.add(col * 4 + 2) = (t3 + (b << 1)).clamp(0, 255) as u8;
+        *outp.add(col * 4 + 3) = 255;
+    }
+}
+
+// ---- SIMD grayscale row conversion (to_gray8 & grayscale to_rgb) ------------
+//
+// For any raw wavelet sample `v: i16`, `r = ((v as i32) + 32) >> 6` lies in
+// `[-512, 512]` (fits in i16 without overflow).
+// - Color luma (`is_color == true`):  clamp(r + 128, 0, 255) == clamp(normalize(v) + 128, 0, 255)
+// - Grayscale (`is_color == false`):  clamp(127 - r, 0, 255) == (127 - normalize(v)) as u8
+// Signed-i16 → unsigned-u8 saturating narrow performs the exact [0, 255] clamp
+// in one instruction on NEON, AVX2, SSE2, and WASM simd128.
+
+/// Convert a contiguous row of raw `i16` Y samples to 8-bit grayscale bytes.
+#[inline]
+pub(super) fn y_row_to_gray8_with_avx2(y: &[i16], out: &mut [u8], is_color: bool, _use_avx2: bool) {
+    debug_assert_eq!(y.len(), out.len());
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            y_row_to_gray8_neon(y.as_ptr(), out.as_mut_ptr(), y.len(), is_color);
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    {
+        if _use_avx2 {
+            #[allow(unsafe_code)]
+            unsafe {
+                y_row_to_gray8_avx2(y.as_ptr(), out.as_mut_ptr(), y.len(), is_color);
+            }
+            return;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            y_row_to_gray8_sse2(y.as_ptr(), out.as_mut_ptr(), y.len(), is_color);
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            y_row_to_gray8_simd128(y.as_ptr(), out.as_mut_ptr(), y.len(), is_color);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    y_row_to_gray8_scalar(y, out, is_color);
+}
+
+#[inline]
+pub(super) fn y_row_to_gray8_scalar(y: &[i16], out: &mut [u8], is_color: bool) {
+    if is_color {
+        for (&v, d) in y.iter().zip(out.iter_mut()) {
+            *d = (normalize(v) + 128).clamp(0, 255) as u8;
+        }
+    } else {
+        for (&v, d) in y.iter().zip(out.iter_mut()) {
+            *d = (127 - normalize(v)) as u8;
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn y_row_to_gray8_neon(yp: *const i16, outp: *mut u8, w: usize, is_color: bool) {
+    use core::arch::aarch64::*;
+    let full16 = w / 16;
+    if is_color {
+        let c128 = vdupq_n_s16(128);
+        for i in 0..full16 {
+            let off = i * 16;
+            let r0 = vaddq_s16(vrshrq_n_s16::<6>(vld1q_s16(yp.add(off))), c128);
+            let r1 = vaddq_s16(vrshrq_n_s16::<6>(vld1q_s16(yp.add(off + 8))), c128);
+            let packed = vcombine_u8(vqmovun_s16(r0), vqmovun_s16(r1));
+            vst1q_u8(outp.add(off), packed);
+        }
+        for col in (full16 * 16)..w {
+            *outp.add(col) = (normalize(*yp.add(col)) + 128).clamp(0, 255) as u8;
+        }
+    } else {
+        let c127 = vdupq_n_s16(127);
+        for i in 0..full16 {
+            let off = i * 16;
+            let r0 = vsubq_s16(c127, vrshrq_n_s16::<6>(vld1q_s16(yp.add(off))));
+            let r1 = vsubq_s16(c127, vrshrq_n_s16::<6>(vld1q_s16(yp.add(off + 8))));
+            let packed = vcombine_u8(vqmovun_s16(r0), vqmovun_s16(r1));
+            vst1q_u8(outp.add(off), packed);
+        }
+        for col in (full16 * 16)..w {
+            *outp.add(col) = (127 - normalize(*yp.add(col))) as u8;
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn y_row_to_gray8_avx2(yp: *const i16, outp: *mut u8, w: usize, is_color: bool) {
+    use core::arch::x86_64::*;
+    let one = _mm256_set1_epi16(1);
+    let full32 = w / 32;
+    if is_color {
+        let c128 = _mm256_set1_epi16(128);
+        for i in 0..full32 {
+            let off = i * 32;
+            let v0 = _mm256_loadu_si256(yp.add(off) as *const __m256i);
+            let v1 = _mm256_loadu_si256(yp.add(off + 16) as *const __m256i);
+            let r0 = _mm256_add_epi16(
+                _mm256_add_epi16(
+                    _mm256_srai_epi16::<6>(v0),
+                    _mm256_and_si256(_mm256_srli_epi16::<5>(v0), one),
+                ),
+                c128,
+            );
+            let r1 = _mm256_add_epi16(
+                _mm256_add_epi16(
+                    _mm256_srai_epi16::<6>(v1),
+                    _mm256_and_si256(_mm256_srli_epi16::<5>(v1), one),
+                ),
+                c128,
+            );
+            let packed = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(r0, r1));
+            _mm256_storeu_si256(outp.add(off) as *mut __m256i, packed);
+        }
+        for col in (full32 * 32)..w {
+            *outp.add(col) = (normalize(*yp.add(col)) + 128).clamp(0, 255) as u8;
+        }
+    } else {
+        let c127 = _mm256_set1_epi16(127);
+        for i in 0..full32 {
+            let off = i * 32;
+            let v0 = _mm256_loadu_si256(yp.add(off) as *const __m256i);
+            let v1 = _mm256_loadu_si256(yp.add(off + 16) as *const __m256i);
+            let r0 = _mm256_sub_epi16(
+                c127,
+                _mm256_add_epi16(
+                    _mm256_srai_epi16::<6>(v0),
+                    _mm256_and_si256(_mm256_srli_epi16::<5>(v0), one),
+                ),
+            );
+            let r1 = _mm256_sub_epi16(
+                c127,
+                _mm256_add_epi16(
+                    _mm256_srai_epi16::<6>(v1),
+                    _mm256_and_si256(_mm256_srli_epi16::<5>(v1), one),
+                ),
+            );
+            let packed = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(r0, r1));
+            _mm256_storeu_si256(outp.add(off) as *mut __m256i, packed);
+        }
+        for col in (full32 * 32)..w {
+            *outp.add(col) = (127 - normalize(*yp.add(col))) as u8;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+pub(super) unsafe fn y_row_to_gray8_sse2(yp: *const i16, outp: *mut u8, w: usize, is_color: bool) {
+    use core::arch::x86_64::*;
+    let one = _mm_set1_epi16(1);
+    let full16 = w / 16;
+    if is_color {
+        let c128 = _mm_set1_epi16(128);
+        for i in 0..full16 {
+            let off = i * 16;
+            let v0 = _mm_loadu_si128(yp.add(off) as *const __m128i);
+            let v1 = _mm_loadu_si128(yp.add(off + 8) as *const __m128i);
+            let r0 = _mm_add_epi16(
+                _mm_add_epi16(
+                    _mm_srai_epi16::<6>(v0),
+                    _mm_and_si128(_mm_srli_epi16::<5>(v0), one),
+                ),
+                c128,
+            );
+            let r1 = _mm_add_epi16(
+                _mm_add_epi16(
+                    _mm_srai_epi16::<6>(v1),
+                    _mm_and_si128(_mm_srli_epi16::<5>(v1), one),
+                ),
+                c128,
+            );
+            _mm_storeu_si128(outp.add(off) as *mut __m128i, _mm_packus_epi16(r0, r1));
+        }
+        for col in (full16 * 16)..w {
+            *outp.add(col) = (normalize(*yp.add(col)) + 128).clamp(0, 255) as u8;
+        }
+    } else {
+        let c127 = _mm_set1_epi16(127);
+        for i in 0..full16 {
+            let off = i * 16;
+            let v0 = _mm_loadu_si128(yp.add(off) as *const __m128i);
+            let v1 = _mm_loadu_si128(yp.add(off + 8) as *const __m128i);
+            let r0 = _mm_sub_epi16(
+                c127,
+                _mm_add_epi16(
+                    _mm_srai_epi16::<6>(v0),
+                    _mm_and_si128(_mm_srli_epi16::<5>(v0), one),
+                ),
+            );
+            let r1 = _mm_sub_epi16(
+                c127,
+                _mm_add_epi16(
+                    _mm_srai_epi16::<6>(v1),
+                    _mm_and_si128(_mm_srli_epi16::<5>(v1), one),
+                ),
+            );
+            _mm_storeu_si128(outp.add(off) as *mut __m128i, _mm_packus_epi16(r0, r1));
+        }
+        for col in (full16 * 16)..w {
+            *outp.add(col) = (127 - normalize(*yp.add(col))) as u8;
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn y_row_to_gray8_simd128(
+    yp: *const i16,
+    outp: *mut u8,
+    w: usize,
+    is_color: bool,
+) {
+    use core::arch::wasm32::*;
+    let one = i16x8_splat(1);
+    let full16 = w / 16;
+    if is_color {
+        let c128 = i16x8_splat(128);
+        for i in 0..full16 {
+            let off = i * 16;
+            let v0 = v128_load(yp.add(off) as *const v128);
+            let v1 = v128_load(yp.add(off + 8) as *const v128);
+            let r0 = i16x8_add(
+                i16x8_add(i16x8_shr(v0, 6), v128_and(u16x8_shr(v0, 5), one)),
+                c128,
+            );
+            let r1 = i16x8_add(
+                i16x8_add(i16x8_shr(v1, 6), v128_and(u16x8_shr(v1, 5), one)),
+                c128,
+            );
+            v128_store(outp.add(off) as *mut v128, u8x16_narrow_i16x8(r0, r1));
+        }
+        for col in (full16 * 16)..w {
+            *outp.add(col) = (normalize(*yp.add(col)) + 128).clamp(0, 255) as u8;
+        }
+    } else {
+        let c127 = i16x8_splat(127);
+        for i in 0..full16 {
+            let off = i * 16;
+            let v0 = v128_load(yp.add(off) as *const v128);
+            let v1 = v128_load(yp.add(off + 8) as *const v128);
+            let r0 = i16x8_sub(
+                c127,
+                i16x8_add(i16x8_shr(v0, 6), v128_and(u16x8_shr(v0, 5), one)),
+            );
+            let r1 = i16x8_sub(
+                c127,
+                i16x8_add(i16x8_shr(v1, 6), v128_and(u16x8_shr(v1, 5), one)),
+            );
+            v128_store(outp.add(off) as *mut v128, u8x16_narrow_i16x8(r0, r1));
+        }
+        for col in (full16 * 16)..w {
+            *outp.add(col) = (127 - normalize(*yp.add(col))) as u8;
+        }
+    }
+}
+
+/// Convert a contiguous row of raw grayscale `i16` Y samples to RGBA `[g, g, g, 255]`.
+#[inline]
+pub(super) fn y_row_to_gray_rgba_with_avx2(y: &[i16], out: &mut [u8], _use_avx2: bool) {
+    debug_assert_eq!(out.len(), y.len() * 4);
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            y_row_to_gray_rgba_neon(y.as_ptr(), out.as_mut_ptr(), y.len());
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    {
+        if _use_avx2 {
+            #[allow(unsafe_code)]
+            unsafe {
+                y_row_to_gray_rgba_avx2(y.as_ptr(), out.as_mut_ptr(), y.len());
+            }
+            return;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            y_row_to_gray_rgba_sse2(y.as_ptr(), out.as_mut_ptr(), y.len());
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        #[allow(unsafe_code)]
+        unsafe {
+            y_row_to_gray_rgba_simd128(y.as_ptr(), out.as_mut_ptr(), y.len());
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    y_row_to_gray_rgba_scalar(y, out);
+}
+
+#[inline]
+pub(super) fn y_row_to_gray_rgba_scalar(y: &[i16], out: &mut [u8]) {
+    for (&v, px) in y.iter().zip(out.chunks_exact_mut(4)) {
+        let g = (127 - normalize(v)) as u8;
+        px[0] = g;
+        px[1] = g;
+        px[2] = g;
+        px[3] = 255;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn y_row_to_gray_rgba_neon(yp: *const i16, outp: *mut u8, w: usize) {
+    use core::arch::aarch64::*;
+    let c127 = vdupq_n_s16(127);
+    let alpha = vdupq_n_u8(255);
+    let full16 = w / 16;
+    for i in 0..full16 {
+        let off = i * 16;
+        let r0 = vsubq_s16(c127, vrshrq_n_s16::<6>(vld1q_s16(yp.add(off))));
+        let r1 = vsubq_s16(c127, vrshrq_n_s16::<6>(vld1q_s16(yp.add(off + 8))));
+        let g = vcombine_u8(vqmovun_s16(r0), vqmovun_s16(r1));
+        vst4q_u8(outp.add(off * 4), uint8x16x4_t(g, g, g, alpha));
+    }
+    for col in (full16 * 16)..w {
+        let g = (127 - normalize(*yp.add(col))) as u8;
+        let p = outp.add(col * 4);
+        *p = g;
+        *p.add(1) = g;
+        *p.add(2) = g;
+        *p.add(3) = 255;
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn y_row_to_gray_rgba_avx2(yp: *const i16, outp: *mut u8, w: usize) {
+    use core::arch::x86_64::*;
+    let one = _mm256_set1_epi16(1);
+    let c127 = _mm256_set1_epi16(127);
+    let alpha = _mm_set1_epi8(-1i8);
+    let full16 = w / 16;
+    for i in 0..full16 {
+        let off = i * 16;
+        let v = _mm256_loadu_si256(yp.add(off) as *const __m256i);
+        let r = _mm256_sub_epi16(
+            c127,
+            _mm256_add_epi16(
+                _mm256_srai_epi16::<6>(v),
+                _mm256_and_si256(_mm256_srli_epi16::<5>(v), one),
+            ),
+        );
+        let g = _mm_packus_epi16(_mm256_castsi256_si128(r), _mm256_extracti128_si256::<1>(r));
+        let gg_lo = _mm_unpacklo_epi8(g, g);
+        let gg_hi = _mm_unpackhi_epi8(g, g);
+        let ga_lo = _mm_unpacklo_epi8(g, alpha);
+        let ga_hi = _mm_unpackhi_epi8(g, alpha);
+        let dst = outp.add(off * 4) as *mut __m128i;
+        _mm_storeu_si128(dst, _mm_unpacklo_epi16(gg_lo, ga_lo));
+        _mm_storeu_si128(dst.add(1), _mm_unpackhi_epi16(gg_lo, ga_lo));
+        _mm_storeu_si128(dst.add(2), _mm_unpacklo_epi16(gg_hi, ga_hi));
+        _mm_storeu_si128(dst.add(3), _mm_unpackhi_epi16(gg_hi, ga_hi));
+    }
+    for col in (full16 * 16)..w {
+        let g = (127 - normalize(*yp.add(col))) as u8;
+        let p = outp.add(col * 4);
+        *p = g;
+        *p.add(1) = g;
+        *p.add(2) = g;
+        *p.add(3) = 255;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+pub(super) unsafe fn y_row_to_gray_rgba_sse2(yp: *const i16, outp: *mut u8, w: usize) {
+    use core::arch::x86_64::*;
+    let one = _mm_set1_epi16(1);
+    let c127 = _mm_set1_epi16(127);
+    let alpha = _mm_set1_epi8(-1i8);
+    let full16 = w / 16;
+    for i in 0..full16 {
+        let off = i * 16;
+        let v0 = _mm_loadu_si128(yp.add(off) as *const __m128i);
+        let v1 = _mm_loadu_si128(yp.add(off + 8) as *const __m128i);
+        let r0 = _mm_sub_epi16(
+            c127,
+            _mm_add_epi16(
+                _mm_srai_epi16::<6>(v0),
+                _mm_and_si128(_mm_srli_epi16::<5>(v0), one),
+            ),
+        );
+        let r1 = _mm_sub_epi16(
+            c127,
+            _mm_add_epi16(
+                _mm_srai_epi16::<6>(v1),
+                _mm_and_si128(_mm_srli_epi16::<5>(v1), one),
+            ),
+        );
+        let g = _mm_packus_epi16(r0, r1);
+        let gg_lo = _mm_unpacklo_epi8(g, g);
+        let gg_hi = _mm_unpackhi_epi8(g, g);
+        let ga_lo = _mm_unpacklo_epi8(g, alpha);
+        let ga_hi = _mm_unpackhi_epi8(g, alpha);
+        let dst = outp.add(off * 4) as *mut __m128i;
+        _mm_storeu_si128(dst, _mm_unpacklo_epi16(gg_lo, ga_lo));
+        _mm_storeu_si128(dst.add(1), _mm_unpackhi_epi16(gg_lo, ga_lo));
+        _mm_storeu_si128(dst.add(2), _mm_unpacklo_epi16(gg_hi, ga_hi));
+        _mm_storeu_si128(dst.add(3), _mm_unpackhi_epi16(gg_hi, ga_hi));
+    }
+    for col in (full16 * 16)..w {
+        let g = (127 - normalize(*yp.add(col))) as u8;
+        let p = outp.add(col * 4);
+        *p = g;
+        *p.add(1) = g;
+        *p.add(2) = g;
+        *p.add(3) = 255;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "simd128")]
+pub(super) unsafe fn y_row_to_gray_rgba_simd128(yp: *const i16, outp: *mut u8, w: usize) {
+    use core::arch::wasm32::*;
+    let one = i16x8_splat(1);
+    let c127 = i16x8_splat(127);
+    let alpha_src = i16x8_splat(255);
+    let full8 = w / 8;
+    for i in 0..full8 {
+        let off = i * 8;
+        let v = v128_load(yp.add(off) as *const v128);
+        let r = i16x8_sub(
+            c127,
+            i16x8_add(i16x8_shr(v, 6), v128_and(u16x8_shr(v, 5), one)),
+        );
+        // Lanes 0..7 hold g[0..7], lanes 8..15 hold 255.
+        let v_ga = u8x16_narrow_i16x8(r, alpha_src);
+        let out0 = i8x16_shuffle::<0, 0, 0, 8, 1, 1, 1, 9, 2, 2, 2, 10, 3, 3, 3, 11>(v_ga, v_ga);
+        let out1 = i8x16_shuffle::<4, 4, 4, 12, 5, 5, 5, 13, 6, 6, 6, 14, 7, 7, 7, 15>(v_ga, v_ga);
+        v128_store(outp.add(off * 4) as *mut v128, out0);
+        v128_store(outp.add(off * 4 + 16) as *mut v128, out1);
+    }
+    for col in (full8 * 8)..w {
+        let g = (127 - normalize(*yp.add(col))) as u8;
+        let p = outp.add(col * 4);
+        *p = g;
+        *p.add(1) = g;
+        *p.add(2) = g;
+        *p.add(3) = 255;
     }
 }

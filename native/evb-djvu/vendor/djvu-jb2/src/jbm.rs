@@ -46,6 +46,7 @@ impl Jbm {
     }
 
     /// Return the pixel value at (row, col); out-of-bounds → 0.
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn get(&self, row: i32, col: i32) -> u8 {
         if row < 0 || row >= self.height || col < 0 || col >= self.width {
@@ -57,6 +58,7 @@ impl Jbm {
     }
 
     /// Set pixel at (row, col) to black (1). Caller must ensure in-bounds.
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn set_black(&mut self, row: usize, col: usize) {
         let stride = self.stride();
@@ -111,10 +113,18 @@ impl Jbm {
             let right_has =
                 (0..h).any(|r| (data[r * stride + last_col / 8] & (0x80u8 >> (last_col & 7))) != 0);
             if top_has && bot_has && left_has && right_has {
-                // Already tight — return self directly without copying.
-                // Pre-allocate the pool with the same capacity so the next
-                // new_from_pool call can reuse it without a realloc.
-                *pool = Vec::with_capacity(self.data.len());
+                // Already tight — avoid trapping an oversized pooled buffer
+                // inside `dict` forever: copy exact bytes into a tight Vec and
+                // return the large backing buffer to `pool`.
+                if self.data.capacity() > self.data.len() * 2 + 64 {
+                    let tight = self.data.clone();
+                    *pool = self.data;
+                    return Jbm {
+                        width: self.width,
+                        height: self.height,
+                        data: tight,
+                    };
+                }
                 return self;
             }
         }
@@ -176,15 +186,43 @@ impl Jbm {
         let nw = max_col - min_col + 1;
         let nh = max_row - min_row + 1;
         let mut out = Jbm::new(nw, nh);
+        let out_stride = out.stride();
+        let src_byte_off = (min_col as usize) / 8;
+        let bit_off = (min_col as usize) & 7;
+        let rem = (nw as usize) & 7;
+        let last_mask = if rem == 0 {
+            0xffu8
+        } else {
+            0xffu8 << (8 - rem)
+        };
 
-        for row in min_row..=max_row {
-            for col in min_col..=max_col {
-                let src_byte = self.data[row as usize * stride + (col as usize / 8)];
-                if (src_byte >> (7 - (col as usize & 7))) & 1 != 0 {
-                    let out_row = (row - min_row) as usize;
-                    let out_col = (col - min_col) as usize;
-                    out.set_black(out_row, out_col);
+        if bit_off == 0 {
+            for out_row in 0..nh as usize {
+                let src_row = &self.data[(min_row as usize + out_row) * stride
+                    ..(min_row as usize + out_row + 1) * stride];
+                let dst_row = &mut out.data[out_row * out_stride..(out_row + 1) * out_stride];
+                dst_row.copy_from_slice(&src_row[src_byte_off..src_byte_off + out_stride]);
+                dst_row[out_stride - 1] &= last_mask;
+            }
+        } else {
+            let lshift = bit_off as u32;
+            let rshift = 8 - lshift;
+            let last = out_stride - 1;
+            for out_row in 0..nh as usize {
+                let src_row = &self.data[(min_row as usize + out_row) * stride
+                    ..(min_row as usize + out_row + 1) * stride];
+                let dst_row = &mut out.data[out_row * out_stride..(out_row + 1) * out_stride];
+                for i in 0..last {
+                    dst_row[i] = (src_row[src_byte_off + i] << lshift)
+                        | (src_row[src_byte_off + i + 1] >> rshift);
                 }
+                let hi = src_row[src_byte_off + last] << lshift;
+                let lo = if src_byte_off + last + 1 < stride {
+                    src_row[src_byte_off + last + 1] >> rshift
+                } else {
+                    0
+                };
+                dst_row[last] = (hi | lo) & last_mask;
             }
         }
         out

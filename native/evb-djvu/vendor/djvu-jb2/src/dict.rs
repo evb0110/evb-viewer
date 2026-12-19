@@ -84,9 +84,9 @@ pub(super) fn decode_dictionary_with_pool(
     let mut comment_length_ctx = NumContext::new();
     let mut comment_octet_ctx = NumContext::new();
 
-    let mut direct_bitmap_ctx = [0u8; 1024];
-    let mut refinement_bitmap_ctx = [0u8; 2048];
-    let mut refinement_bitmap_ctx_p = [0x8000u16; 2048];
+    let mut direct_bitmap_ctx = [INIT_CTX_ENTRY; 1024];
+    let mut refinement_bitmap_ctx = [INIT_CTX_ENTRY; 2048];
+    let mut scratch = RowScratch::new();
     let mut total_sym_pixels = 0usize;
 
     // Preamble
@@ -149,7 +149,14 @@ pub(super) fn decode_dictionary_with_pool(
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 dict.push(bm.crop_and_recycle(pool));
             }
 
@@ -178,11 +185,11 @@ pub(super) fn decode_dictionary_with_pool(
                 let cbm = decode_bitmap_ref(
                     &mut zp,
                     &mut refinement_bitmap_ctx,
-                    &mut refinement_bitmap_ctx_p,
                     cbm_w,
                     cbm_h,
                     &dict[index],
                     pool,
+                    &mut scratch,
                 )?;
                 dict.push(cbm.crop_and_recycle(pool));
             }
