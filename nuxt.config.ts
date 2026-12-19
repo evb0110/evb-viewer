@@ -25,7 +25,9 @@ const buildChunkHashSalt = resolveBuildChunkHashSalt({
     appVersion,
     buildGitSha,
 });
-if (isVercelBuildOutput(buildEnv) && !buildEnv.EVB_APP_VERSION?.trim()) {
+// Vercel and the Yandex mirror both use the static Build Output API layout.
+const isHostedWebBuild = isVercelBuildOutput(buildEnv);
+if (isHostedWebBuild && !buildEnv.EVB_APP_VERSION?.trim()) {
     throw new Error('Hosted viewer builds need EVB_APP_VERSION; deploy with `pnpm run deploy:web`, which names it from the release tag.');
 }
 const isAndroidBuild = buildEnv.EVB_ANDROID_BUILD === '1';
@@ -36,7 +38,7 @@ const sentryBrowserDsn = (isAndroidBuild ? buildEnv.SENTRY_ANDROID_DSN : buildEn
 const sentryBrowserIngestOrigin = sentryBrowserDsn ? new URL(sentryBrowserDsn).origin : '';
 const emitSourceMaps = Boolean(buildEnv.SENTRY_AUTH_TOKEN);
 const nitroOutputDir = nuxtOutputDirectory(buildEnv);
-const nitroOutput = isVercelBuildOutput(buildEnv)
+const nitroOutput = isHostedWebBuild
     ? // Let Nitro's Vercel preset keep Build Output API directories as static/ and functions/.
       { dir: nitroOutputDir }
     : {
@@ -281,9 +283,8 @@ export default defineNuxtConfig({
         // fails a build whose route shells preload a worker script.
         'build:manifest': (manifest) => {
             for (const chunk of Object.values(manifest)) {
-                // Nightly and its temporary previews get frequent cold loads.
-                // Wait for an open or another user action to fetch lazy features.
-                if (isNoIndexBuild) {
+                // Keep lazy features out of cold browser loads until requested.
+                if (isHostedWebBuild) {
                     chunk.prefetch = false;
                 }
                 for (const asset of chunk.assets ?? []) {
@@ -675,7 +676,7 @@ export default defineNuxtConfig({
                             },
                             // Group only shared startup modules. Pulling dependencies
                             // recursively would also move lazy code into this chunk.
-                            ...(isNoIndexBuild
+                            ...(isHostedWebBuild
                                 ? [
                                       {
                                           name: 'viewer-startup',
@@ -728,7 +729,7 @@ export default defineNuxtConfig({
         // Vercel's Nuxt builder only recognizes Build Output API artifacts from
         // `.vercel/output`; local desktop flows still consume `nuxt-output`.
         output: nitroOutput,
-        ...(isVercelBuildOutput(buildEnv)
+        ...(isHostedWebBuild
             ? {
                   // Static Build Output API deployment: routeRules headers and
                   // redirects stay in `.vercel/output/config.json`, with no
