@@ -522,8 +522,6 @@ html.dark .combine-page {
 
 .combine-dropzone,
 .combine-workbench {
-    border: 1px solid var(--app-start-card-border);
-    border-radius: var(--app-start-panel-radius);
     background: var(--app-start-card-bg);
 }
 
@@ -538,7 +536,8 @@ html.dark .combine-page {
     justify-content: center;
     gap: var(--app-space-12xl);
     padding: var(--app-space-15xl);
-    border-style: dashed;
+    border: var(--app-hairline-height) dashed;
+    border-radius: var(--app-start-panel-radius);
     border-color: var(--app-start-dropzone-border);
     background: var(--app-start-dropzone-bg);
     text-align: center;
@@ -549,6 +548,17 @@ html.dark .combine-page {
 
 .combine-page.is-empty .combine-dropzone {
     min-height: var(--app-combine-empty-dropzone-min-height);
+}
+
+.combine-page.is-empty .combine-dropzone-copy h2 {
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-display);
+    font-weight: normal;
+    line-height: var(--app-line-height-snug);
+}
+
+.combine-page.is-empty .combine-dropzone-copy {
+    max-width: var(--app-content-width-sm);
 }
 
 .combine-page.is-dragging .combine-dropzone {
@@ -622,8 +632,9 @@ html.dark .combine-page {
 .combine-list-title {
     margin: 0;
     color: var(--app-text-highlighted);
-    font-size: var(--app-text-size-body);
-    font-weight: var(--app-font-weight-semibold);
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-title-lg);
+    font-weight: normal;
     letter-spacing: 0;
     text-transform: none;
 }
@@ -681,7 +692,7 @@ html.dark .combine-page {
     bottom: 0;
     margin-top: auto;
     border-top: 1px solid var(--app-start-row-divider);
-    background: color-mix(in oklab, var(--app-bg) 96%, var(--app-bg-muted) 4%);
+    background: var(--app-start-bg);
     padding: var(--app-start-footer-padding);
 }
 
@@ -793,12 +804,15 @@ html[data-shell-layout='compact'] .combine-page {
         min-height: 0;
     }
 
-    .combine-list-header {
-        flex-direction: row;
-    }
+    @container (max-width: 520px) {
+        .combine-list-header {
+            gap: var(--app-space-3xl);
+        }
 
-    .combine-list-actions {
-        flex: 1;
+        .combine-list-actions :deep(button) {
+            flex: 1 1 auto;
+            justify-content: center;
+        }
     }
 
     & :deep(button:not([role='switch'])) {
@@ -816,6 +830,7 @@ html[data-shell-layout='compact'] .combine-page {
 
     .combine-actions-buttons :deep(button) {
         flex: 1;
+        justify-content: center;
     }
 }
 </style>

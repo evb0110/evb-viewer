@@ -135,7 +135,6 @@ export const config = {
         width: 900,
         height: 700,
         title: 'EVB Viewer',
-        backgroundColor: '#ffffff',
     },
 
     updates: {

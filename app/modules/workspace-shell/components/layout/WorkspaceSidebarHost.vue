@@ -32,30 +32,19 @@
                 class="sidebar-wrapper__content"
                 :style="sidebarContentStyle"
             >
-                <!-- Over the page the panel is a full-screen page of its own: Close leads
-                     its title, as on every other phone page. -->
-                <div
+                <AppButton
                     v-if="isOverlay"
-                    class="sidebar-overlay-header"
-                >
-                    <AppButton
-                        class="sidebar-close"
-                        type="button"
-                        icon="i-ph-x"
-                        variant="ghost"
-                        color="neutral"
-                        square
-                        icon-class="compact-topbar-icon"
-                        :aria-label="t('common.close')"
-                        :title="t('common.close')"
-                        @click="emit('dismiss')"
-                    />
-                    <span
-                        class="sidebar-overlay-title"
-                        aria-hidden="true"
-                        >{{ t('mobile.pagesAndBookmarks') }}</span
-                    >
-                </div>
+                    class="sidebar-close"
+                    type="button"
+                    icon="i-ph-x"
+                    variant="ghost"
+                    color="neutral"
+                    square
+                    icon-class="compact-topbar-icon"
+                    :aria-label="t('common.close')"
+                    :title="t('common.close')"
+                    @click="emit('dismiss')"
+                />
                 <slot name="sidebar" />
             </div>
             <AppResizeSash
@@ -366,37 +355,27 @@ watch(
 }
 
 .workspace-main.is-overlay .sidebar-wrapper__content {
+    position: relative;
     flex-direction: column;
 }
 
-.sidebar-overlay-header {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: var(--app-space-sm);
-    min-block-size: var(--app-compact-topbar-height);
-    padding-inline: var(--app-space-sm);
-}
-
 .sidebar-close {
-    flex-shrink: 0;
-}
-
-html[data-shell-layout='compact'] .sidebar-close {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: var(--app-space-sm);
+    z-index: var(--app-z-local-overlay);
     justify-content: center;
     min-inline-size: var(--app-compact-touch-target);
-    min-block-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-topbar-height);
 }
 
-.sidebar-overlay-title {
-    min-inline-size: 0;
-    font-weight: var(--app-font-weight-semibold);
-    overflow-wrap: anywhere;
-}
-
-html[data-shell-layout='compact'] .sidebar-overlay-title {
-    font-size: var(--app-compact-title-size);
-    line-height: 1.2;
+/* The active panel owns the title. On an overlay it shares the top row
+   with Close, leaving the space below the tabs for the panel itself. */
+.workspace-main.is-overlay .sidebar-wrapper__content :deep(.app-sidebar-shell__heading) {
+    order: -1;
+    min-block-size: var(--app-compact-topbar-height);
+    padding-block: var(--app-space-sm);
+    padding-inline-start: calc(var(--app-compact-touch-target) + 2 * var(--app-space-sm));
 }
 
 /* Keep the viewer's crop and snip overlays below the open sidebar. */

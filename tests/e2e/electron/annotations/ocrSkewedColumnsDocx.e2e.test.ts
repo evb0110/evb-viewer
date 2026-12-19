@@ -10,7 +10,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { activateMenuItemAsUser, clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
-import { openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { clickVisibleToolbarButton, openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSerif-Regular.ttf'), 'EvbOcrColumnsSerif');
 
@@ -148,7 +148,7 @@ describe('DOCX export of an OCR layer on a skewed two-column scan', () => {
         await session.command('windowResize', [1440, 900]);
 
         // English is the preselected recognition language.
-        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
         await page.waitForSelector('[role="dialog"]', { visible: true });
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
         await page.waitForSelector('[role="dialog"]', { hidden: true });

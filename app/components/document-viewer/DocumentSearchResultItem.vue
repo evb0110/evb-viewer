@@ -21,7 +21,10 @@
             :text="snippetText"
             usefulness="overflow"
         >
-            <div class="document-search-result-snippet">
+            <div
+                class="document-search-result-snippet"
+                dir="auto"
+            >
                 <template v-if="result.excerpt.prefix">…</template>
                 <span>{{ result.excerpt.before }}</span>
                 <mark class="document-search-result-highlight">{{ result.excerpt.match }}</mark>
@@ -71,8 +74,9 @@ function activate() {
     gap: var(--app-space-sm);
     width: 100%;
     border: 1px solid transparent;
-    border-radius: var(--app-radius-md);
-    text-align: left;
+    border-inline-start-width: var(--app-focus-ring-width);
+    border-radius: var(--app-control-radius);
+    text-align: start;
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
     cursor: pointer;
     background: transparent;
@@ -84,7 +88,7 @@ function activate() {
 }
 
 .document-search-result.is-active {
-    border-color: var(--app-control-active-border);
+    border-inline-start-color: var(--app-primary);
     background: var(--app-control-active-bg);
 }
 
@@ -97,6 +101,7 @@ function activate() {
 @media (forced-colors: active) {
     .document-search-result.is-active {
         border-color: currentcolor;
+        border-inline-start-style: double;
     }
 }
 
@@ -105,6 +110,7 @@ function activate() {
     align-items: center;
     justify-content: space-between;
     gap: var(--app-sidebar-row-gap);
+    font-variant-numeric: tabular-nums;
 }
 
 .document-search-result-page {
@@ -113,14 +119,20 @@ function activate() {
 }
 
 .document-search-result-match {
-    font-size: var(--app-sidebar-caption-font-size);
+    font-size: var(--app-text-size-meta);
     color: var(--app-text-muted);
 }
 
+.document-search-result.is-active .document-search-result-match {
+    color: var(--app-primary);
+    font-weight: var(--app-font-weight-semibold);
+}
+
 .document-search-result-snippet {
-    font-size: var(--app-sidebar-caption-font-size);
-    line-height: 1.45;
-    color: var(--app-text-muted);
+    font-size: var(--app-sidebar-row-font-size);
+    line-height: 1.4;
+    color: var(--app-text);
+    overflow-wrap: anywhere;
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 3;

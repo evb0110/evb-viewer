@@ -44,11 +44,11 @@
                 </nav>
 
                 <nav
+                    v-if="canCombineFiles"
                     class="rail-section"
                     :aria-label="t('menu.file')"
                 >
                     <AppTooltip
-                        v-if="canCombineFiles"
                         :text="t('dialogs.combineFiles')"
                         usefulness="overflow"
                     >
@@ -101,18 +101,6 @@
                         class="start-open-panel"
                         :aria-labelledby="openPanelButtonId"
                     >
-                        <span
-                            class="open-panel-art"
-                            aria-hidden="true"
-                        >
-                            <FileTypeIcon
-                                kind="document"
-                                class="open-panel-art-icon"
-                            />
-                        </span>
-                        <span class="open-panel-copy">
-                            <span>{{ t('emptyState.openSubtitle') }}</span>
-                        </span>
                         <AppButton
                             :id="openPanelButtonId"
                             class="open-panel-cta"
@@ -142,6 +130,7 @@
                             :label="t('combinePdf.scanPages')"
                             @click="cameraOpen = true"
                         />
+                        <span class="open-panel-copy">{{ t('emptyState.openSubtitle') }}</span>
                         <CameraCaptureDialog
                             v-if="cameraOpen && openCameraResult"
                             :visible="isVisible"
@@ -386,7 +375,6 @@ import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
 import { hasElectronAPI } from '@app/utils/platform';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
-import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import type { ISettingsPresentation, TStartSection } from '@app/types/startSection';
 import StartRecentFiles from '@app/modules/pdf-viewer/components/StartRecentFiles.vue';
 
@@ -493,15 +481,15 @@ function openFile() {
 .empty-state {
     --app-content-width-2xl: 80rem;
     --app-start-rail-item-fg: color-mix(in oklab, var(--app-text) 78%, var(--app-text-muted) 22%);
-    --app-start-shell-rail-width: 17.5rem;
+    --app-start-shell-rail-width: 15rem;
     --app-start-shell-min-height: 32rem;
     --app-start-shell-padding: var(--app-space-10xl) clamp(var(--app-space-9xl), 2vw, var(--app-space-16xl)) var(--app-space-12xl);
-    --app-start-rail-padding: var(--app-space-3xl) var(--app-space-sm);
-    --app-start-rail-section-gap: 0.18rem;
+    --app-start-rail-padding: 0 var(--app-space-12xl) 0 0;
+    --app-start-rail-section-gap: var(--app-space-sm);
     --app-start-rail-item-height: 2.4rem;
     --app-start-rail-badge-size: 1.25rem;
     --app-start-panel-padding: var(--app-space-8xl) var(--app-space-13xl);
-    --app-start-panel-copy-font-size: 0.85rem;
+    --app-start-panel-copy-font-size: var(--app-text-size-body-sm);
     --app-start-cta-min-width: 7.5rem;
     --app-start-responsive-rail-padding: var(--app-space-sm) 0;
     --app-start-responsive-panel-padding: var(--app-space-12xl) var(--app-space-15xl);
@@ -581,8 +569,9 @@ html[data-shell-layout='compact'] .empty-state {
 .start-rail {
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-14xl);
+    gap: var(--app-space-sm);
     padding: var(--app-start-rail-padding);
+    border-inline-end: var(--app-hairline-height) solid var(--app-border);
 }
 
 .rail-section {
@@ -599,12 +588,12 @@ html[data-shell-layout='compact'] .empty-state {
     height: var(--app-start-rail-item-height);
     padding: 0 var(--app-space-5xl);
     border: 1px solid transparent;
-    border-radius: var(--app-radius-xl);
+    border-radius: var(--app-control-radius);
     background: transparent;
     color: var(--app-start-rail-item-fg);
     font-size: var(--app-text-size-ui);
     font-weight: var(--app-font-weight-medium);
-    text-align: left;
+    text-align: start;
     cursor: pointer;
     transition:
         background-color var(--app-transition-quick),
@@ -629,7 +618,19 @@ html[data-shell-layout='compact'] .empty-state {
 .rail-item.is-active {
     background: var(--app-nav-bg-active);
     border-color: var(--app-nav-border-active);
-    color: var(--app-text);
+    color: var(--app-primary);
+    font-weight: var(--app-font-weight-semibold);
+}
+
+.rail-item:focus-visible {
+    outline: 2px solid var(--app-primary);
+    outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+    .rail-item.is-active {
+        border-inline-start: 3px solid Highlight;
+    }
 }
 
 @media (hover: hover) {
@@ -659,19 +660,13 @@ html[data-shell-layout='compact'] .empty-state {
     min-width: var(--app-start-rail-badge-size);
     height: auto;
     min-height: var(--app-start-rail-badge-size);
-    margin-left: auto;
+    margin-inline-start: auto;
     padding: 0 var(--app-space-md);
-    border-radius: var(--app-radius-full);
-    border: 1px solid transparent;
-    background: var(--app-nav-bg-hover);
+    font-variant-numeric: tabular-nums;
     color: var(--app-text-muted);
     font-size: var(--app-text-size-badge);
     font-weight: var(--app-font-weight-semibold);
     line-height: var(--app-line-height-tight);
-}
-
-.rail-item.is-active .rail-count {
-    border-color: var(--app-nav-border-active);
 }
 
 .start-main {
@@ -725,45 +720,25 @@ html[data-shell-layout='compact'] .empty-state {
     align-items: center;
     gap: var(--app-start-panel-gap);
     width: 100%;
-    padding: var(--app-start-panel-padding);
-    border: 1px solid var(--app-start-card-border);
-    border-radius: var(--app-start-panel-radius);
-    background: var(--app-start-card-bg);
+    padding-block-end: var(--app-space-15xl);
+    border-block-end: var(--app-hairline-height) solid var(--app-border);
     color: var(--app-text);
     flex: 0 0 auto;
 }
 
-.open-panel-art {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--app-document-icon-width);
-    height: var(--app-document-icon-height);
-    flex: 0 0 auto;
-}
-
-.open-panel-art-icon {
-    width: 100%;
-    height: 100%;
-}
-
 .open-panel-copy {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--app-space-xs);
     min-width: 0;
     flex: 1 1 auto;
-}
-
-.open-panel-copy span {
     color: var(--app-text-muted);
     font-size: var(--app-start-panel-copy-font-size);
+    line-height: var(--app-line-height-body);
 }
 
 .open-panel-cta {
     flex: 0 0 auto;
     min-width: var(--app-start-cta-min-width);
+    min-height: var(--app-control-height-md);
+    justify-content: center;
 }
 
 @container (max-width: 880px) {
@@ -778,6 +753,7 @@ html[data-shell-layout='compact'] .empty-state {
         align-items: center;
         gap: var(--app-space-xl);
         padding: var(--app-start-responsive-rail-padding);
+        border-inline-end: 0;
         min-width: 0;
     }
 
@@ -792,7 +768,7 @@ html[data-shell-layout='compact'] .empty-state {
     }
 
     .rail-count {
-        margin-left: var(--app-space-xl);
+        margin-inline-start: var(--app-space-xl);
         flex: 0 0 auto;
     }
 }
@@ -854,15 +830,7 @@ html[data-shell-layout='compact'] .empty-state {
         text-align: center;
     }
 
-    .open-panel-art {
-        align-self: center;
-    }
-
     .open-panel-copy {
-        align-items: center;
-    }
-
-    .open-panel-copy span {
         overflow-wrap: anywhere;
         hyphens: auto;
     }
@@ -1015,7 +983,6 @@ html[data-shell-layout='compact'] .empty-state {
         background: transparent;
     }
 
-    .open-panel-art,
     .open-panel-copy {
         display: none;
     }

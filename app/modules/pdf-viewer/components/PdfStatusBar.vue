@@ -43,18 +43,25 @@
                 <span class="status-bar-zoom-value">{{ zoomLabel }}</span>
             </span>
             <AppTooltip
+                v-if="saveState !== 'idle'"
                 :text="saveDotTooltip"
                 :delay-duration="800"
             >
                 <button
                     type="button"
                     class="status-save-dot-button"
-                    :class="[saveDotClass, { 'is-actionable': canSave }]"
+                    :class="[`is-${saveState}`, { 'is-actionable': canSave }]"
                     :disabled="!canSave"
                     :aria-label="saveDotAriaLabel"
                     @click="onSave"
                 >
-                    <span class="status-save-dot" />
+                    <AppIcon
+                        :name="saveIcons[saveState]"
+                        class="status-save-icon"
+                        :class="{ 'app-spin': saveState === 'saving' }"
+                        aria-hidden="true"
+                    />
+                    <span class="status-save-label">{{ saveState === 'clean' ? t('status.saved') : saveDotAriaLabel }}</span>
                 </button>
             </AppTooltip>
         </div>
@@ -63,6 +70,14 @@
 
 <script setup lang="ts">
 import { ZOOM } from '@app/constants/pdfLayout';
+import type { TSaveDotState } from '@app/types/workspaceExpose';
+
+const saveIcons = {
+    clean: 'i-ph-check',
+    dirty: 'i-ph-floppy-disk',
+    failed: 'i-ph-warning-circle',
+    saving: 'i-ph-circle-notch',
+} as const satisfies Readonly<Record<Exclude<TSaveDotState, 'idle'>, string>>;
 
 defineProps<{
     filePath: string;
@@ -71,7 +86,7 @@ defineProps<{
     canShowInFolder: boolean;
     showInFolderTooltip: string;
     showInFolderAriaLabel: string;
-    saveDotClass: string;
+    saveState: TSaveDotState;
     saveDotTooltip: string;
     saveDotAriaLabel: string;
     canSave: boolean;
@@ -103,31 +118,7 @@ function onSave() {
     --app-statusbar-divider-offset: -0.5rem;
     --app-statusbar-divider-height: 0.76rem;
     --app-statusbar-folder-icon-size: 0.82rem;
-    --app-statusbar-save-dot-size: 0.56rem;
-    --app-statusbar-pulse-opacity: 0.72;
-    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 72%, var(--app-bg) 28%);
-    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-bg) 36%, var(--app-border) 64%);
-    --app-status-save-dot-dirty-bg: oklch(76% 0.16 74deg);
-    --app-status-save-dot-dirty-ring: oklch(52% 0.09 64deg);
-    --app-status-save-dot-clean-bg: oklch(64% 0.16 147deg);
-    --app-status-save-dot-clean-ring: oklch(44% 0.11 147deg);
-    --app-status-save-dot-saving-bg: oklch(61% 0.18 259deg);
-    --app-status-save-dot-saving-ring: oklch(43% 0.1 259deg);
-    --app-status-save-dot-failed-bg: oklch(58% 0.2 27deg);
-    --app-status-save-dot-failed-ring: oklch(41% 0.13 27deg);
-}
-
-html.dark .status-bar {
-    --app-status-save-dot-idle-bg: color-mix(in oklab, var(--app-text-dimmed) 80%, var(--app-bg) 20%);
-    --app-status-save-dot-idle-ring: color-mix(in oklab, var(--app-border) 72%, transparent 28%);
-    --app-status-save-dot-dirty-bg: oklch(78% 0.15 74deg);
-    --app-status-save-dot-dirty-ring: oklch(60% 0.1 66deg);
-    --app-status-save-dot-clean-bg: oklch(69% 0.15 147deg);
-    --app-status-save-dot-clean-ring: oklch(53% 0.1 147deg);
-    --app-status-save-dot-saving-bg: oklch(68% 0.16 259deg);
-    --app-status-save-dot-saving-ring: oklch(51% 0.1 259deg);
-    --app-status-save-dot-failed-bg: oklch(65% 0.19 27deg);
-    --app-status-save-dot-failed-ring: oklch(48% 0.12 27deg);
+    --app-status-save-label-max-width: 12rem;
 }
 
 .status-bar {
@@ -140,7 +131,7 @@ html.dark .status-bar {
     padding: var(--app-statusbar-padding);
     border-top: 1px solid var(--app-border);
     background: var(--app-status-bar-bg);
-    color: var(--app-text-dimmed);
+    color: var(--app-text-muted);
     font-size: var(--app-statusbar-font-size);
     line-height: var(--app-line-height-snug);
     transition:
@@ -181,7 +172,7 @@ html.dark .status-bar {
 .status-bar-metrics > * + *::before {
     content: '';
     position: absolute;
-    left: var(--app-statusbar-divider-offset);
+    inset-inline-start: var(--app-statusbar-divider-offset);
     top: 50%;
     width: var(--app-statusbar-divider-width);
     height: var(--app-statusbar-divider-height);
@@ -210,7 +201,12 @@ html.dark .status-bar {
 }
 
 .status-save-dot-button {
-    width: var(--app-statusbar-action-size);
+    min-width: var(--app-statusbar-action-size);
+    max-width: var(--app-status-save-label-max-width);
+    gap: var(--app-space-sm);
+    color: var(--app-text-muted);
+    font: inherit;
+    font-weight: var(--app-font-weight-medium);
     height: var(--app-statusbar-action-size);
     display: inline-flex;
     align-items: center;
@@ -218,7 +214,7 @@ html.dark .status-bar {
     border: none;
     background: transparent;
     padding: 0;
-    border-radius: var(--app-radius-full);
+    border-radius: var(--app-control-radius);
     cursor: default;
 }
 
@@ -230,7 +226,7 @@ html.dark .status-bar {
     justify-content: center;
     border: 1px solid transparent;
     background: transparent;
-    color: var(--app-text-dimmed);
+    color: var(--app-text-muted);
     padding: 0;
     border-radius: var(--app-radius-xs);
     cursor: default;
@@ -257,47 +253,33 @@ html.dark .status-bar {
 
 .status-save-dot-button.is-actionable {
     cursor: pointer;
+    color: var(--app-primary);
 }
 
-.status-save-dot {
-    width: var(--app-statusbar-save-dot-size);
-    height: var(--app-statusbar-save-dot-size);
-    border-radius: var(--app-radius-full);
-    background: var(--app-status-save-dot-idle-bg);
-    box-shadow: 0 0 0 1px var(--app-status-save-dot-idle-ring);
-    transition:
-        transform var(--app-transition-standard),
-        background-color var(--app-transition-standard),
-        box-shadow var(--app-transition-standard);
+.status-save-dot-button.is-actionable:hover {
+    background: var(--app-chrome-hover);
 }
 
-.status-save-dot-button.is-dirty .status-save-dot {
-    background: var(--app-status-save-dot-dirty-bg);
-    box-shadow: 0 0 0 1px var(--app-status-save-dot-dirty-ring);
+.status-save-dot-button.is-failed {
+    color: var(--app-error);
 }
 
-.status-save-dot-button.is-clean .status-save-dot {
-    background: var(--app-status-save-dot-clean-bg);
-    box-shadow: 0 0 0 1px var(--app-status-save-dot-clean-ring);
+.status-save-icon {
+    flex: none;
+    inline-size: var(--app-icon-size-xs);
+    block-size: var(--app-icon-size-xs);
 }
 
-.status-save-dot-button.is-failed .status-save-dot {
-    background: var(--app-status-save-dot-failed-bg);
-    box-shadow: 0 0 0 1px var(--app-status-save-dot-failed-ring);
+.status-save-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
-.status-save-dot-button.is-saving .status-save-dot {
-    background: var(--app-status-save-dot-saving-bg);
-    box-shadow: 0 0 0 1px var(--app-status-save-dot-saving-ring);
-    animation: status-save-dot-pulse 1s ease-in-out infinite;
-}
-
-.status-save-dot-button.is-actionable:hover .status-save-dot {
-    transform: scale(1.15);
-}
-
-html.app-low-graphics .status-save-dot-button.is-saving .status-save-dot {
-    animation: none;
+@media (width <= 50rem) {
+    .status-save-label {
+        display: none;
+    }
 }
 
 /* A phone shows the file name in its tab and the zoom in its toolbar; the
@@ -310,25 +292,6 @@ html.app-low-graphics .status-save-dot-button.is-saving .status-save-dot {
 
     .status-bar-metrics {
         margin-inline-start: auto;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .status-save-dot-button.is-saving .status-save-dot {
-        animation: none;
-    }
-}
-
-@keyframes status-save-dot-pulse {
-    0%,
-    100% {
-        transform: scale(1);
-        opacity: 1;
-    }
-
-    50% {
-        transform: scale(1.15);
-        opacity: var(--app-statusbar-pulse-opacity);
     }
 }
 </style>

@@ -54,6 +54,17 @@
                 />{{ item.title }}
             </span>
         </div>
+        <header
+            v-if="activeTab"
+            class="app-sidebar-shell__heading"
+        >
+            <h2 class="app-sidebar-shell__title">{{ activeTab.title }}</h2>
+            <span
+                v-if="summary"
+                class="app-sidebar-shell__summary"
+                >{{ summary }}</span
+            >
+        </header>
         <div
             class="app-sidebar-shell__content app-scrollbar app-scroll-region--balanced app-panel-scroll"
             :class="{ 'app-sidebar-shell__content--no-outer-scroll': !outerScroll }"
@@ -77,10 +88,12 @@ interface IAppSidebarShellTab {
 const {
     modelValue,
     outerScroll = false,
+    summary = undefined,
     tabs,
     widthPx = undefined,
 } = defineProps<{
     modelValue: string;
+    summary?: string | undefined;
     tabs: IAppSidebarShellTab[];
     outerScroll?: boolean | undefined;
     widthPx?: number | undefined;
@@ -89,6 +102,7 @@ const emit = defineEmits<{ 'update:model-value': [value: string] }>();
 const shellRef = useTemplateRef<HTMLElement>('shellRef');
 const tabFitProbeRef = useTemplateRef<HTMLElement>('tabFitProbeRef');
 const isCompact = ref(true);
+const activeTab = computed(() => tabs.find((tab) => tab.value === modelValue));
 const shellStyle = computed(() => (widthPx === undefined ? undefined : { width: `${widthPx}px` }));
 function updateTabFitMode() {
     const shell = shellRef.value;
@@ -141,7 +155,7 @@ watch(
 .app-sidebar-shell__tabs-list,
 .app-sidebar-shell__tab-fit-probe {
     gap: var(--app-space-sm);
-    padding-inline: var(--app-sidebar-content-padding);
+    padding-inline: var(--app-space-sm);
 }
 
 .app-sidebar-shell__tabs-trigger,
@@ -149,8 +163,8 @@ watch(
     gap: var(--app-sidebar-row-gap);
     padding-inline: var(--app-sidebar-row-padding-inline);
     border: 1px solid transparent;
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-semibold);
+    font-size: var(--app-sidebar-row-font-size);
+    font-weight: var(--app-font-weight-medium);
     white-space: nowrap;
 }
 
@@ -158,10 +172,7 @@ watch(
     position: relative;
     display: flex;
     width: 100%;
-    padding-block: var(--app-sidebar-row-padding-block);
-    margin-bottom: 0;
-    border-radius: 0;
-    background: transparent;
+    padding-block: var(--app-space-sm);
     border-bottom: var(--app-hairline-height) solid var(--app-sidebar-border);
 }
 
@@ -169,14 +180,14 @@ watch(
     position: relative;
     display: inline-flex;
     align-items: center;
-    outline-color: color-mix(in oklab, var(--app-primary) 25%, transparent);
+    outline-color: var(--app-primary);
     transition: color var(--app-duration-standard) var(--app-ease-standard);
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     min-width: fit-content;
     justify-content: center;
-    height: var(--app-sidebar-action-size);
+    height: var(--app-control-height-md);
     padding-block: 0;
-    border-radius: var(--app-radius-md);
+    border-radius: var(--app-control-radius);
 }
 
 /* The phone's tabs are 48px targets with icons the size of the top bar's. The
@@ -200,9 +211,15 @@ html[data-shell-layout='compact'] .app-sidebar-shell__tab-icon {
 }
 
 .app-sidebar-shell__tabs-trigger[data-state='active'] {
-    background: var(--app-control-active-bg);
-    border-color: var(--app-control-active-border);
-    color: var(--app-text);
+    color: var(--app-primary);
+}
+
+.app-sidebar-shell__tabs-trigger[data-state='active']::before {
+    position: absolute;
+    inset-inline: var(--app-space-sm);
+    inset-block-end: calc(-1 * var(--app-space-sm));
+    border-bottom: var(--app-drop-indicator-height) solid currentcolor;
+    content: '';
 }
 
 .app-sidebar-shell__tabs-trigger:focus-visible {
@@ -210,15 +227,9 @@ html[data-shell-layout='compact'] .app-sidebar-shell__tab-icon {
     outline-width: var(--app-focus-ring-width);
 }
 
-/* Forced colors flatten the active fill. Underline even an icon-only tab
-   without shifting its contents or reusing the keyboard focus outline. */
 @media (forced-colors: active) {
     .app-sidebar-shell__tabs-trigger[data-state='active']::before {
-        position: absolute;
-        inset-inline: var(--app-space-sm);
-        bottom: var(--app-space-xs);
-        border-bottom: var(--app-drop-indicator-height) solid Highlight;
-        content: '';
+        border-color: currentcolor;
     }
 }
 
@@ -237,9 +248,35 @@ html[data-shell-layout='compact'] .app-sidebar-shell__tab-icon {
 }
 
 .app-sidebar-shell__tabs-icon {
-    width: var(--app-icon-size-xs);
-    height: var(--app-icon-size-xs);
+    width: var(--app-icon-size-sm);
+    height: var(--app-icon-size-sm);
     flex-shrink: 0;
+}
+
+.app-sidebar-shell__heading {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--app-space-sm) var(--app-space-3xl);
+    padding: var(--app-space-9xl) var(--app-space-12xl) var(--app-space-sm);
+    overflow-wrap: anywhere;
+}
+
+.app-sidebar-shell__title {
+    margin: 0;
+    color: var(--app-text-highlighted);
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-title-lg);
+    font-weight: var(--app-font-weight-medium);
+    line-height: 1.25;
+}
+
+.app-sidebar-shell__summary {
+    color: var(--app-text-muted);
+    font-size: var(--app-sidebar-row-font-size);
+    font-variant-numeric: tabular-nums;
 }
 
 .app-sidebar-shell__content {

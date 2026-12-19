@@ -106,7 +106,7 @@ const trailingIconName = computed(() => {
 
         display: inline-flex;
         align-items: center;
-        border-radius: var(--app-radius-md);
+        border-radius: var(--app-control-radius);
         font-weight: var(--app-font-weight-medium);
         outline-color: color-mix(in oklab, var(--app-button-tone) 25%, transparent);
         transition-property: color, background-color, border-color, box-shadow;
@@ -268,7 +268,16 @@ const trailingIconName = computed(() => {
     }
 
     .app-button--solid:not(.app-button--neutral):is(:hover, :active):enabled {
-        background-color: color-mix(in oklab, var(--app-button-tone) 75%, transparent);
+        background-color: color-mix(in oklab, var(--app-button-tone) 88%, var(--app-text));
+    }
+
+    .app-button--solid.app-button--primary {
+        color: var(--app-primary-fg);
+        font-weight: var(--app-font-weight-semibold);
+    }
+
+    .app-button--solid.app-button--primary:is(:hover, :active):enabled {
+        background-color: var(--app-primary-hover);
     }
 
     .app-button--outline:not(.app-button--neutral) {
@@ -338,7 +347,7 @@ const trailingIconName = computed(() => {
 
     .app-button--neutral.app-button--outline:is(:hover, :active):enabled,
     .app-button--neutral.app-button--ghost:is(:hover, :active):enabled {
-        background-color: var(--app-bg-elevated);
+        background-color: var(--app-chrome-hover);
     }
 
     .app-button--neutral.app-button--soft:is(:hover, :active):enabled,

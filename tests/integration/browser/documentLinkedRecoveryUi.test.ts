@@ -200,7 +200,7 @@ describe('browser document lifecycle UI', () => {
             const chooser = page.waitForEvent('filechooser');
             await page
                 .getByRole('button', {
-                    name: 'Menu',
+                    name: 'File',
                     exact: true,
                 })
                 .click();

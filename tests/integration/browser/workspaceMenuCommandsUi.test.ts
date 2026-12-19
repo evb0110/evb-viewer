@@ -5,7 +5,14 @@ import { resolve } from 'node:path';
 import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import type { Page, Locator } from 'playwright';
-import { lifecycle, collectConsoleProblems, openPdfFromChooser, settleActiveOpen } from './documentLifecycleTestHelpers';
+import { openBrowserViewer } from './browserViewer';
+import {
+    lifecycle,
+    collectConsoleProblems,
+    openPdfFromChooser,
+    setViewportSizeAndSettle,
+    settleActiveOpen,
+} from './documentLifecycleTestHelpers';
 
 // C11/C12 expectations are deliberately literal: the rendered reference and
 // native browser clipboard are the public interfaces, not the shortcut registry.
@@ -29,7 +36,7 @@ function parityMenuItem(page: Page, name: string) {
 
 async function openParityEditMenu(page: Page, keyboard = false) {
     const trigger = page.getByRole('button', {
-        name: 'Menu',
+        name: 'Edit',
         exact: true,
     });
     if (keyboard) {
@@ -114,20 +121,127 @@ async function parityPdf() {
 }
 
 describe('browser document lifecycle UI', () => {
-    it('toggles Text Review from View and the toolbar without opening navigation or losing the draft', async () => {
+    it('keeps document commands reachable across wide, narrow and compact toolbars', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1440, height: 900 } });
+        const button = (name: string) => page.getByRole('button', { name, exact: true });
+        const menu = page.getByRole('menu').first();
+        const problems = collectConsoleProblems(page);
+        try {
+            await openBrowserViewer(page, lifecycle.origin);
+            await button('File').waitFor();
+            for (const name of ['Edit', 'Pages', 'View', 'Help']) {
+                expect(await button(name).isVisible(), `${name} on Start`).toBe(true);
+            }
+            await button('File').click();
+            await parityMenuItem(page, 'Open File...').waitFor();
+            expect(await parityMenuItem(page, 'Export Word document…').getAttribute('aria-disabled')).toBe('true');
+            const [chooser] = await Promise.all([page.waitForEvent('filechooser'), parityMenuItem(page, 'Open File...').click()]);
+            await chooser.setFiles(await parityPdf());
+            await settleActiveOpen(page);
+            for (const name of ['Undo', 'Redo', 'Back', 'Forward']) {
+                expect(await button(name).isVisible(), `empty history button ${name}`).toBe(false);
+            }
+            await button('Find...').click();
+            await page.locator('.document-search-bar input:focus').waitFor();
+            await button('Toggle Sidebar').click();
+            await button('Annotate').click();
+            await page.getByRole('menuitemcheckbox', { name: 'Draw', exact: true }).click();
+            await page.locator('[data-placement-tool="draw"]').first().waitFor();
+            expect(await button('Text Select').getAttribute('aria-pressed')).toBe('false');
+            await button('Text Select').click();
+            await expect.poll(() => button('Text Select').getAttribute('aria-pressed')).toBe('true');
+            for (const width of [1440, 1180, 1024, 780, 390, 360, 320]) {
+                await setViewportSizeAndSettle(page, { width, height: 900 });
+                const wide = width >= 1024;
+                const more = button('More tools');
+                await more.waitFor();
+                const toolbar = page.locator('.editor-global-toolbar-shell');
+                expect(
+                    await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth),
+                    `toolbar overflow at ${width}px`,
+                ).toBeLessThanOrEqual(1);
+                if (wide) {
+                    for (const name of ['File', 'Edit', 'Pages', 'View', 'Help', 'Annotate', 'Scan & OCR']) {
+                        expect(await button(name).isVisible(), `${name} at ${width}px`).toBe(true);
+                    }
+                    await button('File').click();
+                    await parityMenuItem(page, 'Export Word document…').waitFor();
+                    expect(await parityMenuItem(page, 'Export images or TIFF').count()).toBe(1);
+                    expect(await parityMenuItem(page, 'PDF maintenance').count()).toBe(1);
+                    expect(await parityMenuItem(page, 'Crop Pages').count()).toBe(0);
+                    await page.keyboard.press('Escape');
+                    await menu.waitFor({ state: 'hidden' });
+                    await button('Scan & OCR').click();
+                    await parityMenuItem(page, 'Recognize text (OCR)…').waitFor();
+                    expect(await parityMenuItem(page, 'Clean up scan…').count()).toBe(1);
+                    expect(await parityMenuItem(page, 'Export Word document…').count()).toBe(0);
+                    expect(await parityMenuItem(page, 'Crop Pages').count()).toBe(0);
+                    await page.keyboard.press('Escape');
+                    await menu.waitFor({ state: 'hidden' });
+                } else {
+                    expect(await button('Menu').isVisible()).toBe(true);
+                    expect(await button('Scan & OCR').isVisible()).toBe(false);
+                }
+                await more.click();
+                const search = page.getByRole('textbox', { name: 'Search tools', exact: true });
+                await search.waitFor();
+                if (wide) {
+                    expect(
+                        await page.getByRole('menu', { name: 'More tools' }).evaluate((el) => el.scrollHeight - el.clientHeight),
+                        `all command groups in view at ${width}px`,
+                    ).toBeLessThanOrEqual(1);
+                }
+                await search.fill('OCR');
+                await search.press('Enter');
+                const recognition = parityMenuItem(page, 'Recognize text (OCR)…');
+                await expect.poll(() => recognition.evaluate((el) => el === document.activeElement)).toBe(true);
+                await page.keyboard.press('Escape');
+                await expect.poll(() => search.inputValue()).toBe('');
+                for (const [term, name] of [
+                    ['Word', 'Export Word document…'],
+                    ['DOCX', 'Export Word document…'],
+                    ['Find', 'Find...'],
+                    ['make searchable', 'Recognize text (OCR)…'],
+                    ['crop', 'Crop Pages'],
+                    ['paste image', 'Paste Image from Clipboard'],
+                ] as const) {
+                    await search.fill(term);
+                    await parityMenuItem(page, name).waitFor();
+                    expect(await page.getByRole('menuitem').count(), `search for ${term} at ${width}px`).toBe(1);
+                }
+                await search.press('Escape');
+                await expect.poll(() => search.inputValue()).toBe('');
+                await page.keyboard.press('Escape');
+                await menu.waitFor({ state: 'hidden' });
+            }
+            await setViewportSizeAndSettle(page, { width: 1180, height: 900 });
+            await button('Pages').click();
+            await parityMenuItem(page, 'Crop Pages').waitFor();
+            await parityMenuItem(page, 'Number Pages').click();
+            const range = page.locator('#page-label-range-input');
+            await range.waitFor();
+            await expect.poll(() => range.evaluate((element) => element === document.activeElement)).toBe(true);
+            expect(await button('Number Pages').getAttribute('aria-expanded')).toBe('true');
+            expect(problems).toEqual([]);
+        } finally {
+            await page.context().close();
+        }
+    });
+
+    it('toggles Text Review from Scan & OCR and the searchable tools directory without opening navigation or losing the draft', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1440, height: 900 } });
         try {
             await openPdfFromChooser(page, await parityPdf());
             await settleActiveOpen(page);
             const review = page.getByRole('region', { name: 'Text Review' });
-            const toggle = page.getByRole('button', { name: 'Text Review', exact: true });
+            const toggle = page.getByRole('button', { name: 'Scan & OCR', exact: true });
             const sidebar = page.getByRole('button', { name: 'Toggle Sidebar', exact: true });
-            const menuItem = page.getByRole('menuitemcheckbox', { name: 'Text Review' });
-            async function openView() {
-                await page.getByRole('button', { name: 'Menu', exact: true }).click();
-                await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+            const menuItem = page.getByRole('menuitemcheckbox', { name: 'Review text' });
+            async function openDirectory() {
+                await page.getByRole('button', { name: 'More tools', exact: true }).click();
+                await page.getByRole('textbox', { name: 'Search tools' }).fill('review text');
             }
-            await openView();
+            await toggle.click();
             await menuItem.click();
             const text = review.getByRole('textbox').first();
             const direction = review.getByRole('combobox', { name: 'Paragraph direction' });
@@ -136,7 +250,7 @@ describe('browser document lifecycle UI', () => {
                 page.evaluate(() => (typeof CSS !== 'undefined' ? (CSS.highlights?.get('review-paragraph')?.size ?? 0) : 0));
             expect(await text.inputValue()).toContain('C12 selectable PDF text');
             expect(await sidebar.getAttribute('aria-pressed')).toBe('false');
-            expect(await toggle.getAttribute('aria-pressed')).toBe('true');
+            await expect.poll(() => toggle.getAttribute('class')).toContain('is-active');
             expect(await reviewHighlightCount()).toBe(0);
             expect(await direction.isDisabled()).toBe(true);
 
@@ -153,7 +267,7 @@ describe('browser document lifecycle UI', () => {
             expect(await reviewHighlightCount()).toBe(1);
 
             // Clicking non-interactive header space clears selection and PDF highlight.
-            await review.locator('header strong').click();
+            await review.getByRole('heading', { name: 'Text Review', exact: true }).click();
             await expect.poll(reviewHighlightCount).toBe(0);
             expect(await direction.isDisabled()).toBe(true);
 
@@ -171,16 +285,21 @@ describe('browser document lifecycle UI', () => {
             expect(await text.evaluate((element) => document.activeElement === element)).toBe(false);
 
             await text.fill('Edited paragraph');
-            await toggle.click();
-            await review.waitFor({ state: 'hidden' });
-            await toggle.click();
-            expect(await text.inputValue()).toBe('Edited paragraph');
-            expect(await reviewHighlightCount()).toBe(0);
-            await openView();
+            await openDirectory();
             expect(await menuItem.getAttribute('aria-checked')).toBe('true');
             await menuItem.click();
             await review.waitFor({ state: 'hidden' });
-            expect(await toggle.getAttribute('aria-pressed')).toBe('false');
+            await openDirectory();
+            expect(await menuItem.getAttribute('aria-checked')).toBe('false');
+            await menuItem.click();
+            expect(await text.inputValue()).toBe('Edited paragraph');
+            expect(await reviewHighlightCount()).toBe(0);
+            await toggle.click();
+            expect(await menuItem.getAttribute('aria-checked')).toBe('true');
+            await menuItem.click();
+            await review.waitFor({ state: 'hidden' });
+            await toggle.click();
+            expect(await menuItem.getAttribute('aria-checked')).toBe('false');
         } finally {
             await page.context().close();
         }

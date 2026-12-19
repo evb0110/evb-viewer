@@ -88,10 +88,11 @@ describe('browser OCR progress', () => {
                 window.addEventListener('release-inventory', () => gate.resolve(), { once: true });
             });
 
-            await page.getByRole('button', { name: 'OCR', exact: true }).click();
-            const dialog = page.getByRole('dialog', { name: 'Run OCR' });
+            await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+            await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
+            const dialog = page.getByRole('dialog', { name: 'Recognize text' });
             const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
-            const start = dialog.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u });
+            const start = dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u });
             const frame = async () => ({
                 dialog: await dialog.boundingBox(),
                 cancel: await cancel.boundingBox(),
@@ -109,17 +110,79 @@ describe('browser OCR progress', () => {
             const beforeShort = await frame();
 
             await page.evaluate(() => window.dispatchEvent(new Event('release-inventory')));
-            await dialog.getByRole('button', { name: 'Download and start OCR', exact: true }).waitFor();
+            await dialog.getByRole('button', { name: 'Download & start OCR', exact: true }).waitFor();
             expect(await start.isEnabled()).toBe(true);
             expect(await cancel.evaluate((button) => document.activeElement === button)).toBe(true);
             await expect.poll(() => frame()).toEqual(beforeShort);
             await setViewportSizeAndSettle(page, tall);
             await expect.poll(() => frame()).toEqual(before);
-            await dialog.getByRole('textbox', { name: LOCALE_MESSAGES.en.ocr.languagePicker.searchPlaceholder }).fill('zzzzzz');
-            await dialog.getByText(LOCALE_MESSAGES.en.ocr.languagePicker.noResults).waitFor();
+            const summary = dialog.locator('.language-summary');
+            expect(await summary.textContent()).toContain('English');
+            await summary.click();
+            const picker = page.getByRole('dialog', { name: 'Recognition languages' });
+            const search = picker.getByRole('textbox', { name: LOCALE_MESSAGES.en.ocr.languagePicker.searchPlaceholder });
+            await search.waitFor();
+            expect(await search.evaluate((field) => document.activeElement === field)).toBe(true);
+            const languageFrame = await picker.boundingBox();
+            await search.fill('zzzzzz');
+            await picker.getByText(LOCALE_MESSAGES.en.ocr.languagePicker.noResults).waitFor();
+            expect(await picker.boundingBox()).toEqual(languageFrame);
+            expect(await picker.locator('[data-language-code="eng"]').textContent()).toContain('Primary');
+            await search.press('Escape');
+            await expect.poll(() => search.inputValue()).toBe('');
+            await search.press('Escape');
+            await summary.waitFor();
+            expect(await summary.evaluate((element) => element === document.activeElement)).toBe(true);
             expect(await frame()).toEqual(before);
             await cancel.click();
             await dialog.waitFor({ state: 'hidden' });
+        } finally {
+            await page.context().close();
+        }
+    });
+
+    it('stages OCR languages and options until Done, and lets the reader replace a full selection', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1440, height: 900 } });
+        try {
+            await openPdfFromChooser(page, 'tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf');
+            await settleActiveOpen(page);
+            await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+            await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
+            const dialog = page.getByRole('dialog');
+            const summary = dialog.getByRole('button', { name: /^Languages/u });
+            const done = dialog.getByRole('button', { name: 'Done', exact: true });
+            await summary.click();
+            const search = dialog.getByRole('textbox', { name: LOCALE_MESSAGES.en.ocr.languagePicker.searchPlaceholder });
+            await search.fill('deu');
+            await search.press('Enter');
+            for (const name of ['Hebrew', 'French']) {
+                await dialog.getByRole('checkbox', { name, exact: true }).click();
+            }
+            await dialog.getByText(LOCALE_MESSAGES.en.ocr.languagePicker.atLimit).waitFor();
+            const italian = dialog.getByRole('checkbox', { name: 'Italian', exact: true });
+            expect(await italian.isDisabled()).toBe(true);
+            await dialog.getByRole('button', { name: 'Remove French', exact: true }).click();
+            await italian.click();
+            await dialog.getByRole('button', { name: 'Make primary: German', exact: true }).click();
+            await done.click();
+            expect(await summary.textContent()).toContain('German + 3');
+            await summary.click();
+            await dialog.getByRole('button', { name: 'Remove German', exact: true }).click();
+            await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+            expect(await summary.textContent()).toContain('German + 3');
+
+            const options = dialog.getByRole('button', { name: /^Options/u });
+            await options.click();
+            await dialog.getByRole('combobox', { name: 'Mode', exact: true }).click();
+            await page.getByRole('option', { name: 'Poor scan', exact: true }).click();
+            expect(await dialog.getByRole('combobox', { name: 'Preprocessing' }).textContent()).toContain('Clean scan');
+            await done.click();
+            expect(await options.textContent()).toContain('Poor scan · Clean scan');
+            await options.click();
+            await dialog.getByRole('button', { name: 'Use defaults', exact: true }).click();
+            await done.click();
+            expect(await options.textContent()).toContain('Balanced');
+            expect(await options.textContent()).not.toContain('Clean scan');
         } finally {
             await page.context().close();
         }
@@ -134,7 +197,7 @@ describe('browser OCR progress', () => {
             await chooseViewerFile(page, 'tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf', toolbar.openPdf);
             await settleActiveOpen(page);
             await page.getByRole('button', { name: toolbar.moreTools, exact: true }).click();
-            await page.getByRole('menuitem', { name: ocr.button, exact: true }).click();
+            await page.getByRole('menuitem', { name: toolbar.recognizeText, exact: true }).click();
             const dialog = page.getByRole('dialog').last();
             // On a phone OCR summarizes the languages and opens them as their own page.
             const languages = dialog.getByRole('button', { name: new RegExp(ocr.languages) });
@@ -142,9 +205,20 @@ describe('browser OCR progress', () => {
             await page.evaluate(async () => {
                 await document.fonts.ready;
             });
-            const option = dialog.getByText(ocr.customRange, { exact: true });
-            const lines = await option.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+            await dialog.getByRole('combobox', { name: ocr.pages, exact: true }).click();
+            const option = page.getByRole('option', { name: ocr.customRange, exact: true });
+            const lines = await option
+                .getByText(ocr.customRange, { exact: true })
+                .evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
             expect.soft(Math.round(lines)).toBeLessThanOrEqual(2);
+            await option.click();
+            const range = dialog.getByRole('textbox', { name: ocr.customRange, exact: true });
+            await expect.poll(() => range.evaluate((field) => document.activeElement === field)).toBe(true);
+            await range.fill('1-3');
+            expect(await dialog.locator('.ocr-start').isDisabled()).toBe(true);
+            expect(await range.getAttribute('aria-invalid')).toBe('true');
+            await range.fill('1-2');
+            await expect.poll(() => dialog.locator('.ocr-start').isEnabled()).toBe(true);
             await languages.click();
             const name = ocr.languagePicker.searchPlaceholder;
             const input = dialog.getByRole('textbox', { name, exact: true });
@@ -196,17 +270,16 @@ describe('browser OCR progress', () => {
                 buffer: await readFile(join(process.cwd(), 'tests/fixtures/browser/rtl-ocr/pointed-hebrew-scan.png')),
             });
             await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
-            await page
-                .getByRole('button', {
-                    name: 'OCR',
-                    exact: true,
-                })
-                .click();
+            await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+            await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
             const dialog = page.getByRole('dialog');
-            await dialog.getByText('Hebrew', { exact: true }).click({ timeout: 15_000 });
-            await dialog.getByText('English', { exact: true }).click({ timeout: 15_000 });
+            await dialog.locator('.language-summary').click();
+            await dialog.getByRole('checkbox', { name: 'Hebrew', exact: true }).click({ timeout: 15_000 });
+            await dialog.getByRole('button', { name: 'Remove English', exact: true }).click({ timeout: 15_000 });
+            await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+            expect(await dialog.locator('.language-summary').textContent()).toContain('Hebrew');
             const ocrStartedAt = Date.now();
-            await dialog.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u }).click();
+            await dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
             await dialog.waitFor({ state: 'hidden' });
             const completionText = 'OCR complete - PDF is now searchable';
             let terminalText = '';

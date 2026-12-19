@@ -1,3 +1,4 @@
+import type { TStartSection } from '@app/types/startSection';
 import type { ITabMetadataCore } from '@contracts/windowTabs';
 
 /** A tab in the pane graph. Its document lives in the tab's document controller. */
@@ -6,7 +7,7 @@ export interface ITab {
 }
 
 /** What the tab bar shows for one tab. `isBusy`: a job runs on the tab's document. */
-export type TTabView = ITab & ITabMetadataCore & { isBusy: boolean };
+export type TTabView = ITab & ITabMetadataCore & { isBusy: boolean; startSection?: TStartSection };
 
 export interface ICreateTabOptions {
     paneId?: string | null;

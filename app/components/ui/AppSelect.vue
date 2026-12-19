@@ -1,9 +1,9 @@
 <template>
     <SelectRoot
+        v-model:open="open"
         v-bind="modelValue === undefined ? {} : { modelValue }"
         :disabled="disabled"
         @update:model-value="select"
-        @update:open="emit('update:open', $event)"
     >
         <SelectTrigger
             :id="field.id.value"
@@ -100,6 +100,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from 'reka-ui';
+import { useBackDismissal } from '@app/composables/androidBackStack';
 import { useAppFormField } from '@app/composables/useAppFormField';
 
 defineOptions({ inheritAttrs: false });
@@ -133,8 +134,12 @@ const {
 
 const emit = defineEmits<{
     'update:modelValue': [value: TItem['value']];
-    'update:open': [value: boolean];
 }>();
+
+const open = defineModel<boolean>('open', { default: false });
+useBackDismissal(open, () => {
+    open.value = false;
+});
 
 const field = useAppFormField(() => id);
 // reka-ui reports the raw value; hand back the item's own typed value.
@@ -154,7 +159,7 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         position: relative;
         display: inline-flex;
         align-items: center;
-        border-radius: var(--app-radius-md);
+        border-radius: var(--app-control-radius);
         background-color: var(--app-bg);
         box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-border-accented);
         color: var(--app-text-highlighted);
@@ -181,7 +186,7 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
 
     .app-select:disabled {
         cursor: not-allowed;
-        opacity: 0.75;
+        opacity: var(--app-opacity-disabled);
     }
 
     /* The app's fields are dense: a md select is a 2rem row of 13px text. */
@@ -291,10 +296,10 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         transform-origin: var(--reka-select-content-transform-origin);
         overflow: hidden;
         border-radius: var(--app-radius-md);
-        background-color: var(--app-bg);
+        background-color: var(--app-surface-overlay);
         box-shadow:
             0 0 0 var(--app-hairline-height) var(--app-border),
-            var(--app-shadow-lg);
+            var(--app-shadow-popup);
         pointer-events: auto;
     }
 
@@ -309,6 +314,7 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
         position: relative;
         flex: 1;
         overflow-y: auto;
+        overscroll-behavior: contain;
         scroll-padding-block: var(--app-space-sm);
     }
 
@@ -357,12 +363,19 @@ const selectedLabel = computed(() => items.find((item) => item.value === modelVa
     }
 
     .app-select-content__item[data-highlighted]:not([data-disabled])::before {
-        background-color: color-mix(in oklab, var(--app-bg-elevated) 50%, transparent);
+        background-color: var(--app-accent-soft-bg);
+    }
+
+    @media (forced-colors: active) {
+        .app-select-content__item[data-highlighted] {
+            outline: 2px solid Highlight;
+            outline-offset: -2px;
+        }
     }
 
     .app-select-content__item[data-disabled] {
         cursor: not-allowed;
-        opacity: 0.75;
+        opacity: var(--app-opacity-disabled);
     }
 
     .app-select-content__item-icon {

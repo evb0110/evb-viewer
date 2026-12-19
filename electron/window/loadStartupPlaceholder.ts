@@ -1,3 +1,4 @@
+import { STARTUP_OVERLAY_PALETTES } from '@electron/startupPalette';
 import type { BrowserWindow } from 'electron';
 import { escape } from 'es-toolkit/string';
 import type { ILogger } from '@electron/utils/createLogger';
@@ -8,11 +9,9 @@ interface IStartupAppearance {
     uiScale?: number;
 }
 
-// The main.css window surface resolves to white or the zinc-900 dark background.
-export const STARTUP_WINDOW_BACKGROUNDS = { light: '#ffffff', dark: '#18181b' } as const;
-
 export function buildStartupPlaceholderHtml(title: string, { theme, uiScale = 1 }: IStartupAppearance = {}) {
     const colorScheme = theme === 'light' || theme === 'dark' ? theme : 'light dark';
+    const palette = STARTUP_OVERLAY_PALETTES[theme === 'dark' ? 'dark' : 'light'];
     const scale = Number.isFinite(uiScale) ? Math.max(0.85, Math.min(uiScale, 1.25)) : 1;
 
     return `<!doctype html>
@@ -30,8 +29,8 @@ body {
   width: 100%;
   height: 100%;
   margin: 0;
-  background: ${STARTUP_WINDOW_BACKGROUNDS[theme === 'dark' ? 'dark' : 'light']};
-  color: ${theme === 'dark' ? '#d4d4d8' : '#52525b'};
+  background: ${palette.background};
+  color: ${palette.color};
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   line-height: 1;
 }
@@ -40,8 +39,8 @@ ${
         ? `@media (prefers-color-scheme: dark) {
   html,
   body {
-    background: ${STARTUP_WINDOW_BACKGROUNDS.dark};
-    color: #d4d4d8;
+    background: ${STARTUP_OVERLAY_PALETTES.dark.background};
+    color: ${STARTUP_OVERLAY_PALETTES.dark.color};
   }
 }
 `

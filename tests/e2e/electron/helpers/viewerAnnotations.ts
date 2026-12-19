@@ -986,8 +986,8 @@ export async function createStickyNoteWithPointer(
         () => {
             const workspace = (window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({
                 requiredMethods: ['getToolbarSnapshot'],
-            }) as { getToolbarSnapshot?: () => { isPlacingPageNote?: boolean } } | null;
-            return workspace?.getToolbarSnapshot?.().isPlacingPageNote === true;
+            }) as { getToolbarSnapshot?: () => { annotationTool?: string } } | null;
+            return workspace?.getToolbarSnapshot?.().annotationTool === 'note';
         },
         { timeout: 10_000 },
     );

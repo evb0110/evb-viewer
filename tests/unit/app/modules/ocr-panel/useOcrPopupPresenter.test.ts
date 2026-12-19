@@ -460,7 +460,7 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
-    it('caps multi-select at 4 languages, badges index 0 as Primary, promotes secondary languages, guards final chip removal, and shows the note iff >1 selected', async () => {
+    it('caps multi-select at 4 languages, badges index 0 as Primary, promotes secondary languages, guards final language removal, and shows the note iff >1 selected', async () => {
         const harness = createPresenterHarness();
 
         try {
@@ -469,7 +469,7 @@ describe('useOcrPopupPresenter', () => {
             expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isPrimary).toBe(true);
             expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isLastSelected).toBe(true);
 
-            // Clicking the final remaining selected chip keeps it selected (never produces []).
+            // Clicking the final remaining selected language keeps it selected (never produces []).
             harness.presenter.toggleLanguageSelection('eng');
             expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng']);
             expect(harness.presenter.selectedLanguagesModel.value).toEqual(['eng']);
@@ -481,7 +481,7 @@ describe('useOcrPopupPresenter', () => {
             expect(harness.presenter.hasMultipleSelectedLanguages.value).toBe(true);
             expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isLastSelected).toBe(false);
 
-            // Attempting to select a 5th language is ignored while unselected chips are marked disabled.
+            // Attempting to select a 5th language is ignored while unselected languages are marked disabled.
             expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'ara')?.isDisabled).toBe(true);
             harness.presenter.toggleLanguageSelection('ara');
             expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng', 'rus', 'ell', 'heb']);
@@ -507,7 +507,7 @@ describe('useOcrPopupPresenter', () => {
             expect(harness.presenter.hasMultipleSelectedLanguages.value).toBe(false);
             expect(harness.presenter.languagePickerItems.value.find((item) => item.value === 'eng')?.isLastSelected).toBe(true);
 
-            // Attempting to uncheck the final remaining chip again still keeps it selected.
+            // Attempting to uncheck the final remaining language again still keeps it selected.
             harness.presenter.toggleLanguageSelection('eng');
             expect(harness.ocr.settings.value.selectedLanguages).toEqual(['eng']);
         } finally {
@@ -846,18 +846,18 @@ describe('useOcrPopupPresenter', () => {
         const harness = createPresenterHarness();
 
         try {
-            harness.presenter.supersessionChoiceModel.value = 'repeat';
+            harness.presenter.supersessionPolicyModel.value = 'replace-all';
             await nextTick();
             expect(harness.ocr.settings.value.supersessionPolicy).toBe('replace-all');
-            expect(harness.presenter.replaceOnlyEvbModel.value).toBe(false);
+            expect(harness.presenter.supersessionPolicyModel.value).toBe('replace-all');
             expect(harness.presenter.canRunOcr.value).toBe(true);
 
-            harness.presenter.replaceOnlyEvbModel.value = true;
+            harness.presenter.supersessionPolicyModel.value = 'replace-evb';
             await nextTick();
             expect(harness.ocr.settings.value.supersessionPolicy).toBe('replace-evb');
-            expect(harness.presenter.supersessionChoiceModel.value).toBe('repeat');
+            expect(harness.presenter.supersessionPolicyModel.value).toBe('replace-evb');
 
-            harness.presenter.replaceOnlyEvbModel.value = false;
+            harness.presenter.supersessionPolicyModel.value = 'replace-all';
             await nextTick();
             expect(harness.ocr.settings.value.supersessionPolicy).toBe('replace-all');
 
@@ -868,7 +868,7 @@ describe('useOcrPopupPresenter', () => {
             expect(harness.ocr.settings.value.supersessionPolicy).toBe('replace-all');
             expect(harness.presenter.canRunOcr.value).toBe(true);
 
-            harness.presenter.supersessionChoiceModel.value = 'missing-only';
+            harness.presenter.supersessionPolicyModel.value = 'missing-only';
             await nextTick();
             expect(harness.ocr.settings.value.supersessionPolicy).toBe('missing-only');
 

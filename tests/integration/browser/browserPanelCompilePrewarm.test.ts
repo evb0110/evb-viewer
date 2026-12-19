@@ -203,7 +203,8 @@ const readInventory = (page: Page) =>
     });
 
 async function openOcr(page: Page) {
-    await page.getByRole('button', { name: 'OCR', exact: true }).click();
+    await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByText('English', { exact: true }).waitFor();
     return dialog;
@@ -274,7 +275,8 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                 if (run === 'unused') {
                     await ocr.getByRole('button', { name: 'Close', exact: true }).last().click();
                     await ocr.waitFor({ state: 'hidden' });
-                    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+                    await page.getByRole('button', { name: 'File', exact: true }).click();
+                    await page.getByRole('menuitem', { name: 'PDF maintenance', exact: true }).click();
                     await page.getByRole('menuitem', { name: /^Optimize PDF/u }).click();
                     const optimize = page.getByRole('dialog', { name: 'Optimize PDF', exact: true });
                     await optimize.waitFor();
@@ -297,9 +299,11 @@ async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused'
                     expect(trace.requests().filter(({ url }) => modelRequest.test(url))).toEqual([]);
                     expect(fixture.requests.filter((url) => modelRequest.test(url))).toEqual([]);
                 } else {
-                    await ocr.getByText('Hebrew', { exact: true }).click();
-                    await ocr.getByText('English', { exact: true }).click();
-                    await ocr.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u }).click();
+                    await ocr.locator('.language-summary').click();
+                    await ocr.getByRole('checkbox', { name: 'Hebrew', exact: true }).click();
+                    await ocr.getByRole('button', { name: 'Remove English', exact: true }).click();
+                    await ocr.getByRole('button', { name: 'Done', exact: true }).click();
+                    await ocr.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
                     await ocr.waitFor({ state: 'hidden' });
                     await page.waitForFunction(
                         () =>

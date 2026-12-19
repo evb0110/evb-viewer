@@ -12,14 +12,17 @@ catalogued state in English on a wide, light desktop.
 # Preview the exact selection without starting the app.
 pnpm run visual:review --list --states=crop,print-error --profiles=wide,phone
 
+# Inspect the Nöldeke scan and its page strip with the default reading view.
+pnpm run visual:review --states=book --profiles=wide,dark,phone
+
 # Compare a keyboard menu, search highlight and error state across displays.
 pnpm run visual:review --states=tools,search,print-error --profiles=all
 
 # Compare normal and large controls at the same width in every shipped language.
 pnpm run visual:review --states=settings,combine-ready,ocr --profiles=narrow,large --locales=all
 
-# Inspect the first viewport and then the focused search field further down the dialog.
-pnpm run visual:review --states=ocr,ocr-languages --profiles=phone --locales=all
+# Inspect the first viewport and then the language picker and recognition options.
+pnpm run visual:review --states=ocr,ocr-languages,ocr-options --profiles=phone --locales=all
 
 # Inspect an individual capture again.
 pnpm run visual:review --states=crop --profiles=contrast --locales=fr
@@ -34,7 +37,7 @@ Each case uses a fresh browser context, so a full sweep can take tens of minutes
 The [state catalog](../scripts/visual-review/states.ts) covers the start screen,
 settings, file queues, a password prompt, reading, keyboard menus, page selection,
 search hits and misses, annotation replies, text review, cropping, print options
-and validation, OCR setup, the language picker and scan cleanup. The [profiles](../scripts/visual-review/plan.ts)
+and validation, OCR setup, languages, recognition options and scan cleanup. The [profiles](../scripts/visual-review/plan.ts)
 cover light and dark themes, forced colors, desktop width and interface scale,
 and portrait and landscape touch layouts. The Arabic search checks document
 content independently of the language of the controls.

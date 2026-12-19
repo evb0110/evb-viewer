@@ -30,7 +30,7 @@ describe('compact cleanup catalog navigation', () => {
         await openPdfInApp(page, source);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
         await page.waitForSelector('.scan-cleanup-surface');
         await page.waitForFunction(() => document.querySelectorAll('.scan-thumbnail-exclude-toggle').length === 3, { timeout: 90_000 });
         const exclusion = await page.$$('.scan-thumbnail-exclude-toggle');

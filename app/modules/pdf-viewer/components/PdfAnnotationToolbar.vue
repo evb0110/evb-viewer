@@ -7,18 +7,18 @@
         <div class="tool-grid">
             <AppTooltip
                 v-for="toolItem in toolItems"
-                :key="toolItem.id"
-                :text="toolItem.label"
+                :key="toolItem.tool"
+                :text="t(toolItem.label)"
                 :delay-duration="400"
             >
                 <button
                     type="button"
                     class="tool-button"
-                    :class="{ 'is-active': tool === toolItem.id }"
-                    :data-tool="toolItem.id"
-                    :aria-label="toolItem.label"
-                    :aria-pressed="tool === toolItem.id"
-                    @click="setTool(toolItem.id)"
+                    :class="{ 'is-active': tool === toolItem.tool }"
+                    :data-tool="toolItem.tool"
+                    :aria-label="t(toolItem.label)"
+                    :aria-pressed="tool === toolItem.tool"
+                    @click="setTool(toolItem.tool)"
                 >
                     <AppIcon
                         :name="toolItem.icon"
@@ -32,102 +32,31 @@
 
 <script setup lang="ts">
 import type { TAnnotationTool } from '@app/types/annotations';
-
-interface IToolItem {
-    id: TAnnotationTool;
-    label: string;
-    icon: string;
-}
-
-interface IProps {
-    tool: TAnnotationTool;
-}
+import { ANNOTATION_MENU_TOOLS } from '@app/utils/annotationMenuTools';
 
 const { t } = useTypedI18n();
-
-const { tool: toolProp } = defineProps<IProps>();
-
+const { tool } = defineProps<{ tool: TAnnotationTool }>();
 const emit = defineEmits<{ 'set-tool': [tool: TAnnotationTool] }>();
 
-const tool = computed(() => toolProp);
-
-const toolItems = computed<IToolItem[]>(() => [
-    {
-        id: 'select',
-        label: t('annotations.select'),
-        icon: 'i-ph-scan',
-    },
-    {
-        id: 'draw',
-        label: t('annotations.draw'),
-        icon: 'i-ph-pen-nib',
-    },
-    {
-        id: 'text',
-        label: t('annotations.text'),
-        icon: 'i-ph-text-t',
-    },
-    {
-        id: 'note',
-        label: t('annotations.stickyNoteLabel'),
-        icon: 'i-ph-chat-circle-dots',
-    },
-    {
-        id: 'highlight',
-        label: t('annotations.highlight'),
-        icon: 'i-ph-highlighter',
-    },
-    {
-        id: 'underline',
-        label: t('annotations.underline'),
-        icon: 'i-ph-text-underline',
-    },
-    {
-        id: 'strikethrough',
-        label: t('annotations.strikethrough'),
-        icon: 'i-ph-text-strikethrough',
-    },
-    {
-        id: 'squiggly',
-        label: t('annotations.squiggly'),
-        icon: 'i-ph-waves',
-    },
-    {
-        id: 'rectangle',
-        label: t('annotations.rectangle'),
-        icon: 'i-ph-square',
-    },
-    {
-        id: 'circle',
-        label: t('annotations.circle'),
-        icon: 'i-ph-circle',
-    },
-    {
-        id: 'line',
-        label: t('annotations.line'),
-        icon: 'i-ph-minus',
-    },
-    {
-        id: 'arrow',
-        label: t('annotations.arrow'),
-        icon: 'i-ph-arrow-up-right',
-    },
-]);
+const toolItems = [
+    { tool: 'select', label: 'annotations.select', icon: 'i-ph-cursor' },
+    ...ANNOTATION_MENU_TOOLS,
+] as const satisfies readonly { readonly tool: TAnnotationTool; readonly label: string; readonly icon: string }[];
 
 function setTool(toolId: TAnnotationTool) {
-    emit('set-tool', tool.value === toolId ? 'select' : toolId);
+    emit('set-tool', tool === toolId ? 'select' : toolId);
 }
 </script>
 
 <style scoped>
 .annotation-toolbar {
-    display: block;
+    container-type: inline-size;
 }
 
 .tool-grid {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: var(--app-sidebar-row-gap);
+    gap: var(--app-space-sm);
 }
 
 .tool-button {
@@ -136,9 +65,9 @@ function setTool(toolId: TAnnotationTool) {
     align-items: center;
     justify-content: center;
     border: 1px solid transparent;
-    border-radius: var(--app-radius-md);
+    border-radius: var(--app-control-radius);
     background: transparent;
-    color: var(--app-text-muted);
+    color: var(--app-text);
     min-width: 0;
     width: 100%;
     height: var(--app-control-height-md);
@@ -151,7 +80,7 @@ function setTool(toolId: TAnnotationTool) {
 
 .tool-button:focus-visible {
     outline: 2px solid var(--app-toolbar-focus-ring);
-    outline-offset: 2px;
+    outline-offset: calc(-1 * var(--app-hairline-height));
 }
 
 .tool-button:hover {
@@ -162,10 +91,46 @@ function setTool(toolId: TAnnotationTool) {
 .tool-button.is-active {
     border-color: var(--app-control-active-border);
     background: var(--app-control-active-bg);
-    color: var(--app-text);
+    color: var(--app-primary);
 }
 
 .tool-button-icon {
-    font-size: var(--app-text-size-control);
+    width: var(--app-space-14xl);
+    height: var(--app-space-14xl);
+}
+
+@container (max-width: 12rem) {
+    .tool-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@media (pointer: coarse) {
+    /* Keep the twelve tools in complete rows at touch sizes. */
+    @container (max-width: max(308px, 19.25rem)) {
+        .tool-grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+    }
+
+    @container (max-width: max(204px, 12.75rem)) {
+        .tool-grid {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+    }
+
+    .tool-button {
+        min-height: var(--app-compact-touch-target);
+    }
+}
+
+@media (forced-colors: active) {
+    .tool-button.is-active::after {
+        content: '';
+        position: absolute;
+        inset-inline: var(--app-space-3xl);
+        inset-block-end: var(--app-space-sm);
+        border-block-end: var(--app-drop-indicator-height) solid currentcolor;
+    }
 }
 </style>

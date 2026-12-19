@@ -516,9 +516,8 @@ watch(
     align-items: center;
     gap: var(--app-sidebar-row-gap);
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
-    font-size: var(--app-sidebar-caption-font-size);
+    font-size: var(--app-text-size-meta);
     color: var(--app-text-muted);
-    border-bottom: 1px solid var(--app-border);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
@@ -533,8 +532,7 @@ watch(
 
 .document-search-results-header-progress {
     flex: 0 0 auto;
-    margin-left: 0;
-    color: var(--app-text-dimmed);
+    color: var(--app-text-muted);
 }
 
 .document-search-results-progress-bar {
@@ -572,15 +570,20 @@ watch(
     align-items: center;
     gap: var(--app-sidebar-row-gap);
     border: none;
-    background: color-mix(in oklab, var(--app-bg-muted) 55%, transparent 45%);
+    background: var(--app-bg-muted);
     padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
-    text-align: left;
+    text-align: start;
     color: var(--app-text);
     font-size: var(--app-sidebar-row-font-size);
-    font-weight: 600;
+    font-weight: var(--app-font-weight-semibold);
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
     overflow: hidden;
     white-space: nowrap;
+}
+
+.document-search-results-group-toggle:hover {
+    background: var(--app-sidebar-control-hover-bg);
 }
 
 .document-search-results-group-chevron {
@@ -589,6 +592,10 @@ watch(
 
 .document-search-results-group-chevron.is-open {
     transform: rotate(90deg);
+}
+
+.document-search-results-group-chevron:not(.is-open):dir(rtl) {
+    transform: scaleX(-1);
 }
 
 .document-search-results-group-label {

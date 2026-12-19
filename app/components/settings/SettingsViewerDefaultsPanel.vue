@@ -74,19 +74,6 @@
                 @update:model-value="emit('update:tab-memory-policy', $event)"
             />
         </SettingsFormField>
-
-        <SettingsFormField
-            :label="t('settings.pdfSaveAs')"
-            :help="t('settings.optimizePdfOnSaveAsDescription')"
-        >
-            <AppSwitch
-                class="settings-control"
-                :model-value="settings.optimizePdfOnSaveAs"
-                :label="t('settings.optimizePdfOnSaveAs')"
-                size="sm"
-                @update:model-value="emit('update:optimize-pdf-on-save-as', $event)"
-            />
-        </SettingsFormField>
     </fieldset>
 </template>
 
@@ -116,7 +103,6 @@ const emit = defineEmits<{
     'update:remember-document-view': [value: boolean];
     'update:tab-memory-policy': [value: string | { value: string }];
     'update:annotation-color': [value: string];
-    'update:optimize-pdf-on-save-as': [value: boolean];
 }>();
 
 const { t } = useTypedI18n();
@@ -160,13 +146,13 @@ function handleSwatchKeydown(event: KeyboardEvent, index: number) {
 .settings-swatch.is-active {
     box-shadow:
         0 0 0 2px var(--app-start-bg),
-        0 0 0 4px var(--app-toolbar-control-active-border);
+        0 0 0 4px var(--app-primary);
 }
 
 .settings-swatch.is-active:hover {
     box-shadow:
         0 0 0 2px var(--app-start-bg),
-        0 0 0 4px var(--app-toolbar-control-active-hover-border);
+        0 0 0 4px var(--app-primary-hover);
 }
 
 .settings-swatch:focus-visible {

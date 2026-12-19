@@ -9,7 +9,12 @@ import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/cre
 import { readPdfPageSnapshots } from '@tests/e2e/electron/helpers/fixtures';
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
-import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import {
+    clickVisibleToolbarButton,
+    openPdfInApp,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
 import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-scan-cleanup-born-digital-spreads-${Date.now()}` });
@@ -143,7 +148,7 @@ async function openInScanCleanup(writeSource: (sourcePath: string) => Promise<vo
         }
     }
 
-    await clickAsUser(session.page, 'button[aria-label="Scan cleanup"]');
+    await clickVisibleToolbarButton(session.page, 'Clean up scan…');
     await session.page.waitForSelector('.scan-cleanup-surface', {
         visible: true,
         timeout: 20_000,

@@ -37,35 +37,36 @@ const slots = useSlots();
 <style scoped>
 .document-panel-empty-state {
     --app-panel-empty-max-width: 22rem;
-}
 
-.document-panel-empty-state {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
     flex: 1 1 auto;
     min-height: 0;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
+    align-content: start;
     gap: var(--app-space-3xl);
-    padding: var(--app-space-16xl);
-    text-align: center;
+    padding: var(--app-space-12xl) var(--app-sidebar-row-padding-inline);
+    text-align: start;
     color: var(--app-text-muted);
+    overflow-wrap: anywhere;
+    overflow-y: auto;
 }
 
 .document-panel-empty-state__icon {
-    width: var(--app-control-height-xs);
-    height: var(--app-control-height-xs);
-    color: var(--app-text-dimmed);
+    width: var(--app-toolbar-icon-size);
+    height: var(--app-toolbar-icon-size);
+    color: var(--app-primary);
 }
 
 .document-panel-empty-state__title {
     margin: 0;
-    font-size: var(--app-text-size-panel-title);
-    font-weight: 600;
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-medium);
+    line-height: 1.4;
     color: var(--app-text);
 }
 
 .document-panel-empty-state__description {
+    grid-column: 2;
     margin: 0;
     max-width: var(--app-panel-empty-max-width);
     font-size: var(--app-text-size-body-sm);
@@ -73,6 +74,7 @@ const slots = useSlots();
 }
 
 .document-panel-empty-state__action {
+    grid-column: 2;
     margin-top: var(--app-space-sm);
 }
 </style>
