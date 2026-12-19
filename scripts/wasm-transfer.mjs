@@ -1,10 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { EVB_ML_SIMD_ORACLE_PATH, SCAN_PRIMITIVES_SIMD_ORACLE_PATH } from './build-scan-primitives-simd-oracle.mjs';
 import { browserWasmCohorts } from './stage-browser-wasm.mjs';
@@ -25,11 +23,10 @@ import {
  * @typedef {import('./wasm-transfer.d.mts').ITransferProducer} ITransferProducer
  * @typedef {import('./wasm-transfer.d.mts').ITransferFile} ITransferFile
  * @typedef {import('./wasm-transfer.d.mts').IWasmStageRecord} IWasmStageRecord
- * @typedef {{source: {bytes: number, sha256: string}, models: ITransferFile[]}} ITransferOcr
  * @typedef {{
  *   schemaVersion: number, kind: TTransferKind, commit: string, tree: string, tag: string | null, version: string | null,
  *   producer: ITransferProducer, toolchain: {rustc: string, cargo: string}, recipe: typeof WASM_ARTIFACTS,
- *   abi: typeof REQUIRED_WEB_WASM_ASSETS, buildIds: Record<string, IWasmStageRecord>, sourceArchive: ITransferOcr['source'] | null,
+ *   abi: typeof REQUIRED_WEB_WASM_ASSETS, buildIds: Record<string, IWasmStageRecord>,
  *   files: ITransferFile[]
  * }} ITransferManifest
  */
@@ -113,60 +110,6 @@ function releaseOutputPaths(root, directory) {
     });
 }
 
-let contractsAliasHookRegistered = false;
-
-function ensureContractsAliasHook() {
-    if (contractsAliasHookRegistered) {
-        return;
-    }
-    contractsAliasHookRegistered = true;
-    const contractsDir = fileURLToPath(new URL('../packages/contracts/', import.meta.url));
-    registerHooks({
-        resolve(specifier, context, nextResolve) {
-            if (specifier.startsWith('@contracts/')) {
-                const subpath = specifier.slice('@contracts/'.length);
-                const target = path.join(contractsDir, /\.(?:[cm]?js|ts)$/u.test(subpath) ? subpath : `${subpath}.ts`);
-                return nextResolve(pathToFileURL(target).href, context);
-            }
-            return nextResolve(specifier, context);
-        },
-    });
-}
-
-/** @returns {Promise<ITransferOcr>} */
-async function bundledOcr() {
-    /** @type {typeof import('../packages/contracts/ocrLanguages.js')} */
-    let ocrLanguagesModule;
-    /** @type {typeof import('./runtimeBinaryManifest.js')} */
-    let runtimeManifestModule;
-    try {
-        [ocrLanguagesModule, runtimeManifestModule] = await Promise.all([
-            import('../packages/contracts/ocrLanguages.js'),
-            import('./runtimeBinaryManifest.js'),
-        ]);
-    } catch (error) {
-        if (/** @type {{code?: string}} */ (error)?.code !== 'ERR_MODULE_NOT_FOUND') {
-            throw error;
-        }
-        // Plain Node 26 runs release finalization without pnpm or tsx; strip
-        // types natively and map `@contracts/*` to packages/contracts/*.ts.
-        ensureContractsAliasHook();
-        const ocrLanguagesUrl = new URL('../packages/contracts/ocrLanguages.ts', import.meta.url).href;
-        const runtimeManifestUrl = new URL('./runtimeBinaryManifest.ts', import.meta.url).href;
-        [ocrLanguagesModule, runtimeManifestModule] = await Promise.all([import(ocrLanguagesUrl), import(runtimeManifestUrl)]);
-    }
-    const { BUNDLED_OCR_LANGUAGE_CODES, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } = ocrLanguagesModule;
-    const { TESSDATA_RUNTIME_DATA_ENTRY: source } = runtimeManifestModule;
-    return {
-        source: { bytes: source.archiveBytes, sha256: source.archiveSha256 },
-        models: BUNDLED_OCR_LANGUAGE_CODES.map((code) => ({
-            path: `resources/${source.resourceRoot}/${code}.traineddata`,
-            bytes: OCR_LANGUAGE_MODEL_BYTES[code],
-            sha256: OCR_LANGUAGE_MODEL_SHA256[code],
-        })),
-    };
-}
-
 /** @param {string} root */
 export function checkoutIdentity(root, ref = 'HEAD') {
     return {
@@ -242,9 +185,10 @@ export function assertTransferredWasmOutput(sourceRoot, outputRoot) {
     }
 }
 
-/** @param {ITransferManifest} manifest @param {IExpectedTransfer} expected @param {ITransferOcr | null} ocr */
-function assertManifest(manifest, expected, ocr) {
-    const { kind, commit, tree, tag, producer, sourceArchive, recipe, abi, files } = manifest;
+/** @param {ITransferManifest} manifest @param {IExpectedTransfer} expected */
+function assertManifest(manifest, expected) {
+    const { kind, commit, tree, tag, producer, recipe, abi, files } = manifest;
+    const release = kind === 'release';
     if (
         manifest.schemaVersion !== 1 ||
         kind !== expected.kind ||
@@ -264,23 +208,16 @@ function assertManifest(manifest, expected, ocr) {
         !isDeepStrictEqual(recipe, WASM_ARTIFACTS) ||
         !isDeepStrictEqual(abi, REQUIRED_WEB_WASM_ASSETS) ||
         !manifest.toolchain?.rustc ||
-        !manifest.toolchain?.cargo ||
-        !isDeepStrictEqual(sourceArchive, ocr?.source ?? null)
+        !manifest.toolchain?.cargo
     ) {
-        throw new Error('Transfer manifest has a different WASM recipe, ABI, toolchain or OCR source archive');
+        throw new Error('Transfer manifest has a different WASM recipe, ABI or toolchain');
     }
     if (!Array.isArray(files)) {
         throw new Error('Transfer manifest has no file list');
     }
     const required = new Set([
         ...transferWasmPaths(kind),
-        ...(ocr
-            ? [
-                  ...ocr.models.map((model) => model.path),
-                  ...RELEASE_ENTRYPOINTS,
-                  ...RELEASE_RENDERER_WASM_PATHS.map((relative) => `${DESKTOP_RENDERER}${relative}`),
-              ]
-            : []),
+        ...(release ? [...RELEASE_ENTRYPOINTS, ...RELEASE_RENDERER_WASM_PATHS.map((relative) => `${DESKTOP_RENDERER}${relative}`)] : []),
     ]);
     const seen = new Set();
     for (const entry of files) {
@@ -290,7 +227,7 @@ function assertManifest(manifest, expected, ocr) {
             !key ||
             !memberPath(relative) ||
             seen.has(key) ||
-            (!required.has(relative) && !(ocr && isReleaseOutput(relative))) ||
+            (!required.has(relative) && !(release && isReleaseOutput(relative))) ||
             !Number.isSafeInteger(entry.bytes) ||
             entry.bytes <= 0 ||
             !SHA256.test(entry.sha256)
@@ -303,7 +240,7 @@ function assertManifest(manifest, expected, ocr) {
     if (required.size > 0) {
         throw new Error(`Transfer is missing required members: ${[...required].join(', ')}`);
     }
-    if (ocr) {
+    if (release) {
         const filesByPath = new Map(files.map((entry) => [entry.path, entry]));
         for (const relative of RELEASE_RENDERER_WASM_PATHS) {
             const publicFile = filesByPath.get(`public/${relative}`);
@@ -311,16 +248,6 @@ function assertManifest(manifest, expected, ocr) {
             if (!publicFile || !rendererFile || rendererFile.bytes !== publicFile.bytes || rendererFile.sha256 !== publicFile.sha256) {
                 throw new Error(`Release renderer WASM differs from transferred public WASM: ${DESKTOP_RENDERER}${relative}`);
             }
-        }
-    }
-    for (const model of ocr?.models ?? []) {
-        if (
-            !isDeepStrictEqual(
-                model,
-                files.find((entry) => entry.path === model.path),
-            )
-        ) {
-            throw new Error(`Bundled OCR model differs from its pin: ${model.path}`);
         }
     }
 }
@@ -361,11 +288,7 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
         await assertWasmAsset(path.join(root, 'public'), 'Transfer producer', asset);
     }
     const identity = checkoutIdentity(root);
-    const ocr = kind === 'release' ? await bundledOcr() : null;
-    const files = [
-        ...transferWasmPaths(kind),
-        ...(ocr ? [...ocr.models.map((model) => model.path), ...RELEASE_ROOTS.flatMap((dir) => releaseOutputPaths(root, dir))] : []),
-    ]
+    const files = [...transferWasmPaths(kind), ...(kind === 'release' ? RELEASE_ROOTS.flatMap((dir) => releaseOutputPaths(root, dir)) : [])]
         .sort()
         .map((relative) => fileEntry(root, relative));
     const manifest = /** @type {ITransferManifest} */ ({
@@ -384,10 +307,9 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
         recipe: WASM_ARTIFACTS,
         abi: REQUIRED_WEB_WASM_ASSETS,
         buildIds: readJson(root, RECEIPT),
-        sourceArchive: ocr?.source ?? null,
         files,
     });
-    assertManifest(manifest, { kind, commits: [identity.commit], tree: identity.tree, tag }, ocr);
+    assertManifest(manifest, { kind, commits: [identity.commit], tree: identity.tree, tag });
     assertWasmFiles(root, manifest);
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-pack-'));
     try {
@@ -471,8 +393,7 @@ export async function restoreWasmTransfer({
         if (attestations) {
             assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
         }
-        const ocr = expected.kind === 'release' ? await bundledOcr() : null;
-        assertManifest(manifest, expected, ocr);
+        assertManifest(manifest, expected);
         const paths = manifest.files.map((entry) => entry.path);
         if (!isDeepStrictEqual(names.toSorted(), [...paths, MANIFEST].sort())) {
             throw new Error('Transfer archive file set differs from its manifest');

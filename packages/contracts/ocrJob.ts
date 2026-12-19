@@ -3,6 +3,7 @@ import type { IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrSearchablePdfPages }
 import type { OcrDiagnostic, OcrOptions, OcrPageSelection } from '@contracts/engine.generated';
 import {
     findOcrLanguage,
+    getEarlyPrintModelCodes,
     isLatinScriptOcrLanguage,
     OCR_MODEL_CODES,
     type TOcrLanguageCode,
@@ -163,10 +164,10 @@ export function collectOcrSelectionModels(selection: TOcrSearchablePdfPages): IO
             }
         }
         if (languages.length > 0 && languages.every(isLatinScriptOcrLanguage)) {
-            optionalCandidates.add('ita_old');
-            optionalCandidates.add('fra');
-            if (languages.includes('lat')) {
-                optionalCandidates.add('lat_dictionary');
+            for (const code of languages) {
+                for (const model of getEarlyPrintModelCodes(code)) {
+                    optionalCandidates.add(model);
+                }
             }
         }
     }

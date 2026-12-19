@@ -82,24 +82,6 @@ const manifest = JSON.parse(String.raw`{
     ],
     "globalResources": [
         {
-            "filters": [
-                "eng.traineddata",
-                "rus.traineddata"
-            ],
-            "id": "tessdata",
-            "label": "tessdata directory",
-            "sourceSegments": [
-                "resources",
-                "tesseract",
-                "tessdata"
-            ],
-            "stagedSegments": [
-                "tesseract",
-                "tessdata"
-            ],
-            "type": "directory"
-        },
-        {
             "id": "application-resource-icon",
             "label": "application resource icon",
             "sourceSegments": [

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+    decodeOcrLanguages,
+    getEarlyPrintModelCodes,
     AVAILABLE_OCR_LANGUAGES,
     EARLY_PRINT_MODEL_CODES,
     EVB_OCR_MODELS_REF,
@@ -89,6 +91,13 @@ describe('OCR language registry', () => {
             expect(validateOcrLanguageSelection(value)).toEqual({ ok: false, problem: 'Choose an OCR language to recognize' });
         }
         expect(validateOcrLanguageSelection(Array.from({ length: 129 }, () => 'eng'))).toMatchObject({ ok: false });
+    });
+
+    it('names the early-print models a Latin-script run fetches beside each language', () => {
+        expect(getEarlyPrintModelCodes('eng')).toEqual(['ita_old', 'fra']);
+        expect(getEarlyPrintModelCodes('lat')).toEqual(['ita_old', 'fra', 'lat_dictionary']);
+        expect(getEarlyPrintModelCodes('rus')).toEqual([]);
+        expect(decodeOcrLanguages([{ code: 'eng', script: 'latin', direction: 'ltr', earlyPrintModelState: 'unknown' }])).toBeNull();
     });
 
     it('routes all models to evb-ocr-models at EVB_OCR_MODELS_REF', () => {

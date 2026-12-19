@@ -13,11 +13,18 @@ interface IOcrLanguageDefinition {
     source: string;
 }
 
+export type TOcrModelState = 'installed' | 'downloading' | 'missing';
+
 export interface IOcrLanguage {
     code: TOcrLanguageCode;
     script: TOcrLanguageScript;
     direction: TOcrLanguageDirection;
-    modelState?: 'installed' | 'downloading' | 'missing';
+    modelState?: TOcrModelState;
+    /**
+     * The early-print models a run in Latin-script languages only reads beside
+     * this one (`getEarlyPrintModelCodes`), so the picker can say such a run downloads them.
+     */
+    earlyPrintModelState?: TOcrModelState;
 }
 
 const OCR_LANGUAGE_SCRIPTS = [
@@ -32,7 +39,7 @@ const OCR_LANGUAGE_SCRIPTS = [
 const OCR_LANGUAGE_DIRECTIONS = ['ltr', 'rtl'] as const satisfies readonly TOcrLanguageDirection[];
 const OCR_LANGUAGE_MAX_COUNT = 128;
 const OCR_LANGUAGE_CODE_MAX_LENGTH = 32;
-const OCR_LANGUAGE_MODEL_STATES = ['installed', 'downloading', 'missing'] as const;
+const OCR_LANGUAGE_MODEL_STATES = ['installed', 'downloading', 'missing'] as const satisfies readonly TOcrModelState[];
 
 export function decodeOcrLanguages(value: unknown): IOcrLanguage[] | null {
     if (!Array.isArray(value) || value.length === 0 || value.length > OCR_LANGUAGE_MAX_COUNT) {
@@ -52,6 +59,7 @@ export function decodeOcrLanguages(value: unknown): IOcrLanguage[] | null {
             typeof candidate.direction !== 'string' ||
             !isOneOf(OCR_LANGUAGE_DIRECTIONS, candidate.direction) ||
             (candidate.modelState !== undefined && !isOneOf(OCR_LANGUAGE_MODEL_STATES, candidate.modelState)) ||
+            (candidate.earlyPrintModelState !== undefined && !isOneOf(OCR_LANGUAGE_MODEL_STATES, candidate.earlyPrintModelState)) ||
             codes.has(candidate.code)
         ) {
             return null;
@@ -66,6 +74,7 @@ export function decodeOcrLanguages(value: unknown): IOcrLanguage[] | null {
             script: candidate.script,
             direction: candidate.direction,
             ...(candidate.modelState === undefined ? {} : { modelState: candidate.modelState }),
+            ...(candidate.earlyPrintModelState === undefined ? {} : { earlyPrintModelState: candidate.earlyPrintModelState }),
         });
     }
     return languages;
@@ -307,6 +316,23 @@ export type TOcrLanguageCode = (typeof AVAILABLE_OCR_LANGUAGES)[number]['code'];
  */
 export const EARLY_PRINT_MODEL_CODES = ['ita_old', 'fra', 'lat_dictionary'] as const;
 
+/**
+ * The early-print models an OCR run fetches beside a language when every
+ * selected language is Latin-script: `ita_old` and `fra`, and the Latin word
+ * list for Latin. Other scripts read none.
+ */
+export function getEarlyPrintModelCodes(code: string): TOcrModelCode[] {
+    if (!isLatinScriptOcrLanguage(code)) {
+        return [];
+    }
+    return code === 'lat' ? ['ita_old', 'fra', 'lat_dictionary'] : ['ita_old', 'fra'];
+}
+
+/** A set of model files is installed once every one is; otherwise it reports the first state that is not. */
+export function combineOcrModelStates(states: readonly TOcrModelState[]): TOcrModelState {
+    return states.find((state) => state !== 'installed') ?? 'installed';
+}
+
 /** A model file in evb-ocr-models: each language's recognizer and early-print data. */
 export type TOcrModelCode = TOcrLanguageCode | (typeof EARLY_PRINT_MODEL_CODES)[number];
 
@@ -524,11 +550,6 @@ export function withOcrModelSublanguages(codes: readonly TOcrModelCode[]): TOcrM
         ),
     ];
 }
-
-/** Models seeded into an offline installation; every other supported model is downloaded on demand. */
-export const BUNDLED_OCR_LANGUAGE_CODES = withOcrModelSublanguages(['eng', 'rus']);
-
-export const BUNDLED_OCR_LANGUAGE_CODE_SET = new Set<string>(BUNDLED_OCR_LANGUAGE_CODES);
 
 /** The script a language's text is written in, or `undefined` for a code the registry does not offer. */
 export function getOcrLanguageScript(code: string): TOcrLanguageScript | undefined {

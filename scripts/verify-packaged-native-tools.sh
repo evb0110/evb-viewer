@@ -40,7 +40,7 @@ while IFS=$'\037' read -r entry_scope staged_root _relative_path _entry_type _en
     break
   fi
 done < "$release_entries_file"
-if [ -z "$sentinel_family_root" ] && [ "$platform" != "linux" ]; then
+if [ -z "$sentinel_family_root" ]; then
   echo "Error: Release target manifest has no native tool families"
   exit 1
 fi
@@ -60,13 +60,7 @@ if [ "$platform" = "mac" ]; then
   done < <(find "$release_dir" -path "*/Contents/MacOS/native-tools" -type d -print0)
 else
   while IFS= read -r -d '' candidate; do
-    if [ -n "$sentinel_family_root" ]; then
-      if [ -d "$candidate/$sentinel_family_root/$platform_arch" ]; then
-        resource_root="$candidate"
-        native_tool_root="$candidate"
-        break
-      fi
-    elif [ -d "$candidate/tesseract/tessdata" ]; then
+    if [ -d "$candidate/$sentinel_family_root/$platform_arch" ]; then
       resource_root="$candidate"
       native_tool_root="$candidate"
       break
@@ -130,34 +124,16 @@ check_no_absolute_symlinks() {
   fi
 }
 
-get_bundled_language_codes() {
-  node --import tsx scripts/printOcrLanguageCodes.ts --bundled
-}
-
-verify_tessdata_bundle_complete() {
-  local tessdata_path="$1"
-  local bundled_codes
-  bundled_codes="$(get_bundled_language_codes)"
-  local missing=0
-  while IFS= read -r bundled_code; do
-    [ -n "$bundled_code" ] || continue
-    if [ ! -s "$tessdata_path/$bundled_code.traineddata" ]; then
-      echo "Error: Missing default packaged tessdata \"$bundled_code\" ($tessdata_path/$bundled_code.traineddata)"
-      missing=1
-    fi
-  done <<< "$bundled_codes"
-
+# OCR language models download on demand into user data; an installer ships none.
+assert_no_packaged_ocr_models() {
+  local root="$1"
+  local found=0
   local traineddata_file
   while IFS= read -r -d '' traineddata_file; do
-    local code
-    code="$(basename "$traineddata_file" .traineddata)"
-    if ! printf '%s\n' "$bundled_codes" | grep -Fxq "$code"; then
-      echo "Error: Packaged tessdata contains non-default language \"$code\" ($traineddata_file)"
-      missing=1
-    fi
-  done < <(find "$tessdata_path" -maxdepth 1 -type f -name '*.traineddata' -print0)
-
-  if [ "$missing" -ne 0 ]; then
+    echo "Error: Packaged OCR language model must download on demand instead: $traineddata_file"
+    found=1
+  done < <(find "$root" -type f -name '*.traineddata' -print0)
+  if [ "$found" -ne 0 ]; then
     exit 1
   fi
 }
@@ -242,8 +218,7 @@ is_macos_app_adhoc_signed() {
   echo "$sign_info" | grep -Eq 'Signature=adhoc|TeamIdentifier=not set'
 }
 
-tessdata_dir=""
-while IFS=$'\037' read -r entry_scope staged_root relative_path entry_type entry_label entry_id; do
+while IFS=$'\037' read -r entry_scope staged_root relative_path entry_type entry_label _entry_id; do
   if [ "$entry_scope" = "native" ]; then
     entry_path="$native_tool_root/$staged_root/$platform_arch/$relative_path"
   else
@@ -254,19 +229,8 @@ while IFS=$'\037' read -r entry_scope staged_root relative_path entry_type entry
   else
     check_dir "$entry_path" "$entry_label"
   fi
-  if [ "$entry_id" = "tessdata" ]; then
-    tessdata_dir="$entry_path"
-  fi
 done < "$release_entries_file"
-if [ -z "$tessdata_dir" ]; then
-  echo "Error: Release target manifest has no tessdata resource"
-  exit 1
-fi
-if ! find "$tessdata_dir" -maxdepth 1 -type f -name '*.traineddata' -print -quit | grep -q .; then
-  echo "Error: No traineddata files found in $tessdata_dir"
-  exit 1
-fi
-verify_tessdata_bundle_complete "$tessdata_dir"
+assert_no_packaged_ocr_models "${mac_app_path:-$resource_root}"
 
 assert_retired_native_family_absent() {
   local family="$1"

@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeGeneratedFileIfChanged } from '@scripts/writeGeneratedFileIfChanged';
-import { BUNDLED_OCR_LANGUAGE_CODES, OCR_MODEL_CODES, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode } from '@contracts/ocrLanguages';
+import { OCR_MODEL_CODES, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode } from '@contracts/ocrLanguages';
 import { readTraineddataComponent, TRAINEDDATA_CONFIG } from '@ocr-core/readTraineddataWordList';
 import {
     ELECTRON_BUILDER_PLATFORM_KEYS,
@@ -19,7 +19,8 @@ export interface IElectronBuilderResourcePlan {
 
 export interface IGenerateElectronBuilderResourcesOptions {
     projectRoot?: string;
-    bundledTessdataOnly?: boolean;
+    /** Release packaging stages no OCR models: installers ship none, and every model downloads on demand. */
+    releasePackaging?: boolean;
 }
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,22 +48,15 @@ function supportsPlatform(family: INativeToolResourceFamily, platform: TNativeRe
 }
 
 export function renderElectronBuilderResources(
-    bundledOcrCodes: readonly string[] = BUNDLED_OCR_LANGUAGE_CODES,
     nativeResourceFamilies: readonly INativeToolResourceFamily[] = NATIVE_TOOL_RESOURCE_FAMILIES,
 ) {
     const rootResources = [
         'extraResources:',
-        ...GLOBAL_PACKAGED_RESOURCES.flatMap((resource) => {
-            const filters =
-                resource.id === 'tessdata'
-                    ? [...bundledOcrCodes.map((code) => `${code}.traineddata`), ...(resource.requiredFiles ?? [])]
-                    : resource.filters;
-            return [
-                `  - from: ${path.posix.join(...resource.sourceSegments)}`,
-                `    to: ${path.posix.join(...resource.stagedSegments)}`,
-                ...(filters ? ['    filter:', ...filters.map((filter) => `      - ${filter}`)] : []),
-            ];
-        }),
+        ...GLOBAL_PACKAGED_RESOURCES.flatMap((resource) => [
+            `  - from: ${path.posix.join(...resource.sourceSegments)}`,
+            `    to: ${path.posix.join(...resource.stagedSegments)}`,
+            ...(resource.filters ? ['    filter:', ...resource.filters.map((filter) => `      - ${filter}`)] : []),
+        ]),
     ].join('\n');
     const platformResources = Object.entries(ELECTRON_BUILDER_PLATFORM_KEYS)
         .map(([platform, configKey]) =>
@@ -81,25 +75,22 @@ export function renderElectronBuilderResources(
     );
 }
 
-async function assertOcrRegistryMatchesResources(root: string, bundledOnly: boolean) {
-    const registryCodes: TOcrModelCode[] = [...(bundledOnly ? BUNDLED_OCR_LANGUAGE_CODES : OCR_MODEL_CODES)].sort();
+async function assertOcrRegistryMatchesResources(root: string) {
+    const registryCodes: TOcrModelCode[] = [...OCR_MODEL_CODES].sort();
     const tessdataDirectory = path.join(root, tessdataRelativePath);
     const tessdataCodes = (await readdir(tessdataDirectory, { withFileTypes: true }))
         .filter((entry) => entry.isFile() && entry.name.endsWith('.traineddata'))
         .map((entry) => entry.name.slice(0, -'.traineddata'.length))
         .sort();
-    const bundledCodes = [...BUNDLED_OCR_LANGUAGE_CODES].sort();
     const missingModels = registryCodes.filter((code) => !tessdataCodes.includes(code));
     const unregisteredModels = tessdataCodes.filter((code) => !OCR_MODEL_CODES.some((registered) => registered === code));
-    const invalidBundledModels = bundledCodes.filter((code) => !tessdataCodes.includes(code));
 
-    if (missingModels.length > 0 || unregisteredModels.length > 0 || invalidBundledModels.length > 0) {
+    if (missingModels.length > 0 || unregisteredModels.length > 0) {
         throw new Error(
             [
                 'OCR registry and tessdata_best resources are out of sync.',
                 `Missing traineddata: ${missingModels.join(', ') || '(none)'}`,
                 `Unregistered traineddata: ${unregisteredModels.join(', ') || '(none)'}`,
-                `Invalid bundled defaults: ${invalidBundledModels.join(', ') || '(none)'}`,
             ].join('\n'),
         );
     }
@@ -122,7 +113,10 @@ export async function createElectronBuilderResourcePlan(
     options: IGenerateElectronBuilderResourcesOptions = {},
 ): Promise<IElectronBuilderResourcePlan> {
     const root = options.projectRoot ?? projectRoot;
-    await assertOcrRegistryMatchesResources(root, options.bundledTessdataOnly ?? false);
+    // The registry check reads the full staged tessdata_best set that development and CI OCR lanes use.
+    if (!options.releasePackaging) {
+        await assertOcrRegistryMatchesResources(root);
+    }
     return {
         content: renderElectronBuilderResources(),
         relativePath: generatedRelativePath,

@@ -67,9 +67,9 @@ can search.
 - **Open** PDF, DjVu, and image batches. Combine loose page images into one PDF.
 - **Clean** scanned pages: deskew, despeckle, binarize, crop, and split
   two-page spreads. This runs in a native Rust engine, not a filter chain.
-- **OCR** the pages with Tesseract and `tessdata-best` models. English and
-  Russian are bundled for offline use; 34 more languages download on demand,
-  including Ancient Greek, Hebrew, Arabic, Syriac and Latin. Books printed
+- **OCR** the pages with Tesseract and `tessdata-best` models in 36 languages,
+  including Ancient Greek, Hebrew, Arabic, Syriac and Latin. Each language
+  model downloads once, when you first run OCR with it, and then works offline. Books printed
   before about 1800 keep their long s (ſ), æ, œ and ct in any Latin-script
   language.
 - **Export** a searchable PDF, or DOCX (in the page's columns), PNG, JPG, and

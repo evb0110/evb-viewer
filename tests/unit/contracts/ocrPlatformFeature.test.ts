@@ -11,6 +11,8 @@ describe('OCR platform feature', () => {
                 code: 'eng',
                 script: 'latin',
                 direction: 'ltr',
+                modelState: 'installed',
+                earlyPrintModelState: 'missing',
             },
             {
                 code: 'ara',

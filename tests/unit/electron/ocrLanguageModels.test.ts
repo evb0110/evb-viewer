@@ -10,8 +10,6 @@ import { OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES } from '@contracts/
 import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 
 const tessdataFixtureRoot = join(process.cwd(), 'resources', 'tesseract', 'tessdata');
-// A model is a cache: no durability barrier and no working-copy mutation mark.
-const MODEL_PROMOTION_OPTIONS = { durable: false, markMutationCommitStarted: false };
 
 const mocks = vi.hoisted(() => ({
     atomicReplace: vi.fn(),
@@ -71,11 +69,11 @@ vi.mock('fs/promises', () => ({
 }));
 vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 // Model promotion goes through `atomicReplace`, whose own tests cover its file
-// steps; here it installs the destination, and a plain rename is left for the seed marker.
+// steps; here it installs the destination.
 vi.mock('@electron/utils/atomicReplace', () => ({ atomicReplace: (...args: unknown[]) => mocks.atomicReplace(...args) }));
 vi.mock('@electron/features/ocr/main/ocrRuntimePolicy', () => ({ getOcrRuntimePolicy: () => mocks.getOcrRuntimePolicy() }));
 
-describe('ensureRuntimeTessdataSeeded', () => {
+describe('installed model verification', () => {
     beforeEach(() => {
         vi.resetModules();
         vi.clearAllMocks();
@@ -97,8 +95,6 @@ describe('ensureRuntimeTessdataSeeded', () => {
             (path: string) =>
                 path === join('/tmp/resources/tesseract/tessdata') ||
                 path.startsWith(join('/tmp/resources/tesseract/tessdata/')) ||
-                path.includes('.traineddata.seed-') ||
-                path.includes('.traineddata.restore-') ||
                 path.includes('.traineddata.download-') ||
                 mocks.installedPaths.has(path),
         );
@@ -145,46 +141,6 @@ describe('ensureRuntimeTessdataSeeded', () => {
         vi.useRealTimers();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
-    });
-
-    it('fails a request whose bundled model stays locked without downloading it, and seeds it once the lock clears', async () => {
-        const runtimeDir = join('/tmp/electron-user-data/tessdata');
-        const rusModelPath = join(runtimeDir, 'rus.traineddata');
-        let rusLocked = true;
-        // A Windows reader holding the old file refuses its replacement on every try.
-        mocks.atomicReplace.mockImplementation(async (_source: string, destination: string) => {
-            if (destination === rusModelPath && rusLocked) {
-                throw Object.assign(new Error(`EPERM: operation not permitted, rename -> '${destination}'`), { code: 'EPERM' });
-            }
-            mocks.installedPaths.add(destination);
-        });
-        mocks.fetch.mockRejectedValue(new Error('the network must not be used'));
-
-        const { ensureTessdataLanguages } = await import('@electron/features/ocr/languageModels');
-        await ensureTessdataLanguages(['eng']);
-
-        // A download would wait out the retry backoff; drive any timer it sets.
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-        const locked = expect(ensureTessdataLanguages(['rus'])).rejects.toMatchObject({ code: 'EPERM' });
-        await vi.runAllTimersAsync();
-        await locked;
-        vi.useRealTimers();
-        expect(mocks.atomicReplace).toHaveBeenCalledWith(
-            expect.stringContaining('rus.traineddata.restore-'),
-            rusModelPath,
-            MODEL_PROMOTION_OPTIONS,
-        );
-        expect(mocks.rename).not.toHaveBeenCalledWith(expect.stringContaining('.traineddata.'), expect.anything());
-        expect(mocks.fetch).not.toHaveBeenCalled();
-        expect(mocks.installedPaths.has(rusModelPath)).toBe(false);
-
-        // Another language is unaffected while the lock holds.
-        await ensureTessdataLanguages(['eng']);
-
-        rusLocked = false;
-        await ensureTessdataLanguages(['rus']);
-        expect(mocks.installedPaths.has(rusModelPath)).toBe(true);
-        expect(mocks.fetch).not.toHaveBeenCalled();
     });
 
     it('validates traineddata headers with a deterministic readability check', async () => {
@@ -336,6 +292,44 @@ describe('verified model download publication', () => {
         await ensureTessdataLanguages([code]);
         await expectVerifiedModel(code);
     });
+
+    it('keeps models an earlier version installed and reads them offline when the package ships none', async () => {
+        const tessdataDir = join(runtimeRoot, 'tessdata');
+        await files.mkdir(tessdataDir, { recursive: true });
+        // An earlier version seeded its bundled defaults into user data and left a seed marker.
+        await files.writeFile(join(tessdataDir, 'eng.traineddata'), engModelBytes);
+        await files.writeFile(join(tessdataDir, 'rus.traineddata'), readFileSync(join(tessdataFixtureRoot, 'rus.traineddata')));
+        await files.writeFile(join(tessdataDir, '.evb-seeded-earlier-release'), '{}');
+        const fetch = vi.fn(() => {
+            throw new Error('offline');
+        });
+        vi.stubGlobal('fetch', fetch);
+        const { ensureTessdataLanguages, getOcrLanguageModelStates } = await import('@electron/features/ocr/languageModels');
+
+        const states = new Map((await getOcrLanguageModelStates()).map((language) => [language.code, language.state]));
+        expect(states.get('eng')).toBe('installed');
+        expect(states.get('rus')).toBe('installed');
+        expect(states.get('deu')).toBe('missing');
+        // The early-print models an English-only run fetches were never installed; Russian reads none.
+        const inventory = await getOcrLanguageModelStates();
+        expect(inventory.find((language) => language.code === 'eng')).toMatchObject({ earlyPrintState: 'missing' });
+        expect(inventory.find((language) => language.code === 'rus')).not.toHaveProperty('earlyPrintState');
+        await ensureTessdataLanguages(['eng', 'rus']);
+        expect(fetch).not.toHaveBeenCalled();
+        expect((await files.readdir(tessdataDir)).sort()).toEqual(['.evb-seeded-earlier-release', 'eng.traineddata', 'rus.traineddata']);
+    });
+
+    it('reports every language as needing download in a fresh install and fails a model it cannot fetch offline', async () => {
+        vi.stubGlobal('fetch', () => {
+            throw Object.assign(new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com'), { code: 'ENOTFOUND' });
+        });
+        const { ensureTessdataLanguages, getOcrLanguageModelStates } = await import('@electron/features/ocr/languageModels');
+
+        expect((await getOcrLanguageModelStates()).every((language) => language.state === 'missing')).toBe(true);
+        // The download retries through its real backoff before it reports the network.
+        await expect(ensureTessdataLanguages(['eng'])).rejects.toMatchObject({ code: 'NETWORK_UNREACHABLE' });
+        expect(await files.readdir(join(runtimeRoot, 'tessdata')).catch(() => [])).toEqual([]);
+    }, 15_000);
 
     it('keeps a shared download usable when one consumer cancels', async () => {
         const started = Promise.withResolvers<undefined>();

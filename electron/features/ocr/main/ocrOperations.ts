@@ -75,13 +75,17 @@ function cancelOcrRequest(senderId: number, requestId: string) {
 }
 
 export async function handleOcrGetLanguages() {
-    const modelStates = new Map((await getOcrLanguageModelStates()).map((item) => [item.code, item.state]));
-    return AVAILABLE_OCR_LANGUAGES.map(({ code, script, direction }): IOcrLanguage => ({
-        code,
-        script,
-        direction,
-        modelState: modelStates.get(code) ?? 'missing',
-    }));
+    const modelStates = new Map((await getOcrLanguageModelStates()).map((item) => [item.code, item]));
+    return AVAILABLE_OCR_LANGUAGES.map(({ code, script, direction }): IOcrLanguage => {
+        const states = modelStates.get(code);
+        return {
+            code,
+            script,
+            direction,
+            modelState: states?.state ?? 'missing',
+            ...(states?.earlyPrintState === undefined ? {} : { earlyPrintModelState: states.earlyPrintState }),
+        };
+    });
 }
 
 export async function handleResolveDocumentTextCatalog(

@@ -244,7 +244,7 @@ export default {
                 },
                 languages: {
                     question: "Quali lingue riconosce l'OCR?",
-                    answer: 'Oltre 30, tra cui italiano, inglese, tedesco, francese, russo, greco, ebraico, arabo e siriaco. L’app desktop include i modelli per l’inglese e il russo e scarica gli altri quando servono. Nel browser ogni modello viene scaricato al primo utilizzo.',
+                    answer: 'Oltre 30, tra cui italiano, inglese, tedesco, francese, russo, greco, ebraico, arabo e siriaco. Ogni modello linguistico viene scaricato una sola volta, al primo utilizzo, e poi funziona offline.',
                 },
                 formats: {
                     question: 'Quali file apre?',

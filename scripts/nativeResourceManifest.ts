@@ -1,5 +1,3 @@
-import { BUNDLED_OCR_LANGUAGE_CODES } from '@contracts/ocrLanguages';
-
 const NATIVE_RESOURCE_PLATFORMS = ['darwin', 'linux', 'win32'] as const;
 
 const NATIVE_RESOURCE_ARCHES = ['x64', 'arm64'] as const;
@@ -115,14 +113,6 @@ export const NATIVE_TOOL_RESOURCE_FAMILIES: readonly INativeToolResourceFamily[]
 ] as const;
 
 export const GLOBAL_PACKAGED_RESOURCES: readonly IGlobalPackagedResource[] = [
-    {
-        filters: BUNDLED_OCR_LANGUAGE_CODES.map((code) => `${code}.traineddata`),
-        id: 'tessdata',
-        label: 'tessdata directory',
-        sourceSegments: ['resources', 'tesseract', 'tessdata'],
-        stagedSegments: ['tesseract', 'tessdata'],
-        type: 'directory',
-    },
     {
         id: 'application-resource-icon',
         label: 'application resource icon',

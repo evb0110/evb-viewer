@@ -4,8 +4,6 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BUNDLED_OCR_LANGUAGE_CODES, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
-import { TESSDATA_RUNTIME_DATA_ENTRY } from '@scripts/runtimeBinaryManifest';
 import { pathToFileURL } from 'node:url';
 import type { IExpectedTransfer } from '../../../scripts/wasm-transfer.mjs';
 import {
@@ -53,7 +51,8 @@ const producer = { repository: TRANSFER_REPOSITORY, workflow: 'ci.yml', runId: '
 const expected: IExpectedTransfer = { kind: 'browser', commits: [commit], tree, tag: null, runId: '123', attempt: '2' };
 const sharedWasmPaths = [...BROWSER_WASM_PUBLIC_PATHS, buildIdsPath];
 const browserPaths = [...sharedWasmPaths, simdOraclePath, evbMlSimdOraclePath];
-const modelPaths = BUNDLED_OCR_LANGUAGE_CODES.map((code) => `resources/tesseract/tessdata/${code}.traineddata`);
+// Installers ship no OCR model; a release transfer carrying one is rejected.
+const ocrModelPath = 'resources/tesseract/tessdata/eng.traineddata';
 const desktopViewerWasmPaths = DESKTOP_VIEWER_WASM.map((name) => `public/wasm/${name}`);
 const releaseContents: Record<string, string | Uint8Array> = {
     'dist-electron/main.js': 'main',
@@ -108,13 +107,6 @@ function manifest(kind: 'browser' | 'release', relativePaths: string[]) {
         recipe: WASM_ARTIFACTS,
         abi: REQUIRED_WEB_WASM_ASSETS,
         buildIds: JSON.parse(readFileSync(path.join(source, buildIdsPath), 'utf8')),
-        sourceArchive:
-            kind === 'release'
-                ? {
-                      bytes: TESSDATA_RUNTIME_DATA_ENTRY.archiveBytes,
-                      sha256: TESSDATA_RUNTIME_DATA_ENTRY.archiveSha256,
-                  }
-                : null,
         files: relativePaths.map((relative) => ({ path: relative, ...readFileMetadata(relative) })),
     };
 }
@@ -203,9 +195,6 @@ beforeAll(() => {
     write(source, buildIdsPath, `${JSON.stringify(buildIds, null, 2)}\n`);
     write(source, simdOraclePath, simdOracleFixtureBytes);
     write(source, evbMlSimdOraclePath, simdOracleFixtureBytes);
-    for (const relative of modelPaths) {
-        linkOrCopy(relative, path.join(source, relative));
-    }
     for (const relative of desktopViewerWasmPaths) {
         releaseContents['nuxt-output/' + relative] = readFileSync(path.join(source, relative));
     }
@@ -214,7 +203,7 @@ beforeAll(() => {
     }
     sharedBrowserArchive = archive('browser-shared', manifest('browser', browserPaths));
     sharedBrowserDigest = cachedArchiveSha256(sharedBrowserArchive);
-    const releaseTransferManifest = manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths]);
+    const releaseTransferManifest = manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents)]);
     sharedReleaseArchive = archive('release-shared', releaseTransferManifest);
     cachedArchiveSha256(sharedReleaseArchive);
     sharedReleaseManifestOnlyArchive = archive('release-manifest-only', releaseTransferManifest, { manifestOnly: true });
@@ -259,8 +248,8 @@ describe('WASM transfer verification', () => {
         expect(existsSync(path.join(root, 'public'))).toBe(false);
     });
 
-    it('stages pinned models and required Rust PDF release assets, and rejects PDF.js payloads or digest mismatches', async () => {
-        const releasePaths = [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths];
+    it('stages required Rust PDF release assets without OCR models, and rejects PDF.js payloads, OCR models or digest mismatches', async () => {
+        const releasePaths = [...sharedWasmPaths, ...Object.keys(releaseContents)];
         const root = destination('release-out');
         const release: IExpectedTransfer = { kind: 'release', commits: [commit], tree, tag };
         const manifestOnlyOptions = {
@@ -280,17 +269,12 @@ describe('WASM transfer verification', () => {
             expected: release,
             verify: (subject: string) => attest(subject),
         });
-        for (const [index, code] of BUNDLED_OCR_LANGUAGE_CODES.entries()) {
-            const bytes = readFileSync(path.join(root, modelPaths[index]!));
-            expect(bytes.length).toBe(OCR_LANGUAGE_MODEL_BYTES[code]);
-            expect(sha256(bytes)).toBe(OCR_LANGUAGE_MODEL_SHA256[code]);
-        }
         for (const relative of desktopViewerWasmPaths) {
             expect(sha256(readFileSync(path.join(root, 'nuxt-output', relative)))).toBe(readFileMetadata(relative).sha256);
         }
         expect(existsSync(path.join(root, simdOraclePath))).toBe(false);
         expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(false);
-        expect(existsSync(path.join(root, 'resources/tesseract/tessdata/deu.traineddata'))).toBe(false);
+        expect(existsSync(path.join(root, 'resources/tesseract'))).toBe(false);
 
         for (const missingPath of [
             'dist-electron/main.js',
@@ -340,6 +324,7 @@ describe('WASM transfer verification', () => {
             'nuxt-output/public/pdf/assets.json',
             'nuxt-output/public/pdf/pdf.worker.min.mjs',
             'nuxt-output/public/pdfjs/web/viewer.mjs',
+            ocrModelPath,
         ]) {
             write(source, forbiddenReleasePath, 'forbidden release member');
             const forbiddenArchive = archive(
@@ -357,11 +342,9 @@ describe('WASM transfer verification', () => {
             ).rejects.toThrow(`Invalid or duplicate transfer member: ${forbiddenReleasePath}`);
         }
 
-        const pollutedRelease = archive(
-            'release-polluted',
-            manifest('release', [...browserPaths, ...Object.keys(releaseContents), ...modelPaths]),
-            { manifestOnly: true },
-        );
+        const pollutedRelease = archive('release-polluted', manifest('release', [...browserPaths, ...Object.keys(releaseContents)]), {
+            manifestOnly: true,
+        });
         const pollutedRoot = destination('release-polluted-out');
         await expect(
             restoreWasmTransfer({

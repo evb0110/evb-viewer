@@ -243,7 +243,7 @@ export default {
                 },
                 languages: {
                     question: 'Welke talen herkent de OCR?',
-                    answer: 'Meer dan 30, waaronder Nederlands, Engels, Duits, Frans, Russisch, Grieks, Hebreeuws, Arabisch en Syrisch. De desktopapp bevat de modellen voor Engels en Russisch en downloadt de overige modellen zodra je ze nodig hebt. In de browser wordt elk taalmodel bij het eerste gebruik gedownload.',
+                    answer: 'Meer dan 30, waaronder Nederlands, Engels, Duits, Frans, Russisch, Grieks, Hebreeuws, Arabisch en Syrisch. Elk taalmodel wordt één keer gedownload, bij het eerste gebruik, en werkt daarna offline.',
                 },
                 formats: {
                     question: 'Welke bestanden opent het?',
