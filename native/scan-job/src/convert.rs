@@ -35,7 +35,10 @@ fn trusted_mask(
         || s.background.is_none()
         || p.options.excluded
         || !matches!(mode, Some("auto" | "bw"))
-        || !matches!(p.options.output_mode, OutputMode::Bw | OutputMode::Mixed)
+        || !matches!(
+            p.options.output_mode,
+            OutputMode::Auto | OutputMode::Bw | OutputMode::Mixed
+        )
         || p.options.thickness != 0
         || settings["autoDewarp"] == true
         || p.options.rotation.degrees() != 0
@@ -895,7 +898,10 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         for p in window {
             let (sample, cached_mask) = if !lossless
                 && !raw_only
-                && p.options.output_mode == evb_scan_cleanup::OutputMode::Bw
+                && matches!(
+                    p.options.output_mode,
+                    evb_scan_cleanup::OutputMode::Auto | evb_scan_cleanup::OutputMode::Bw
+                )
                 && p.options.thickness == 0
             {
                 let fetched = trusted_mask(

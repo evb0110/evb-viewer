@@ -1,0 +1,349 @@
+//! The DjVu side of `evb-engine view` (M06 and section 5.4 of
+//! `docs/gpui-migration.md`). A session keeps the document's index and one
+//! decoded page between requests, reads only the sibling components the UI
+//! authorized at `open`, and cuts tiles from one retained conversion per page
+//! and target size.
+use super::Document;
+use crate::{
+    djvu_read::{DjvuReadTask, DjvuRenderMode, DjvuSource},
+    Result,
+};
+use evb_djvu::{Mode, Rectangle, TileCache, TileKey};
+use evb_native_support::{job, NativeError, NativeErrorCode};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    time::SystemTime,
+};
+
+/// Bytes of converted RGB a session keeps. A page larger than this at its
+/// target size is rendered per rectangle instead.
+const TILE_BUDGET: usize = 128 << 20;
+/// The tile limits of the PDF executor.
+const MAX_TILE_SIDE: u32 = 32_768;
+const MAX_TILE_PIXELS: u64 = 16_777_216;
+
+/// A sibling file the UI authorized for an indirect document, by the
+/// component name its index uses.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ComponentGrant {
+    name: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RenderRequest {
+    pub(super) generation: u64,
+    page: u32,
+    #[serde(default)]
+    mode: Option<DjvuRenderMode>,
+    /// The page's size after `rotation`.
+    width: u32,
+    height: u32,
+    /// Clockwise degrees: 0, 90, 180 or 270.
+    #[serde(default)]
+    rotation: u16,
+    /// `[x, y, width, height]` on the rotated page.
+    rect: [u32; 4],
+    /// The most payload bytes the UI admits for this tile.
+    max_bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PageSize {
+    width: u32,
+    height: u32,
+    dpi: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Opened {
+    /// Counts successful DjVu opens in this process. Every reply of the
+    /// session carries it, so the UI can drop results of an earlier one.
+    epoch: u64,
+    page_count: usize,
+    doc_type: &'static str,
+    /// Upright page sizes. `None` for a page whose component cannot be read.
+    pages: Vec<Option<PageSize>>,
+}
+
+/// Work done since the session opened, for section 5.4's accounting.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Counters {
+    epoch: u64,
+    component_reads: u64,
+    decodes: u64,
+    retained_bytes: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Tile {
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) stride: u32,
+    pub(super) format: &'static str,
+    pub(super) present: bool,
+    pub(super) counters: Counters,
+}
+
+/// The file behind one authorized component, as it was at `open`.
+struct Component {
+    name: String,
+    path: String,
+    file: Option<(File, u64, SystemTime)>,
+}
+
+impl Component {
+    /// The component's open handle, refused when the file went missing, was
+    /// replaced or changed after `open`.
+    fn file(&self) -> io::Result<(&File, u64)> {
+        let Some((file, len, modified)) = &self.file else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("The DjVu component {} is missing", self.name),
+            ));
+        };
+        let same = |metadata: fs::Metadata| {
+            metadata.len() == *len && metadata.modified().is_ok_and(|time| time == *modified)
+        };
+        if !same(file.metadata()?) || !fs::metadata(&self.path).is_ok_and(same) {
+            return Err(io::Error::other(format!(
+                "The DjVu component {} changed after the document was opened",
+                self.name
+            )));
+        }
+        Ok((file, *len))
+    }
+}
+
+/// Input 0 is the document, input `i` the `i`-th authorized component.
+struct Sources<'a> {
+    document: &'a Document,
+    components: &'a [Component],
+}
+
+impl Sources<'_> {
+    fn input(&self, index: usize) -> io::Result<(&File, u64)> {
+        match index {
+            0 => Ok((&self.document.file, self.document.len)),
+            _ => self
+                .components
+                .get(index - 1)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?
+                .file(),
+        }
+    }
+}
+
+impl job::Host for Sources<'_> {
+    fn input_len(&self, index: usize) -> io::Result<u64> {
+        Ok(self.input(index)?.1)
+    }
+
+    fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let (mut file, len) = self.input(index)?;
+        if offset
+            .checked_add(buffer.len() as u64)
+            .is_none_or(|end| end > len)
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
+    }
+
+    fn create(&self, _: &str) -> io::Result<Box<dyn Write + '_>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "A view session renders pages with djvuRender",
+        ))
+    }
+
+    fn scratch(&self, _: &str) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    fn rename(&self, _: &str, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn remove(&self, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn workers(&self) -> usize {
+        1
+    }
+}
+
+pub(super) struct Session {
+    components: Vec<Component>,
+    names: Vec<String>,
+    source: DjvuSource,
+    tiles: TileCache,
+    epoch: u64,
+}
+
+pub(super) fn is_djvu(file: &File) -> io::Result<bool> {
+    let mut magic = [0; 8];
+    let mut file = file;
+    file.seek(SeekFrom::Start(0))?;
+    let read = file.read(&mut magic)?;
+    Ok(read == magic.len() && &magic == b"AT&TFORM")
+}
+
+impl Session {
+    pub(super) fn open(
+        document: &Document,
+        grants: Vec<ComponentGrant>,
+        epoch: u64,
+    ) -> Result<(Self, Opened)> {
+        let mut seen = BTreeSet::new();
+        if let Some(grant) = grants
+            .iter()
+            .find(|grant| !seen.insert(grant.name.as_str()))
+        {
+            return Err(NativeError::new(
+                NativeErrorCode::InvalidRequest,
+                format!("The DjVu component {} is granted twice", grant.name),
+            )
+            .into());
+        }
+        let components = grants
+            .into_iter()
+            .map(|ComponentGrant { name, path }| {
+                let file = File::open(&path).ok().and_then(|file| {
+                    let metadata = file.metadata().ok()?;
+                    Some((file, metadata.len(), metadata.modified().ok()?))
+                });
+                Component { name, path, file }
+            })
+            .collect::<Vec<_>>();
+        let names = components
+            .iter()
+            .map(|component| component.name.clone())
+            .collect::<Vec<_>>();
+        let sources = Sources {
+            document,
+            components: &components,
+        };
+        let mut source = DjvuSource::open(&sources)?;
+        let pages = (1..=source.page_count())
+            .map(|page| {
+                let size = source.page_size(&sources, &names, page).ok()?;
+                Some(PageSize {
+                    width: size.width,
+                    height: size.height,
+                    dpi: size.dpi,
+                })
+            })
+            .collect();
+        let opened = Opened {
+            epoch,
+            page_count: source.page_count(),
+            doc_type: source.doc_type(),
+            pages,
+        };
+        let session = Self {
+            components,
+            names,
+            source,
+            tiles: TileCache::new(TILE_BUDGET),
+            epoch,
+        };
+        Ok((session, opened))
+    }
+
+    pub(super) fn render(
+        &mut self,
+        document: &Document,
+        request: &RenderRequest,
+    ) -> Result<(Tile, Vec<u8>)> {
+        let [x, y, width, height] = request.rect;
+        if width > MAX_TILE_SIDE
+            || height > MAX_TILE_SIDE
+            || u64::from(width) * u64::from(height) > MAX_TILE_PIXELS
+        {
+            return Err(NativeError::new(
+                NativeErrorCode::InvalidRequest,
+                "The DjVu tile exceeds the tile limits",
+            )
+            .into());
+        }
+        if u64::from(width) * u64::from(height) * 4 > request.max_bytes {
+            return Err(NativeError::new(
+                NativeErrorCode::InvalidRequest,
+                "The DjVu tile exceeds its byte allowance",
+            )
+            .into());
+        }
+        let (upright_width, upright_height) = match request.rotation {
+            90 | 270 => (request.height, request.width),
+            _ => (request.width, request.height),
+        };
+        let key = TileKey {
+            page: usize::try_from(request.page)?,
+            mode: request.mode.map_or(Mode::Color, Mode::from),
+            width: usize::try_from(upright_width)?,
+            height: usize::try_from(upright_height)?,
+        };
+        let rect = Rectangle {
+            x: usize::try_from(x)?,
+            y: usize::try_from(y)?,
+            width: usize::try_from(width)?,
+            height: usize::try_from(height)?,
+        };
+        let sources = Sources {
+            document,
+            components: &self.components,
+        };
+        let (source, names) = (&mut self.source, &self.names);
+        let tile = self.tiles.tile(key, request.rotation, rect, || {
+            source.page(&sources, names, key.page)
+        })?;
+        let reply = Tile {
+            x,
+            y,
+            width,
+            height,
+            stride: width * 4,
+            format: "rgba8",
+            present: tile.present,
+            counters: Counters {
+                epoch: self.epoch,
+                component_reads: self.source.component_reads,
+                decodes: self.tiles.decodes(),
+                retained_bytes: self.tiles.retained_bytes(),
+            },
+        };
+        Ok((reply, tile.bytes))
+    }
+
+    pub(super) fn read(&mut self, document: &Document, task: &DjvuReadTask) -> Result<String> {
+        let sources = Sources {
+            document,
+            components: &self.components,
+        };
+        let report = self.source.answer(&sources, &self.names, task)?;
+        Ok(serde_json::to_string(&report)?)
+    }
+
+    pub(super) fn release(&mut self) {
+        self.tiles.release();
+        self.source.clear();
+    }
+}

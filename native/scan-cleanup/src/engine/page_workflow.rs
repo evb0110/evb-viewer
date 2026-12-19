@@ -472,12 +472,13 @@ fn render_page_with_fast_path(
     let mut options = options;
     options.trusted_selection_incomplete = trusted_selection_incomplete;
     options.trusted_mrc_source_available = trusted_mrc_background.is_some();
-    options.page_ink_consistency = (options.output_mode == OutputMode::Bw
-        && options.thickness == 0
-        && !options.trusted_selection_incomplete
-        && trusted_foreground_mask.is_some())
-    .then_some(page_ink_consistency)
-    .flatten();
+    options.page_ink_consistency =
+        (matches!(options.output_mode, OutputMode::Auto | OutputMode::Bw)
+            && options.thickness == 0
+            && !options.trusted_selection_incomplete
+            && trusted_foreground_mask.is_some())
+        .then_some(page_ink_consistency)
+        .flatten();
     if trusted_mrc_background.is_some() != trusted_foreground_mask.is_some() {
         return Err(Box::new(invalid(
             "Trusted MRC evidence must provide both background and foreground selection layers",

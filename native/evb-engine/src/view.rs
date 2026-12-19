@@ -3,8 +3,10 @@
 //! run one at a time. Each reply is a JSON header line whose `bytes` field
 //! counts the payload bytes that follow it. The UI cancels stuck work by
 //! killing the process, which also frees the prepared page and every interned
-//! appearance document.
-use crate::Result;
+//! appearance document. A DjVu document is served by [`djvu`] instead.
+mod djvu;
+
+use crate::{djvu_read::DjvuReadTask, Result};
 use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
 use evb_pdf_page_ops::{
     release_prepared_tile_page, FileOperation, FileReport, FileRequest, FileRequestIo,
@@ -41,6 +43,9 @@ enum Request {
     Open {
         path: String,
         revision: String,
+        /// Sibling files an indirect DjVu document may read.
+        #[serde(default)]
+        components: Vec<djvu::ComponentGrant>,
     },
     Render {
         generation: u64,
@@ -61,6 +66,11 @@ enum Request {
         digest: String,
         document: String,
     },
+    DjvuRender(djvu::RenderRequest),
+    DjvuRead {
+        generation: u64,
+        task: DjvuReadTask,
+    },
     Release,
     Close,
 }
@@ -79,7 +89,10 @@ enum ViewerRead {
     rename_all_fields = "camelCase"
 )]
 enum Reply {
-    Opened,
+    Opened {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        djvu: Option<djvu::Opened>,
+    },
     Tile {
         generation: u64,
         width: u32,
@@ -93,6 +106,11 @@ enum Reply {
     },
     Interned {
         digest: String,
+    },
+    DjvuTile {
+        generation: u64,
+        #[serde(flatten)]
+        tile: djvu::Tile,
     },
     Released,
     Closed,
@@ -143,37 +161,94 @@ struct Document {
     modified: SystemTime,
 }
 
+/// The open revision, refused once the file changed on disk.
+fn current(document: Option<&Document>) -> Result<&Document> {
+    let document = document
+        .ok_or_else(|| NativeError::new(NativeErrorCode::InvalidRequest, "No document is open"))?;
+    let metadata = document.file.metadata()?;
+    if metadata.len() != document.len || metadata.modified()? != document.modified {
+        return Err(Stale.into());
+    }
+    Ok(document)
+}
+
 #[derive(Default)]
 struct View {
     document: Option<Document>,
     interned: HashMap<String, String>,
+    djvu: Option<djvu::Session>,
+    djvu_opens: u64,
 }
 
 impl View {
     fn document(&self) -> Result<&Document> {
-        let document = self.document.as_ref().ok_or_else(|| {
-            NativeError::new(NativeErrorCode::InvalidRequest, "No document is open")
+        current(self.document.as_ref())
+    }
+
+    /// The open revision and its DjVu session.
+    fn djvu(&mut self) -> Result<(&Document, &mut djvu::Session)> {
+        let document = current(self.document.as_ref())?;
+        let session = self.djvu.as_mut().ok_or_else(|| {
+            NativeError::new(NativeErrorCode::InvalidRequest, "No DjVu document is open")
         })?;
-        let metadata = document.file.metadata()?;
-        if metadata.len() != document.len || metadata.modified()? != document.modified {
-            return Err(Stale.into());
-        }
-        Ok(document)
+        Ok((document, session))
     }
 
     fn respond(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
         match request {
-            Request::Open { path, revision } => {
+            Request::Open {
+                path,
+                revision,
+                components,
+            } => {
                 let file = File::open(&path)?;
                 let metadata = file.metadata()?;
-                self.document = Some(Document {
+                let is_djvu = djvu::is_djvu(&file)?;
+                let document = Document {
                     path,
                     revision,
                     len: metadata.len(),
                     modified: metadata.modified()?,
                     file,
-                });
-                Ok((Reply::Opened, Vec::new()))
+                };
+                // A refused open leaves the previous document serving.
+                let djvu = if is_djvu {
+                    Some(djvu::Session::open(
+                        &document,
+                        components,
+                        self.djvu_opens + 1,
+                    )?)
+                } else if components.is_empty() {
+                    None
+                } else {
+                    return Err(NativeError::new(
+                        NativeErrorCode::InvalidRequest,
+                        "Only a DjVu document has components",
+                    )
+                    .into());
+                };
+                self.djvu_opens += u64::from(djvu.is_some());
+                let (session, opened) = djvu.unzip();
+                self.djvu = session;
+                self.document = Some(document);
+                Ok((Reply::Opened { djvu: opened }, Vec::new()))
+            }
+            Request::DjvuRender(request) => {
+                let (document, session) = self.djvu()?;
+                let (tile, pixels) = session.render(document, &request)?;
+                let generation = request.generation;
+                Ok((Reply::DjvuTile { generation, tile }, pixels))
+            }
+            Request::DjvuRead { generation, task } => {
+                let (document, session) = self.djvu()?;
+                let data = RawValue::from_string(session.read(document, &task)?)?;
+                Ok((
+                    Reply::Data {
+                        generation,
+                        data: Some(data),
+                    },
+                    Vec::new(),
+                ))
             }
             Request::Render {
                 generation,
@@ -245,6 +320,9 @@ impl View {
             Request::Release => {
                 release_prepared_tile_page();
                 self.interned.clear();
+                if let Some(session) = &mut self.djvu {
+                    session.release();
+                }
                 Ok((Reply::Released, Vec::new()))
             }
             Request::Close => Ok((Reply::Closed, Vec::new())),
@@ -396,9 +474,12 @@ pub fn serve(input: impl BufRead, output: impl Write) -> io::Result<()> {
     for line in input.split(b'\n') {
         let request = serde_json::from_slice::<Request>(&line?);
         let generation = match &request {
-            Ok(Request::Render { generation, .. } | Request::Read { generation, .. }) => {
-                Some(*generation)
-            }
+            Ok(
+                Request::Render { generation, .. }
+                | Request::Read { generation, .. }
+                | Request::DjvuRead { generation, .. },
+            ) => Some(*generation),
+            Ok(Request::DjvuRender(request)) => Some(request.generation),
             _ => None,
         };
         let close = matches!(request, Ok(Request::Close));

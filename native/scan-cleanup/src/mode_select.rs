@@ -1621,10 +1621,36 @@ pub(crate) fn luminance_evidence(image: &GrayImage) -> LuminanceEvidence {
     luminance_evidence_region(image, (0, 0, image.width(), image.height()))
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `a.len() == b.len()`.
+unsafe fn count_strong_diffs_avx2(a: &[u8], b: &[u8]) -> (usize, usize) {
+    use core::arch::x86_64::{
+        _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_movemask_epi8,
+        _mm256_or_si256, _mm256_set1_epi8, _mm256_subs_epu8,
+    };
+    let len = a.len();
+    let threshold = _mm256_set1_epi8(BLANK_EDGE_DIFFERENCE as i8);
+    let ap = a.as_ptr();
+    let bp = b.as_ptr();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let va = _mm256_loadu_si256(ap.add(i).cast());
+        let vb = _mm256_loadu_si256(bp.add(i).cast());
+        let diff = _mm256_or_si256(_mm256_subs_epu8(va, vb), _mm256_subs_epu8(vb, va));
+        let hit = _mm256_cmpeq_epi8(_mm256_max_epu8(diff, threshold), diff);
+        count = count.wrapping_add((_mm256_movemask_epi8(hit) as u32).count_ones() as usize);
+        i = i.wrapping_add(32);
+    }
+    (count, i)
+}
+
 #[inline]
 fn count_strong_diffs(a: &[u8], b: &[u8]) -> usize {
     debug_assert_eq!(a.len(), b.len());
-    let len = a.len();
+    let len = a.len().min(b.len());
     let mut count = 0usize;
     let mut i = 0usize;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -1640,51 +1666,174 @@ fn count_strong_diffs(a: &[u8], b: &[u8]) -> usize {
             i += 16;
         }
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{vabdq_u8, vaddlvq_u8, vcgeq_u8, vdupq_n_u8, vld1q_u8, vsubq_u8};
+        let ap = a.as_ptr();
+        let bp = b.as_ptr();
+        // SAFETY: `i + 16 <= len <= a.len().min(b.len())`.
+        unsafe {
+            let threshold = vdupq_n_u8(BLANK_EDGE_DIFFERENCE);
+            let zero = vdupq_n_u8(0);
+            while i + 16 <= len {
+                let mut acc = zero;
+                let end = (i + 255 * 16).min(len & !15);
+                while i < end {
+                    let va = vld1q_u8(ap.add(i));
+                    let vb = vld1q_u8(bp.add(i));
+                    let hit = vcgeq_u8(vabdq_u8(va, vb), threshold);
+                    acc = vsubq_u8(acc, hit);
+                    i = i.wrapping_add(16);
+                }
+                count = count.wrapping_add(usize::from(vaddlvq_u8(acc)));
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if len >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support and
+        // `a[..len].len() == b[..len].len()`.
+        let (simd_count, consumed) = unsafe { count_strong_diffs_avx2(&a[..len], &b[..len]) };
+        count = count.wrapping_add(simd_count);
+        i = consumed;
+    }
     while i < len {
-        count += usize::from(a[i].abs_diff(b[i]) >= BLANK_EDGE_DIFFERENCE);
-        i += 1;
+        count = count.wrapping_add(usize::from(a[i].abs_diff(b[i]) >= BLANK_EDGE_DIFFERENCE));
+        i = i.wrapping_add(1);
     }
     count
+}
+
+#[inline]
+fn accumulate_histogram_u32_4way(
+    slice: &[u8],
+    h0: &mut [u32; 256],
+    h1: &mut [u32; 256],
+    h2: &mut [u32; 256],
+    h3: &mut [u32; 256],
+) {
+    let chunks16 = slice.chunks_exact(16);
+    let rem16 = chunks16.remainder();
+    for chunk in chunks16 {
+        let w0 = u64::from_ne_bytes(chunk[0..8].try_into().unwrap());
+        let w1 = u64::from_ne_bytes(chunk[8..16].try_into().unwrap());
+        let b0 = w0 & 0xff;
+        if w0 == w1 && w0 == b0.wrapping_mul(0x0101_0101_0101_0101) {
+            let idx = b0 as usize;
+            h0[idx] = h0[idx].wrapping_add(16);
+            continue;
+        }
+        let i0 = b0 as usize;
+        let i1 = ((w0 >> 8) & 0xff) as usize;
+        let i2 = ((w0 >> 16) & 0xff) as usize;
+        let i3 = ((w0 >> 24) & 0xff) as usize;
+        h0[i0] = h0[i0].wrapping_add(1);
+        h1[i1] = h1[i1].wrapping_add(1);
+        h2[i2] = h2[i2].wrapping_add(1);
+        h3[i3] = h3[i3].wrapping_add(1);
+
+        let i4 = ((w0 >> 32) & 0xff) as usize;
+        let i5 = ((w0 >> 40) & 0xff) as usize;
+        let i6 = ((w0 >> 48) & 0xff) as usize;
+        let i7 = (w0 >> 56) as usize;
+        h0[i4] = h0[i4].wrapping_add(1);
+        h1[i5] = h1[i5].wrapping_add(1);
+        h2[i6] = h2[i6].wrapping_add(1);
+        h3[i7] = h3[i7].wrapping_add(1);
+
+        let j0 = (w1 & 0xff) as usize;
+        let j1 = ((w1 >> 8) & 0xff) as usize;
+        let j2 = ((w1 >> 16) & 0xff) as usize;
+        let j3 = ((w1 >> 24) & 0xff) as usize;
+        h0[j0] = h0[j0].wrapping_add(1);
+        h1[j1] = h1[j1].wrapping_add(1);
+        h2[j2] = h2[j2].wrapping_add(1);
+        h3[j3] = h3[j3].wrapping_add(1);
+
+        let j4 = ((w1 >> 32) & 0xff) as usize;
+        let j5 = ((w1 >> 40) & 0xff) as usize;
+        let j6 = ((w1 >> 48) & 0xff) as usize;
+        let j7 = (w1 >> 56) as usize;
+        h0[j4] = h0[j4].wrapping_add(1);
+        h1[j5] = h1[j5].wrapping_add(1);
+        h2[j6] = h2[j6].wrapping_add(1);
+        h3[j7] = h3[j7].wrapping_add(1);
+    }
+    for &value in rem16 {
+        let idx = value as usize;
+        h0[idx] = h0[idx].wrapping_add(1);
+    }
 }
 
 fn luminance_evidence_region(
     image: &GrayImage,
     (left, top, right, bottom): (usize, usize, usize, usize),
 ) -> LuminanceEvidence {
-    let mut h0 = [0u32; 256];
-    let mut h1 = [0u32; 256];
-    let mut h2 = [0u32; 256];
-    let mut h3 = [0u32; 256];
-    for y in top..bottom {
-        let slice = &image.row(y)[left..right];
-        let chunks = slice.chunks_exact(8);
-        let remainder = chunks.remainder();
-        for chunk in chunks {
-            let i0 = chunk[0] as usize;
-            let i1 = chunk[1] as usize;
-            let i2 = chunk[2] as usize;
-            let i3 = chunk[3] as usize;
-            h0[i0] = h0[i0].wrapping_add(1);
-            h1[i1] = h1[i1].wrapping_add(1);
-            h2[i2] = h2[i2].wrapping_add(1);
-            h3[i3] = h3[i3].wrapping_add(1);
-            let i4 = chunk[4] as usize;
-            let i5 = chunk[5] as usize;
-            let i6 = chunk[6] as usize;
-            let i7 = chunk[7] as usize;
-            h0[i4] = h0[i4].wrapping_add(1);
-            h1[i5] = h1[i5].wrapping_add(1);
-            h2[i6] = h2[i6].wrapping_add(1);
-            h3[i7] = h3[i7].wrapping_add(1);
-        }
-        for &value in remainder {
-            let idx = value as usize;
-            h0[idx] = h0[idx].wrapping_add(1);
-        }
-    }
+    use scan_primitives::parallel::prelude::*;
     let mut histogram = [0u64; 256];
-    for i in 0..256 {
-        histogram[i] = u64::from(h0[i]) + u64::from(h1[i]) + u64::from(h2[i]) + u64::from(h3[i]);
+    let rows = bottom.saturating_sub(top);
+    let cols = right.saturating_sub(left);
+    let pixels = rows.saturating_mul(cols);
+    let threads = scan_primitives::parallel::current_num_threads();
+    if left == 0 && right == image.width() && image.stride() == image.width() {
+        let data = &image.data()[top * image.width()..bottom * image.width()];
+        if threads > 1 && pixels >= 262_144 {
+            let chunk_size = data.len().div_ceil(threads).max(65_536);
+            histogram = data
+                .par_chunks(chunk_size)
+                .map(|chunk| {
+                    let mut h0 = [0u32; 256];
+                    let mut h1 = [0u32; 256];
+                    let mut h2 = [0u32; 256];
+                    let mut h3 = [0u32; 256];
+                    accumulate_histogram_u32_4way(chunk, &mut h0, &mut h1, &mut h2, &mut h3);
+                    let mut out = [0u64; 256];
+                    for i in 0..256 {
+                        out[i] = u64::from(h0[i])
+                            + u64::from(h1[i])
+                            + u64::from(h2[i])
+                            + u64::from(h3[i]);
+                    }
+                    out
+                })
+                .reduce(
+                    || [0u64; 256],
+                    |mut a, b| {
+                        for i in 0..256 {
+                            a[i] = a[i].wrapping_add(b[i]);
+                        }
+                        a
+                    },
+                );
+        } else {
+            let mut h0 = [0u32; 256];
+            let mut h1 = [0u32; 256];
+            let mut h2 = [0u32; 256];
+            let mut h3 = [0u32; 256];
+            accumulate_histogram_u32_4way(data, &mut h0, &mut h1, &mut h2, &mut h3);
+            for i in 0..256 {
+                histogram[i] =
+                    u64::from(h0[i]) + u64::from(h1[i]) + u64::from(h2[i]) + u64::from(h3[i]);
+            }
+        }
+    } else {
+        let mut h0 = [0u32; 256];
+        let mut h1 = [0u32; 256];
+        let mut h2 = [0u32; 256];
+        let mut h3 = [0u32; 256];
+        for y in top..bottom {
+            accumulate_histogram_u32_4way(
+                &image.row(y)[left..right],
+                &mut h0,
+                &mut h1,
+                &mut h2,
+                &mut h3,
+            );
+        }
+        for i in 0..256 {
+            histogram[i] =
+                u64::from(h0[i]) + u64::from(h1[i]) + u64::from(h2[i]) + u64::from(h3[i]);
+        }
     }
     let total = histogram.iter().sum::<u64>().max(1);
     let mean = histogram
