@@ -447,7 +447,7 @@ describe('usePdfViewportViewModel', () => {
         const container = document.createElement('div');
         const outputScale = ref(1.25);
         Object.defineProperties(container, {
-            clientWidth: { value: 864 },
+            clientWidth: { configurable: true, value: 864 },
             clientHeight: { configurable: true, value: 1209 },
             clientLeft: { value: 15 },
         });
@@ -463,9 +463,9 @@ describe('usePdfViewportViewModel', () => {
                 numPages: ref(1),
                 currentPage: ref(1),
                 continuousScroll: computed(() => false),
-                basePageWidth: ref(595.28),
+                basePageWidth: ref(593.31),
                 basePageHeight: ref(841.89),
-                pageMetrics: ref([{ width: 595.28, height: 841.89 }]),
+                pageMetrics: ref([{ width: 593.31, height: 841.89 }]),
                 pageMetricsVersion: ref(0),
                 doesFitHeightSpreadFitWidth: () => false,
                 effectiveScale: ref(1.39),
@@ -490,28 +490,35 @@ describe('usePdfViewportViewModel', () => {
         try {
             expect(viewModel.getPagePlaceholderStyle(1 as never)).toMatchObject({
                 width: '824px',
-                height: '1168px',
-                '--scale-round-x': '4px',
-                '--scale-round-y': '4px',
+                height: '1169.6px',
+                '--scale-round-x': '0.8px',
+                '--scale-round-y': '0.8px',
             });
-            // Before mount, the 827.44px raw page snaps to 824px. With gutters it fits exactly.
+            // Before mount, the 824.70px raw page snaps to 824px. With gutters it fits exactly.
             expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
             expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(true);
             expect(viewModel.scrollTrackExtent.value).toBe(864);
             outputScale.value = 1.5;
+            const width = 1237 / 1.5;
             expect(viewModel.getPagePlaceholderStyle(1 as never)).toMatchObject({
-                width: '826px',
+                width: `${String(width)}px`,
                 height: '1170px',
-                '--scale-round-x': '2px',
-                '--scale-round-y': '2px',
+                '--scale-round-x': `${String(1 / 1.5)}px`,
+                '--scale-round-y': `${String(1 / 1.5)}px`,
             });
-            expect(viewModel.containerStyle.value['--pdf-virtual-scroll-width']).toBe('866px');
-            expect(viewModel.scrollTrackExtent.value).toBe(866);
-            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
+            expect(viewModel.containerStyle.value['--pdf-virtual-scroll-width']).toBe(`${String(width + 40)}px`);
+            expect(viewModel.scrollTrackExtent.value).toBe(width + 40);
+            // The new grid moves the page edge by less than one device pixel, inside the clamp slack.
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(true);
             // A disappearing scrollbar cannot change the width of the page track.
             Object.defineProperty(container, 'clientHeight', { value: 1210 });
             ResizeObserverDouble.instances[0]!.trigger();
-            expect(viewModel.scrollTrackExtent.value).toBe(866);
+            expect(viewModel.scrollTrackExtent.value).toBe(width + 40);
+            // Narrowing past the horizontal clamp slack unlocks horizontal scrolling.
+            Object.defineProperty(container, 'clientWidth', { value: 862 });
+            ResizeObserverDouble.instances[0]!.trigger();
+            expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(false);
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
         } finally {
             scope.stop();
         }

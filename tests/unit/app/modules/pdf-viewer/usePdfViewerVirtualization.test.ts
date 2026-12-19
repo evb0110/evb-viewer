@@ -281,16 +281,17 @@ describe('usePdfViewerVirtualization', () => {
             getCommittedPageScale: () => 1,
         });
         const first = requirePageNumber(1);
-        expect(viewer.getPagePlaceholderStyle(first)?.width).toBe('800px');
+        expect(viewer.getPagePlaceholderStyle(first)?.width).toBe('802.4px');
         navigationAnchorPage.value = 2;
         outputScale.value = 1.5;
         await nextTick();
-        expect(viewer.getPagePlaceholderStyle(first)).toMatchObject({ width: '800px', height: '1000px' });
-        expect(viewer.getPageScale(first)?.scaleRoundX).toBe(4);
-        expect(viewer.getPagePlaceholderStyle(requirePageNumber(2))?.width).toBe('802px');
+        expect(viewer.getPagePlaceholderStyle(first)).toMatchObject({ width: '802.4px', height: '1002.4px' });
+        expect(viewer.getPageScale(first)?.scaleRoundX).toBe(0.8);
+        const nextWidth = `${String(1204 / 1.5)}px`;
+        expect(viewer.getPagePlaceholderStyle(requirePageNumber(2))?.width).toBe(nextWidth);
         navigationAnchorPage.value = null;
         await nextTick();
-        expect(viewer.getPagePlaceholderStyle(first)?.width).toBe('802px');
+        expect(viewer.getPagePlaceholderStyle(first)?.width).toBe(nextWidth);
     });
 
     it('snaps placeholder boxes and emits --scale-round-x/y identically across virtualization, imperative refresh, rotation, UserUnit, and width equalization', () => {
@@ -341,16 +342,15 @@ describe('usePdfViewerVirtualization', () => {
                 expect(roundX).toBe(pageScale.scaleRoundX);
                 expect(roundY).toBe(pageScale.scaleRoundY);
                 expect(getPageHeight(layout, pageNumber)).toBe(height);
-                expect(width % roundX).toBe(0);
-                expect(height % roundY).toBe(0);
-                expect(Number.isInteger(width * dpr)).toBe(true);
-                expect(Number.isInteger(height * dpr)).toBe(true);
+                expect(roundX).toBe(1 / dpr);
+                expect(Math.abs(width * dpr - Math.round(width * dpr))).toBeLessThan(1e-9);
+                expect(Math.abs(height * dpr - Math.round(height * dpr))).toBeLessThan(1e-9);
 
                 // The rotated UserUnit 2 page must retain its 834px edge at 139%
                 // even though 1.39 * 600 evaluates to 833.9999999999999.
                 if (pageNum === 1) {
                     expect(width).toBe(1112);
-                    expect(height).toBe(roundY === 4 ? 832 : 834);
+                    expect(height).toBe(dpr === 1.25 ? 833.6 : 834);
                 }
                 expect(style['--pdf-page-width']).toBe(style.width);
                 expect(style['--pdf-page-height']).toBe(style.height);

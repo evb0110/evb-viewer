@@ -623,7 +623,9 @@ export function createPdfDetailRaster(options: {
         if (covered && (!base?.preferDetail || current.length >= MAX_REGIONS || !options.canExtendCoverage?.())) {
             return 'keep';
         }
-        const pageGrid = resolvePdfPagePixelGrid(visible.width, visible.height, outputScale);
+        // The page box spans whole device pixels; layout units read back a hair off.
+        const toGrid = (length: number) => Math.round(length * outputScale) / outputScale;
+        const pageGrid = resolvePdfPagePixelGrid(toGrid(visible.width), toGrid(visible.height), outputScale);
         const pageDevicePixels = Math.max(1, pageGrid.pixelWidth * pageGrid.pixelHeight);
         if (!base) {
             // Do not start a second pass for a small page or for a zoom-out

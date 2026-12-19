@@ -241,7 +241,7 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
             const target = options.openSurface.navigationTicket.value?.request.target;
             const anchor = target?.kind === 'page' ? target.anchor : undefined;
             const rawStep = options.readDimensionRoundStep?.();
-            const dimensionRoundStep = typeof rawStep === 'number' && Number.isFinite(rawStep) && rawStep >= 1 ? Math.floor(rawStep) : 1;
+            const dimensionRoundStep = typeof rawStep === 'number' && Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 1;
             const resolved = resolveOpeningPageFrameStyle(geometry, readViewportSize(), policy, anchor, dimensionRoundStep);
             if (resolved === null) {
                 return false;
@@ -250,7 +250,7 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
                 generation,
                 ownerId,
                 pageNumber: geometry.pageNumber,
-                intentKey: `${policy.zoomMode}:${String(policy.zoom)}${dimensionRoundStep > 1 ? `:step=${String(dimensionRoundStep)}` : ''}${anchor ? `:${JSON.stringify(anchor)}` : ''}`,
+                intentKey: `${policy.zoomMode}:${String(policy.zoom)}${dimensionRoundStep !== 1 ? `:step=${String(dimensionRoundStep)}` : ''}${anchor ? `:${JSON.stringify(anchor)}` : ''}`,
                 style: Object.freeze({ ...resolved.style }),
                 ...(resolved.scale !== undefined ? { scale: resolved.scale } : {}),
                 ...(resolved.targetRowHeight !== undefined ? { targetRowHeight: resolved.targetRowHeight } : {}),
