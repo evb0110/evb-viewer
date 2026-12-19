@@ -227,6 +227,10 @@ impl<I> Tiles<I> {
             );
         }
         self.plan = wanted;
+        // Old tiles stay only inside the reserve: keep room for one more view
+        // of this size, so the next navigation reserves at once.
+        let headroom: u64 = self.plan.iter().map(TileKey::bytes).sum();
+        self.shed(headroom, ledger);
     }
 
     /// Evicts retained tiles, least recently painted first, until the
@@ -427,6 +431,32 @@ impl<I> Tiles<I> {
                     .get(key)
                     .is_some_and(|entry| matches!(entry.state, State::Visible(_)))
             })
+    }
+
+    pub fn in_flight_len(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    /// How many entries are in each state, wanted or not, for diagnostics.
+    pub fn state_counts(&self) -> String {
+        let mut counts = std::collections::BTreeMap::new();
+        for entry in self.entries.values() {
+            let name = match entry.state {
+                State::Reserved => "reserved",
+                State::Decoding => "decoding",
+                State::CpuReady => "cpu-ready",
+                State::UploadPending(_) => "upload-pending",
+                State::Visible(_) => "visible",
+                State::Retained(_) => "retained",
+            };
+            *counts
+                .entry(format!(
+                    "{name}{}",
+                    if entry.wanted { "+wanted" } else { "" }
+                ))
+                .or_insert(0) += 1;
+        }
+        format!("{counts:?}")
     }
 
     /// Wanted keys that could not be reserved.

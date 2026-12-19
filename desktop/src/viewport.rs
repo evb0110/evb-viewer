@@ -203,6 +203,8 @@ pub struct Viewer {
     stepping: bool,
     /// Toolbar controls in window logical pixels, for the lanes' pointer.
     buttons: Vec<Bounds<Pixels>>,
+    /// The last frame gave bytes back: refused tiles may fit now.
+    released: bool,
 }
 
 impl Viewer {
@@ -241,6 +243,7 @@ impl Viewer {
             script: options.script.iter().copied().collect(),
             stepping: false,
             buttons: Vec::new(),
+            released: false,
         };
         viewer.record(
             json!({"event": "start", "tile": viewer.options.tile, "policy": {
@@ -250,7 +253,50 @@ impl Viewer {
         if let Some(file) = viewer.options.file.clone() {
             viewer.open(file, cx);
         }
+        if viewer.log.is_some() {
+            // Lanes only: a step that never comes to rest is logged with the
+            // state that holds it, instead of a silent timeout.
+            cx.spawn(async move |this, cx| {
+                let mut logged = None;
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let alive = this.update(cx, |viewer, cx| {
+                        let stalled = !viewer.rested
+                            && viewer.document.is_some()
+                            && viewer.last_input.elapsed() > Duration::from_secs(4);
+                        if stalled && logged != Some(viewer.last_input) {
+                            logged = Some(viewer.last_input);
+                            let line = viewer.stall_json();
+                            viewer.record(line);
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         viewer
+    }
+
+    fn stall_json(&self) -> Value {
+        let tiles = self.document.as_ref().map(|document| &document.tiles);
+        json!({
+            "event": "stall",
+            "page": self.page,
+            "planned": self.planned.len(),
+            "missing": tiles.map(Tiles::missing),
+            "inFlight": tiles.map(|tiles| tiles.in_flight_len()),
+            "draining": tiles.map(Tiles::draining),
+            "tiles": tiles.map(Tiles::len),
+            "atRest": tiles.map(Tiles::at_rest),
+            "counts": tiles.map(|tiles| format!("{:?}", tiles.counts)),
+            "states": tiles.map(Tiles::state_counts),
+            "ledger": self.ledger_json(),
+            "settling": self.zoom_settles.is_some(),
+        })
     }
 
     fn record(&mut self, mut line: Value) {
@@ -1013,6 +1059,7 @@ impl Viewer {
             self.record(line);
             self.advance_script(cx);
         }
+        self.released = !dropped.is_empty();
         self.check_rest(cx);
         dropped
     }
@@ -1143,14 +1190,18 @@ impl Viewer {
                 None => self.advance_script(cx),
             },
             Step::Cycle(cycle) => {
-                // Quiescence for the external memory sample.
+                // Quiescence, then the mark, then quiet long enough for an
+                // external whole-tree sample to finish before the next step.
                 self.stepping = true;
-                let wait = cx.background_executor().timer(Duration::from_millis(1500));
+                let executor = cx.background_executor().clone();
                 cx.spawn(async move |this, cx| {
-                    wait.await;
-                    let _ = this.update(cx, |viewer, cx| {
+                    executor.timer(Duration::from_millis(1500)).await;
+                    let _ = this.update(cx, |viewer, _| {
                         let line = json!({"event": "cycle", "cycle": cycle, "ledger": viewer.ledger_json()});
                         viewer.record(line);
+                    });
+                    executor.timer(Duration::from_millis(4000)).await;
+                    let _ = this.update(cx, |viewer, cx| {
                         viewer.stepping = false;
                         viewer.advance_script(cx);
                     });
@@ -1381,10 +1432,9 @@ impl Viewer {
     /// Another frame is needed to drain retired tiles or to log a rest.
     fn busy(&self) -> bool {
         !self.closing.is_empty()
-            || self
-                .document
-                .as_ref()
-                .is_some_and(|document| document.tiles.draining() > 0)
+            || self.document.as_ref().is_some_and(|document| {
+                document.tiles.draining() > 0 || (self.released && document.tiles.missing() > 0)
+            })
             || (!self.rested
                 && self
                     .document
