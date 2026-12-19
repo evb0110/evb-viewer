@@ -97,6 +97,7 @@ export {
     resolveAnchorFromScroll,
     resolveRetainedAnchorFromScroll,
     resolveScrollForAnchor,
+    resolveStartAnchorInset,
     resolveScrollForPageRect,
     type IPdfSemanticAnchor,
     type IPdfViewportGeometry,

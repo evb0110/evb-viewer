@@ -293,9 +293,20 @@ export function resolveVisibleHorizontalScrollBounds(geometry: IPdfViewportGeome
     };
 }
 
+/**
+ * The space a start anchor keeps above its row: the top padding for the first
+ * row, else the divider, which scales with zoom in continuous scroll.
+ */
+export function resolveStartAnchorInset(geometry: IPdfViewportGeometry, pageNumber: TPageNumber) {
+    return (getViewportGeometryRowForPage(geometry, pageNumber)?.startPage ?? 1) > 1
+        ? (geometry.rowGap ?? geometry.insetTop)
+        : geometry.insetTop;
+}
+
 /** The scroll that shows `anchor`, keeping its page on the edges `edgeHold` names. */
 export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: IPdfSemanticAnchor, edgeHold?: IPageEdgeHold | null) {
-    const rect = geometry.pageRects[clamp(anchor.page, 1, geometry.pageRects.length) - 1];
+    const pageNumber = clamp(Math.trunc(anchor.page), 1, geometry.pageRects.length);
+    const rect = geometry.pageRects[pageNumber - 1];
     if (!rect) {
         return {
             left: 0,
@@ -318,7 +329,7 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
             width: geometry.contentWidth,
             height: contentHeight,
         },
-        geometry.insetTop,
+        resolveStartAnchorInset(geometry, requirePageNumber(pageNumber)),
         geometry.navigationTopInset ?? 0,
     );
     const top = edgeHold

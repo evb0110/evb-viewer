@@ -15,6 +15,7 @@ import {
     resolvePageIndicatorFromScroll,
     resolveRetainedAnchorFromScroll,
     resolveScrollForAnchor,
+    resolveStartAnchorInset,
     type IPdfSemanticAnchor,
     type IPdfViewportGeometry,
     type IPageEdgeHold,
@@ -289,8 +290,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
 
     function resolveNavigationScrollForViewport(snapshot: IPdfViewportGeometry, anchor: IPdfSemanticAnchor) {
         const container = options.viewerContainer.value;
-        if (container && hasMeasurableMountedPage(container, requirePageNumber(anchor.page))) {
-            return resolvePagedScrollForAnchor(container, readViewportSize(container), anchor, options.scaledMargin.value);
+        const page = requirePageNumber(anchor.page);
+        if (container && hasMeasurableMountedPage(container, page)) {
+            const startInset = options.continuousScroll.value ? resolveStartAnchorInset(snapshot, page) : options.scaledMargin.value;
+            return resolvePagedScrollForAnchor(container, readViewportSize(container), anchor, startInset);
         }
         return resolveScrollForViewport(snapshot, anchor);
     }

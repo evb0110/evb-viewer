@@ -26,6 +26,7 @@ import {
     createPdfViewportGeometryFromLayout,
     getViewportGeometryRowForPage,
     resolveScrollForPageRect,
+    resolveStartAnchorInset,
 } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
 import { getViewColumnCount } from '@app/utils/pdfViewMode';
 import { clampDocumentFitScale, clampDocumentManualZoom } from '@app/modules/document-viewer/zoomPolicy';
@@ -314,7 +315,7 @@ function placeOnPageLayout(
             height: viewportHeight,
         },
         content,
-        gutter,
+        policy.continuousScroll ? resolveStartAnchorInset(laidOut, page) : gutter,
     );
     let trailingSpacerHeight: number | undefined;
     if (policy.continuousScroll) {

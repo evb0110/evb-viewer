@@ -267,6 +267,34 @@ describe('pdfViewportGeometry', () => {
         }
     });
 
+    it('keeps a scaled divider, not the top padding, above a start-aligned later page', () => {
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: pages,
+            totalPages: pages.length,
+            viewMode: 'single',
+            scale: 0.5,
+            gap: 20,
+            scaleRowGap: true,
+            paddingTop: 20,
+        })!;
+        const geometry = createPdfViewportGeometryFromLayout(layout, { width: 800, height: 600, navigationTopInset: 48 }, 1);
+        const start = (page: number) =>
+            resolveScrollForAnchor(geometry, {
+                page,
+                pageXFraction: 0.5,
+                pageYFraction: 0,
+                viewportXFraction: 0.5,
+                viewportYFraction: 0,
+                affinity: 'start',
+            }).top;
+        const first = geometry.pageRects[0]!;
+        const second = geometry.pageRects[1]!;
+        // The previous page ends exactly at the topbar inset.
+        expect(first.top + first.height - start(2)).toBe(48);
+        expect(second.top - start(2)).toBe(48 + 10);
+        expect(start(1)).toBe(0);
+    });
+
     it('resolves the visible page from the session-owned physical scroll origin', () => {
         const pageMetrics = Array.from({ length: 20_000 }, () => ({
             width: 600,
