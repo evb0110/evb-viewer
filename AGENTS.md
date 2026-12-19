@@ -11,3 +11,4 @@
 - Engine protocol types generated from Rust and validated there are exempt from the TypeScript Valibot rule.
 - In Vue code, re-read objects through a `reactive()` container after insertion, prefer explicit `watch()` sources over `watchEffect()` around mutating helpers, bind composable/async waits and timers to `onScopeDispose`, and key `v-for` on stable IDs rather than translated strings.
 - Prioritize OCR quality and robustness.
+- Native desktop code lives in `desktop/` and follows `docs/gpui-migration.md`.
