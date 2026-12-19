@@ -513,12 +513,14 @@ describe('changed-area classifier', () => {
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
         const fullNativeJobs = NATIVE_RUNTIME_JOBS.toSpliced(BASE_JOBS.length + 1, 0, 'scan_cleanup_catastrophe');
         const androidNativeJobs = [...NATIVE_RUNTIME_JOBS, 'android_build', 'android_e2e'];
+        // desktop/ embeds the FreeText faces, so they also select desktop_native after rust.
+        const fontJobs = fullNativeJobs.toSpliced(fullNativeJobs.indexOf('rust') + 1, 0, 'desktop_native');
         for (const [file, jobs] of [
             ['native/pdf-page-ops/src/incremental.rs', androidNativeJobs],
             ['native/pdf-search/src/lib.rs', NATIVE_RUNTIME_JOBS],
             ['.cargo/config.toml', fullNativeJobs],
             ['rust-toolchain.toml', fullNativeJobs],
-            ['public/fonts/annotation/DejaVuSans.ttf', fullNativeJobs],
+            ['public/fonts/annotation/DejaVuSans.ttf', fontJobs],
             ['tests/fixtures/fonts/liberation-sans/LiberationSans-Regular.ttf', fullNativeJobs],
             ['tests/fixtures/electron/interop/hebrew-punctuation-reference.pdf', fullNativeJobs],
         ] as const) {

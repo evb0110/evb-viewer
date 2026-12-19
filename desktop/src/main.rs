@@ -1,9 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
-//! page count and page sizes of the file named on the command line. M04:
+//! page count and page sizes of the file named on the command line. M03:
+//! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
+//! with its window at X,Y on the display attached last when given. M04:
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 mod engine;
+mod probe;
 mod session;
+mod text_layout;
 mod view_check;
 
 use gpui::{
@@ -101,6 +105,14 @@ impl Render for Viewer {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some("--probe".as_ref()) {
+        let log = args.next().map(PathBuf::from);
+        let origin = args.next().and_then(|origin| {
+            let (x, y) = origin.to_str()?.split_once(',')?;
+            Some((x.parse().ok()?, y.parse().ok()?))
+        });
+        return probe::run(log, origin);
+    }
     if first.as_deref() == Some("--view-check".as_ref()) {
         let (Some(file), Some(log)) = (args.next(), args.next()) else {
             eprintln!("Usage: evb-viewer-next --view-check FILE LOG");
