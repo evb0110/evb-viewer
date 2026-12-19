@@ -68,7 +68,26 @@ fn main() {
         }
         return;
     }
+    #[cfg(target_os = "linux")]
+    let pilot = first.as_deref() == Some("--pilot-stdio".as_ref());
+    #[cfg(target_os = "linux")]
+    let first = if pilot {
+        viewport::pilot::enable();
+        let file = args.next();
+        if args.next().is_some()
+            || file
+                .as_ref()
+                .is_some_and(|path| !std::path::Path::new(path).is_absolute())
+        {
+            std::process::exit(2);
+        }
+        file
+    } else {
+        first
+    };
     let mut options = viewport::Options {
+        #[cfg(target_os = "linux")]
+        pilot,
         file: None,
         tile: 512,
         log: None,
