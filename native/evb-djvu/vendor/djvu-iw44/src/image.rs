@@ -187,7 +187,11 @@ impl Iw44Image {
             // fuzz instrumentation; that overhead is fuzz-only, not a codec
             // gap. See PERF_EXPERIMENTS.md (near-cap slow-unit triage).
             let pixels = w as u64 * h as u64;
-            let limit = if is_grayscale { 128_000_000 } else { 64 * 1024 * 1024 };
+            let limit = if is_grayscale {
+                128_000_000
+            } else {
+                64 * 1024 * 1024
+            };
             if pixels > limit {
                 return Err(Iw44Error::ImageTooLarge);
             }
@@ -381,24 +385,42 @@ impl Iw44Image {
             Ok(pm)
         } else {
             // Grayscale: only the Y plane is needed.
-            // For sub≥2 the plane is compact (at output resolution); for sub=1 it
-            // is full-resolution.  Use compact-aware indexing.
+            // For sub=1 and compact power-of-two sub∈{2,4,8}, the reconstructed
+            // plane is already contiguous at output resolution.
             let y_plane = y_dec.reconstruct(sub);
-            let is_compact = (2..=8).contains(&sub) && sub.is_power_of_two();
+            let is_contiguous = sub == 1 || ((2..=8).contains(&sub) && sub.is_power_of_two());
+            let pw = w as usize;
+            let ph = h as usize;
             let mut pm = Pixmap::try_new(w, h, 0, 0, 0, 255)?;
-            for row in 0..h {
-                let out_row = h - 1 - row;
-                for col in 0..w {
-                    let (src_row, src_col) = if is_compact {
-                        (row as usize, col as usize)
-                    } else {
-                        (row as usize * sub, col as usize * sub)
-                    };
-                    let idx = src_row * y_plane.stride + src_col;
-                    let val = normalize(y_plane.data[idx]);
-                    // Grayscale: DjVu luma 0 maps to black, −128 → white
-                    let gray = (127 - val) as u8;
-                    pm.set_rgb(col, out_row, gray, gray, gray);
+
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            let use_avx2 = std::is_x86_feature_detected!("avx2");
+            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            let use_avx2 = false;
+
+            if is_contiguous {
+                for row in 0..ph {
+                    let out_row = ph - 1 - row;
+                    let y_off = row * y_plane.stride;
+                    let row_start = out_row * pw * 4;
+                    y_row_to_gray_rgba_with_avx2(
+                        &y_plane.data[y_off..y_off + pw],
+                        &mut pm.data[row_start..row_start + pw * 4],
+                        use_avx2,
+                    );
+                }
+            } else {
+                for row in 0..ph {
+                    let out_row = ph - 1 - row;
+                    let y_off = row * sub * y_plane.stride;
+                    let dst = &mut pm.data[out_row * pw * 4..out_row * pw * 4 + pw * 4];
+                    for (col, px) in dst.chunks_exact_mut(4).enumerate() {
+                        let gray = (127 - normalize(y_plane.data[y_off + col * sub])) as u8;
+                        px[0] = gray;
+                        px[1] = gray;
+                        px[2] = gray;
+                        px[3] = 255;
+                    }
                 }
             }
             Ok(pm)
@@ -648,29 +670,41 @@ impl Iw44Image {
         // Reconstruct Y only — never touch cb/cr (their reconstruct() + the
         // YCbCr math are what this path exists to skip).
         let y_plane = y_dec.reconstruct(sub);
-        let is_compact = (2..=8).contains(&sub) && sub.is_power_of_two();
+        let is_contiguous = sub == 1 || ((2..=8).contains(&sub) && sub.is_power_of_two());
         let is_color = self.is_color;
+
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        let use_avx2 = std::is_x86_feature_detected!("avx2");
+        #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+        let use_avx2 = false;
 
         let pw = w as usize;
         let ph = h as usize;
         let mut data = vec![0u8; pw * ph];
-        for row in 0..ph {
-            let out_row = ph - 1 - row; // DjVu rows are bottom-to-top
-            let src_row = if is_compact { row } else { row * sub };
-            let y_off = src_row * y_plane.stride;
-            let dst = &mut data[out_row * pw..out_row * pw + pw];
-            if is_color {
-                // DjVu luma: gray = clamp(Y + 128, 0, 255).
+        if is_contiguous {
+            for row in 0..ph {
+                let out_row = ph - 1 - row; // DjVu rows are bottom-to-top
+                let y_off = row * y_plane.stride;
+                let dst = &mut data[out_row * pw..out_row * pw + pw];
+                y_row_to_gray8_with_avx2(&y_plane.data[y_off..y_off + pw], dst, is_color, use_avx2);
+            }
+        } else if is_color {
+            for row in 0..ph {
+                let out_row = ph - 1 - row;
+                let y_off = row * sub * y_plane.stride;
+                let dst = &mut data[out_row * pw..out_row * pw + pw];
                 for (col, d) in dst.iter_mut().enumerate() {
-                    let src_col = if is_compact { col } else { col * sub };
-                    let val = normalize(y_plane.data[y_off + src_col]);
+                    let val = normalize(y_plane.data[y_off + col * sub]);
                     *d = (val + 128).clamp(0, 255) as u8;
                 }
-            } else {
-                // Grayscale plane: gray = 127 − Y (matches to_rgb's R channel).
+            }
+        } else {
+            for row in 0..ph {
+                let out_row = ph - 1 - row;
+                let y_off = row * sub * y_plane.stride;
+                let dst = &mut data[out_row * pw..out_row * pw + pw];
                 for (col, d) in dst.iter_mut().enumerate() {
-                    let src_col = if is_compact { col } else { col * sub };
-                    let val = normalize(y_plane.data[y_off + src_col]);
+                    let val = normalize(y_plane.data[y_off + col * sub]);
                     *d = (127 - val) as u8;
                 }
             }

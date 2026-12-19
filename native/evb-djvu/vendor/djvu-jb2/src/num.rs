@@ -6,6 +6,23 @@ use super::*;
 // NumContext: binary-tree arena for variable-length integer decoding
 // ────────────────────────────────────────────────────────────────────────────
 
+/// Single node in the binary-tree context arena.
+///
+/// Packing `left`, `right`, and `ctx` into one struct keeps all three fields
+/// in a single cache line and reduces heap allocations per `NumContext` by 3x.
+#[derive(Clone, Copy)]
+pub(crate) struct NumNode {
+    pub(crate) left: u32,
+    pub(crate) right: u32,
+    pub(crate) ctx: u8,
+}
+
+const EMPTY_NODE: NumNode = NumNode {
+    left: 0,
+    right: 0,
+    ctx: 0,
+};
+
 /// Binary-tree context store used to encode/decode variable-length integers
 /// with ZP.
 ///
@@ -13,51 +30,105 @@ use super::*;
 /// allocated lazily as the coder traverses the tree. Shared between the
 /// decoder (this module) and the `std`-only [`encode`] module.
 pub(crate) struct NumContext {
-    pub(crate) ctx: Vec<u8>,
-    pub(super) left: Vec<u32>,
-    pub(super) right: Vec<u32>,
+    pub(crate) nodes: Vec<NumNode>,
 }
 
 impl NumContext {
     pub(crate) fn new() -> Self {
         // Index 0 = unused sentinel; index 1 = root.
-        NumContext {
-            ctx: vec![0, 0],
-            left: vec![0, 0],
-            right: vec![0, 0],
-        }
+        let mut nodes = Vec::with_capacity(16);
+        nodes.push(EMPTY_NODE);
+        nodes.push(EMPTY_NODE);
+        NumContext { nodes }
     }
 
+    #[inline(always)]
     pub(crate) fn root(&self) -> usize {
         1
     }
 
+    #[inline(always)]
     pub(crate) fn get_left(&mut self, node: usize) -> usize {
-        if self.left[node] == 0 {
-            let idx = self.ctx.len() as u32;
-            self.ctx.push(0);
-            self.left.push(0);
-            self.right.push(0);
-            self.left[node] = idx;
+        let child = self.nodes[node].left;
+        if child == 0 {
+            let idx = self.nodes.len() as u32;
+            self.nodes.push(EMPTY_NODE);
+            self.nodes[node].left = idx;
+            idx as usize
+        } else {
+            child as usize
         }
-        self.left[node] as usize
     }
 
+    #[inline(always)]
     pub(crate) fn get_right(&mut self, node: usize) -> usize {
-        if self.right[node] == 0 {
-            let idx = self.ctx.len() as u32;
-            self.ctx.push(0);
-            self.left.push(0);
-            self.right.push(0);
-            self.right[node] = idx;
+        let child = self.nodes[node].right;
+        if child == 0 {
+            let idx = self.nodes.len() as u32;
+            self.nodes.push(EMPTY_NODE);
+            self.nodes[node].right = idx;
+            idx as usize
+        } else {
+            child as usize
         }
-        self.right[node] as usize
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn decode_slow_u8(
+    zp: &mut ZpDecoder<'_>,
+    a: &mut u32,
+    fence: &mut u32,
+    ctx_byte: &mut u8,
+    z: u32,
+) -> bool {
+    use djvu_zp::tables::{LPS_NEXT, MPS_NEXT, THRESHOLD};
+
+    let a_val = *a;
+    let state = *ctx_byte as usize;
+    let mps_bit = state & 1;
+    let boundary = 0x6000u32 + ((a_val + z) >> 2);
+    let z_clamped = z.min(boundary);
+    if z_clamped > zp.c {
+        let complement = 0x10000u32 - z_clamped;
+        let a_new = (a_val + complement) & 0xffff;
+        let c_new = (zp.c + complement) & 0xffff;
+        *ctx_byte = LPS_NEXT[state];
+        let shift = (a_new as u16).leading_ones();
+        zp.bit_count -= shift as i32;
+        *a = (a_new << shift) & 0xffff;
+        let mask = (1u32 << (shift & 31)).wrapping_sub(1);
+        zp.c = ((c_new << shift) | (zp.bit_buf >> (zp.bit_count as u32 & 31)) & mask) & 0xffff;
+        if zp.bit_count < 16 {
+            zp_refill(zp);
+        }
+        *fence = zp.c.min(0x7fff);
+        (1 - mps_bit) != 0
+    } else {
+        if a_val >= THRESHOLD[state] as u32 {
+            *ctx_byte = MPS_NEXT[state];
+        }
+        zp.bit_count -= 1;
+        *a = (z_clamped << 1) & 0xffff;
+        zp.c = ((zp.c << 1) | (zp.bit_buf >> (zp.bit_count as u32 & 31)) & 1) & 0xffff;
+        if zp.bit_count < 16 {
+            zp_refill(zp);
+        }
+        *fence = zp.c.min(0x7fff);
+        mps_bit != 0
     }
 }
 
 /// Decode a variable-length integer in the range `[low, high]` using ZP
 /// with a binary-tree context store.
+#[inline(never)]
 pub(super) fn decode_num(zp: &mut ZpDecoder<'_>, ctx: &mut NumContext, low: i32, high: i32) -> i32 {
+    use djvu_zp::tables::PROB;
+
+    let mut a = zp.a;
+    let mut fence = zp.fence;
+
     let mut low = low;
     let mut high = high;
     let mut negative = false;
@@ -70,7 +141,14 @@ pub(super) fn decode_num(zp: &mut ZpDecoder<'_>, ctx: &mut NumContext, low: i32,
         let decision = if low >= cutoff {
             true
         } else if high >= cutoff {
-            zp.decode_bit(&mut ctx.ctx[node])
+            let state = ctx.nodes[node].ctx as usize;
+            let z = a + PROB[state] as u32;
+            if z <= fence {
+                a = z;
+                (state & 1) != 0
+            } else {
+                decode_slow_u8(zp, &mut a, &mut fence, &mut ctx.nodes[node].ctx, z)
+            }
         } else {
             false
         };
@@ -128,6 +206,9 @@ pub(super) fn decode_num(zp: &mut ZpDecoder<'_>, ctx: &mut NumContext, low: i32,
             }
         }
     }
+
+    zp.a = a;
+    zp.fence = fence;
 
     if negative { -cutoff - 1 } else { cutoff }
 }

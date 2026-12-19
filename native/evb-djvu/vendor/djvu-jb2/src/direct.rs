@@ -130,278 +130,107 @@ pub(super) fn check_blit_budget(sym: &Jbm, total: &mut usize) -> Result<(), Jb2E
     }
     Ok(())
 }
-/// Decode one row of a direct-mode JB2 bitmap with inline ZP arithmetic.
+/// Pack a ZP context state and its precomputed probability into a single `u32`:
+/// `(PROB[state] << 8) | state`.
 ///
-/// Extracts the five hot ZP fields to true stack-locals so LLVM keeps them
-/// in registers throughout the row without spilling through the struct pointer.
-#[inline(never)]
-pub(super) fn decode_direct_row(
-    zp: &mut ZpDecoder<'_>,
-    ctx: &mut [u8; 1024],
-    row_slice: &mut [u8],
-    rp1: &[u8],
-    rp2: &[u8],
-) {
-    use djvu_zp::tables::{LPS_NEXT, MPS_NEXT, PROB, THRESHOLD};
-
-    let mut a: u32 = zp.a;
-    let mut c: u32 = zp.c;
-    let mut fence: u32 = zp.fence;
-    let mut bit_buf = zp.bit_buf;
-    let mut bit_count = zp.bit_count;
-    let data = zp.data;
-    let mut pos = zp.pos;
-
-    macro_rules! read_byte {
-        () => {{
-            let b = if pos < data.len() { data[pos] } else { 0xff };
-            pos = pos.wrapping_add(1);
-            b as u32
-        }};
-    }
-    macro_rules! refill {
-        () => {
-            while bit_count <= 24 {
-                bit_buf = (bit_buf << 8) | read_byte!();
-                bit_count += 8;
-            }
-        };
-    }
-    macro_rules! renorm {
-        () => {{
-            let shift = (a as u16).leading_ones();
-            bit_count -= shift as i32;
-            a = (a << shift) & 0xffff;
-            let mask = (1u32 << (shift & 31)).wrapping_sub(1);
-            c = ((c << shift) | (bit_buf >> (bit_count as u32 & 31)) & mask) & 0xffff;
-            if bit_count < 16 {
-                refill!();
-            }
-            fence = c.min(0x7fff);
-        }};
-    }
-
-    let pix = |row: &[u8], col: usize| -> u32 { row.get(col).copied().unwrap_or(0) as u32 };
-    let w = row_slice.len();
-    let mut r2 = pix(rp2, 0) << 1 | pix(rp2, 1);
-    let mut r1 = pix(rp1, 0) << 2 | pix(rp1, 1) << 1 | pix(rp1, 2);
-    let mut r0: u32 = 0;
-
-    let (rp2_off, rp1_off) = if w >= 3 && rp2.len() >= w && rp1.len() >= w {
-        (&rp2[2..w], &rp1[3..w])
-    } else {
-        (&rp2[..0], &rp1[..0])
-    };
-    let mid_end = rp2_off.len().min(rp1_off.len());
-
-    macro_rules! decode_step {
-        ($out:expr, $n2:expr, $n1:expr) => {{
-            let idx = (((r2 << 7) | (r1 << 2) | r0) & 1023) as usize;
-            let state = ctx[idx] as usize;
-            let mps_bit = state & 1;
-            let z = a + PROB[state] as u32;
-            let bit = if z <= fence {
-                a = z;
-                mps_bit != 0
-            } else {
-                let boundary = 0x6000u32 + ((a + z) >> 2);
-                let z_clamped = z.min(boundary);
-                if z_clamped > c {
-                    let complement = 0x10000u32 - z_clamped;
-                    a = (a + complement) & 0xffff;
-                    c = (c + complement) & 0xffff;
-                    ctx[idx] = LPS_NEXT[state];
-                    renorm!();
-                    (1 - mps_bit) != 0
-                } else {
-                    if a >= THRESHOLD[state] as u32 {
-                        ctx[idx] = MPS_NEXT[state];
-                    }
-                    bit_count -= 1;
-                    a = (z_clamped << 1) & 0xffff;
-                    c = ((c << 1) | (bit_buf >> (bit_count as u32 & 31)) & 1) & 0xffff;
-                    if bit_count < 16 {
-                        refill!();
-                    }
-                    fence = c.min(0x7fff);
-                    mps_bit != 0
-                }
-            };
-            *$out = bit as u8;
-            r2 = ((r2 << 1) & 0b111) | ($n2 as u32);
-            r1 = ((r1 << 1) & 0b11111) | ($n1 as u32);
-            r0 = ((r0 << 1) & 0b11) | bit as u32;
-        }};
-    }
-
-    let (fast_slice, slow_slice) = row_slice.split_at_mut(mid_end);
-    for (out, (n2, n1)) in fast_slice.iter_mut().zip(rp2_off.iter().zip(rp1_off)) {
-        decode_step!(out, *n2, *n1);
-    }
-    for (i, out) in slow_slice.iter_mut().enumerate() {
-        let col = i + mid_end;
-        decode_step!(out, pix(rp2, col + 2), pix(rp1, col + 3));
-    }
-
-    zp.a = a;
-    zp.c = c;
-    zp.fence = fence;
-    zp.bit_buf = bit_buf;
-    zp.bit_count = bit_count;
-    zp.pos = pos;
+/// This turns the hot-path lookup `ctx[idx] -> PROB[state]` (two serial loads)
+/// into a single L1 load.
+#[inline(always)]
+pub(super) const fn pack_ctx_state(state: u8) -> u32 {
+    ((djvu_zp::tables::PROB[state as usize] as u32) << 8) | (state as u32)
 }
 
-/// Decode one row of a refinement-mode JB2 bitmap with inline ZP arithmetic.
+/// Initial packed entry for ZP context state 0.
+pub(super) const INIT_CTX_ENTRY: u32 = pack_ctx_state(0);
+
+/// Reusable 1-byte-per-pixel scratch rows for direct and refinement symbol
+/// decoding, grown on demand and never shrunk within a stream.
 ///
-/// Same local-variable register-allocation trick as `decode_direct_row`,
-/// but uses the 11-bit refinement context (ctx: [u8; 2048]).
-/// Rolling-window initial values (`init_c_r1`, `init_m_r1`, `init_m_r0`) are
-/// pre-computed by the caller at the start of each outer (row) iteration.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn decode_ref_row(
-    zp: &mut ZpDecoder<'_>,
-    ctx: &mut [u8; 2048],
-    ctx_p: &mut [u16; 2048],
-    cbm_row_mut: &mut [u8],
-    cbm_r1: &[u8],
-    mbm_r2: &[u8],
-    mbm_r1: &[u8],
-    mbm_r0: &[u8],
-    col_shift: i32,
-    init_c_r1: u32,
-    init_m_r1: u32,
-    init_m_r0: u32,
-) {
-    use djvu_zp::tables::{LPS_NEXT, MPS_NEXT, PROB, THRESHOLD};
-
-    let mut a: u32 = zp.a;
-    let mut c: u32 = zp.c;
-    let mut fence: u32 = zp.fence;
-    let mut bit_buf = zp.bit_buf;
-    let mut bit_count = zp.bit_count;
-    let data = zp.data;
-    let mut pos = zp.pos;
-
-    macro_rules! read_byte {
-        () => {{
-            let b = if pos < data.len() { data[pos] } else { 0xff };
-            pos = pos.wrapping_add(1);
-            b as u32
-        }};
-    }
-    macro_rules! refill {
-        () => {
-            while bit_count <= 24 {
-                bit_buf = (bit_buf << 8) | read_byte!();
-                bit_count += 8;
-            }
-        };
-    }
-    macro_rules! renorm {
-        () => {{
-            let shift = (a as u16).leading_ones();
-            bit_count -= shift as i32;
-            a = (a << shift) & 0xffff;
-            let mask = (1u32 << (shift & 31)).wrapping_sub(1);
-            c = ((c << shift) | (bit_buf >> (bit_count as u32 & 31)) & mask) & 0xffff;
-            if bit_count < 16 {
-                refill!();
-            }
-            fence = c.min(0x7fff);
-        }};
-    }
-
-    let pix_row = |row_slice: &[u8], col: i32| -> u32 {
-        if col < 0 {
-            return 0;
-        }
-        row_slice.get(col as usize).copied().unwrap_or(0) as u32
-    };
-
-    // c_r0 = previous decoded pixel in this row (starts 0; advances with `bit`).
-    let mut c_r0: u32 = 0;
-    let mut c_r1 = init_c_r1;
-    let mut m_r1 = init_m_r1;
-    let mut m_r0 = init_m_r0;
-
-    for col in 0..cbm_row_mut.len() as i32 {
-        let m_r2 = pix_row(mbm_r2, col + col_shift);
-        // idx ≤ 2047: c_r1<8, c_r0<2, m_r2<2, m_r1<8, m_r0<8
-        let idx = ((c_r1 << 8) | (c_r0 << 7) | (m_r2 << 6) | (m_r1 << 3) | m_r0) & 2047;
-
-        let state = ctx[idx as usize] as usize;
-        let prob = ctx_p[idx as usize] as u32; // parallel load: precomputed PROB[state]
-        let mps_bit = state & 1;
-        let z = a + prob;
-
-        let bit = if z <= fence {
-            a = z;
-            mps_bit != 0
-        } else {
-            let boundary = 0x6000u32 + ((a + z) >> 2);
-            let z_clamped = z.min(boundary);
-            if z_clamped > c {
-                let complement = 0x10000u32 - z_clamped;
-                a = (a + complement) & 0xffff;
-                c = (c + complement) & 0xffff;
-                let next = LPS_NEXT[state];
-                ctx[idx as usize] = next;
-                ctx_p[idx as usize] = PROB[next as usize];
-                renorm!();
-                (1 - mps_bit) != 0
-            } else {
-                if a >= THRESHOLD[state] as u32 {
-                    let next = MPS_NEXT[state];
-                    ctx[idx as usize] = next;
-                    ctx_p[idx as usize] = PROB[next as usize];
-                }
-                bit_count -= 1;
-                a = (z_clamped << 1) & 0xffff;
-                c = ((c << 1) | (bit_buf >> (bit_count as u32 & 31)) & 1) & 0xffff;
-                if bit_count < 16 {
-                    refill!();
-                }
-                fence = c.min(0x7fff);
-                mps_bit != 0
-            }
-        };
-
-        if bit {
-            cbm_row_mut[col as usize] = 1;
-        }
-
-        c_r1 = ((c_r1 << 1) & 0b111) | pix_row(cbm_r1, col + 2);
-        c_r0 = bit as u32;
-        m_r1 = ((m_r1 << 1) & 0b111) | pix_row(mbm_r1, col + col_shift + 2);
-        m_r0 = ((m_r0 << 1) & 0b111) | pix_row(mbm_r0, col + col_shift + 2);
-    }
-
-    zp.a = a;
-    zp.c = c;
-    zp.fence = fence;
-    zp.bit_buf = bit_buf;
-    zp.bit_count = bit_count;
-    zp.pos = pos;
+/// Each row is zero-padded with 2 leading bytes and 3 trailing bytes
+/// (`[0, 0, pixels..., 0, 0, 0]`, length `w + 5`), eliminating edge branches
+/// and per-pixel bounds checks in both `decode_bitmap_direct` and
+/// `decode_bitmap_ref`.
+pub(super) struct RowScratch {
+    pub(super) r0: Vec<u8>,
+    pub(super) r1: Vec<u8>,
+    pub(super) r2: Vec<u8>,
+    pub(super) r3: Vec<u8>,
+    pub(super) r4: Vec<u8>,
+    pub(super) tmp: Vec<u8>,
 }
+
+impl RowScratch {
+    pub(super) fn new() -> Self {
+        Self {
+            r0: Vec::new(),
+            r1: Vec::new(),
+            r2: Vec::new(),
+            r3: Vec::new(),
+            r4: Vec::new(),
+            tmp: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn ensure_direct(&mut self, padded_w: usize) {
+        if self.r0.len() < padded_w {
+            self.r0.resize(padded_w, 0);
+        }
+        if self.r1.len() < padded_w {
+            self.r1.resize(padded_w, 0);
+        }
+        if self.r2.len() < padded_w {
+            self.r2.resize(padded_w, 0);
+        }
+    }
+
+    #[inline]
+    pub(super) fn ensure_ref(&mut self, padded_w: usize) {
+        self.ensure_direct(padded_w);
+        if self.r3.len() < padded_w {
+            self.r3.resize(padded_w, 0);
+        }
+        if self.r4.len() < padded_w {
+            self.r4.resize(padded_w, 0);
+        }
+    }
+}
+
+/// 2 KB lookup table expanding a packed MSB-first byte into 8 bytes (0 or 1).
+const UNPACK_LUT: [[u8; 8]; 256] = {
+    let mut lut = [[0u8; 8]; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        lut[b] = [
+            ((b >> 7) & 1) as u8,
+            ((b >> 6) & 1) as u8,
+            ((b >> 5) & 1) as u8,
+            ((b >> 4) & 1) as u8,
+            ((b >> 3) & 1) as u8,
+            ((b >> 2) & 1) as u8,
+            ((b >> 1) & 1) as u8,
+            (b & 1) as u8,
+        ];
+        b += 1;
+    }
+    lut
+};
 
 /// Pack one decoded row (1 byte per pixel, 0 or 1) into packed Jbm storage
 /// (1 bit per pixel, MSB-first within byte).
-#[inline]
+#[inline(always)]
 pub(super) fn pack_row_into(src: &[u8], width: usize, dst: &mut [u8]) {
     let full_bytes = width / 8;
-    let rem = width % 8;
-    for i in 0..full_bytes {
-        let s: &[u8; 8] = src[i * 8..(i + 1) * 8].try_into().unwrap();
-        dst[i] = pack_byte(s);
+    let rem = width & 7;
+    for (i, d) in dst[..full_bytes].iter_mut().enumerate() {
+        let s: &[u8; 8] = src[i * 8..i * 8 + 8].try_into().unwrap();
+        *d = pack_byte(s);
     }
     if rem > 0 {
         let base = full_bytes * 8;
         let mut byte_val = 0u8;
         for j in 0..rem {
-            if src[base + j] != 0 {
-                byte_val |= 0x80u8 >> j;
-            }
+            byte_val |= (src[base + j] & 1) << (7 - j);
         }
         dst[full_bytes] = byte_val;
     }
@@ -409,37 +238,101 @@ pub(super) fn pack_row_into(src: &[u8], width: usize, dst: &mut [u8]) {
 
 /// Unpack one Jbm row (packed, MSB-first) into a 1-byte-per-pixel scratch
 /// buffer. Caller ensures `dst.len() >= width`.
-#[inline]
+#[inline(always)]
 pub(super) fn unpack_row_into(src: &[u8], width: usize, dst: &mut [u8]) {
     let full_bytes = width / 8;
-    let rem = width % 8;
-    for i in 0..full_bytes {
-        let b = src[i];
-        let out = &mut dst[i * 8..(i + 1) * 8];
-        out[0] = (b >> 7) & 1;
-        out[1] = (b >> 6) & 1;
-        out[2] = (b >> 5) & 1;
-        out[3] = (b >> 4) & 1;
-        out[4] = (b >> 3) & 1;
-        out[5] = (b >> 2) & 1;
-        out[6] = (b >> 1) & 1;
-        out[7] = b & 1;
+    let rem = width & 7;
+    for (i, &b) in src[..full_bytes].iter().enumerate() {
+        dst[i * 8..i * 8 + 8].copy_from_slice(&UNPACK_LUT[b as usize]);
     }
     if rem > 0 {
         let b = src[full_bytes];
-        let base = full_bytes * 8;
-        for j in 0..rem {
-            dst[base + j] = (b >> (7 - j)) & 1;
+        dst[full_bytes * 8..width].copy_from_slice(&UNPACK_LUT[b as usize][..rem]);
+    }
+}
+
+/// Refill the ZP bit buffer by up to 2 bytes at a time while preserving exact
+/// byte-for-byte `pos` and `synthetic_bytes()` semantics near/past EOF.
+#[inline(always)]
+pub(super) fn zp_refill(zp: &mut ZpDecoder<'_>) {
+    let data = zp.data;
+    let mut bit_buf = zp.bit_buf;
+    let mut bit_count = zp.bit_count;
+    let mut pos = zp.pos;
+    while bit_count <= 16 && data.len().saturating_sub(pos) >= 2 {
+        let word = u16::from_be_bytes([data[pos], data[pos + 1]]) as u32;
+        bit_buf = (bit_buf << 16) | word;
+        bit_count += 16;
+        pos += 2;
+    }
+    while bit_count <= 24 {
+        let b = if pos < data.len() { data[pos] } else { 0xff };
+        pos = pos.wrapping_add(1);
+        bit_buf = (bit_buf << 8) | (b as u32);
+        bit_count += 8;
+    }
+    zp.bit_buf = bit_buf;
+    zp.bit_count = bit_count;
+    zp.pos = pos;
+}
+
+/// Outlined cold path for ZP decoding when `z > fence` on a packed `(PROB<<8)|state`
+/// context slot. Keeping this out-of-line shrinks the hot pixel loops to ~10
+/// instructions and frees 5 registers (`c`, `bit_buf`, `bit_count`, `data`, `pos`)
+/// on the fast path.
+#[cold]
+#[inline(never)]
+pub(super) fn decode_slow_packed(
+    zp: &mut ZpDecoder<'_>,
+    a: &mut u32,
+    fence: &mut u32,
+    slot: &mut u32,
+    z: u32,
+) -> bool {
+    use djvu_zp::tables::{LPS_NEXT, MPS_NEXT, THRESHOLD};
+
+    let a_val = *a;
+    let state = (*slot & 0xff) as usize;
+    let mps_bit = state & 1;
+    let boundary = 0x6000u32 + ((a_val + z) >> 2);
+    let z_clamped = z.min(boundary);
+    if z_clamped > zp.c {
+        let complement = 0x10000u32 - z_clamped;
+        let a_new = (a_val + complement) & 0xffff;
+        let c_new = (zp.c + complement) & 0xffff;
+        *slot = pack_ctx_state(LPS_NEXT[state]);
+        let shift = (a_new as u16).leading_ones();
+        zp.bit_count -= shift as i32;
+        *a = (a_new << shift) & 0xffff;
+        let mask = (1u32 << (shift & 31)).wrapping_sub(1);
+        zp.c = ((c_new << shift) | (zp.bit_buf >> (zp.bit_count as u32 & 31)) & mask) & 0xffff;
+        if zp.bit_count < 16 {
+            zp_refill(zp);
         }
+        *fence = zp.c.min(0x7fff);
+        (1 - mps_bit) != 0
+    } else {
+        if a_val >= THRESHOLD[state] as u32 {
+            *slot = pack_ctx_state(MPS_NEXT[state]);
+        }
+        zp.bit_count -= 1;
+        *a = (z_clamped << 1) & 0xffff;
+        zp.c = ((zp.c << 1) | (zp.bit_buf >> (zp.bit_count as u32 & 31)) & 1) & 0xffff;
+        if zp.bit_count < 16 {
+            zp_refill(zp);
+        }
+        *fence = zp.c.min(0x7fff);
+        mps_bit != 0
     }
 }
 
 pub(super) fn decode_bitmap_direct(
     zp: &mut ZpDecoder<'_>,
-    ctx: &mut [u8; 1024],
+    ctx: &mut [u32; 1024],
     width: i32,
     height: i32,
     pool: &mut Vec<u8>,
+    scratch: &mut RowScratch,
 ) -> Result<Jbm, Jb2Error> {
     let pixels = (width.max(0) as usize).saturating_mul(height.max(0) as usize);
     if pixels > MAX_SYMBOL_PIXELS {
@@ -454,19 +347,120 @@ pub(super) fn decode_bitmap_direct(
     let stride = bm.stride();
     debug_assert_eq!(bm.data.len(), stride * h);
 
-    // Scratch rows: 1 byte per pixel. Rotated each iteration so the decoder
-    // can read the two previously-decoded rows without unpacking from storage.
-    let mut s_curr = vec![0u8; w];
-    let mut s_prev1 = vec![0u8; w];
-    let mut s_prev2 = vec![0u8; w];
+    // Zero-padded scratch rows: [0, 0, pixels(0..w), 0, 0, 0].
+    let padded_w = w + 5;
+    scratch.ensure_direct(padded_w);
+    let s_curr = &mut scratch.r0;
+    let s_prev1 = &mut scratch.r1;
+    let s_prev2 = &mut scratch.r2;
+
+    s_prev1[..padded_w].fill(0);
+    s_prev2[..padded_w].fill(0);
+    s_curr[0] = 0;
+    s_curr[1] = 0;
+    s_curr[w + 2] = 0;
+    s_curr[w + 3] = 0;
+    s_curr[w + 4] = 0;
+
+    // Only `a` and `fence` are touched on the hot `z <= fence` fast path;
+    // the remaining ZP fields stay in `zp` and are touched only in the cold path.
+    let mut a: u32 = zp.a;
+    let mut fence: u32 = zp.fence;
 
     for row in (0..h).rev() {
-        s_curr.iter_mut().for_each(|b| *b = 0);
-        decode_direct_row(zp, ctx, &mut s_curr, &s_prev1, &s_prev2);
-        pack_row_into(&s_curr, w, &mut bm.data[row * stride..(row + 1) * stride]);
-        // Rotate: prev2 ← prev1, prev1 ← curr, curr ← (old prev2, re-used).
-        core::mem::swap(&mut s_prev2, &mut s_prev1);
-        core::mem::swap(&mut s_prev1, &mut s_curr);
+        let mut r2 = ((s_prev2[2] as u32) << 1) | (s_prev2[3] as u32);
+        let mut r1 = ((s_prev1[2] as u32) << 2) | ((s_prev1[3] as u32) << 1) | (s_prev1[4] as u32);
+        let mut r0: u32 = 0;
+
+        let curr_s = &mut s_curr[2..2 + w];
+        let rp2_s = &s_prev2[4..4 + w];
+        let rp1_s = &s_prev1[5..5 + w];
+
+        let mut x = 0usize;
+        while x < w {
+            // Bit-exact multi-pixel run skip for all-white (idx == 0) neighborhoods:
+            // when MPS is white and the next 4 or 8 lookahead pixels in prev2/prev1
+            // are all 0 and `a + k * p0 <= fence`, every pixel in the run takes the
+            // fast path without mutating ctx[0] or renormalizing.
+            if (r2 | r1 | r0) == 0 {
+                let e0 = ctx[0];
+                if (e0 & 1) == 0 {
+                    let p0 = e0 >> 8;
+                    let step8 = p0 << 3;
+                    while x + 8 <= w && a + step8 <= fence {
+                        let w2 = u64::from_ne_bytes(rp2_s[x..x + 8].try_into().unwrap());
+                        let w1 = u64::from_ne_bytes(rp1_s[x..x + 8].try_into().unwrap());
+                        if (w2 | w1) != 0 {
+                            break;
+                        }
+                        curr_s[x..x + 8].copy_from_slice(&[0u8; 8]);
+                        a += step8;
+                        x += 8;
+                    }
+                    let step4 = p0 << 2;
+                    while x + 4 <= w && a + step4 <= fence {
+                        let w2 = u32::from_ne_bytes(rp2_s[x..x + 4].try_into().unwrap());
+                        let w1 = u32::from_ne_bytes(rp1_s[x..x + 4].try_into().unwrap());
+                        if (w2 | w1) != 0 {
+                            break;
+                        }
+                        curr_s[x..x + 4].copy_from_slice(&[0u8; 4]);
+                        a += step4;
+                        x += 4;
+                    }
+                    if x >= w {
+                        break;
+                    }
+                }
+            } else if r2 == 0b111 && r1 == 0b11111 && r0 == 0b11 {
+                // Bit-exact 4-pixel run skip for solid-black (idx == 1023) interiors.
+                let e1 = ctx[1023];
+                if (e1 & 1) != 0 {
+                    let step4 = (e1 >> 8) << 2;
+                    while x + 4 <= w && a + step4 <= fence {
+                        let w2 = u32::from_ne_bytes(rp2_s[x..x + 4].try_into().unwrap());
+                        let w1 = u32::from_ne_bytes(rp1_s[x..x + 4].try_into().unwrap());
+                        if (w2 & w1) != 0x0101_0101 {
+                            break;
+                        }
+                        curr_s[x..x + 4].copy_from_slice(&[1u8; 4]);
+                        a += step4;
+                        x += 4;
+                    }
+                    if x >= w {
+                        break;
+                    }
+                }
+            }
+
+            let idx = (((r2 << 7) | (r1 << 2) | r0) & 1023) as usize;
+            let entry = ctx[idx];
+            let z = a + (entry >> 8);
+            let bit = if z <= fence {
+                a = z;
+                (entry & 1) != 0
+            } else {
+                decode_slow_packed(zp, &mut a, &mut fence, &mut ctx[idx], z)
+            };
+            curr_s[x] = bit as u8;
+            r2 = ((r2 << 1) & 0b111) | (rp2_s[x] as u32);
+            r1 = ((r1 << 1) & 0b11111) | (rp1_s[x] as u32);
+            r0 = ((r0 << 1) & 0b11) | (bit as u32);
+            x += 1;
+        }
+
+        pack_row_into(
+            &s_curr[2..2 + w],
+            w,
+            &mut bm.data[row * stride..(row + 1) * stride],
+        );
+        // Rotate: prev2 <- prev1, prev1 <- curr, curr <- old prev2 (reused).
+        core::mem::swap(s_prev2, s_prev1);
+        core::mem::swap(s_prev1, s_curr);
     }
+
+    zp.a = a;
+    zp.fence = fence;
+
     Ok(bm)
 }

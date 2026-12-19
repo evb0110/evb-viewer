@@ -12,12 +12,12 @@ use super::*;
 /// bitmap `mbm`. Center alignment is used per the DjVu spec.
 pub(super) fn decode_bitmap_ref(
     zp: &mut ZpDecoder<'_>,
-    ctx: &mut [u8; 2048],
-    ctx_p: &mut [u16; 2048],
+    ctx: &mut [u32; 2048],
     width: i32,
     height: i32,
     mbm: &Jbm,
     pool: &mut Vec<u8>,
+    scratch: &mut RowScratch,
 ) -> Result<Jbm, Jb2Error> {
     let pixels = (width.max(0) as usize).saturating_mul(height.max(0) as usize);
     if pixels > MAX_SYMBOL_PIXELS {
@@ -36,103 +36,188 @@ pub(super) fn decode_bitmap_ref(
     let row_shift = mrow - crow;
     let col_shift = mcol - ccol;
 
-    // Access a pre-sliced row at a possibly-negative column index; returns 0 for OOB.
-    let pix_row = |row_slice: &[u8], col: i32| -> u32 {
-        if col < 0 {
-            return 0;
-        }
-        row_slice.get(col as usize).copied().unwrap_or(0) as u32
-    };
-
     let cw = width as usize;
     let cstride = cbm.stride();
+    let padded_w = cw + 5;
     let mw = mbm.width.max(0) as usize;
     let mstride = mbm.stride();
 
-    // Rolling scratch (1 byte/pixel) for the three mbm reference rows.
-    // Each slot holds the unpacked content of rows `mr+1`, `mr`, `mr-1` relative
-    // to the current iteration's `mr = row + row_shift`. Empty slice when OOB.
-    let mut s_mbm_r2 = vec![0u8; mw];
-    let mut s_mbm_r1 = vec![0u8; mw];
-    let mut s_mbm_r0 = vec![0u8; mw];
-    let mut have_r2;
-    let mut have_r1;
-    let mut have_r0;
+    // Zero-padded scratch rows aligned to child columns:
+    // index `col + 2` corresponds to child column `col` (and mbm column `col + col_shift`).
+    // Layout: [0, 0, cols(0..cw), 0, 0, 0].
+    scratch.ensure_ref(padded_w);
+    let s_cbm_curr = &mut scratch.r0;
+    let s_cbm_prev1 = &mut scratch.r1;
+    let s_mbm_r2 = &mut scratch.r2;
+    let s_mbm_r1 = &mut scratch.r3;
+    let s_mbm_r0 = &mut scratch.r4;
+    let mbm_tmp = &mut scratch.tmp;
 
-    // Scratch for cbm: current row being decoded, and previously-decoded row.
-    let mut s_cbm_curr = vec![0u8; cw];
-    let mut s_cbm_prev1 = vec![0u8; cw];
+    s_cbm_prev1[..padded_w].fill(0);
+    s_cbm_curr[0] = 0;
+    s_cbm_curr[1] = 0;
+    s_cbm_curr[cw + 2] = 0;
+    s_cbm_curr[cw + 3] = 0;
+    s_cbm_curr[cw + 4] = 0;
 
-    let unpack_mbm_row = |r: i32, buf: &mut [u8]| -> bool {
+    let unpack_mbm_row = |r: i32, dst: &mut [u8], tmp: &mut Vec<u8>| {
+        let dst = &mut dst[..padded_w];
         if r < 0 || r >= mbm.height || mw == 0 {
-            return false;
+            dst.fill(0);
+            return;
         }
         let off = r as usize * mstride;
-        unpack_row_into(&mbm.data[off..off + mstride], mw, buf);
-        true
+        let src_row = &mbm.data[off..off + mstride];
+        // Map mbm pixel `mc` -> child-aligned index `mc - col_shift + 2`.
+        let dst_origin = 2isize - col_shift as isize;
+        if dst_origin >= 0 && (dst_origin as usize) + mw <= padded_w {
+            let start = dst_origin as usize;
+            dst[..start].fill(0);
+            unpack_row_into(src_row, mw, &mut dst[start..start + mw]);
+            dst[start + mw..].fill(0);
+        } else {
+            // Rare fallback when reference symbol is significantly wider than child.
+            if tmp.len() < mw {
+                tmp.resize(mw, 0);
+            }
+            unpack_row_into(src_row, mw, &mut tmp[..mw]);
+            dst.fill(0);
+            let mc_start = (col_shift as isize - 2).clamp(0, mw as isize) as usize;
+            let mc_end = (col_shift as isize + padded_w as isize - 2)
+                .clamp(mc_start as isize, mw as isize) as usize;
+            if mc_start < mc_end {
+                let dst_start = (mc_start as isize + dst_origin) as usize;
+                let len = mc_end - mc_start;
+                dst[dst_start..dst_start + len].copy_from_slice(&tmp[mc_start..mc_end]);
+            }
+        }
     };
 
     // Prime the rolling mbm scratch before the first iteration (row = height-1):
     // mbm_r2 = mbm[mr+1], mbm_r1 = mbm[mr], mbm_r0 = mbm[mr-1], with mr = (height-1) + row_shift.
     let first_mr = (height - 1) + row_shift;
-    have_r2 = unpack_mbm_row(first_mr + 1, &mut s_mbm_r2);
-    have_r1 = unpack_mbm_row(first_mr, &mut s_mbm_r1);
-    have_r0 = unpack_mbm_row(first_mr - 1, &mut s_mbm_r0);
+    unpack_mbm_row(first_mr + 1, s_mbm_r2, mbm_tmp);
+    unpack_mbm_row(first_mr, s_mbm_r1, mbm_tmp);
+    unpack_mbm_row(first_mr - 1, s_mbm_r0, mbm_tmp);
+
+    // Only `a` and `fence` are touched on the hot `z <= fence` fast path.
+    let mut a: u32 = zp.a;
+    let mut fence: u32 = zp.fence;
 
     for row in (0..height).rev() {
-        let mr = row + row_shift;
+        let mut c_r0: u32 = 0;
+        let mut c_r1 = ((s_cbm_prev1[2] as u32) << 1) | (s_cbm_prev1[3] as u32);
+        let mut m_r1 =
+            ((s_mbm_r1[1] as u32) << 2) | ((s_mbm_r1[2] as u32) << 1) | (s_mbm_r1[3] as u32);
+        let mut m_r0 =
+            ((s_mbm_r0[1] as u32) << 2) | ((s_mbm_r0[2] as u32) << 1) | (s_mbm_r0[3] as u32);
 
-        // Empty slice when the row is OOB (matches previous behaviour).
-        let mbm_r2: &[u8] = if have_r2 { &s_mbm_r2 } else { &[] };
-        let mbm_r1: &[u8] = if have_r1 { &s_mbm_r1 } else { &[] };
-        let mbm_r0: &[u8] = if have_r0 { &s_mbm_r0 } else { &[] };
+        let curr_s = &mut s_cbm_curr[2..2 + cw];
+        let c1_s = &s_cbm_prev1[4..4 + cw];
+        let m2_s = &s_mbm_r2[2..2 + cw];
+        let m1_s = &s_mbm_r1[4..4 + cw];
+        let m0_s = &s_mbm_r0[4..4 + cw];
 
-        let cbm_r1: &[u8] = if row + 1 < height { &s_cbm_prev1 } else { &[] };
-        s_cbm_curr.iter_mut().for_each(|b| *b = 0);
+        let mut x = 0usize;
+        while x < cw {
+            if (c_r1 | c_r0 | m_r1 | m_r0) == 0 {
+                let e0 = ctx[0];
+                if (e0 & 1) == 0 {
+                    let p0 = e0 >> 8;
+                    let step8 = p0 << 3;
+                    while x + 8 <= cw && a + step8 <= fence {
+                        let w = u64::from_ne_bytes(m2_s[x..x + 8].try_into().unwrap())
+                            | u64::from_ne_bytes(c1_s[x..x + 8].try_into().unwrap())
+                            | u64::from_ne_bytes(m1_s[x..x + 8].try_into().unwrap())
+                            | u64::from_ne_bytes(m0_s[x..x + 8].try_into().unwrap());
+                        if w != 0 {
+                            break;
+                        }
+                        curr_s[x..x + 8].copy_from_slice(&[0u8; 8]);
+                        a += step8;
+                        x += 8;
+                    }
+                    let step4 = p0 << 2;
+                    while x + 4 <= cw && a + step4 <= fence {
+                        let w = u32::from_ne_bytes(m2_s[x..x + 4].try_into().unwrap())
+                            | u32::from_ne_bytes(c1_s[x..x + 4].try_into().unwrap())
+                            | u32::from_ne_bytes(m1_s[x..x + 4].try_into().unwrap())
+                            | u32::from_ne_bytes(m0_s[x..x + 4].try_into().unwrap());
+                        if w != 0 {
+                            break;
+                        }
+                        curr_s[x..x + 4].copy_from_slice(&[0u8; 4]);
+                        a += step4;
+                        x += 4;
+                    }
+                    if x >= cw {
+                        break;
+                    }
+                }
+            } else if c_r1 == 0b111 && c_r0 == 1 && m_r1 == 0b111 && m_r0 == 0b111 {
+                let e1 = ctx[2047];
+                if (e1 & 1) != 0 {
+                    let step4 = (e1 >> 8) << 2;
+                    while x + 4 <= cw && a + step4 <= fence {
+                        let w = u32::from_ne_bytes(m2_s[x..x + 4].try_into().unwrap())
+                            & u32::from_ne_bytes(c1_s[x..x + 4].try_into().unwrap())
+                            & u32::from_ne_bytes(m1_s[x..x + 4].try_into().unwrap())
+                            & u32::from_ne_bytes(m0_s[x..x + 4].try_into().unwrap());
+                        if w != 0x0101_0101 {
+                            break;
+                        }
+                        curr_s[x..x + 4].copy_from_slice(&[1u8; 4]);
+                        a += step4;
+                        x += 4;
+                    }
+                    if x >= cw {
+                        break;
+                    }
+                }
+            }
 
-        let init_c_r1 = pix_row(cbm_r1, 0) << 1 | pix_row(cbm_r1, 1);
-        let init_m_r1 = pix_row(mbm_r1, col_shift - 1) << 2
-            | pix_row(mbm_r1, col_shift) << 1
-            | pix_row(mbm_r1, col_shift + 1);
-        let init_m_r0 = pix_row(mbm_r0, col_shift - 1) << 2
-            | pix_row(mbm_r0, col_shift) << 1
-            | pix_row(mbm_r0, col_shift + 1);
+            let m_r2 = m2_s[x] as u32;
+            // idx <= 2047: c_r1<8, c_r0<2, m_r2<2, m_r1<8, m_r0<8
+            let idx =
+                (((c_r1 << 8) | (c_r0 << 7) | (m_r2 << 6) | (m_r1 << 3) | m_r0) & 2047) as usize;
 
-        decode_ref_row(
-            zp,
-            ctx,
-            ctx_p,
-            &mut s_cbm_curr,
-            cbm_r1,
-            mbm_r2,
-            mbm_r1,
-            mbm_r0,
-            col_shift,
-            init_c_r1,
-            init_m_r1,
-            init_m_r0,
-        );
+            let entry = ctx[idx];
+            let z = a + (entry >> 8);
+            let bit = if z <= fence {
+                a = z;
+                (entry & 1) != 0
+            } else {
+                decode_slow_packed(zp, &mut a, &mut fence, &mut ctx[idx], z)
+            };
+
+            curr_s[x] = bit as u8;
+            c_r1 = ((c_r1 << 1) & 0b111) | (c1_s[x] as u32);
+            c_r0 = bit as u32;
+            m_r1 = ((m_r1 << 1) & 0b111) | (m1_s[x] as u32);
+            m_r0 = ((m_r0 << 1) & 0b111) | (m0_s[x] as u32);
+            x += 1;
+        }
 
         // Pack current cbm row into storage.
         pack_row_into(
-            &s_cbm_curr,
+            &s_cbm_curr[2..2 + cw],
             cw,
             &mut cbm.data[row as usize * cstride..(row as usize + 1) * cstride],
         );
 
-        // Rotate cbm scratch: prev1 ← curr, curr ← (old prev1, reused next iteration).
-        core::mem::swap(&mut s_cbm_prev1, &mut s_cbm_curr);
+        // Rotate cbm scratch: prev1 <- curr, curr <- old prev1 (reused next iteration).
+        core::mem::swap(s_cbm_prev1, s_cbm_curr);
 
-        // Rotate mbm scratch: r2 ← r1, r1 ← r0, r0 ← freshly unpacked mr-2.
-        //   After this, new mr = mr-1, so:
-        //     new r2 = mbm[new mr + 1]   = mbm[mr]       = old r1
-        //     new r1 = mbm[new mr]       = mbm[mr-1]     = old r0
-        //     new r0 = mbm[new mr - 1]   = mbm[mr-2]     = needs unpack
-        core::mem::swap(&mut s_mbm_r2, &mut s_mbm_r1);
-        have_r2 = have_r1;
-        core::mem::swap(&mut s_mbm_r1, &mut s_mbm_r0);
-        have_r1 = have_r0;
-        have_r0 = unpack_mbm_row(mr - 2, &mut s_mbm_r0);
+        // Rotate mbm scratch: r2 <- r1, r1 <- r0, r0 <- freshly unpacked mr-2.
+        core::mem::swap(s_mbm_r2, s_mbm_r1);
+        core::mem::swap(s_mbm_r1, s_mbm_r0);
+        if row > 0 {
+            unpack_mbm_row((row + row_shift) - 2, s_mbm_r0, mbm_tmp);
+        }
     }
+
+    zp.a = a;
+    zp.fence = fence;
+
     Ok(cbm)
 }
