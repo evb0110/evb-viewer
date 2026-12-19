@@ -682,8 +682,18 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     })
 }
 
-fn classify_page(p: &Page, record: &V) -> Option<ClassifiedPage> {
+fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<ClassifiedPage> {
     if !p.options.match_page_size || p.options.excluded {
+        return None;
+    }
+    // While detection is open, an automatic sheet it has not reached yet has
+    // no known layout. Counting it as one whole page would size the canvas to
+    // the scanned sheet, a landscape page for a book scanned in spreads.
+    if detection_open
+        && matches!(p.options.layout, evb_scan_cleanup::LayoutMode::Auto)
+        && p.options.manual_split_x.is_none()
+        && record["classification"].is_null()
+    {
         return None;
     }
     let g = p.geometry;
@@ -755,9 +765,12 @@ pub struct CanvasAccumulator {
     cropped_cohorts: std::collections::BTreeMap<Option<Cell>, CroppedCohort>,
     review: Option<ReviewTracker>,
     dpi: f64,
+    detection_open: bool,
 }
 impl CanvasAccumulator {
-    pub fn new() -> Self {
+    /// `detection_open` says detection is still classifying the document.
+    /// The canvas is then measured from the sheets whose layout is known.
+    pub fn new(detection_open: bool) -> Self {
         Self {
             w: 0.,
             h: 0.,
@@ -766,10 +779,11 @@ impl CanvasAccumulator {
             cropped_cohorts: std::collections::BTreeMap::new(),
             review: None,
             dpi: 1.,
+            detection_open,
         }
     }
     pub fn add(&mut self, p: &Page, record: &V) {
-        let Some(page) = classify_page(p, record) else {
+        let Some(page) = classify_page(p, record, self.detection_open) else {
             return;
         };
         self.votes.add(page.key, page.size, page.produced_count);
@@ -839,7 +853,7 @@ impl CanvasAccumulator {
         let Some(tracker) = self.review.as_mut() else {
             return;
         };
-        let Some(page) = classify_page(p, record) else {
+        let Some(page) = classify_page(p, record, self.detection_open) else {
             return;
         };
         let cohort_key = self

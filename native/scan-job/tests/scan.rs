@@ -1820,3 +1820,95 @@ fn page_validation_errors_keep_their_invalid_request_code_through_the_page_worke
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }
+
+#[test]
+fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let png_bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../scan-cleanup/tests/fixtures/split/spread-grammar-01.png"),
+    )?;
+    let page = || PageSpec::Image {
+        page_size: Some(PdfPageSize {
+            width_points: 1200.0 * 72.0 / 300.0,
+            height_points: 884.0 * 72.0 / 300.0,
+        }),
+        placement: None,
+        rotation_degrees: 0,
+        image: ImageSpec {
+            source: InputSource::Bytes {
+                file_name: "spread-grammar-01.png",
+                data: &png_bytes,
+            },
+            compression: ImageCompression::Auto,
+            processing: ImageProcessing::None,
+            size_guardrail: None,
+        },
+        frames: FramePolicy::ExactlyOne,
+    };
+    let pdf = write_pdf(
+        Vec::new(),
+        [page(), page(), page()],
+        &PdfBuildOptions::default(),
+        |_| {},
+    )?;
+    let dir = std::env::temp_dir().join(format!("scan-open-canvas-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("spreads.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let preview = |review: serde_json::Value| {
+        convert(
+            &host,
+            &ConvertOptions {
+                settings: serde_json::json!({
+                    "layoutMode": "auto",
+                    "outputMode": "color",
+                    "crop": false,
+                    "matchPageSize": true,
+                    "pageOverrides": {}
+                }),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Cleaned),
+                preview_dpi: Some(40),
+                review: Some(review),
+                ..Default::default()
+            },
+        )
+    };
+    // No sheet is classified yet: none of them can say how large a page is,
+    // so the preview draws the page at its own size.
+    let report = preview(serde_json::json!({ "layoutDetectionComplete": false }))?;
+    assert_eq!(report.matched_size_review, None);
+    let outputs = report.preview.as_ref().unwrap()["outputs"]
+        .as_array()
+        .unwrap();
+    assert!(!outputs.is_empty());
+    for output in outputs {
+        assert_eq!(output["metadata"]["canvasPolicy"], "intrinsic");
+    }
+    // Sheets detection has not reached yet abstain; the classified spread
+    // sets a portrait half-sheet canvas, not the landscape scanned sheet.
+    let review = preview(serde_json::json!({
+        "layoutDetectionComplete": false,
+        "layoutByPage": { "1": "two-page-spread" }
+    }))?
+    .matched_size_review
+    .expect("a classified sheet sizes the provisional canvas");
+    assert_eq!(review["settled"], false);
+    let (w, h) = (
+        review["targetWidthPoints"].as_f64().unwrap(),
+        review["targetHeightPoints"].as_f64().unwrap(),
+    );
+    assert!(
+        (w - 144.).abs() < 0.01 && (h - 212.16).abs() < 0.01,
+        "{w}x{h}"
+    );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

@@ -205,7 +205,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
     // Calibration already visits the records twice. Tally each sheet once,
     // then use the second pass to size and name cropped outputs.
     let mut collect_sizes = options.settings["matchPageSize"] == true;
-    let mut canvas_acc = CanvasAccumulator::new();
+    let mut canvas_acc = CanvasAccumulator::new(false);
     let summary = crate::anchors::calibrate(&options.settings, |visit| {
         let review = !collect_sizes && canvas_acc.begin_review();
         for i in 0..count {
