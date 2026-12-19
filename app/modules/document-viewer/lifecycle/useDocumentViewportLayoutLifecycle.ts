@@ -1,6 +1,6 @@
 import type { Ref } from 'vue';
 import { useTimeoutFn } from '@vueuse/core';
-import type { IDocumentZoomAnchor, IDocumentZoomPageLayout } from '@app/modules/document-viewer/zoomAnchor';
+import type { IDocumentZoomAnchor, IDocumentZoomPageLayout, IDocumentZoomViewportPoint } from '@app/modules/document-viewer/zoomAnchor';
 import {
     captureDocumentZoomAnchor,
     holdDocumentZoomAnchorEdges,
@@ -245,11 +245,16 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
         },
         packetAt = performance.now(),
         forceNewGesture = false,
+        /**
+         * The fraction of the viewport the point lands at after the zoom, in
+         * whatever client box the new layout has; by default where it is now.
+         */
+        placement?: IDocumentZoomViewportPoint,
     ) => {
         const container = options.viewerContainer.value;
         if (!container) {
             activePointerAnchor = null;
-            return;
+            return null;
         }
         const startsNewGesture =
             forceNewGesture ||
@@ -258,16 +263,27 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
             packetAt - lastPointerAnchorPacketAt >= DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS;
         if (startsNewGesture) {
             const rect = container.getBoundingClientRect();
-            activePointerAnchor = captureAnchor(container, options.pageLayouts.value, {
+            const anchor = captureAnchor(container, options.pageLayouts.value, {
                 x: point.clientX - rect.left - (container.clientLeft || 0),
                 y: point.clientY - rect.top - (container.clientTop || 0),
             });
+            activePointerAnchor =
+                anchor && placement
+                    ? {
+                          pageIndex: anchor.pageIndex,
+                          xRatio: anchor.xRatio,
+                          yRatio: anchor.yRatio,
+                          viewportXRatio: placement.x,
+                          viewportYRatio: placement.y,
+                      }
+                    : anchor;
             if (activeLayoutTransaction !== null) {
                 activeLayoutTransaction.pointerAnchor = activePointerAnchor;
             }
         }
         lastPointerAnchorPacketAt = packetAt;
         schedulePointerAnchorRelease();
+        return activePointerAnchor;
     };
 
     /**

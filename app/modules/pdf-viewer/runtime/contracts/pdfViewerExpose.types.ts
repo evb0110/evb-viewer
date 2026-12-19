@@ -15,6 +15,7 @@ import type { ICropSelectionResult } from '@app/types/crop';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
 import type { IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
+import type { IClientRect } from '@app/modules/document-viewer/public/regionGeometry';
 import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
 import type { IBrowserPrintDocument } from '@app/utils/pdfPrintShared';
 import type {
@@ -110,6 +111,14 @@ export interface IDocumentViewerExpose {
     getReaderInteractionEpoch?: () => number;
     /** A reader's view command (zoom, fit, view mode) counts as a move of this view. */
     observeReaderCommand?: () => void;
+    /**
+     * Zooms so an area of the viewport, in client coordinates, fills it, with
+     * the area's centre at the viewport's centre. False when the view cannot
+     * zoom now or is already at its largest scale.
+     */
+    zoomToViewportRect?: (area: IClientRect) => boolean;
+    /** Arms one zoom-to-area drag over the document, or disarms a pending one. */
+    toggleAreaZoom?: () => void;
     preparePageMutationRevisionSwap?: (input: {
         documentRevision: TDocumentRevisionToken;
         invalidatedPages: readonly number[];

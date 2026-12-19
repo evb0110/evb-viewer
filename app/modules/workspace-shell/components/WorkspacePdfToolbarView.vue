@@ -95,6 +95,7 @@
                 @update:equalize-page-widths="emit('update:equalizePageWidths', $event)"
                 @fit-width="emit('fit-width')"
                 @fit-height="emit('fit-height')"
+                @zoom-to-area="emit('zoom-to-area')"
             />
         </template>
         <template #page-dropdown>
@@ -242,6 +243,7 @@ const emit = defineEmits<{
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
+    'zoom-to-area': [];
     'toggle-continuous-scroll': [];
     'enable-drag': [];
     'disable-drag': [];

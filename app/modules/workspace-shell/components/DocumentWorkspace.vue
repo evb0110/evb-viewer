@@ -599,6 +599,7 @@ const readerToolbar: IReaderToolbarBinding = {
         'toggle-sidebar': () => runToolbarAction(workspaceExpose.handleToggleSidebar),
         'fit-width': () => runToolbarAction(workspaceExpose.handleFitWidth),
         'fit-height': () => runToolbarAction(workspaceExpose.handleFitHeight),
+        'zoom-to-area': () => runToolbarAction(() => view.documentViewerRef.value?.toggleAreaZoom?.()),
         'toggle-continuous-scroll': () => runToolbarAction(workspaceExpose.handleToggleContinuousScroll),
         'enable-drag': () => runToolbarAction(workspaceExpose.handleEnableDragMode),
         'disable-drag': () => runToolbarAction(workspaceExpose.handleDisableDragMode),

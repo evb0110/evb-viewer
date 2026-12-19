@@ -946,6 +946,10 @@ export default {
         fitWidth: 'Ajustar al ancho',
         fitHeight: 'Ajustar al alto',
         equalizePageWidths: 'Igualar el ancho de las páginas',
+        zoomToArea: 'Ampliar área',
+        zoomToAreaHint: 'Arrastra sobre el área para ampliarla. Esc cancela.',
+        zoomToAreaTip:
+            'Arrastra sobre un área para que ocupe toda la vista. {modifier} + arrastrar sobre la página lo hace en cualquier momento.',
         singlePage: 'Página única',
         facingPages: 'Páginas enfrentadas',
         facingWithFirstSingle: 'Enfrentadas (primera página sola)',

@@ -1,5 +1,6 @@
 <template>
     <div
+        ref="chassisRoot"
         class="document-viewer-chassis"
         :data-open-surface-presentation="chassisAuthority.openSurface.snapshot.value.presentation"
         :data-open-surface-generation="chassisAuthority.openSurface.snapshot.value.generation"
@@ -32,7 +33,11 @@
         :data-chassis-current-page="chassisAuthority.currentPage.value"
         :data-chassis-resizing="isResizing === true"
         :aria-busy="isOpening ? 'true' : undefined"
-        :class="{ 'document-viewer-chassis--fling-backdrop': hasViewportFlingBackdrop }"
+        :data-area-zoom="areaZoom.armed.value ? 'armed' : areaZoom.isDragging.value ? 'dragging' : undefined"
+        :class="{
+            'document-viewer-chassis--fling-backdrop': hasViewportFlingBackdrop,
+            'document-viewer-chassis--area-zoom': areaZoom.armed.value || areaZoom.isDragging.value,
+        }"
     >
         <DocumentViewerFlingBackdrop v-if="hasViewportFlingBackdrop" />
         <DocumentViewportHost
@@ -70,6 +75,19 @@
                 @update:total-pages="handleTotalPagesUpdate"
             />
         </DocumentViewportHost>
+        <div
+            v-if="areaZoom.armed.value && !areaZoom.isDragging.value"
+            class="document-viewer-area-zoom-hint"
+            role="status"
+        >
+            {{ t('zoom.zoomToAreaHint') }}
+        </div>
+        <div
+            v-if="areaZoom.selectionRect.value"
+            class="document-viewer-area-zoom-selection"
+            data-area-zoom-selection
+            :style="areaZoomSelectionStyle"
+        />
     </div>
 </template>
 
@@ -121,6 +139,7 @@ import {
     createDocumentOpeningPageFrame,
     readScrollbarGutterThickness,
     resolveDocumentPinchZoomDeltaPx,
+    useDocumentAreaZoomGesture,
 } from '@app/modules/document-viewer/public/viewerRuntime';
 import { observeDocumentViewportWheelInteraction } from '@app/modules/document-viewer/public/viewportWritePort';
 import type { TDocumentPageSourceKind } from '@app/modules/document-viewer/public/pageSource';
@@ -164,6 +183,30 @@ if (!documentOpenSurface) {
     throw new Error('DocumentViewerChassis requires the host-owned document open surface session');
 }
 const chassisAuthority = createDocumentViewerRuntime(sourceKindRef, documentOpenSurface);
+const { t } = useTypedI18n();
+const chassisRoot = useTemplateRef<HTMLElement>('chassisRoot');
+// The drag belongs to the chassis so PDF and page-source views share it; the
+// mounted renderer turns the finished area into its own zoom and anchor.
+const areaZoom = useDocumentAreaZoomGesture({
+    root: chassisRoot,
+    viewport: chassisAuthority.viewportElement,
+    observeInteraction: () =>
+        chassisAuthority.viewportWritePort.observeUserInteraction(chassisAuthority.viewportElement.value ?? undefined),
+    zoomToArea: (area) => {
+        const zoomToViewportRect = activeFeaturePackRef.value?.zoomToViewportRect;
+        return typeof zoomToViewportRect === 'function' && zoomToViewportRect(area) === true;
+    },
+});
+const areaZoomSelectionStyle = computed(() => {
+    const rect = areaZoom.selectionRect.value;
+    return rect
+        ? {
+              transform: `translate(${String(rect.x)}px, ${String(rect.y)}px)`,
+              width: `${String(rect.width)}px`,
+              height: `${String(rect.height)}px`,
+          }
+        : undefined;
+});
 const publishImmersiveScroll = inject(immersiveScrollSampleKey, undefined);
 function handleViewportScroll(event: Event) {
     const port = chassisAuthority.viewportWritePort;
@@ -400,6 +443,7 @@ defineExpose(
         getReaderInteractionEpoch: () => chassisAuthority.viewportWritePort.interactionEpochSignal.value,
         observeReaderCommand: () =>
             chassisAuthority.viewportWritePort.observeUserInteraction(chassisAuthority.viewportElement.value ?? undefined),
+        toggleAreaZoom: areaZoom.toggle,
         scrollToPage: (pageNumber: number, options?: IScrollToPageOptions) => {
             const request = createPdfPageNavigationRequest(pageNumber, options);
             chassisAuthority.navigate(request);
@@ -447,6 +491,48 @@ html[data-shell-layout='compact'] [data-document-viewer-chassis-viewport]:focus-
    below the renderer's fit rules regardless of stylesheet load order. */
 :where([data-document-viewer-chassis-viewport]) {
     overflow: auto;
+}
+
+/* Armed or dragging, every surface under the pointer shows the zoom cursor.
+   The text-selection and hand modes lock their cursors at (0,3,0); this is (0,4,0). */
+.document-viewer-chassis.document-viewer-chassis--area-zoom[data-area-zoom],
+.document-viewer-chassis.document-viewer-chassis--area-zoom[data-area-zoom] :deep(*) {
+    /* css-important-allow: text layers, links, annotation handles and the hand tool lock their own cursors; the armed zoom owns the pointer over all of them. */
+    cursor: zoom-in !important;
+
+    /* An armed finger drag draws the area instead of panning. */
+    touch-action: none;
+}
+
+.document-viewer-area-zoom-selection {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: var(--app-z-pdf-selection-overlay);
+    box-sizing: border-box;
+    border: var(--app-hairline-height) solid var(--app-primary);
+    border-radius: var(--app-radius-xs);
+    background: color-mix(in oklab, var(--app-primary) 12%, transparent);
+    pointer-events: none;
+}
+
+.document-viewer-area-zoom-hint {
+    position: absolute;
+    top: var(--app-space-3xl);
+    left: 50%;
+    z-index: var(--app-z-pdf-selection-overlay);
+    max-width: calc(100% - var(--app-space-12xl));
+    padding: var(--app-space-sm) var(--app-space-3xl);
+    border: 1px solid var(--app-border);
+    border-radius: var(--app-radius-full);
+    background: var(--app-bg-elevated);
+    color: var(--app-text-muted);
+    font-size: var(--app-text-size-body-sm);
+    line-height: 1.2;
+    text-align: center;
+    box-shadow: var(--app-shadow-popup);
+    transform: translateX(-50%);
+    pointer-events: none;
 }
 
 /* The fling backdrop paints the viewer background and the page shells behind

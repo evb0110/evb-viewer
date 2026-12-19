@@ -94,6 +94,22 @@
                             </button>
                         </div>
 
+                        <div class="zoom-toggle-group zoom-toggle-group--area">
+                            <button
+                                type="button"
+                                class="zoom-toggle-btn"
+                                data-zoom-to-area
+                                :title="t('zoom.zoomToAreaTip', { modifier: areaZoomModifierLabel })"
+                                @click="handleZoomToArea"
+                            >
+                                <AppIcon
+                                    name="i-ph-selection-plus"
+                                    class="zoom-toggle-icon"
+                                />
+                                <span class="zoom-toggle-label">{{ t('zoom.zoomToArea') }}</span>
+                            </button>
+                        </div>
+
                         <div
                             v-if="canEqualizePageWidths"
                             class="zoom-toggle-group zoom-toggle-group--equalize"
@@ -185,6 +201,7 @@ import type { TFitMode, TZoomMode, TPdfViewMode } from '@contracts/shared';
 import { ZOOM } from '@app/constants/pdfLayout';
 import { clampPdfManualZoom } from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
 import { useShortcutLabels } from '@app/constants/shortcuts';
+import { isMacClientPlatform } from '@app/utils/clientPlatform';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 
 const { t } = useTypedI18n();
@@ -226,6 +243,7 @@ const emit = defineEmits<{
     'update:open': [value: boolean];
     'fit-width': [];
     'fit-height': [];
+    'zoom-to-area': [];
 }>();
 
 const isOpen = computed({
@@ -236,6 +254,7 @@ const customZoomValue = ref(formatZoomValue(zoom));
 const customInputRef = useTemplateRef<HTMLInputElement>('customInputRef');
 
 const shortcutLabels = useShortcutLabels();
+const areaZoomModifierLabel = computed(() => (isMacClientPlatform() ? '\u2318' : 'Ctrl'));
 
 function normalizeZoomLevel(value: number) {
     return clampPdfManualZoom(value);
@@ -323,6 +342,11 @@ function handleSetFitMode(mode: TFitMode) {
         emit('fit-width');
     }
     close();
+}
+
+function handleZoomToArea() {
+    close();
+    emit('zoom-to-area');
 }
 
 function isViewModeActive(mode: TPdfViewMode) {
@@ -558,6 +582,11 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-toggle-group--fit .zoom-toggle-label {
     white-space: nowrap;
+}
+
+.zoom-toggle-group--area {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: var(--app-space-3xs);
 }
 
 .zoom-toggle-group--equalize {

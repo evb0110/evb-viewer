@@ -19,6 +19,8 @@ import {
     createDocumentWheelZoomHandler,
     type IDocumentWheelInteraction,
 } from '@app/modules/document-viewer/input/documentWheelInteraction';
+import { readDocumentViewportClientBox, resolveDocumentAreaZoomTarget } from '@app/modules/document-viewer/input/documentAreaZoom';
+import type { IClientRect } from '@app/modules/document-viewer/regionGeometry';
 import {
     createLazyIndexedCollection,
     isLazyIndexedCollection,
@@ -1031,6 +1033,38 @@ export const useDocumentPageSourceRuntime = (options: {
             immediate: true,
         },
     );
+    /**
+     * One zoom that fills the viewport with an area, from the scale a wheel
+     * zoom would start at: the page point at the area's centre lands at the
+     * viewport's centre once the new scale has laid out.
+     */
+    function zoomToViewportRect(area: IClientRect) {
+        const container = viewerContainer.value;
+        if (!container || isLoading.value || !source.value) {
+            return false;
+        }
+        const zoom = options.readZoom();
+        const box = readDocumentViewportClientBox(container);
+        const target = resolveDocumentAreaZoomTarget(box, area, zoom.state.kind === 'custom' ? zoom.state.scale : effectiveZoom.value);
+        if (!target) {
+            return false;
+        }
+        handleWheelZoom.reset();
+        layoutLifecycle.capturePointerAnchor(
+            {
+                clientX: box.left + target.center.x,
+                clientY: box.top + target.center.y,
+            },
+            performance.now(),
+            true,
+            { x: 0.5, y: 0.5 },
+        );
+        zoom.set({
+            kind: 'custom',
+            scale: target.scale,
+        });
+        return true;
+    }
     function handleWheel(interaction: IDocumentWheelInteraction) {
         if (interaction.intent === 'zoom' && interaction.pinch && viewerContainer.value) {
             viewportScrollTop.value = physicalScroll.origin.value + viewerContainer.value.scrollTop;
@@ -1448,6 +1482,7 @@ export const useDocumentPageSourceRuntime = (options: {
             getCurrentPage: () => currentPage.value,
             isDocumentLoading: () => isLoading.value,
             scrollToPage,
+            zoomToViewportRect,
             // A box the ResizeObserver has not delivered yet is measured now;
             // the layout watcher then queues its restore in the next flush. An
             // unchanged, hidden or closed view has no restore to wait for.

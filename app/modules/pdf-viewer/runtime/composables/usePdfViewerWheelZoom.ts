@@ -5,9 +5,12 @@ import type { IZoomStateAccess } from '@contracts/shared';
 import type { IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
 import {
     createDocumentWheelZoomHandler,
+    readDocumentViewportClientBox,
+    resolveDocumentAreaZoomTarget,
     type IDocumentWheelInteraction,
     type IDocumentWheelSourceEvent,
 } from '@app/modules/document-viewer/public/viewerRuntime';
+import type { IClientRect } from '@app/modules/document-viewer/public/regionGeometry';
 import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 
 // Trackpad momentum keeps sending plain packets after a pinch ends.
@@ -159,5 +162,47 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
         options.markUserViewportInteraction(interaction.intent === 'scroll' ? interaction.deltaPx : undefined);
     }
 
-    return { handleViewerWheel };
+    /**
+     * One zoom that fills the viewport with an area: the document point at the
+     * area's centre is placed at the viewport's centre once the new scale has
+     * laid out. It starts from the scale a wheel zoom at that point would.
+     */
+    function zoomToViewportRect(area: IClientRect) {
+        const container = options.viewerContainer.value;
+        if (!container || !options.isReady() || options.isSnipActive()) {
+            return false;
+        }
+        const zoom = options.readZoom();
+        const box = readDocumentViewportClientBox(container);
+        const centre = {
+            x: clamp((area.left + area.right) / 2 - box.left, 0, container.clientWidth),
+            y: clamp((area.top + area.bottom) / 2 - box.top, 0, container.clientHeight),
+        };
+        const startZoom =
+            zoom.state.kind === 'custom' ? zoom.state.scale : (options.resolveScaleAtPoint?.(centre) ?? options.effectiveScale.value);
+        const target = resolveDocumentAreaZoomTarget(box, area, startZoom);
+        if (!target) {
+            return false;
+        }
+        handleWheelZoom.reset();
+        options.cancelPendingSearchScroll();
+        options.markUserViewportInteraction();
+        pdfViewportScrollActivity.markMotion(container);
+        const anchor = options.captureRelayoutAnchor(target.center);
+        options.relayout(
+            undefined,
+            anchor && {
+                ...anchor,
+                viewportXFraction: 0.5,
+                viewportYFraction: 0.5,
+            },
+        );
+        zoom.set({
+            kind: 'custom',
+            scale: target.scale,
+        });
+        return true;
+    }
+
+    return { handleViewerWheel, zoomToViewportRect };
 };
