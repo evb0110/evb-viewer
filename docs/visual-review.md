@@ -112,3 +112,12 @@ These are settled browser views. They cover the named catalog, with no claim
 about every possible document, native dialog or transition. For timing
 problems or Electron-only UI, use the [desktop recorder](../scripts/electron-run/runCli.ts)
 and `pnpm electron:run recording review <path> --step 0.25` to extract frames.
+
+A hidden Electron window paints only when its page changes, so a CDP
+screenshot of a settled hidden window can wait for a frame that never comes.
+On Windows 11 `Page.captureScreenshot` hung that way after a page jump. A
+script that captures a hidden window over CDP keeps a frame stream open
+around the capture with
+[`startRendererFrameStream`](../scripts/diagnostics/startRendererFrameStream.ts),
+as the desktop recorder and `pnpm diag:desktop-baseline` do, and bounds the
+capture with a timeout.
