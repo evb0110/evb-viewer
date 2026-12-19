@@ -169,7 +169,8 @@ pub enum Name<'a> {
 }
 
 pub enum Init<'a> {
-    /// A document opened from a file: its bytes stay there until an edit needs a copy.
+    /// A document opened from a file: its bytes stay there until an edit needs a copy. The destination is
+    /// kept with its folder resolved (`fsio::resolve_destination`); read it back from `state().destination`.
     Destination(&'a Path),
     Source {
         source: Source<'a>,
@@ -263,6 +264,7 @@ impl DocumentDirectory {
         }
         let created = (|| match init {
             Init::Destination(destination) => {
+                let destination = &fsio::resolve_destination(destination)?;
                 let baseline = publication::witness(destination, false)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
@@ -811,11 +813,15 @@ impl DocumentDirectory {
             save_as,
         } = options;
         // S0: refusals that need no effect come first, so a refused Save leaves the edits where they were.
-        if let Some(target) = save_as {
-            self.check_save_as_target(target)?;
-        } else if self.protected.is_some() {
-            return Ok(SaveResult::NeedsSaveAs);
-        }
+        let resolved_target = match save_as {
+            Some(target) => {
+                self.check_save_as_target(target)?;
+                Some(fsio::resolve_destination(target)?)
+            }
+            None if self.protected.is_some() => return Ok(SaveResult::NeedsSaveAs),
+            None => None,
+        };
+        let save_as = resolved_target.as_deref();
         let seen = &self.manifest.current;
         let base = if expected.is_none()
             && byte_revision == Some(self.byte_revision)

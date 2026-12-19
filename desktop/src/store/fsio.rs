@@ -241,28 +241,69 @@ pub fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-/// `assertNoSymlinkPathSegments`: refuses a path any of whose existing components is a symbolic link.
+/// macOS keeps `/tmp` and `/var` as links into `/private`. `assertNoSymlinkPathSegments` admits exactly
+/// these two, and only while they resolve there.
+const SYSTEM_LINKS: &[(&str, &str)] = &[("/tmp", "/private/tmp"), ("/var", "/private/var")];
+
+fn is_allowed_system_link(segment: &Path) -> bool {
+    SYSTEM_LINKS.iter().any(|(link, target)| {
+        segment == Path::new(link)
+            && fs::canonicalize(segment).is_ok_and(|real| real == Path::new(target))
+    })
+}
+
+/// `assertNoSymlinkPathSegments`: refuses a path any existing segment of which, the file itself included,
+/// is a symbolic link (on Windows also a junction), apart from the two macOS system links. Missing segments
+/// are skipped. A destination enters the store resolved (`resolve_destination`), so this refuses only a
+/// link swapped in after that.
 pub fn assert_no_symlink(path: &Path) -> io::Result<()> {
-    let mut walked = PathBuf::new();
-    for component in path.components() {
-        walked.push(component);
-        if matches!(
-            component,
-            std::path::Component::Prefix(_) | std::path::Component::RootDir
-        ) {
-            continue;
-        }
-        match fs::symlink_metadata(&walked) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+    let path = std::path::absolute(path)?;
+    for segment in path
+        .ancestors()
+        .filter(|segment| segment.parent().is_some())
+    {
+        match fs::symlink_metadata(segment) {
+            Ok(meta) if meta.file_type().is_symlink() && !is_allowed_system_link(segment) => {
                 return Err(invalid(format!(
-                    "refusing a path through a symbolic link: {}",
-                    walked.display()
+                    "Invalid file path: symlink path segment is not allowed ({})",
+                    segment.display()
                 )));
             }
             Ok(_) => {}
-            Err(error) if is_missing(&error) => return Ok(()),
+            Err(error) if is_missing(&error) => {}
             Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+/// The spelling a destination is kept under: absolute, with its folder resolved once, so a folder reached
+/// through a symbolic link saves where the link pointed when the document was opened or saved as. The file
+/// name stays as given: a destination that is itself a link is refused at publication, as the old app does.
+pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Ok(absolute);
+    };
+    Ok(match fs::canonicalize(parent) {
+        Ok(parent) => plain(parent).join(name),
+        Err(_) => absolute,
+    })
+}
+
+/// Drops the `\\?\` prefix Windows `canonicalize` adds, keeping the spelling the old app records.
+fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }

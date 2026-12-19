@@ -89,6 +89,28 @@ impl Fixture {
     }
 }
 
+/// The spelling the store keeps a destination under: its folder resolved.
+fn resolved(path: &Path) -> String {
+    super::fsio::resolve_destination(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A symbolic link at `link` to `target`; false where this system or account cannot make one.
+fn make_link(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link).is_ok()
+    } else {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    };
+    #[cfg(not(any(unix, windows)))]
+    return false;
+}
+
 fn concat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
 }
@@ -346,10 +368,7 @@ fn a21_save_as_keeps_the_edit_and_never_replaces_a_signed_original() {
     assert_eq!(fs::read(&signed_pdf).unwrap(), ORIGINAL);
     assert!(doc.state().protected_original.is_none());
     assert!(signed::read(fixture.store.root(), "doc").is_none());
-    assert_eq!(
-        doc.state().destination.as_deref(),
-        Some(copy.to_string_lossy().as_ref())
-    );
+    assert_eq!(doc.state().destination, Some(resolved(&copy)));
     append(&mut doc, EDIT_B);
     assert_saved(&save(&mut doc));
     assert_eq!(
@@ -372,6 +391,69 @@ fn a_protection_record_survives_a_restart() {
         save_as(&mut doc, &signed_pdf),
         Err(StoreError::SignedOriginal)
     ));
+}
+
+/// A folder reached through a symbolic link saves where the link points, by Save and by Save As. A
+/// destination that is itself a link is refused before anything is written, as in the old app.
+#[test]
+fn a_folder_reached_through_a_link_saves_where_it_points() {
+    #[cfg(target_vendor = "apple")]
+    {
+        // The macOS system links the old app's rule admits, which every temp folder lies under.
+        super::fsio::assert_no_symlink(Path::new("/var/folders/missing/Book.pdf")).unwrap();
+        super::fsio::assert_no_symlink(Path::new("/tmp/missing/Book.pdf")).unwrap();
+    }
+    let fixture = Fixture::new("linked");
+    let real = fixture.files.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let linked = fixture.files.join("linked");
+    if !make_link(&real, &linked) {
+        eprintln!("this account cannot create symbolic links: skipped");
+        return;
+    }
+    let book = real.join("Book.pdf");
+    fs::write(&book, ORIGINAL).unwrap();
+    let mut doc = fixture.open_from(&linked.join("Book.pdf"));
+    assert_eq!(doc.state().destination, Some(resolved(&book)));
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert!(
+        fs::symlink_metadata(&linked)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let copy = real.join("Copy.pdf");
+    assert_saved(&save_as(&mut doc, &linked.join("Copy.pdf")).unwrap());
+    assert_eq!(fs::read(&copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert_eq!(doc.state().destination, Some(resolved(&copy)));
+
+    let other = Fixture::new("leaf-link");
+    let target = other.file("Target.pdf", ORIGINAL);
+    let leaf = other.files.join("Leaf.pdf");
+    assert!(make_link(&target, &leaf));
+    let mut doc = other.open_from(&leaf);
+    append(&mut doc, EDIT_A);
+    let state = doc.state();
+    let refused = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    });
+    assert!(
+        matches!(&refused, Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(false)),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), ORIGINAL);
+    assert!(
+        fs::symlink_metadata(&leaf)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(doc.state().dirty);
+    assert_eq!(other.beside(), ["Leaf.pdf", "Target.pdf"]);
 }
 
 /// Section 10.2, row 6: edit B lands after A published. Reopen shows A on disk and B dirty; the next Save
@@ -717,10 +799,7 @@ fn a_journaled_replacement_is_recovered_before_the_destination_is_trusted() {
     assert_eq!(fs::read(&other).unwrap(), EXTERNAL);
     assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
     assert!(doc.state().dirty);
-    assert_eq!(
-        doc.state().destination.as_deref(),
-        Some(book.to_string_lossy().as_ref())
-    );
+    assert_eq!(doc.state().destination, Some(resolved(&book)));
     assert_eq!(
         kept_beside(&fixture),
         [".0123456789abcdef.tmp", "Book.pdf", "Other.pdf"]
