@@ -1432,8 +1432,8 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     }
 }
 
-impl Render for Viewer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Viewer {
+    fn header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let entity = cx.entity();
         let status: SharedString = match &self.status {
             Status::Empty => "No document. Run: evb-viewer-next FILE".into(),
@@ -1452,7 +1452,21 @@ impl Render for Viewer {
                     false => format!("Go to page {}▏ of {count}", self.entry).into(),
                 }
             }
-            Status::Failed(error) => format!("Cannot open: {error}").into(),
+            Status::Failed(error) => {
+                // No document is open. Give the error the width of the window
+                // instead of squeezing it behind the inactive page controls.
+                let message = SharedString::from(format!("Cannot open: {error}"));
+                return div()
+                    .id("open-error")
+                    .role(Role::Alert)
+                    .aria_label(message.clone())
+                    .w_full()
+                    .overflow_y_scroll()
+                    .whitespace_normal()
+                    .p_3()
+                    .child(message)
+                    .into_any_element();
+            }
         };
         let title: SharedString = self
             .document
@@ -1463,7 +1477,7 @@ impl Render for Viewer {
         } else {
             "Single page"
         };
-        let toolbar = div()
+        div()
             .h(px(TOOLBAR))
             .flex_none()
             .flex()
@@ -1536,7 +1550,15 @@ impl Render for Viewer {
             ))
             .child(div().id("page").px_2().child(status))
             .child(div().flex_1())
-            .child(div().id("title").text_color(rgb(0x5a5a5a)).child(title));
+            .child(div().id("title").text_color(rgb(0x5a5a5a)).child(title))
+            .into_any_element()
+    }
+}
+
+impl Render for Viewer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let toolbar = self.header(cx);
         let area = div()
             .id("pages")
             .role(Role::Document)
