@@ -582,14 +582,22 @@ function handleToolbarCommand(command: TToolbarCommand) {
     }
 }
 
-@container (width < 28em) {
-    [data-collapse-at='history'] {
+/* Desktop also keeps Assistant and Settings at the end of this row.
+   Move the task menus into More tools before giving up Undo and Redo. */
+@container (width < 28.5em) {
+    html[data-shell-runtime='desktop'] [data-collapse-at='tasks'] {
         display: none;
     }
 }
 
-@container (width < 25.5em) {
+@container (width < 26.5em) {
     [data-collapse-at='tasks'] {
+        display: none;
+    }
+}
+
+@container (width < 22em) {
+    [data-collapse-at='history'] {
         display: none;
     }
 }

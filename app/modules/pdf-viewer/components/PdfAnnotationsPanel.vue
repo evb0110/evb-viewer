@@ -217,11 +217,8 @@ html[data-shell-layout='compact'] .annotation-tool-options {
     overflow: hidden;
 }
 
-.annotation-properties-inline:has(.annotation-style-editor.is-idle),
-.annotation-properties-inline:has(.annotation-style-editor.is-idle) .annotation-properties-body {
-    flex-basis: auto;
-}
-
+/* Keep the inspector the same size when a comment is selected. Otherwise
+   it can cover the clicked row between the two clicks that open a note. */
 .annotation-properties-body {
     flex: 1 1 0;
     min-height: 0;
