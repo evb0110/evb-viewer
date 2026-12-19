@@ -637,7 +637,9 @@
     --app-document-viewer-bg: var(--app-bg-muted);
     --app-document-page-bg: var(--app-bg);
     --app-document-thumbnails-background: var(--app-bg-muted);
-    --app-document-page-shadow: 0 1px 4px color-mix(in srgb, var(--app-bg-inverted) 18%, transparent);
+    --app-document-page-shadow-blur: 4px;
+    --app-document-page-shadow-color: color-mix(in srgb, var(--app-bg-inverted) 18%, transparent);
+    --app-document-page-shadow: 0 1px var(--app-document-page-shadow-blur) var(--app-document-page-shadow-color);
     --app-pdf-viewer-bg: var(--app-document-viewer-bg);
     --app-pdf-page-bg: var(--app-document-page-bg);
     --app-pdf-page-shadow: var(--app-document-page-shadow);
@@ -803,7 +805,8 @@
     --app-status-folder-hover-bg: color-mix(in oklab, var(--app-bg-elevated) 82%, var(--app-border) 18%);
     --app-status-folder-hover-border: color-mix(in oklab, var(--app-border) 68%, transparent 32%);
     --app-document-viewer-bg: color-mix(in oklab, var(--app-bg-muted) 88%, var(--app-text) 12%);
-    --app-document-page-shadow: 0 1px 5px color-mix(in srgb, #000 44%, transparent);
+    --app-document-page-shadow-blur: 5px;
+    --app-document-page-shadow-color: color-mix(in srgb, #000 44%, transparent);
 
     /* Start / landing screen — dark */
     --app-start-bg: color-mix(in oklab, var(--app-bg) 92%, black 8%);

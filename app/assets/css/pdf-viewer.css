@@ -88,7 +88,10 @@
     height: 100%;
     z-index: var(--app-z-pdf-canvas-layer);
     background: var(--app-pdf-page-bg);
-    box-shadow: var(--app-pdf-page-shadow);
+
+    /* Pinch transforms already scale the paper. Match that shadow when the new page size commits. */
+    box-shadow: 0 calc(1px * var(--scale-factor)) calc(var(--app-document-page-shadow-blur) * var(--scale-factor))
+        var(--app-document-page-shadow-color);
     border-radius: var(--app-pdf-page-radius);
 
     .page_canvas__render-layer {
