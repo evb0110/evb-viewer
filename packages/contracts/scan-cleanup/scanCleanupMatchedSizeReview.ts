@@ -32,6 +32,19 @@ const boundedText = v.pipe(
  *   from enlarging every other page; it is fitted down onto the matched canvas
  *   with all of its content.
  */
+const SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA = v.strictObject({
+    pageNumber: v.pipe(
+        v.number(),
+        v.integer(),
+        v.minValue(1),
+        v.maxValue(Number.MAX_SAFE_INTEGER),
+        v.transform((value) => requirePageNumber(value)),
+    ),
+    half: v.picklist(['whole', 'left', 'right'] as const),
+    widthPoints: positivePoints,
+    heightPoints: positivePoints,
+});
+
 const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_ENTRY_SCHEMA = v.strictObject({
     pageNumber: v.pipe(
         v.number(),
@@ -70,6 +83,8 @@ export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA = v.pipe(
         targetHeightPoints: positivePoints,
         referenceWidthPoints: v.optional(positivePoints),
         referenceHeightPoints: v.optional(positivePoints),
+        widthDriver: v.optional(SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA),
+        heightDriver: v.optional(SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA),
         entries: v.pipe(v.array(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_ENTRY_SCHEMA), v.maxLength(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES)),
         totalCount: count,
     }),
@@ -80,5 +95,6 @@ export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA = v.pipe(
 );
 
 export type IScanCleanupMatchedSizeReview = v.InferOutput<typeof SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA>;
+export type IScanCleanupMatchedSizeDriver = v.InferOutput<typeof SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA>;
 export type IScanCleanupMatchedSizeReviewEntry = IScanCleanupMatchedSizeReview['entries'][number];
 export type IScanCleanupMatchedSizeReviewIdentity = IScanCleanupMatchedSizeReview['identity'];

@@ -110,6 +110,28 @@ pub(crate) fn restored_thin_strokes_with_capture_contrast(
     restored_thin_strokes_with_paper(binary, raw, calibration, capture_detail, None)
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `base + 32 <= lp_row.len().min(raw_row.len())`.
+unsafe fn thin_stroke_candidates_word_avx2(
+    lp_row: &[u8],
+    raw_row: &[u8],
+    base: usize,
+    min_delta: u8,
+) -> u32 {
+    use core::arch::x86_64::{
+        _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_movemask_epi8,
+        _mm256_set1_epi8, _mm256_subs_epu8,
+    };
+    let p = _mm256_loadu_si256(lp_row.as_ptr().add(base).cast());
+    let r = _mm256_loadu_si256(raw_row.as_ptr().add(base).cast());
+    let v_min = _mm256_set1_epi8(min_delta as i8);
+    let diff = _mm256_subs_epu8(p, r);
+    let hit = _mm256_cmpeq_epi8(_mm256_max_epu8(diff, v_min), diff);
+    (_mm256_movemask_epi8(hit) as u32).reverse_bits()
+}
+
 pub(crate) fn restored_thin_strokes_with_paper(
     binary: &BinaryImage,
     raw: &GrayImage,
@@ -155,6 +177,8 @@ pub(crate) fn restored_thin_strokes_with_paper(
         morph: BandedGrayScratch,
         local_paper: Vec<u8>,
     }
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
     let process_band = |scratch: &mut ThinBandScratch, (band, out_words): (usize, &mut [u32])| {
         let first_y = band * band_rows;
         let count = out_words.len() / wpl;
@@ -205,16 +229,60 @@ pub(crate) fn restored_thin_strokes_with_paper(
                     let mask = (u32::from(m0.reverse_bits()) << 16) | u32::from(m1.reverse_bits());
                     mask & !bw
                 };
-                #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+                #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
                 let mut candidates = {
-                    let lp_chunk = &lp_row[base..base + 32];
-                    let raw_chunk = &raw_row[base..base + 32];
-                    let mut mask = 0u32;
-                    for bit in 0..32 {
-                        mask |=
-                            u32::from(lp_chunk[bit].saturating_sub(raw_chunk[bit]) >= min_delta)
-                                << (31 - bit);
-                    }
+                    use core::arch::aarch64::{
+                        vandq_u8, vcgeq_u8, vdupq_n_u8, vgetq_lane_u32, vld1q_u8, vpaddq_u8,
+                        vqsubq_u8, vreinterpretq_u32_u8,
+                    };
+                    const BIT_WEIGHTS: [u8; 16] =
+                        [128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1];
+                    let rp = raw_row.as_ptr();
+                    let lp = lp_row.as_ptr();
+                    // SAFETY: `base + 32 <= full_words * 32 <= width`.
+                    let mask = unsafe {
+                        let v_min = vdupq_n_u8(min_delta);
+                        let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
+                        let r0 = vld1q_u8(rp.add(base));
+                        let r1 = vld1q_u8(rp.add(base + 16));
+                        let p0 = vld1q_u8(lp.add(base));
+                        let p1 = vld1q_u8(lp.add(base + 16));
+                        let m0 = vcgeq_u8(vqsubq_u8(p0, r0), v_min);
+                        let m1 = vcgeq_u8(vqsubq_u8(p1, r1), v_min);
+                        let q1 = vpaddq_u8(vandq_u8(m0, weights), vandq_u8(m1, weights));
+                        let q2 = vpaddq_u8(q1, q1);
+                        let q3 = vpaddq_u8(q2, q2);
+                        u32::from_be(vgetq_lane_u32::<0>(vreinterpretq_u32_u8(q3)))
+                    };
+                    mask & !bw
+                };
+                #[cfg(not(any(
+                    all(target_arch = "wasm32", target_feature = "simd128"),
+                    all(target_arch = "aarch64", target_feature = "neon")
+                )))]
+                let mut candidates = {
+                    let scalar_word = || {
+                        let lp_chunk = &lp_row[base..base + 32];
+                        let raw_chunk = &raw_row[base..base + 32];
+                        let mut mask = 0u32;
+                        for bit in 0..32 {
+                            mask |= u32::from(
+                                lp_chunk[bit].saturating_sub(raw_chunk[bit]) >= min_delta,
+                            ) << (31 - bit);
+                        }
+                        mask
+                    };
+                    #[cfg(target_arch = "x86_64")]
+                    let mask = if has_avx2 {
+                        // SAFETY: `has_avx2` verified AVX2 support and `base + 32 <= width`.
+                        unsafe {
+                            thin_stroke_candidates_word_avx2(lp_row, raw_row, base, min_delta)
+                        }
+                    } else {
+                        scalar_word()
+                    };
+                    #[cfg(not(target_arch = "x86_64"))]
+                    let mask = scalar_word();
                     mask & !bw
                 };
                 if candidates == 0 {

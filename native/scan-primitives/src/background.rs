@@ -935,7 +935,95 @@ fn normalize_reconstruction_row(
         }
     }
 
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddq_f64, vcvtq_u64_f64, vdivq_f64, vdupq_n_f64, vgetq_lane_u64, vld1q_f64,
+            vmaxnmq_f64, vminnmq_f64, vmulq_f64, vrndaq_f64,
+        };
+        let len = output_row.len();
+        let mut x = 0usize;
+        // SAFETY: `x + 2 <= len == output_row.len() == source_row.len() == x_interp.len()`.
+        // Uses separate `vmulq_f64` and `vaddq_f64` (never FMA) for exact IEEE-754 parity.
+        unsafe {
+            let v_omfy = vdupq_n_f64(omfy);
+            let v_fy = vdupq_n_f64(fy);
+            let v_floor = vdupq_n_f64(bg_floor);
+            let v_zero = vdupq_n_f64(0.0);
+            let v_255 = vdupq_n_f64(255.0);
+            let v_white = vdupq_n_f64(white_target);
+            while x + 2 <= len {
+                let (a0, a1, a_omfx, a_fx) = x_interp[x];
+                let (b0, b1, b_omfx, b_fx) = x_interp[x + 1];
+                let omfx = vld1q_f64([a_omfx, b_omfx].as_ptr());
+                let fx = vld1q_f64([a_fx, b_fx].as_ptr());
+                let tl = vld1q_f64([f64::from(bg_row0[a0]), f64::from(bg_row0[b0])].as_ptr());
+                let tr = vld1q_f64([f64::from(bg_row0[a1]), f64::from(bg_row0[b1])].as_ptr());
+                let bl = vld1q_f64([f64::from(bg_row1[a0]), f64::from(bg_row1[b0])].as_ptr());
+                let br = vld1q_f64([f64::from(bg_row1[a1]), f64::from(bg_row1[b1])].as_ptr());
+                let top = vaddq_f64(vmulq_f64(tl, omfx), vmulq_f64(tr, fx));
+                let bottom = vaddq_f64(vmulq_f64(bl, omfx), vmulq_f64(br, fx));
+                let interp = vaddq_f64(vmulq_f64(top, v_omfy), vmulq_f64(bottom, v_fy));
+                let bg = vminnmq_f64(vmaxnmq_f64(interp, v_floor), v_255);
+                let samples =
+                    vld1q_f64([f64::from(source_row[x]), f64::from(source_row[x + 1])].as_ptr());
+                let scaled = vdivq_f64(vmulq_f64(samples, v_white), bg);
+                let rounded = vminnmq_f64(vmaxnmq_f64(vrndaq_f64(scaled), v_zero), v_255);
+                let ints = vcvtq_u64_f64(rounded);
+                output_row[x] = vgetq_lane_u64(ints, 0) as u8;
+                output_row[x + 1] = vgetq_lane_u64(ints, 1) as u8;
+                x = x.wrapping_add(2);
+            }
+        }
+        if x < len {
+            let (x0, x1, omfx, fx) = x_interp[x];
+            let top = f64::from(bg_row0[x0]) * omfx + f64::from(bg_row0[x1]) * fx;
+            let bottom = f64::from(bg_row1[x0]) * omfx + f64::from(bg_row1[x1]) * fx;
+            let bg = (top * omfy + bottom * fy).clamp(bg_floor, 255.0);
+            output_row[x] = (f64::from(source_row[x]) * white_target / bg)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut x = 0usize;
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                x = normalize_reconstruction_row_avx2(
+                    output_row,
+                    source_row,
+                    bg_row0,
+                    bg_row1,
+                    x_interp,
+                    omfy,
+                    fy,
+                    bg_floor,
+                    white_target,
+                );
+            }
+        }
+        for ((target, &sample), &(x0, x1, omfx, fx)) in output_row[x..]
+            .iter_mut()
+            .zip(&source_row[x..])
+            .zip(&x_interp[x..])
+        {
+            let top = f64::from(bg_row0[x0]) * omfx + f64::from(bg_row0[x1]) * fx;
+            let bottom = f64::from(bg_row1[x0]) * omfx + f64::from(bg_row1[x1]) * fx;
+            let bg = (top * omfy + bottom * fy).clamp(bg_floor, 255.0);
+            *target = (f64::from(sample) * white_target / bg)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
     for ((target, &sample), &(x0, x1, omfx, fx)) in
         output_row.iter_mut().zip(source_row).zip(x_interp)
     {
@@ -946,6 +1034,92 @@ fn normalize_reconstruction_row(
             .round()
             .clamp(0.0, 255.0) as u8;
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn normalize_reconstruction_row_avx2(
+    output_row: &mut [u8],
+    source_row: &[u8],
+    bg_row0: &[u8],
+    bg_row1: &[u8],
+    x_interp: &[(usize, usize, f64, f64)],
+    omfy: f64,
+    fy: f64,
+    bg_floor: f64,
+    white_target: f64,
+) -> usize {
+    use core::arch::x86_64::{
+        _mm256_add_pd, _mm256_and_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd, _mm256_cvttpd_epi32,
+        _mm256_div_pd, _mm256_max_pd, _mm256_min_pd, _mm256_mul_pd, _mm256_round_pd,
+        _mm256_set1_pd, _mm256_set_pd, _mm256_sub_pd, _mm_cvtepu8_epi32, _mm_cvtsi128_si32,
+        _mm_cvtsi32_si128, _mm_packus_epi16, _mm_packus_epi32, _CMP_GE_OQ, _MM_FROUND_NO_EXC,
+        _MM_FROUND_TO_ZERO,
+    };
+    let len = output_row.len();
+    let sp = source_row.as_ptr();
+    let op = output_row.as_mut_ptr();
+    let v_omfy = _mm256_set1_pd(omfy);
+    let v_fy = _mm256_set1_pd(fy);
+    let v_floor = _mm256_set1_pd(bg_floor);
+    let v_zero = _mm256_set1_pd(0.0);
+    let v_255 = _mm256_set1_pd(255.0);
+    let v_white = _mm256_set1_pd(white_target);
+    let v_half = _mm256_set1_pd(0.5);
+    let v_one = _mm256_set1_pd(1.0);
+    let mut x = 0usize;
+    while x + 4 <= len {
+        let (a0, a1, a_omfx, a_fx) = x_interp[x];
+        let (b0, b1, b_omfx, b_fx) = x_interp[x + 1];
+        let (c0, c1, c_omfx, c_fx) = x_interp[x + 2];
+        let (d0, d1, d_omfx, d_fx) = x_interp[x + 3];
+        let omfx = _mm256_set_pd(d_omfx, c_omfx, b_omfx, a_omfx);
+        let fx = _mm256_set_pd(d_fx, c_fx, b_fx, a_fx);
+        let tl = _mm256_set_pd(
+            f64::from(bg_row0[d0]),
+            f64::from(bg_row0[c0]),
+            f64::from(bg_row0[b0]),
+            f64::from(bg_row0[a0]),
+        );
+        let tr = _mm256_set_pd(
+            f64::from(bg_row0[d1]),
+            f64::from(bg_row0[c1]),
+            f64::from(bg_row0[b1]),
+            f64::from(bg_row0[a1]),
+        );
+        let bl = _mm256_set_pd(
+            f64::from(bg_row1[d0]),
+            f64::from(bg_row1[c0]),
+            f64::from(bg_row1[b0]),
+            f64::from(bg_row1[a0]),
+        );
+        let br = _mm256_set_pd(
+            f64::from(bg_row1[d1]),
+            f64::from(bg_row1[c1]),
+            f64::from(bg_row1[b1]),
+            f64::from(bg_row1[a1]),
+        );
+        let top = _mm256_add_pd(_mm256_mul_pd(tl, omfx), _mm256_mul_pd(tr, fx));
+        let bottom = _mm256_add_pd(_mm256_mul_pd(bl, omfx), _mm256_mul_pd(br, fx));
+        let interp = _mm256_add_pd(_mm256_mul_pd(top, v_omfy), _mm256_mul_pd(bottom, v_fy));
+        let bg = _mm256_min_pd(_mm256_max_pd(interp, v_floor), v_255);
+        let s4 = _mm_cvtsi32_si128(core::ptr::read_unaligned(sp.add(x).cast::<i32>()));
+        let samples = _mm256_cvtepi32_pd(_mm_cvtepu8_epi32(s4));
+        let scaled = _mm256_max_pd(_mm256_div_pd(_mm256_mul_pd(samples, v_white), bg), v_zero);
+        let trunc = _mm256_round_pd(scaled, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+        let carry = _mm256_and_pd(
+            _mm256_cmp_pd(_mm256_sub_pd(scaled, trunc), v_half, _CMP_GE_OQ),
+            v_one,
+        );
+        let rounded = _mm256_min_pd(_mm256_add_pd(trunc, carry), v_255);
+        let ints = _mm256_cvttpd_epi32(rounded);
+        let p16 = _mm_packus_epi32(ints, ints);
+        let p8 = _mm_packus_epi16(p16, p16);
+        core::ptr::write_unaligned(op.add(x).cast::<i32>(), _mm_cvtsi128_si32(p8));
+        x = x.wrapping_add(4);
+    }
+    x
 }
 
 #[inline]
@@ -1006,7 +1180,117 @@ fn normalize_surface_row(
         }
     }
 
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddq_f64, vcvtq_u64_f64, vdivq_f64, vdupq_n_f64, vgetq_lane_u64, vld1q_f64,
+            vmaxnmq_f64, vminnmq_f64, vmulq_f64, vrndaq_f64,
+        };
+        let len = output_row.len();
+        let ptrs: [*const f64; X_TERMS] = std::array::from_fn(|i| x_basis[i].as_ptr());
+        let mut x = 0usize;
+        // SAFETY: `x + 4 <= len` / `x + 2 <= len == x_basis[term].len()`.
+        // Uses separate `vmulq_f64` and `vaddq_f64` (no FMA) for exact IEEE-754 parity.
+        unsafe {
+            let coeffs = std::array::from_fn::<_, X_TERMS, _>(|i| vdupq_n_f64(row_coefficients[i]));
+            let v32 = vdupq_n_f64(32.0);
+            let v0 = vdupq_n_f64(0.0);
+            let v255 = vdupq_n_f64(255.0);
+            let v_white = vdupq_n_f64(white_target);
+            while x + 4 <= len {
+                let mut sum0 = v0;
+                let mut sum1 = v0;
+                for term in 0..X_TERMS {
+                    let c = coeffs[term];
+                    let p = ptrs[term].add(x);
+                    sum0 = vaddq_f64(sum0, vmulq_f64(c, vld1q_f64(p)));
+                    sum1 = vaddq_f64(sum1, vmulq_f64(c, vld1q_f64(p.add(2))));
+                }
+                let bg0 = vminnmq_f64(vmaxnmq_f64(sum0, v32), v255);
+                let bg1 = vminnmq_f64(vmaxnmq_f64(sum1, v32), v255);
+                let s0 =
+                    vld1q_f64([f64::from(source_row[x]), f64::from(source_row[x + 1])].as_ptr());
+                let s1 = vld1q_f64(
+                    [f64::from(source_row[x + 2]), f64::from(source_row[x + 3])].as_ptr(),
+                );
+                let r0 = vminnmq_f64(
+                    vmaxnmq_f64(vrndaq_f64(vdivq_f64(vmulq_f64(s0, v_white), bg0)), v0),
+                    v255,
+                );
+                let r1 = vminnmq_f64(
+                    vmaxnmq_f64(vrndaq_f64(vdivq_f64(vmulq_f64(s1, v_white), bg1)), v0),
+                    v255,
+                );
+                let i0 = vcvtq_u64_f64(r0);
+                let i1 = vcvtq_u64_f64(r1);
+                output_row[x] = vgetq_lane_u64(i0, 0) as u8;
+                output_row[x + 1] = vgetq_lane_u64(i0, 1) as u8;
+                output_row[x + 2] = vgetq_lane_u64(i1, 0) as u8;
+                output_row[x + 3] = vgetq_lane_u64(i1, 1) as u8;
+                x = x.wrapping_add(4);
+            }
+            while x + 2 <= len {
+                let mut sum = v0;
+                for term in 0..X_TERMS {
+                    sum = vaddq_f64(sum, vmulq_f64(coeffs[term], vld1q_f64(ptrs[term].add(x))));
+                }
+                let bg = vminnmq_f64(vmaxnmq_f64(sum, v32), v255);
+                let s =
+                    vld1q_f64([f64::from(source_row[x]), f64::from(source_row[x + 1])].as_ptr());
+                let r = vminnmq_f64(
+                    vmaxnmq_f64(vrndaq_f64(vdivq_f64(vmulq_f64(s, v_white), bg)), v0),
+                    v255,
+                );
+                let ints = vcvtq_u64_f64(r);
+                output_row[x] = vgetq_lane_u64(ints, 0) as u8;
+                output_row[x + 1] = vgetq_lane_u64(ints, 1) as u8;
+                x = x.wrapping_add(2);
+            }
+        }
+        if x < len {
+            let mut sum = 0.0;
+            for term in 0..X_TERMS {
+                sum += row_coefficients[term] * x_basis[term][x];
+            }
+            let background = sum.clamp(32.0, 255.0);
+            output_row[x] = (f64::from(source_row[x]) * white_target / background)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut x = 0usize;
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                x = normalize_surface_row_avx2(
+                    output_row,
+                    source_row,
+                    x_basis,
+                    row_coefficients,
+                    white_target,
+                );
+            }
+        }
+        for k in x..output_row.len() {
+            let mut sum = 0.0;
+            for term in 0..X_TERMS {
+                sum += row_coefficients[term] * x_basis[term][k];
+            }
+            let background = sum.clamp(32.0, 255.0);
+            output_row[k] = (f64::from(source_row[k]) * white_target / background)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
     for (x, (target, &sample)) in output_row.iter_mut().zip(source_row).enumerate() {
         let mut sum = 0.0;
         for term in 0..X_TERMS {
@@ -1017,6 +1301,61 @@ fn normalize_surface_row(
             .round()
             .clamp(0.0, 255.0) as u8;
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn normalize_surface_row_avx2(
+    output_row: &mut [u8],
+    source_row: &[u8],
+    x_basis: &[Vec<f64>; X_TERMS],
+    row_coefficients: &[f64; X_TERMS],
+    white_target: f64,
+) -> usize {
+    use core::arch::x86_64::{
+        _mm256_add_pd, _mm256_and_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd, _mm256_cvttpd_epi32,
+        _mm256_div_pd, _mm256_loadu_pd, _mm256_max_pd, _mm256_min_pd, _mm256_mul_pd,
+        _mm256_round_pd, _mm256_set1_pd, _mm256_sub_pd, _mm_cvtepu8_epi32, _mm_cvtsi128_si32,
+        _mm_cvtsi32_si128, _mm_packus_epi16, _mm_packus_epi32, _CMP_GE_OQ, _MM_FROUND_NO_EXC,
+        _MM_FROUND_TO_ZERO,
+    };
+    let len = output_row.len();
+    let coeffs = std::array::from_fn::<_, X_TERMS, _>(|i| _mm256_set1_pd(row_coefficients[i]));
+    let ptrs: [*const f64; X_TERMS] = std::array::from_fn(|i| x_basis[i].as_ptr());
+    let sp = source_row.as_ptr();
+    let op = output_row.as_mut_ptr();
+    let v32 = _mm256_set1_pd(32.0);
+    let v0 = _mm256_set1_pd(0.0);
+    let v255 = _mm256_set1_pd(255.0);
+    let v_white = _mm256_set1_pd(white_target);
+    let v_half = _mm256_set1_pd(0.5);
+    let v_one = _mm256_set1_pd(1.0);
+    let mut x = 0usize;
+    while x + 4 <= len {
+        let mut sum = v0;
+        for term in 0..X_TERMS {
+            sum = _mm256_add_pd(
+                sum,
+                _mm256_mul_pd(coeffs[term], _mm256_loadu_pd(ptrs[term].add(x))),
+            );
+        }
+        let bg = _mm256_min_pd(_mm256_max_pd(sum, v32), v255);
+        let s4 = _mm_cvtsi32_si128(core::ptr::read_unaligned(sp.add(x).cast::<i32>()));
+        let samples = _mm256_cvtepi32_pd(_mm_cvtepu8_epi32(s4));
+        let scaled = _mm256_max_pd(_mm256_div_pd(_mm256_mul_pd(samples, v_white), bg), v0);
+        let trunc = _mm256_round_pd(scaled, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+        let carry = _mm256_and_pd(
+            _mm256_cmp_pd(_mm256_sub_pd(scaled, trunc), v_half, _CMP_GE_OQ),
+            v_one,
+        );
+        let rounded = _mm256_min_pd(_mm256_add_pd(trunc, carry), v255);
+        let ints = _mm256_cvttpd_epi32(rounded);
+        let p16 = _mm_packus_epi32(ints, ints);
+        let p8 = _mm_packus_epi16(p16, p16);
+        core::ptr::write_unaligned(op.add(x).cast::<i32>(), _mm_cvtsi128_si32(p8));
+        x = x.wrapping_add(4);
+    }
+    x
 }
 
 fn normalize_rgb_with_model(source: &RgbImage, model: &BackgroundModel) -> RgbImage {
@@ -2269,10 +2608,104 @@ fn add_scaled_f64_slice(dst: &mut [f64], src: &[f64], scale: f64) {
             dst[i] += scale * src[i];
         }
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{vaddq_f64, vdupq_n_f64, vld1q_f64, vmulq_f64, vst1q_f64};
+        let len = dst.len();
+        let d_ptr = dst.as_mut_ptr();
+        let s_ptr = src.as_ptr();
+        let mut i = 0usize;
+        // SAFETY: `dst.len() == src.len() == len`; every `i + 8 <= len` /
+        // `i + 2 <= len` stays within both slices. Each lane performs exact
+        // IEEE-754 `dst[k] + scale * src[k]` without FMA, matching scalar.
+        unsafe {
+            let v_scale = vdupq_n_f64(scale);
+            while i + 8 <= len {
+                for off in [0usize, 2, 4, 6] {
+                    let dp = d_ptr.add(i.wrapping_add(off));
+                    let sp = s_ptr.add(i.wrapping_add(off));
+                    vst1q_f64(
+                        dp,
+                        vaddq_f64(vld1q_f64(dp), vmulq_f64(v_scale, vld1q_f64(sp))),
+                    );
+                }
+                i = i.wrapping_add(8);
+            }
+            while i + 2 <= len {
+                let dp = d_ptr.add(i);
+                let sp = s_ptr.add(i);
+                vst1q_f64(
+                    dp,
+                    vaddq_f64(vld1q_f64(dp), vmulq_f64(v_scale, vld1q_f64(sp))),
+                );
+                i = i.wrapping_add(2);
+            }
+        }
+        if i < len {
+            dst[i] += scale * src[i];
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut i = 0usize;
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                i = add_scaled_f64_slice_avx2(dst, src, scale);
+            }
+        }
+        for (accumulated, &factor) in dst[i..].iter_mut().zip(&src[i..]) {
+            *accumulated += scale * factor;
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
     for (accumulated, &factor) in dst.iter_mut().zip(src) {
         *accumulated += scale * factor;
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_scaled_f64_slice_avx2(dst: &mut [f64], src: &[f64], scale: f64) -> usize {
+    use core::arch::x86_64::{
+        _mm256_add_pd, _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd, _mm256_storeu_pd,
+    };
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    let v_scale = _mm256_set1_pd(scale);
+    let mut i = 0usize;
+    while i + 16 <= len {
+        for off in [0usize, 4, 8, 12] {
+            let dp = d_ptr.add(i.wrapping_add(off));
+            let sp = s_ptr.add(i.wrapping_add(off));
+            _mm256_storeu_pd(
+                dp,
+                _mm256_add_pd(
+                    _mm256_loadu_pd(dp),
+                    _mm256_mul_pd(v_scale, _mm256_loadu_pd(sp)),
+                ),
+            );
+        }
+        i = i.wrapping_add(16);
+    }
+    while i + 4 <= len {
+        let dp = d_ptr.add(i);
+        let sp = s_ptr.add(i);
+        _mm256_storeu_pd(
+            dp,
+            _mm256_add_pd(
+                _mm256_loadu_pd(dp),
+                _mm256_mul_pd(v_scale, _mm256_loadu_pd(sp)),
+            ),
+        );
+        i = i.wrapping_add(4);
+    }
+    i
 }
 
 #[cfg(any(

@@ -136,13 +136,64 @@ fn pack_threshold_word_32(chunk: &[u8], threshold: u8) -> u32 {
         };
         (u32::from(lo_mask.reverse_bits()) << 16) | u32::from(hi_mask.reverse_bits())
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vandq_u8, vcltq_u8, vdupq_n_u8, vgetq_lane_u32, vld1q_u8, vpaddq_u8,
+            vreinterpretq_u32_u8,
+        };
+        const WEIGHTS: [u8; 16] = [
+            0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x80, 0x40, 0x20, 0x10, 0x08, 0x04,
+            0x02, 0x01,
+        ];
+        let ptr = chunk.as_ptr();
+        // SAFETY: `chunk.len() == 32` and `WEIGHTS.len() == 16`.
+        unsafe {
+            let v_threshold = vdupq_n_u8(threshold);
+            let weights = vld1q_u8(WEIGHTS.as_ptr());
+            let lo_bits = vandq_u8(vcltq_u8(vld1q_u8(ptr), v_threshold), weights);
+            let hi_bits = vandq_u8(vcltq_u8(vld1q_u8(ptr.add(16)), v_threshold), weights);
+            let p1 = vpaddq_u8(lo_bits, hi_bits);
+            let p2 = vpaddq_u8(p1, p1);
+            let p3 = vpaddq_u8(p2, p2);
+            u32::from_be(vgetq_lane_u32(vreinterpretq_u32_u8(p3), 0))
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     {
         let mut word = 0u32;
         for (bit, &value) in chunk.iter().enumerate() {
             word |= u32::from(value < threshold) << (31 - bit);
         }
         word
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn threshold_row_avx2(source_row: &[u8], output_row: &mut [u32], threshold: u8) {
+    use core::arch::x86_64::{
+        __m256i, _mm256_cmpgt_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_set1_epi8,
+        _mm256_xor_si256,
+    };
+    let sign = _mm256_set1_epi8(-128i8);
+    let v_threshold = _mm256_set1_epi8((threshold ^ 0x80) as i8);
+    let mut chunks = source_row.chunks_exact(32);
+    for (target, chunk) in output_row.iter_mut().zip(&mut chunks) {
+        let v = _mm256_xor_si256(_mm256_loadu_si256(chunk.as_ptr().cast::<__m256i>()), sign);
+        let cmp = _mm256_cmpgt_epi8(v_threshold, v);
+        *target = (_mm256_movemask_epi8(cmp) as u32).reverse_bits();
+    }
+    let remainder = chunks.remainder();
+    if !remainder.is_empty() {
+        let mut word = 0u32;
+        for (bit, &value) in remainder.iter().enumerate() {
+            word |= u32::from(value < threshold) << (31 - bit);
+        }
+        output_row[output_row.len() - 1] = word;
     }
 }
 
@@ -156,8 +207,18 @@ pub fn threshold_global_biased(image: &GrayImage, threshold: u8, bias: i16) -> B
         return output;
     }
     let words_per_line = output.words_per_line();
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
     let threshold_row = |(y, output_row): (usize, &mut [u32])| {
         let source_row = image.row(y);
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            // SAFETY: AVX2 availability was checked once before dispatching rows.
+            unsafe {
+                threshold_row_avx2(source_row, output_row, threshold);
+            }
+            return;
+        }
         let mut chunks = source_row.chunks_exact(32);
         for (target, chunk) in output_row.iter_mut().zip(&mut chunks) {
             *target = pack_threshold_word_32(chunk, threshold);
@@ -369,7 +430,45 @@ fn classify_hard_ink_and_paper_32(chunk: &[u8], hard_ink: u8, hard_paper: u8) ->
         let paper = (u32::from(paper_lo.reverse_bits()) << 16) | u32::from(paper_hi.reverse_bits());
         (ink, paper)
     }
-    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vandq_u8, vcgeq_u8, vcleq_u8, vdupq_n_u8, vgetq_lane_u32, vld1q_u8, vpaddq_u8,
+            vreinterpretq_u32_u8,
+        };
+        const WEIGHTS: [u8; 16] = [
+            0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x80, 0x40, 0x20, 0x10, 0x08, 0x04,
+            0x02, 0x01,
+        ];
+        let ptr = chunk.as_ptr();
+        // SAFETY: `chunk.len() == 32` and `WEIGHTS.len() == 16`.
+        unsafe {
+            let v_ink = vdupq_n_u8(hard_ink);
+            let v_paper = vdupq_n_u8(hard_paper);
+            let weights = vld1q_u8(WEIGHTS.as_ptr());
+            let lo = vld1q_u8(ptr);
+            let hi = vld1q_u8(ptr.add(16));
+            let ink_p1 = vpaddq_u8(
+                vandq_u8(vcleq_u8(lo, v_ink), weights),
+                vandq_u8(vcleq_u8(hi, v_ink), weights),
+            );
+            let paper_p1 = vpaddq_u8(
+                vandq_u8(vcgeq_u8(lo, v_paper), weights),
+                vandq_u8(vcgeq_u8(hi, v_paper), weights),
+            );
+            let p2 = vpaddq_u8(ink_p1, paper_p1);
+            let p3 = vpaddq_u8(p2, p2);
+            let words = vreinterpretq_u32_u8(p3);
+            (
+                u32::from_be(vgetq_lane_u32(words, 0)),
+                u32::from_be(vgetq_lane_u32(words, 1)),
+            )
+        }
+    }
+    #[cfg(not(any(
+        all(target_arch = "wasm32", target_feature = "simd128"),
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
     {
         let mut ink = 0u32;
         let mut paper = 0u32;
@@ -383,6 +482,28 @@ fn classify_hard_ink_and_paper_32(chunk: &[u8], hard_ink: u8, hard_paper: u8) ->
         }
         (ink, paper)
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn classify_hard_ink_and_paper_32_avx2(
+    chunk: &[u8],
+    hard_ink: u8,
+    hard_paper: u8,
+) -> (u32, u32) {
+    use core::arch::x86_64::{
+        __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_min_epu8,
+        _mm256_movemask_epi8, _mm256_set1_epi8,
+    };
+    let v = _mm256_loadu_si256(chunk.as_ptr().cast::<__m256i>());
+    let v_ink = _mm256_set1_epi8(hard_ink as i8);
+    let v_paper = _mm256_set1_epi8(hard_paper as i8);
+    let ink_cmp = _mm256_cmpeq_epi8(_mm256_min_epu8(v, v_ink), v);
+    let paper_cmp = _mm256_cmpeq_epi8(_mm256_max_epu8(v, v_paper), v);
+    (
+        (_mm256_movemask_epi8(ink_cmp) as u32).reverse_bits(),
+        (_mm256_movemask_epi8(paper_cmp) as u32).reverse_bits(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -556,11 +677,25 @@ fn local_threshold_in_strips<const N: usize>(
                         };
 
                         let full_words = width / 32;
+                        #[cfg(target_arch = "x86_64")]
+                        let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
                         for (wi, out_word) in output_row.iter_mut().enumerate().take(full_words) {
                             let base_x = wi * 32;
                             let mut word = 0u32;
                             if base_x >= interior_start && base_x + 32 <= interior_end {
                                 let chunk = &source_row[base_x..base_x + 32];
+                                #[cfg(target_arch = "x86_64")]
+                                let (ink_mask, paper_mask) = if use_avx2 {
+                                    // SAFETY: AVX2 availability was checked once for the row.
+                                    unsafe {
+                                        classify_hard_ink_and_paper_32_avx2(
+                                            chunk, hard_ink, hard_paper,
+                                        )
+                                    }
+                                } else {
+                                    classify_hard_ink_and_paper_32(chunk, hard_ink, hard_paper)
+                                };
+                                #[cfg(not(target_arch = "x86_64"))]
                                 let (ink_mask, paper_mask) =
                                     classify_hard_ink_and_paper_32(chunk, hard_ink, hard_paper);
                                 word = ink_mask;
@@ -890,16 +1025,17 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         let x0 = x.saturating_sub(window.radius);
         let x1 = x.saturating_add(window.radius).min(self.image.width() - 1) + 1;
         let prefix = &window.prefix;
-        let sum = prefix.sums[x1] - prefix.sums[x0];
-        let squared_sum = prefix.squares[x1] - prefix.squares[x0];
+        let sum = prefix.sums[x1].wrapping_sub(prefix.sums[x0]);
+        let squared_sum = prefix.squares[x1].wrapping_sub(prefix.squares[x0]);
         let count = if self.excluded.is_some() {
-            let count = prefix.counts[x1] - prefix.counts[x0];
+            let count = prefix.counts[x1].wrapping_sub(prefix.counts[x0]);
             if count == 0 {
                 return None;
             }
             count as f64
         } else {
-            ((x1 - x0) * (window.end - window.first)) as f64
+            x1.wrapping_sub(x0)
+                .wrapping_mul(window.end.wrapping_sub(window.first)) as f64
         };
         let mean = sum as f64 / count;
         let variance = (squared_sum as f64 / count - mean * mean).max(0.0);
@@ -1031,12 +1167,14 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         let x0 = x.saturating_sub(window.radius);
         let x1 = x.saturating_add(window.radius).min(self.image.width() - 1) + 1;
         let count = if self.excluded.is_some() {
-            window.prefix.counts[x1] - window.prefix.counts[x0]
+            window.prefix.counts[x1].wrapping_sub(window.prefix.counts[x0])
         } else {
-            ((x1 - x0) * (window.end - window.first)) as u64
+            x1.wrapping_sub(x0)
+                .wrapping_mul(window.end.wrapping_sub(window.first)) as u64
         };
-        let sum = window.prefix.sums[x1] - window.prefix.sums[x0];
-        u64::from(value) * count > sum && sum >= u64::from(global_min) * count
+        let sum = window.prefix.sums[x1].wrapping_sub(window.prefix.sums[x0]);
+        u64::from(value).wrapping_mul(count) > sum
+            && sum >= u64::from(global_min).wrapping_mul(count)
     }
 
     fn has_included_samples(&self, index: usize, x: usize) -> bool {
@@ -1086,14 +1224,15 @@ fn accumulate_row<const ADD: bool>(
                 if word == 0 {
                     for (x, &byte) in row.iter().enumerate().take(x1).skip(x0) {
                         let v = u32::from(byte);
+                        let v2 = v.wrapping_mul(v);
                         if ADD {
-                            columns.sums[x] += v;
-                            columns.squares[x] += v * v;
-                            columns.counts[x] += 1;
+                            columns.sums[x] = columns.sums[x].wrapping_add(v);
+                            columns.squares[x] = columns.squares[x].wrapping_add(v2);
+                            columns.counts[x] = columns.counts[x].wrapping_add(1);
                         } else {
-                            columns.sums[x] -= v;
-                            columns.squares[x] -= v * v;
-                            columns.counts[x] -= 1;
+                            columns.sums[x] = columns.sums[x].wrapping_sub(v);
+                            columns.squares[x] = columns.squares[x].wrapping_sub(v2);
+                            columns.counts[x] = columns.counts[x].wrapping_sub(1);
                         }
                     }
                 } else {
@@ -1107,16 +1246,17 @@ fn accumulate_row<const ADD: bool>(
                     while included != 0 {
                         let bit = included.leading_zeros() as usize;
                         included &= !(1u32 << (31 - bit));
-                        let x = x0 + bit;
+                        let x = x0.wrapping_add(bit);
                         let v = u32::from(row[x]);
+                        let v2 = v.wrapping_mul(v);
                         if ADD {
-                            columns.sums[x] += v;
-                            columns.squares[x] += v * v;
-                            columns.counts[x] += 1;
+                            columns.sums[x] = columns.sums[x].wrapping_add(v);
+                            columns.squares[x] = columns.squares[x].wrapping_add(v2);
+                            columns.counts[x] = columns.counts[x].wrapping_add(1);
                         } else {
-                            columns.sums[x] -= v;
-                            columns.squares[x] -= v * v;
-                            columns.counts[x] -= 1;
+                            columns.sums[x] = columns.sums[x].wrapping_sub(v);
+                            columns.squares[x] = columns.squares[x].wrapping_sub(v2);
+                            columns.counts[x] = columns.counts[x].wrapping_sub(1);
                         }
                     }
                 }
@@ -1133,12 +1273,93 @@ fn slide_columns_and_prefix(
     pre_sums: &mut [u64],
     pre_squares: &mut [u64],
 ) {
-    // Pass 1: loop-independent u32 column updates auto-vectorize cleanly.
-    for (((cs, csq), &sub_b), &add_b) in col_sums
+    // Pass 1: loop-independent u32 column updates (explicit SIMD on NEON/AVX2).
+    let len = col_sums
+        .len()
+        .min(col_squares.len())
+        .min(leaving.len())
+        .min(entering.len());
+    #[cfg(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    ))]
+    let mut x = 0usize;
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
+    let x = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddw_high_u16, vaddw_u16, vget_low_u16, vget_low_u8, vld1q_u32, vld1q_u8,
+            vmlal_high_u16, vmlal_u16, vmlsl_high_u16, vmlsl_u16, vmovl_high_u8, vmovl_u8,
+            vst1q_u32, vsubw_high_u16, vsubw_u16,
+        };
+        let lp = leaving.as_ptr();
+        let ep = entering.as_ptr();
+        let sp = col_sums.as_mut_ptr();
+        let qp = col_squares.as_mut_ptr();
+        // SAFETY: `x + 16 <= len` keeps all loads and stores strictly within slice bounds.
+        unsafe {
+            while x + 16 <= len {
+                let lv = vld1q_u8(lp.add(x));
+                let en = vld1q_u8(ep.add(x));
+                let lv_lo = vmovl_u8(vget_low_u8(lv));
+                let lv_hi = vmovl_high_u8(lv);
+                let en_lo = vmovl_u8(vget_low_u8(en));
+                let en_hi = vmovl_high_u8(en);
+
+                let lv0 = vget_low_u16(lv_lo);
+                let en0 = vget_low_u16(en_lo);
+                let s0 = vsubw_u16(vaddw_u16(vld1q_u32(sp.add(x)), en0), lv0);
+                let q0 = vmlsl_u16(vmlal_u16(vld1q_u32(qp.add(x)), en0, en0), lv0, lv0);
+                vst1q_u32(sp.add(x), s0);
+                vst1q_u32(qp.add(x), q0);
+
+                let s1 = vsubw_high_u16(vaddw_high_u16(vld1q_u32(sp.add(x + 4)), en_lo), lv_lo);
+                let q1 = vmlsl_high_u16(
+                    vmlal_high_u16(vld1q_u32(qp.add(x + 4)), en_lo, en_lo),
+                    lv_lo,
+                    lv_lo,
+                );
+                vst1q_u32(sp.add(x + 4), s1);
+                vst1q_u32(qp.add(x + 4), q1);
+
+                let lv2 = vget_low_u16(lv_hi);
+                let en2 = vget_low_u16(en_hi);
+                let s2 = vsubw_u16(vaddw_u16(vld1q_u32(sp.add(x + 8)), en2), lv2);
+                let q2 = vmlsl_u16(vmlal_u16(vld1q_u32(qp.add(x + 8)), en2, en2), lv2, lv2);
+                vst1q_u32(sp.add(x + 8), s2);
+                vst1q_u32(qp.add(x + 8), q2);
+
+                let s3 = vsubw_high_u16(vaddw_high_u16(vld1q_u32(sp.add(x + 12)), en_hi), lv_hi);
+                let q3 = vmlsl_high_u16(
+                    vmlal_high_u16(vld1q_u32(qp.add(x + 12)), en_hi, en_hi),
+                    lv_hi,
+                    lv_hi,
+                );
+                vst1q_u32(sp.add(x + 12), s3);
+                vst1q_u32(qp.add(x + 12), q3);
+
+                x = x.wrapping_add(16);
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                x = slide_columns_avx2(leaving, entering, col_sums, col_squares, len);
+            }
+        }
+    }
+    for (((cs, csq), &sub_b), &add_b) in col_sums[x..len]
         .iter_mut()
-        .zip(col_squares.iter_mut())
-        .zip(leaving.iter())
-        .zip(entering.iter())
+        .zip(col_squares[x..len].iter_mut())
+        .zip(leaving[x..len].iter())
+        .zip(entering[x..len].iter())
     {
         let sub = u32::from(sub_b);
         let add = u32::from(add_b);
@@ -1149,6 +1370,45 @@ fn slide_columns_and_prefix(
     }
     // Pass 2: L1-resident running prefix scan.
     prefix_pair_u32(col_sums, col_squares, pre_sums, pre_squares);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn slide_columns_avx2(
+    leaving: &[u8],
+    entering: &[u8],
+    col_sums: &mut [u32],
+    col_squares: &mut [u32],
+    len: usize,
+) -> usize {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi32, _mm256_cvtepu8_epi32, _mm256_loadu_si256,
+        _mm256_mullo_epi32, _mm256_storeu_si256, _mm256_sub_epi32, _mm_loadl_epi64,
+    };
+    let lp = leaving.as_ptr();
+    let ep = entering.as_ptr();
+    let sp = col_sums.as_mut_ptr();
+    let qp = col_squares.as_mut_ptr();
+    let mut x = 0usize;
+    while x + 8 <= len {
+        let lv = _mm256_cvtepu8_epi32(_mm_loadl_epi64(lp.add(x).cast::<__m128i>()));
+        let en = _mm256_cvtepu8_epi32(_mm_loadl_epi64(ep.add(x).cast::<__m128i>()));
+        let s = _mm256_sub_epi32(
+            _mm256_add_epi32(_mm256_loadu_si256(sp.add(x).cast::<__m256i>()), en),
+            lv,
+        );
+        let q = _mm256_sub_epi32(
+            _mm256_add_epi32(
+                _mm256_loadu_si256(qp.add(x).cast::<__m256i>()),
+                _mm256_mullo_epi32(en, en),
+            ),
+            _mm256_mullo_epi32(lv, lv),
+        );
+        _mm256_storeu_si256(sp.add(x).cast::<__m256i>(), s);
+        _mm256_storeu_si256(qp.add(x).cast::<__m256i>(), q);
+        x = x.wrapping_add(8);
+    }
+    x
 }
 
 fn step_columns_and_prefix<const ADD: bool>(

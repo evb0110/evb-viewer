@@ -97,6 +97,847 @@ pub(super) fn render_affine_gray_pair(
     )
 }
 
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        target_endian = "little"
+    ),
+))]
+#[inline]
+fn proven_interior_4tap_bounds(
+    mapped: &[(f64, f64); MAX_SAMPLE_OFFSETS],
+    step_x: f64,
+    step_y: f64,
+    len: usize,
+    source_stride: usize,
+    source_height: usize,
+    data_len: usize,
+) -> bool {
+    if len == 0 || source_stride < 2 || source_height < 2 {
+        return false;
+    }
+    if source_height.saturating_mul(source_stride) > data_len {
+        return false;
+    }
+    if !step_x.is_finite() || !step_y.is_finite() {
+        return false;
+    }
+    let steps = (len - 1) as f64;
+    let drift_x = (len as f64) * (step_x.abs() + 1.0) * 1e-11;
+    let drift_y = (len as f64) * (step_y.abs() + 1.0) * 1e-11;
+    let max_x_limit = (source_stride - 1) as f64;
+    let max_y_limit = (source_height - 1) as f64;
+    for &(sx, sy) in &mapped[..4] {
+        let ex = sx + step_x * steps;
+        let ey = sy + step_y * steps;
+        let min_px = sx.min(ex) - 0.5 - drift_x;
+        let max_px = sx.max(ex) - 0.5 + drift_x;
+        let min_py = sy.min(ey) - 0.5 - drift_y;
+        let max_py = sy.max(ey) - 0.5 + drift_y;
+        if !(min_px >= 0.0 && max_px < max_x_limit && min_py >= 0.0 && max_py < max_y_limit) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+/// # Safety
+/// Every `bases[k] + stride + 1` must be `< data.len()`.
+unsafe fn eval_4taps_neon(
+    ptr: *const u8,
+    stride: usize,
+    bases: [usize; 4],
+    fx: core::arch::aarch64::float32x4_t,
+    fy: core::arch::aarch64::float32x4_t,
+    mask_ff: core::arch::aarch64::uint16x4_t,
+    half_f32: core::arch::aarch64::float32x4_t,
+) -> u8 {
+    use core::arch::aarch64::{
+        vaddq_f32, vaddvq_u32, vand_u16, vcvtq_f32_u32, vcvtq_u32_f32, vld1_u16, vmovl_u16,
+        vmulq_f32, vshr_n_u16, vsubq_f32,
+    };
+    let t_arr = [
+        core::ptr::read_unaligned(ptr.add(bases[0]).cast::<u16>()),
+        core::ptr::read_unaligned(ptr.add(bases[1]).cast::<u16>()),
+        core::ptr::read_unaligned(ptr.add(bases[2]).cast::<u16>()),
+        core::ptr::read_unaligned(ptr.add(bases[3]).cast::<u16>()),
+    ];
+    let b_arr = [
+        core::ptr::read_unaligned(ptr.add(bases[0] + stride).cast::<u16>()),
+        core::ptr::read_unaligned(ptr.add(bases[1] + stride).cast::<u16>()),
+        core::ptr::read_unaligned(ptr.add(bases[2] + stride).cast::<u16>()),
+        core::ptr::read_unaligned(ptr.add(bases[3] + stride).cast::<u16>()),
+    ];
+    let t_u16 = vld1_u16(t_arr.as_ptr());
+    let b_u16 = vld1_u16(b_arr.as_ptr());
+    let v00 = vcvtq_f32_u32(vmovl_u16(vand_u16(t_u16, mask_ff)));
+    let v01 = vcvtq_f32_u32(vmovl_u16(vshr_n_u16::<8>(t_u16)));
+    let v10 = vcvtq_f32_u32(vmovl_u16(vand_u16(b_u16, mask_ff)));
+    let v11 = vcvtq_f32_u32(vmovl_u16(vshr_n_u16::<8>(b_u16)));
+    let top = vaddq_f32(v00, vmulq_f32(vsubq_f32(v01, v00), fx));
+    let bot = vaddq_f32(v10, vmulq_f32(vsubq_f32(v11, v10), fx));
+    let val = vaddq_f32(vaddq_f32(top, vmulq_f32(vsubq_f32(bot, top), fy)), half_f32);
+    (vaddvq_u32(vcvtq_u32_f32(val)) >> 2) as u8
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    target_endian = "little"
+))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+/// # Safety
+/// Every `bases[k] + stride + 1` must be `< data.len()`.
+unsafe fn eval_4taps_sse2(
+    ptr: *const u8,
+    stride: usize,
+    bases: [usize; 4],
+    fx: core::arch::x86_64::__m128,
+    fy: core::arch::x86_64::__m128,
+    zero: core::arch::x86_64::__m128i,
+    mask_ff: core::arch::x86_64::__m128i,
+    half_f32: core::arch::x86_64::__m128,
+) -> u8 {
+    use core::arch::x86_64::{
+        _mm_add_epi32, _mm_add_ps, _mm_and_si128, _mm_cvtepi32_ps, _mm_cvtsi128_si32,
+        _mm_cvtsi64_si128, _mm_cvttps_epi32, _mm_mul_ps, _mm_shuffle_epi32, _mm_srli_epi16,
+        _mm_sub_ps, _mm_unpacklo_epi16,
+    };
+    let t_u64 = u64::from(core::ptr::read_unaligned(ptr.add(bases[0]).cast::<u16>()))
+        | (u64::from(core::ptr::read_unaligned(ptr.add(bases[1]).cast::<u16>())) << 16)
+        | (u64::from(core::ptr::read_unaligned(ptr.add(bases[2]).cast::<u16>())) << 32)
+        | (u64::from(core::ptr::read_unaligned(ptr.add(bases[3]).cast::<u16>())) << 48);
+    let b_u64 = u64::from(core::ptr::read_unaligned(
+        ptr.add(bases[0] + stride).cast::<u16>(),
+    )) | (u64::from(core::ptr::read_unaligned(
+        ptr.add(bases[1] + stride).cast::<u16>(),
+    )) << 16)
+        | (u64::from(core::ptr::read_unaligned(
+            ptr.add(bases[2] + stride).cast::<u16>(),
+        )) << 32)
+        | (u64::from(core::ptr::read_unaligned(
+            ptr.add(bases[3] + stride).cast::<u16>(),
+        )) << 48);
+    let t_vec = _mm_cvtsi64_si128(t_u64 as i64);
+    let b_vec = _mm_cvtsi64_si128(b_u64 as i64);
+    let v00 = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_and_si128(t_vec, mask_ff), zero));
+    let v01 = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_srli_epi16::<8>(t_vec), zero));
+    let v10 = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_and_si128(b_vec, mask_ff), zero));
+    let v11 = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_srli_epi16::<8>(b_vec), zero));
+    let top = _mm_add_ps(v00, _mm_mul_ps(_mm_sub_ps(v01, v00), fx));
+    let bot = _mm_add_ps(v10, _mm_mul_ps(_mm_sub_ps(v11, v10), fx));
+    let val = _mm_add_ps(
+        _mm_add_ps(top, _mm_mul_ps(_mm_sub_ps(bot, top), fy)),
+        half_f32,
+    );
+    let u = _mm_cvttps_epi32(val);
+    let s1 = _mm_add_epi32(u, _mm_shuffle_epi32::<0b01_00_11_10>(u));
+    let s2 = _mm_add_epi32(s1, _mm_shuffle_epi32::<0b10_11_00_01>(s1));
+    ((_mm_cvtsi128_si32(s2) as u32) >> 2) as u8
+}
+
+#[inline(always)]
+fn sample_tap_bilinear_safe(data: &[u8], stride: usize, base: usize, fx: f32, fy: f32) -> u32 {
+    let v00 = data[base];
+    let v01 = data[base + 1];
+    let v10 = data[base + stride];
+    let v11 = data[base + stride + 1];
+    if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
+        return u32::from(v00);
+    }
+    let t0 = f32::from(v00);
+    let b0 = f32::from(v10);
+    let top = t0 + (f32::from(v01) - t0) * fx;
+    let bot = b0 + (f32::from(v11) - b0) * fx;
+    (top + (bot - top) * fy + 0.5) as u32
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_interior_1tap_pair(
+    out_a: &mut [u8],
+    out_b: &mut [u8],
+    data_a: &[u8],
+    data_b: &[u8],
+    source_stride: usize,
+    mapped: &mut [(f64, f64); MAX_SAMPLE_OFFSETS],
+    step_x: f64,
+    step_y: f64,
+) {
+    let (mut sx, mut sy) = mapped[0];
+    if step_y == 0.0 && !out_a.is_empty() {
+        let position_y = sy - 0.5;
+        let line = position_y as usize;
+        let fraction_y = (position_y - line as f64) as f32;
+        let off0 = line * source_stride;
+        let off1 = off0 + source_stride;
+        let a0 = &data_a[off0..off0 + source_stride];
+        let a1 = &data_a[off1..off1 + source_stride];
+        let b0 = &data_b[off0..off0 + source_stride];
+        let b1 = &data_b[off1..off1 + source_stride];
+        for (target_a, target_b) in out_a.iter_mut().zip(out_b.iter_mut()) {
+            let position_x = sx - 0.5;
+            let column = position_x as usize;
+            let a00 = a0[column];
+            let a01 = a0[column + 1];
+            let a10 = a1[column];
+            let a11 = a1[column + 1];
+            let b00 = b0[column];
+            let b01 = b0[column + 1];
+            let b10 = b1[column];
+            let b11 = b1[column + 1];
+            let a_uniform = ((a00 ^ a01) | (a00 ^ a10) | (a00 ^ a11)) == 0;
+            let b_uniform = ((b00 ^ b01) | (b00 ^ b10) | (b00 ^ b11)) == 0;
+            if a_uniform && b_uniform {
+                *target_a = a00;
+                *target_b = b00;
+            } else {
+                let fraction_x = (position_x - column as f64) as f32;
+                *target_a = if a_uniform {
+                    a00
+                } else {
+                    let at0 = f32::from(a00);
+                    let ab0 = f32::from(a10);
+                    let top_a = at0 + (f32::from(a01) - at0) * fraction_x;
+                    let bot_a = ab0 + (f32::from(a11) - ab0) * fraction_x;
+                    (top_a + (bot_a - top_a) * fraction_y + 0.5) as u8
+                };
+                *target_b = if b_uniform {
+                    b00
+                } else {
+                    let bt0 = f32::from(b00);
+                    let bb0 = f32::from(b10);
+                    let top_b = bt0 + (f32::from(b01) - bt0) * fraction_x;
+                    let bot_b = bb0 + (f32::from(b11) - bb0) * fraction_x;
+                    (top_b + (bot_b - top_b) * fraction_y + 0.5) as u8
+                };
+            }
+            sx += step_x;
+        }
+        mapped[0] = (sx, sy);
+        return;
+    }
+    let mut cached_line = usize::MAX;
+    let mut a0: &[u8] = &[];
+    let mut a1: &[u8] = &[];
+    let mut b0: &[u8] = &[];
+    let mut b1: &[u8] = &[];
+    for (target_a, target_b) in out_a.iter_mut().zip(out_b.iter_mut()) {
+        let position_x = sx - 0.5;
+        let position_y = sy - 0.5;
+        let column = position_x as usize;
+        let line = position_y as usize;
+        if line != cached_line {
+            cached_line = line;
+            let off0 = line * source_stride;
+            let off1 = off0 + source_stride;
+            a0 = &data_a[off0..off0 + source_stride];
+            a1 = &data_a[off1..off1 + source_stride];
+            b0 = &data_b[off0..off0 + source_stride];
+            b1 = &data_b[off1..off1 + source_stride];
+        }
+        let a00 = a0[column];
+        let a01 = a0[column + 1];
+        let a10 = a1[column];
+        let a11 = a1[column + 1];
+        let b00 = b0[column];
+        let b01 = b0[column + 1];
+        let b10 = b1[column];
+        let b11 = b1[column + 1];
+        let a_uniform = ((a00 ^ a01) | (a00 ^ a10) | (a00 ^ a11)) == 0;
+        let b_uniform = ((b00 ^ b01) | (b00 ^ b10) | (b00 ^ b11)) == 0;
+        if a_uniform && b_uniform {
+            *target_a = a00;
+            *target_b = b00;
+        } else {
+            let fraction_x = (position_x - column as f64) as f32;
+            let fraction_y = (position_y - line as f64) as f32;
+            *target_a = if a_uniform {
+                a00
+            } else {
+                let at0 = f32::from(a00);
+                let ab0 = f32::from(a10);
+                let top_a = at0 + (f32::from(a01) - at0) * fraction_x;
+                let bot_a = ab0 + (f32::from(a11) - ab0) * fraction_x;
+                (top_a + (bot_a - top_a) * fraction_y + 0.5) as u8
+            };
+            *target_b = if b_uniform {
+                b00
+            } else {
+                let bt0 = f32::from(b00);
+                let bb0 = f32::from(b10);
+                let top_b = bt0 + (f32::from(b01) - bt0) * fraction_x;
+                let bot_b = bb0 + (f32::from(b11) - bb0) * fraction_x;
+                (top_b + (bot_b - top_b) * fraction_y + 0.5) as u8
+            };
+        }
+        sx += step_x;
+        sy += step_y;
+    }
+    mapped[0] = (sx, sy);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_interior_4tap_pair(
+    out_a: &mut [u8],
+    out_b: &mut [u8],
+    data_a: &[u8],
+    data_b: &[u8],
+    source_stride: usize,
+    source_height: usize,
+    mapped: &mut [(f64, f64); MAX_SAMPLE_OFFSETS],
+    step_x: f64,
+    step_y: f64,
+) {
+    let n = out_a.len().min(out_b.len());
+    if n == 0 {
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if proven_interior_4tap_bounds(
+        mapped,
+        step_x,
+        step_y,
+        n,
+        source_stride,
+        source_height,
+        data_a.len().min(data_b.len()),
+    ) {
+        use core::arch::aarch64::{
+            vaddq_f64, vcombine_f32, vcvt_f32_f64, vcvtq_f64_u64, vcvtq_u64_f64, vdup_n_u16,
+            vdupq_n_f32, vdupq_n_f64, vgetq_lane_f64, vgetq_lane_u64, vld1q_f64, vsubq_f64,
+        };
+        let pa = data_a.as_ptr();
+        let pb = data_b.as_ptr();
+        // SAFETY: `proven_interior_4tap_bounds` verified every tap's
+        // `line * source_stride + col + source_stride + 1 < data_a.len().min(data_b.len())`.
+        unsafe {
+            let half = vdupq_n_f64(0.5);
+            let step_xv = vdupq_n_f64(step_x);
+            let step_yv = vdupq_n_f64(step_y);
+            let mask_ff = vdup_n_u16(0x00ff);
+            let half_f32 = vdupq_n_f32(0.5);
+            let mut sx01 = vld1q_f64([mapped[0].0, mapped[1].0].as_ptr());
+            let mut sx23 = vld1q_f64([mapped[2].0, mapped[3].0].as_ptr());
+            let mut sy01 = vld1q_f64([mapped[0].1, mapped[1].1].as_ptr());
+            let mut sy23 = vld1q_f64([mapped[2].1, mapped[3].1].as_ptr());
+            for (target_a, target_b) in out_a[..n].iter_mut().zip(&mut out_b[..n]) {
+                let px01 = vsubq_f64(sx01, half);
+                let px23 = vsubq_f64(sx23, half);
+                let py01 = vsubq_f64(sy01, half);
+                let py23 = vsubq_f64(sy23, half);
+                let c01 = vcvtq_u64_f64(px01);
+                let c23 = vcvtq_u64_f64(px23);
+                let l01 = vcvtq_u64_f64(py01);
+                let l23 = vcvtq_u64_f64(py23);
+                let fx = vcombine_f32(
+                    vcvt_f32_f64(vsubq_f64(px01, vcvtq_f64_u64(c01))),
+                    vcvt_f32_f64(vsubq_f64(px23, vcvtq_f64_u64(c23))),
+                );
+                let fy = vcombine_f32(
+                    vcvt_f32_f64(vsubq_f64(py01, vcvtq_f64_u64(l01))),
+                    vcvt_f32_f64(vsubq_f64(py23, vcvtq_f64_u64(l23))),
+                );
+                let b0 = (vgetq_lane_u64::<0>(l01) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<0>(c01) as usize);
+                let b1 = (vgetq_lane_u64::<1>(l01) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<1>(c01) as usize);
+                let b2 = (vgetq_lane_u64::<0>(l23) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<0>(c23) as usize);
+                let b3 = (vgetq_lane_u64::<1>(l23) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<1>(c23) as usize);
+                let bases = [b0, b1, b2, b3];
+                *target_a = eval_4taps_neon(pa, source_stride, bases, fx, fy, mask_ff, half_f32);
+                *target_b = eval_4taps_neon(pb, source_stride, bases, fx, fy, mask_ff, half_f32);
+                sx01 = vaddq_f64(sx01, step_xv);
+                sx23 = vaddq_f64(sx23, step_xv);
+                sy01 = vaddq_f64(sy01, step_yv);
+                sy23 = vaddq_f64(sy23, step_yv);
+            }
+            mapped[0] = (vgetq_lane_f64::<0>(sx01), vgetq_lane_f64::<0>(sy01));
+            mapped[1] = (vgetq_lane_f64::<1>(sx01), vgetq_lane_f64::<1>(sy01));
+            mapped[2] = (vgetq_lane_f64::<0>(sx23), vgetq_lane_f64::<0>(sy23));
+            mapped[3] = (vgetq_lane_f64::<1>(sx23), vgetq_lane_f64::<1>(sy23));
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        target_endian = "little"
+    ))]
+    if proven_interior_4tap_bounds(
+        mapped,
+        step_x,
+        step_y,
+        n,
+        source_stride,
+        source_height,
+        data_a.len().min(data_b.len()),
+    ) {
+        use core::arch::x86_64::{_mm_set1_epi16, _mm_set1_ps, _mm_setr_ps, _mm_setzero_si128};
+        let pa = data_a.as_ptr();
+        let pb = data_b.as_ptr();
+        let (mut sx0, mut sy0) = mapped[0];
+        let (mut sx1, mut sy1) = mapped[1];
+        let (mut sx2, mut sy2) = mapped[2];
+        let (mut sx3, mut sy3) = mapped[3];
+        // SAFETY: `proven_interior_4tap_bounds` verified every tap's bounds.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let mask_ff = _mm_set1_epi16(0x00ff);
+            let half_f32 = _mm_set1_ps(0.5);
+            for (target_a, target_b) in out_a[..n].iter_mut().zip(&mut out_b[..n]) {
+                let px0 = sx0 - 0.5;
+                let py0 = sy0 - 0.5;
+                let px1 = sx1 - 0.5;
+                let py1 = sy1 - 0.5;
+                let px2 = sx2 - 0.5;
+                let py2 = sy2 - 0.5;
+                let px3 = sx3 - 0.5;
+                let py3 = sy3 - 0.5;
+                let c0 = px0 as usize;
+                let l0 = py0 as usize;
+                let c1 = px1 as usize;
+                let l1 = py1 as usize;
+                let c2 = px2 as usize;
+                let l2 = py2 as usize;
+                let c3 = px3 as usize;
+                let l3 = py3 as usize;
+                let fx = _mm_setr_ps(
+                    (px0 - c0 as f64) as f32,
+                    (px1 - c1 as f64) as f32,
+                    (px2 - c2 as f64) as f32,
+                    (px3 - c3 as f64) as f32,
+                );
+                let fy = _mm_setr_ps(
+                    (py0 - l0 as f64) as f32,
+                    (py1 - l1 as f64) as f32,
+                    (py2 - l2 as f64) as f32,
+                    (py3 - l3 as f64) as f32,
+                );
+                let b0 = l0.wrapping_mul(source_stride).wrapping_add(c0);
+                let b1 = l1.wrapping_mul(source_stride).wrapping_add(c1);
+                let b2 = l2.wrapping_mul(source_stride).wrapping_add(c2);
+                let b3 = l3.wrapping_mul(source_stride).wrapping_add(c3);
+                let bases = [b0, b1, b2, b3];
+                *target_a =
+                    eval_4taps_sse2(pa, source_stride, bases, fx, fy, zero, mask_ff, half_f32);
+                *target_b =
+                    eval_4taps_sse2(pb, source_stride, bases, fx, fy, zero, mask_ff, half_f32);
+                sx0 += step_x;
+                sy0 += step_y;
+                sx1 += step_x;
+                sy1 += step_y;
+                sx2 += step_x;
+                sy2 += step_y;
+                sx3 += step_x;
+                sy3 += step_y;
+            }
+        }
+        mapped[0] = (sx0, sy0);
+        mapped[1] = (sx1, sy1);
+        mapped[2] = (sx2, sy2);
+        mapped[3] = (sx3, sy3);
+        return;
+    }
+    let _ = source_height;
+    let (mut sx0, mut sy0) = mapped[0];
+    let (mut sx1, mut sy1) = mapped[1];
+    let (mut sx2, mut sy2) = mapped[2];
+    let (mut sx3, mut sy3) = mapped[3];
+    for (target_a, target_b) in out_a[..n].iter_mut().zip(&mut out_b[..n]) {
+        let px0 = sx0 - 0.5;
+        let py0 = sy0 - 0.5;
+        let px1 = sx1 - 0.5;
+        let py1 = sy1 - 0.5;
+        let px2 = sx2 - 0.5;
+        let py2 = sy2 - 0.5;
+        let px3 = sx3 - 0.5;
+        let py3 = sy3 - 0.5;
+        let c0 = px0 as usize;
+        let l0 = py0 as usize;
+        let c1 = px1 as usize;
+        let l1 = py1 as usize;
+        let c2 = px2 as usize;
+        let l2 = py2 as usize;
+        let c3 = px3 as usize;
+        let l3 = py3 as usize;
+        let fx0 = (px0 - c0 as f64) as f32;
+        let fy0 = (py0 - l0 as f64) as f32;
+        let fx1 = (px1 - c1 as f64) as f32;
+        let fy1 = (py1 - l1 as f64) as f32;
+        let fx2 = (px2 - c2 as f64) as f32;
+        let fy2 = (py2 - l2 as f64) as f32;
+        let fx3 = (px3 - c3 as f64) as f32;
+        let fy3 = (py3 - l3 as f64) as f32;
+        let b0 = l0 * source_stride + c0;
+        let b1 = l1 * source_stride + c1;
+        let b2 = l2 * source_stride + c2;
+        let b3 = l3 * source_stride + c3;
+        let sa = sample_tap_bilinear_safe(data_a, source_stride, b0, fx0, fy0)
+            + sample_tap_bilinear_safe(data_a, source_stride, b1, fx1, fy1)
+            + sample_tap_bilinear_safe(data_a, source_stride, b2, fx2, fy2)
+            + sample_tap_bilinear_safe(data_a, source_stride, b3, fx3, fy3);
+        let sb = sample_tap_bilinear_safe(data_b, source_stride, b0, fx0, fy0)
+            + sample_tap_bilinear_safe(data_b, source_stride, b1, fx1, fy1)
+            + sample_tap_bilinear_safe(data_b, source_stride, b2, fx2, fy2)
+            + sample_tap_bilinear_safe(data_b, source_stride, b3, fx3, fy3);
+        *target_a = (sa >> 2) as u8;
+        *target_b = (sb >> 2) as u8;
+        sx0 += step_x;
+        sy0 += step_y;
+        sx1 += step_x;
+        sy1 += step_y;
+        sx2 += step_x;
+        sy2 += step_y;
+        sx3 += step_x;
+        sy3 += step_y;
+    }
+    mapped[0] = (sx0, sy0);
+    mapped[1] = (sx1, sy1);
+    mapped[2] = (sx2, sy2);
+    mapped[3] = (sx3, sy3);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_interior_1tap_single(
+    out: &mut [u8],
+    source_data: &[u8],
+    source_stride: usize,
+    mapped: &mut [(f64, f64); MAX_SAMPLE_OFFSETS],
+    step_x: f64,
+    step_y: f64,
+) {
+    let (mut sx, mut sy) = mapped[0];
+    if step_y == 0.0 && !out.is_empty() {
+        let position_y = sy - 0.5;
+        let line = position_y as usize;
+        let fraction_y = (position_y - line as f64) as f32;
+        let off0 = line * source_stride;
+        let off1 = off0 + source_stride;
+        let s0 = &source_data[off0..off0 + source_stride];
+        let s1 = &source_data[off1..off1 + source_stride];
+        for target in out {
+            let position_x = sx - 0.5;
+            let column = position_x as usize;
+            let v00 = s0[column];
+            let v01 = s0[column + 1];
+            let v10 = s1[column];
+            let v11 = s1[column + 1];
+            *target = if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
+                v00
+            } else {
+                let fraction_x = (position_x - column as f64) as f32;
+                let top0 = f32::from(v00);
+                let bot0 = f32::from(v10);
+                let top_value = top0 + (f32::from(v01) - top0) * fraction_x;
+                let bottom_value = bot0 + (f32::from(v11) - bot0) * fraction_x;
+                (top_value + (bottom_value - top_value) * fraction_y + 0.5) as u8
+            };
+            sx += step_x;
+        }
+        mapped[0] = (sx, sy);
+        return;
+    }
+    let mut cached_line = usize::MAX;
+    let mut s0: &[u8] = &[];
+    let mut s1: &[u8] = &[];
+    for target in out {
+        let position_x = sx - 0.5;
+        let position_y = sy - 0.5;
+        let column = position_x as usize;
+        let line = position_y as usize;
+        if line != cached_line {
+            cached_line = line;
+            let off0 = line * source_stride;
+            let off1 = off0 + source_stride;
+            s0 = &source_data[off0..off0 + source_stride];
+            s1 = &source_data[off1..off1 + source_stride];
+        }
+        let v00 = s0[column];
+        let v01 = s0[column + 1];
+        let v10 = s1[column];
+        let v11 = s1[column + 1];
+        *target = if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
+            v00
+        } else {
+            let fraction_x = (position_x - column as f64) as f32;
+            let fraction_y = (position_y - line as f64) as f32;
+            let top0 = f32::from(v00);
+            let bot0 = f32::from(v10);
+            let top_value = top0 + (f32::from(v01) - top0) * fraction_x;
+            let bottom_value = bot0 + (f32::from(v11) - bot0) * fraction_x;
+            (top_value + (bottom_value - top_value) * fraction_y + 0.5) as u8
+        };
+        sx += step_x;
+        sy += step_y;
+    }
+    mapped[0] = (sx, sy);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_interior_4tap_single(
+    out: &mut [u8],
+    source_data: &[u8],
+    source_stride: usize,
+    source_height: usize,
+    mapped: &mut [(f64, f64); MAX_SAMPLE_OFFSETS],
+    step_x: f64,
+    step_y: f64,
+) {
+    let n = out.len();
+    if n == 0 {
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    if proven_interior_4tap_bounds(
+        mapped,
+        step_x,
+        step_y,
+        n,
+        source_stride,
+        source_height,
+        source_data.len(),
+    ) {
+        use core::arch::aarch64::{
+            vaddq_f64, vcombine_f32, vcvt_f32_f64, vcvtq_f64_u64, vcvtq_u64_f64, vdup_n_u16,
+            vdupq_n_f32, vdupq_n_f64, vgetq_lane_f64, vgetq_lane_u64, vld1q_f64, vsubq_f64,
+        };
+        let ptr = source_data.as_ptr();
+        // SAFETY: `proven_interior_4tap_bounds` verified every tap's bounds.
+        unsafe {
+            let half = vdupq_n_f64(0.5);
+            let step_xv = vdupq_n_f64(step_x);
+            let step_yv = vdupq_n_f64(step_y);
+            let mask_ff = vdup_n_u16(0x00ff);
+            let half_f32 = vdupq_n_f32(0.5);
+            let mut sx01 = vld1q_f64([mapped[0].0, mapped[1].0].as_ptr());
+            let mut sx23 = vld1q_f64([mapped[2].0, mapped[3].0].as_ptr());
+            let mut sy01 = vld1q_f64([mapped[0].1, mapped[1].1].as_ptr());
+            let mut sy23 = vld1q_f64([mapped[2].1, mapped[3].1].as_ptr());
+            for target in out {
+                let px01 = vsubq_f64(sx01, half);
+                let px23 = vsubq_f64(sx23, half);
+                let py01 = vsubq_f64(sy01, half);
+                let py23 = vsubq_f64(sy23, half);
+                let c01 = vcvtq_u64_f64(px01);
+                let c23 = vcvtq_u64_f64(px23);
+                let l01 = vcvtq_u64_f64(py01);
+                let l23 = vcvtq_u64_f64(py23);
+                let fx = vcombine_f32(
+                    vcvt_f32_f64(vsubq_f64(px01, vcvtq_f64_u64(c01))),
+                    vcvt_f32_f64(vsubq_f64(px23, vcvtq_f64_u64(c23))),
+                );
+                let fy = vcombine_f32(
+                    vcvt_f32_f64(vsubq_f64(py01, vcvtq_f64_u64(l01))),
+                    vcvt_f32_f64(vsubq_f64(py23, vcvtq_f64_u64(l23))),
+                );
+                let b0 = (vgetq_lane_u64::<0>(l01) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<0>(c01) as usize);
+                let b1 = (vgetq_lane_u64::<1>(l01) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<1>(c01) as usize);
+                let b2 = (vgetq_lane_u64::<0>(l23) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<0>(c23) as usize);
+                let b3 = (vgetq_lane_u64::<1>(l23) as usize)
+                    .wrapping_mul(source_stride)
+                    .wrapping_add(vgetq_lane_u64::<1>(c23) as usize);
+                *target = eval_4taps_neon(
+                    ptr,
+                    source_stride,
+                    [b0, b1, b2, b3],
+                    fx,
+                    fy,
+                    mask_ff,
+                    half_f32,
+                );
+                sx01 = vaddq_f64(sx01, step_xv);
+                sx23 = vaddq_f64(sx23, step_xv);
+                sy01 = vaddq_f64(sy01, step_yv);
+                sy23 = vaddq_f64(sy23, step_yv);
+            }
+            mapped[0] = (vgetq_lane_f64::<0>(sx01), vgetq_lane_f64::<0>(sy01));
+            mapped[1] = (vgetq_lane_f64::<1>(sx01), vgetq_lane_f64::<1>(sy01));
+            mapped[2] = (vgetq_lane_f64::<0>(sx23), vgetq_lane_f64::<0>(sy23));
+            mapped[3] = (vgetq_lane_f64::<1>(sx23), vgetq_lane_f64::<1>(sy23));
+        }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        target_endian = "little"
+    ))]
+    if proven_interior_4tap_bounds(
+        mapped,
+        step_x,
+        step_y,
+        n,
+        source_stride,
+        source_height,
+        source_data.len(),
+    ) {
+        use core::arch::x86_64::{_mm_set1_epi16, _mm_set1_ps, _mm_setr_ps, _mm_setzero_si128};
+        let ptr = source_data.as_ptr();
+        let (mut sx0, mut sy0) = mapped[0];
+        let (mut sx1, mut sy1) = mapped[1];
+        let (mut sx2, mut sy2) = mapped[2];
+        let (mut sx3, mut sy3) = mapped[3];
+        // SAFETY: `proven_interior_4tap_bounds` verified every tap's bounds.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let mask_ff = _mm_set1_epi16(0x00ff);
+            let half_f32 = _mm_set1_ps(0.5);
+            for target in out {
+                let px0 = sx0 - 0.5;
+                let py0 = sy0 - 0.5;
+                let px1 = sx1 - 0.5;
+                let py1 = sy1 - 0.5;
+                let px2 = sx2 - 0.5;
+                let py2 = sy2 - 0.5;
+                let px3 = sx3 - 0.5;
+                let py3 = sy3 - 0.5;
+                let c0 = px0 as usize;
+                let l0 = py0 as usize;
+                let c1 = px1 as usize;
+                let l1 = py1 as usize;
+                let c2 = px2 as usize;
+                let l2 = py2 as usize;
+                let c3 = px3 as usize;
+                let l3 = py3 as usize;
+                let fx = _mm_setr_ps(
+                    (px0 - c0 as f64) as f32,
+                    (px1 - c1 as f64) as f32,
+                    (px2 - c2 as f64) as f32,
+                    (px3 - c3 as f64) as f32,
+                );
+                let fy = _mm_setr_ps(
+                    (py0 - l0 as f64) as f32,
+                    (py1 - l1 as f64) as f32,
+                    (py2 - l2 as f64) as f32,
+                    (py3 - l3 as f64) as f32,
+                );
+                let b0 = l0.wrapping_mul(source_stride).wrapping_add(c0);
+                let b1 = l1.wrapping_mul(source_stride).wrapping_add(c1);
+                let b2 = l2.wrapping_mul(source_stride).wrapping_add(c2);
+                let b3 = l3.wrapping_mul(source_stride).wrapping_add(c3);
+                *target = eval_4taps_sse2(
+                    ptr,
+                    source_stride,
+                    [b0, b1, b2, b3],
+                    fx,
+                    fy,
+                    zero,
+                    mask_ff,
+                    half_f32,
+                );
+                sx0 += step_x;
+                sy0 += step_y;
+                sx1 += step_x;
+                sy1 += step_y;
+                sx2 += step_x;
+                sy2 += step_y;
+                sx3 += step_x;
+                sy3 += step_y;
+            }
+        }
+        mapped[0] = (sx0, sy0);
+        mapped[1] = (sx1, sy1);
+        mapped[2] = (sx2, sy2);
+        mapped[3] = (sx3, sy3);
+        return;
+    }
+    let _ = source_height;
+    let (mut sx0, mut sy0) = mapped[0];
+    let (mut sx1, mut sy1) = mapped[1];
+    let (mut sx2, mut sy2) = mapped[2];
+    let (mut sx3, mut sy3) = mapped[3];
+    for target in out {
+        let px0 = sx0 - 0.5;
+        let py0 = sy0 - 0.5;
+        let px1 = sx1 - 0.5;
+        let py1 = sy1 - 0.5;
+        let px2 = sx2 - 0.5;
+        let py2 = sy2 - 0.5;
+        let px3 = sx3 - 0.5;
+        let py3 = sy3 - 0.5;
+        let c0 = px0 as usize;
+        let l0 = py0 as usize;
+        let c1 = px1 as usize;
+        let l1 = py1 as usize;
+        let c2 = px2 as usize;
+        let l2 = py2 as usize;
+        let c3 = px3 as usize;
+        let l3 = py3 as usize;
+        let s = sample_tap_bilinear_safe(
+            source_data,
+            source_stride,
+            l0 * source_stride + c0,
+            (px0 - c0 as f64) as f32,
+            (py0 - l0 as f64) as f32,
+        ) + sample_tap_bilinear_safe(
+            source_data,
+            source_stride,
+            l1 * source_stride + c1,
+            (px1 - c1 as f64) as f32,
+            (py1 - l1 as f64) as f32,
+        ) + sample_tap_bilinear_safe(
+            source_data,
+            source_stride,
+            l2 * source_stride + c2,
+            (px2 - c2 as f64) as f32,
+            (py2 - l2 as f64) as f32,
+        ) + sample_tap_bilinear_safe(
+            source_data,
+            source_stride,
+            l3 * source_stride + c3,
+            (px3 - c3 as f64) as f32,
+            (py3 - l3 as f64) as f32,
+        );
+        *target = (s >> 2) as u8;
+        sx0 += step_x;
+        sy0 += step_y;
+        sx1 += step_x;
+        sy1 += step_y;
+        sx2 += step_x;
+        sy2 += step_y;
+        sx3 += step_x;
+        sy3 += step_y;
+    }
+    mapped[0] = (sx0, sy0);
+    mapped[1] = (sx1, sy1);
+    mapped[2] = (sx2, sy2);
+    mapped[3] = (sx3, sy3);
+}
+
 fn render_affine_gray_pair_in_region(
     source_a: &GrayImage,
     source_b: &GrayImage,
@@ -222,215 +1063,28 @@ fn render_affine_gray_pair_in_region(
                 &mut mapped,
             );
             if taps == 1 {
-                let (mut sx, mut sy) = mapped[0];
-                let mut cached_line = usize::MAX;
-                let mut a0: &[u8] = &[];
-                let mut a1: &[u8] = &[];
-                let mut b0: &[u8] = &[];
-                let mut b1: &[u8] = &[];
-                for (target_a, target_b) in row_a[interior_start..interior_end]
-                    .iter_mut()
-                    .zip(&mut row_b[interior_start..interior_end])
-                {
-                    let position_x = sx - 0.5;
-                    let position_y = sy - 0.5;
-                    let column = position_x as usize;
-                    let line = position_y as usize;
-                    if line != cached_line {
-                        cached_line = line;
-                        let off0 = line * source_stride;
-                        let off1 = off0 + source_stride;
-                        a0 = &data_a[off0..off0 + source_stride];
-                        a1 = &data_a[off1..off1 + source_stride];
-                        b0 = &data_b[off0..off0 + source_stride];
-                        b1 = &data_b[off1..off1 + source_stride];
-                    }
-                    let a00 = a0[column];
-                    let a01 = a0[column + 1];
-                    let a10 = a1[column];
-                    let a11 = a1[column + 1];
-                    let b00 = b0[column];
-                    let b01 = b0[column + 1];
-                    let b10 = b1[column];
-                    let b11 = b1[column + 1];
-                    let a_uniform = ((a00 ^ a01) | (a00 ^ a10) | (a00 ^ a11)) == 0;
-                    let b_uniform = ((b00 ^ b01) | (b00 ^ b10) | (b00 ^ b11)) == 0;
-                    if a_uniform && b_uniform {
-                        *target_a = a00;
-                        *target_b = b00;
-                    } else {
-                        let fraction_x = (position_x - column as f64) as f32;
-                        let fraction_y = (position_y - line as f64) as f32;
-                        *target_a = if a_uniform {
-                            a00
-                        } else {
-                            let at0 = f32::from(a00);
-                            let ab0 = f32::from(a10);
-                            let top_a = at0 + (f32::from(a01) - at0) * fraction_x;
-                            let bot_a = ab0 + (f32::from(a11) - ab0) * fraction_x;
-                            (top_a + (bot_a - top_a) * fraction_y + 0.5) as u8
-                        };
-                        *target_b = if b_uniform {
-                            b00
-                        } else {
-                            let bt0 = f32::from(b00);
-                            let bb0 = f32::from(b10);
-                            let top_b = bt0 + (f32::from(b01) - bt0) * fraction_x;
-                            let bot_b = bb0 + (f32::from(b11) - bb0) * fraction_x;
-                            (top_b + (bot_b - top_b) * fraction_y + 0.5) as u8
-                        };
-                    }
-
-                    sx += step_x;
-                    sy += step_y;
-                }
-                mapped[0] = (sx, sy);
+                render_interior_1tap_pair(
+                    &mut row_a[interior_start..interior_end],
+                    &mut row_b[interior_start..interior_end],
+                    data_a,
+                    data_b,
+                    source_stride,
+                    &mut mapped,
+                    step_x,
+                    step_y,
+                );
             } else if taps == 4 {
-                let (mut sx0, mut sy0) = mapped[0];
-                let (mut sx1, mut sy1) = mapped[1];
-                let (mut sx2, mut sy2) = mapped[2];
-                let (mut sx3, mut sy3) = mapped[3];
-                #[inline(always)]
-                fn sample_tap_bilinear(
-                    data: &[u8],
-                    stride: usize,
-                    pos_x: f64,
-                    pos_y: f64,
-                    col: usize,
-                    line: usize,
-                ) -> u32 {
-                    let base = line * stride + col;
-                    let v00 = data[base];
-                    let v01 = data[base + 1];
-                    let v10 = data[base + stride];
-                    let v11 = data[base + stride + 1];
-                    if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
-                        return u32::from(v00);
-                    }
-                    let fx = (pos_x - col as f64) as f32;
-                    let fy = (pos_y - line as f64) as f32;
-                    let t0 = f32::from(v00);
-                    let b0 = f32::from(v10);
-                    let top = t0 + (f32::from(v01) - t0) * fx;
-                    let bot = b0 + (f32::from(v11) - b0) * fx;
-                    (top + (bot - top) * fy + 0.5) as u32
-                }
-                #[inline(always)]
-                fn patch_is_uniform(
-                    data: &[u8],
-                    stride: usize,
-                    c_min: usize,
-                    c_span_3: bool,
-                    l_min: usize,
-                    l_span_3: bool,
-                ) -> Option<u8> {
-                    let o0 = l_min * stride + c_min;
-                    let o1 = o0 + stride;
-                    let v = data[o0];
-                    let mut diff = (v ^ data[o0 + 1]) | (v ^ data[o1]) | (v ^ data[o1 + 1]);
-                    if c_span_3 {
-                        diff |= (v ^ data[o0 + 2]) | (v ^ data[o1 + 2]);
-                    }
-                    if l_span_3 {
-                        let o2 = o1 + stride;
-                        diff |= (v ^ data[o2]) | (v ^ data[o2 + 1]);
-                        if c_span_3 {
-                            diff |= v ^ data[o2 + 2];
-                        }
-                    }
-                    (diff == 0).then_some(v)
-                }
-                for (target_a, target_b) in row_a[interior_start..interior_end]
-                    .iter_mut()
-                    .zip(&mut row_b[interior_start..interior_end])
-                {
-                    let px0 = sx0 - 0.5;
-                    let py0 = sy0 - 0.5;
-                    let px1 = sx1 - 0.5;
-                    let py1 = sy1 - 0.5;
-                    let px2 = sx2 - 0.5;
-                    let py2 = sy2 - 0.5;
-                    let px3 = sx3 - 0.5;
-                    let py3 = sy3 - 0.5;
-                    let c0 = px0 as usize;
-                    let l0 = py0 as usize;
-                    let c1 = px1 as usize;
-                    let l1 = py1 as usize;
-                    let c2 = px2 as usize;
-                    let l2 = py2 as usize;
-                    let c3 = px3 as usize;
-                    let l3 = py3 as usize;
-                    let c_min = c0.min(c1).min(c2).min(c3);
-                    let c_max = c0.max(c1).max(c2).max(c3);
-                    let l_min = l0.min(l1).min(l2).min(l3);
-                    let l_max = l0.max(l1).max(l2).max(l3);
-                    let compact = c_max - c_min <= 1 && l_max - l_min <= 1;
-                    let c_span_3 = c_max > c_min;
-                    let l_span_3 = l_max > l_min;
-
-                    *target_a = if compact {
-                        if let Some(v) = patch_is_uniform(
-                            data_a,
-                            source_stride,
-                            c_min,
-                            c_span_3,
-                            l_min,
-                            l_span_3,
-                        ) {
-                            v
-                        } else {
-                            let s = sample_tap_bilinear(data_a, source_stride, px0, py0, c0, l0)
-                                + sample_tap_bilinear(data_a, source_stride, px1, py1, c1, l1)
-                                + sample_tap_bilinear(data_a, source_stride, px2, py2, c2, l2)
-                                + sample_tap_bilinear(data_a, source_stride, px3, py3, c3, l3);
-                            (s >> 2) as u8
-                        }
-                    } else {
-                        let s = sample_tap_bilinear(data_a, source_stride, px0, py0, c0, l0)
-                            + sample_tap_bilinear(data_a, source_stride, px1, py1, c1, l1)
-                            + sample_tap_bilinear(data_a, source_stride, px2, py2, c2, l2)
-                            + sample_tap_bilinear(data_a, source_stride, px3, py3, c3, l3);
-                        (s >> 2) as u8
-                    };
-
-                    *target_b = if compact {
-                        if let Some(v) = patch_is_uniform(
-                            data_b,
-                            source_stride,
-                            c_min,
-                            c_span_3,
-                            l_min,
-                            l_span_3,
-                        ) {
-                            v
-                        } else {
-                            let s = sample_tap_bilinear(data_b, source_stride, px0, py0, c0, l0)
-                                + sample_tap_bilinear(data_b, source_stride, px1, py1, c1, l1)
-                                + sample_tap_bilinear(data_b, source_stride, px2, py2, c2, l2)
-                                + sample_tap_bilinear(data_b, source_stride, px3, py3, c3, l3);
-                            (s >> 2) as u8
-                        }
-                    } else {
-                        let s = sample_tap_bilinear(data_b, source_stride, px0, py0, c0, l0)
-                            + sample_tap_bilinear(data_b, source_stride, px1, py1, c1, l1)
-                            + sample_tap_bilinear(data_b, source_stride, px2, py2, c2, l2)
-                            + sample_tap_bilinear(data_b, source_stride, px3, py3, c3, l3);
-                        (s >> 2) as u8
-                    };
-
-                    sx0 += step_x;
-                    sy0 += step_y;
-                    sx1 += step_x;
-                    sy1 += step_y;
-                    sx2 += step_x;
-                    sy2 += step_y;
-                    sx3 += step_x;
-                    sy3 += step_y;
-                }
-                mapped[0] = (sx0, sy0);
-                mapped[1] = (sx1, sy1);
-                mapped[2] = (sx2, sy2);
-                mapped[3] = (sx3, sy3);
+                render_interior_4tap_pair(
+                    &mut row_a[interior_start..interior_end],
+                    &mut row_b[interior_start..interior_end],
+                    data_a,
+                    data_b,
+                    source_stride,
+                    source_a.height(),
+                    &mut mapped,
+                    step_x,
+                    step_y,
+                );
             } else {
                 for (target_a, target_b) in row_a[interior_start..interior_end]
                     .iter_mut()
@@ -615,135 +1269,24 @@ pub(in crate::engine::render) fn render_affine_gray_in_region(
                 };
             render_border(&mut row[..interior_start], &mut mapped);
             if taps == 1 {
-                let (mut sx, mut sy) = mapped[0];
-                let mut cached_line = usize::MAX;
-                let mut s0: &[u8] = &[];
-                let mut s1: &[u8] = &[];
-                for target in &mut row[interior_start..interior_end] {
-                    let position_x = sx - 0.5;
-                    let position_y = sy - 0.5;
-                    let column = position_x as usize;
-                    let line = position_y as usize;
-                    if line != cached_line {
-                        cached_line = line;
-                        let off0 = line * source_stride;
-                        let off1 = off0 + source_stride;
-                        s0 = &source_data[off0..off0 + source_stride];
-                        s1 = &source_data[off1..off1 + source_stride];
-                    }
-                    let v00 = s0[column];
-                    let v01 = s0[column + 1];
-                    let v10 = s1[column];
-                    let v11 = s1[column + 1];
-                    *target = if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
-                        v00
-                    } else {
-                        let fraction_x = (position_x - column as f64) as f32;
-                        let fraction_y = (position_y - line as f64) as f32;
-                        let top0 = f32::from(v00);
-                        let bot0 = f32::from(v10);
-                        let top_value = top0 + (f32::from(v01) - top0) * fraction_x;
-                        let bottom_value = bot0 + (f32::from(v11) - bot0) * fraction_x;
-                        (top_value + (bottom_value - top_value) * fraction_y + 0.5) as u8
-                    };
-                    sx += step_x;
-                    sy += step_y;
-                }
-                mapped[0] = (sx, sy);
+                render_interior_1tap_single(
+                    &mut row[interior_start..interior_end],
+                    source_data,
+                    source_stride,
+                    &mut mapped,
+                    step_x,
+                    step_y,
+                );
             } else if taps == 4 {
-                let (mut sx0, mut sy0) = mapped[0];
-                let (mut sx1, mut sy1) = mapped[1];
-                let (mut sx2, mut sy2) = mapped[2];
-                let (mut sx3, mut sy3) = mapped[3];
-                #[inline(always)]
-                fn sample_tap_single(
-                    data: &[u8],
-                    stride: usize,
-                    pos_x: f64,
-                    pos_y: f64,
-                    col: usize,
-                    line: usize,
-                ) -> u32 {
-                    let base = line * stride + col;
-                    let v00 = data[base];
-                    let v01 = data[base + 1];
-                    let v10 = data[base + stride];
-                    let v11 = data[base + stride + 1];
-                    if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
-                        return u32::from(v00);
-                    }
-                    let fx = (pos_x - col as f64) as f32;
-                    let fy = (pos_y - line as f64) as f32;
-                    let t0 = f32::from(v00);
-                    let b0 = f32::from(v10);
-                    let top = t0 + (f32::from(v01) - t0) * fx;
-                    let bot = b0 + (f32::from(v11) - b0) * fx;
-                    (top + (bot - top) * fy + 0.5) as u32
-                }
-                for target in &mut row[interior_start..interior_end] {
-                    let px0 = sx0 - 0.5;
-                    let py0 = sy0 - 0.5;
-                    let px1 = sx1 - 0.5;
-                    let py1 = sy1 - 0.5;
-                    let px2 = sx2 - 0.5;
-                    let py2 = sy2 - 0.5;
-                    let px3 = sx3 - 0.5;
-                    let py3 = sy3 - 0.5;
-                    let c0 = px0 as usize;
-                    let l0 = py0 as usize;
-                    let c1 = px1 as usize;
-                    let l1 = py1 as usize;
-                    let c2 = px2 as usize;
-                    let l2 = py2 as usize;
-                    let c3 = px3 as usize;
-                    let l3 = py3 as usize;
-                    let c_min = c0.min(c1).min(c2).min(c3);
-                    let c_max = c0.max(c1).max(c2).max(c3);
-                    let l_min = l0.min(l1).min(l2).min(l3);
-                    let l_max = l0.max(l1).max(l2).max(l3);
-                    let uniform = if c_max - c_min <= 1 && l_max - l_min <= 1 {
-                        let o0 = l_min * source_stride + c_min;
-                        let o1 = o0 + source_stride;
-                        let v = source_data[o0];
-                        let mut diff = (v ^ source_data[o0 + 1])
-                            | (v ^ source_data[o1])
-                            | (v ^ source_data[o1 + 1]);
-                        if c_max > c_min {
-                            diff |= (v ^ source_data[o0 + 2]) | (v ^ source_data[o1 + 2]);
-                        }
-                        if l_max > l_min {
-                            let o2 = o1 + source_stride;
-                            diff |= (v ^ source_data[o2]) | (v ^ source_data[o2 + 1]);
-                            if c_max > c_min {
-                                diff |= v ^ source_data[o2 + 2];
-                            }
-                        }
-                        (diff == 0).then_some(v)
-                    } else {
-                        None
-                    };
-                    *target = if let Some(v) = uniform {
-                        v
-                    } else {
-                        let s = sample_tap_single(source_data, source_stride, px0, py0, c0, l0)
-                            + sample_tap_single(source_data, source_stride, px1, py1, c1, l1)
-                            + sample_tap_single(source_data, source_stride, px2, py2, c2, l2)
-                            + sample_tap_single(source_data, source_stride, px3, py3, c3, l3);
-                        (s >> 2) as u8
-                    };
-                    sx0 += step_x;
-                    sy0 += step_y;
-                    sx1 += step_x;
-                    sy1 += step_y;
-                    sx2 += step_x;
-                    sy2 += step_y;
-                    sx3 += step_x;
-                    sy3 += step_y;
-                }
-                mapped[0] = (sx0, sy0);
-                mapped[1] = (sx1, sy1);
-                mapped[2] = (sx2, sy2);
-                mapped[3] = (sx3, sy3);
+                render_interior_4tap_single(
+                    &mut row[interior_start..interior_end],
+                    source_data,
+                    source_stride,
+                    source.height(),
+                    &mut mapped,
+                    step_x,
+                    step_y,
+                );
             } else {
                 for target in &mut row[interior_start..interior_end] {
                     let mut sum = 0u32;
@@ -873,135 +1416,24 @@ fn render_affine_gray_in_region_with_paper_fill(
                 };
             render_border(&mut row[..interior_start], &mut mapped);
             if taps == 1 {
-                let (mut sx, mut sy) = mapped[0];
-                let mut cached_line = usize::MAX;
-                let mut s0: &[u8] = &[];
-                let mut s1: &[u8] = &[];
-                for target in &mut row[interior_start..interior_end] {
-                    let position_x = sx - 0.5;
-                    let position_y = sy - 0.5;
-                    let column = position_x as usize;
-                    let line = position_y as usize;
-                    if line != cached_line {
-                        cached_line = line;
-                        let off0 = line * source_stride;
-                        let off1 = off0 + source_stride;
-                        s0 = &source_data[off0..off0 + source_stride];
-                        s1 = &source_data[off1..off1 + source_stride];
-                    }
-                    let v00 = s0[column];
-                    let v01 = s0[column + 1];
-                    let v10 = s1[column];
-                    let v11 = s1[column + 1];
-                    *target = if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
-                        v00
-                    } else {
-                        let fraction_x = (position_x - column as f64) as f32;
-                        let fraction_y = (position_y - line as f64) as f32;
-                        let top0 = f32::from(v00);
-                        let bot0 = f32::from(v10);
-                        let top_value = top0 + (f32::from(v01) - top0) * fraction_x;
-                        let bottom_value = bot0 + (f32::from(v11) - bot0) * fraction_x;
-                        (top_value + (bottom_value - top_value) * fraction_y + 0.5) as u8
-                    };
-                    sx += step_x;
-                    sy += step_y;
-                }
-                mapped[0] = (sx, sy);
+                render_interior_1tap_single(
+                    &mut row[interior_start..interior_end],
+                    source_data,
+                    source_stride,
+                    &mut mapped,
+                    step_x,
+                    step_y,
+                );
             } else if taps == 4 {
-                let (mut sx0, mut sy0) = mapped[0];
-                let (mut sx1, mut sy1) = mapped[1];
-                let (mut sx2, mut sy2) = mapped[2];
-                let (mut sx3, mut sy3) = mapped[3];
-                #[inline(always)]
-                fn sample_tap_single(
-                    data: &[u8],
-                    stride: usize,
-                    pos_x: f64,
-                    pos_y: f64,
-                    col: usize,
-                    line: usize,
-                ) -> u32 {
-                    let base = line * stride + col;
-                    let v00 = data[base];
-                    let v01 = data[base + 1];
-                    let v10 = data[base + stride];
-                    let v11 = data[base + stride + 1];
-                    if ((v00 ^ v01) | (v00 ^ v10) | (v00 ^ v11)) == 0 {
-                        return u32::from(v00);
-                    }
-                    let fx = (pos_x - col as f64) as f32;
-                    let fy = (pos_y - line as f64) as f32;
-                    let t0 = f32::from(v00);
-                    let b0 = f32::from(v10);
-                    let top = t0 + (f32::from(v01) - t0) * fx;
-                    let bot = b0 + (f32::from(v11) - b0) * fx;
-                    (top + (bot - top) * fy + 0.5) as u32
-                }
-                for target in &mut row[interior_start..interior_end] {
-                    let px0 = sx0 - 0.5;
-                    let py0 = sy0 - 0.5;
-                    let px1 = sx1 - 0.5;
-                    let py1 = sy1 - 0.5;
-                    let px2 = sx2 - 0.5;
-                    let py2 = sy2 - 0.5;
-                    let px3 = sx3 - 0.5;
-                    let py3 = sy3 - 0.5;
-                    let c0 = px0 as usize;
-                    let l0 = py0 as usize;
-                    let c1 = px1 as usize;
-                    let l1 = py1 as usize;
-                    let c2 = px2 as usize;
-                    let l2 = py2 as usize;
-                    let c3 = px3 as usize;
-                    let l3 = py3 as usize;
-                    let c_min = c0.min(c1).min(c2).min(c3);
-                    let c_max = c0.max(c1).max(c2).max(c3);
-                    let l_min = l0.min(l1).min(l2).min(l3);
-                    let l_max = l0.max(l1).max(l2).max(l3);
-                    let uniform = if c_max - c_min <= 1 && l_max - l_min <= 1 {
-                        let o0 = l_min * source_stride + c_min;
-                        let o1 = o0 + source_stride;
-                        let v = source_data[o0];
-                        let mut diff = (v ^ source_data[o0 + 1])
-                            | (v ^ source_data[o1])
-                            | (v ^ source_data[o1 + 1]);
-                        if c_max > c_min {
-                            diff |= (v ^ source_data[o0 + 2]) | (v ^ source_data[o1 + 2]);
-                        }
-                        if l_max > l_min {
-                            let o2 = o1 + source_stride;
-                            diff |= (v ^ source_data[o2]) | (v ^ source_data[o2 + 1]);
-                            if c_max > c_min {
-                                diff |= v ^ source_data[o2 + 2];
-                            }
-                        }
-                        (diff == 0).then_some(v)
-                    } else {
-                        None
-                    };
-                    *target = if let Some(v) = uniform {
-                        v
-                    } else {
-                        let s = sample_tap_single(source_data, source_stride, px0, py0, c0, l0)
-                            + sample_tap_single(source_data, source_stride, px1, py1, c1, l1)
-                            + sample_tap_single(source_data, source_stride, px2, py2, c2, l2)
-                            + sample_tap_single(source_data, source_stride, px3, py3, c3, l3);
-                        (s >> 2) as u8
-                    };
-                    sx0 += step_x;
-                    sy0 += step_y;
-                    sx1 += step_x;
-                    sy1 += step_y;
-                    sx2 += step_x;
-                    sy2 += step_y;
-                    sx3 += step_x;
-                    sy3 += step_y;
-                }
-                mapped[0] = (sx0, sy0);
-                mapped[1] = (sx1, sy1);
-                mapped[2] = (sx2, sy2);
-                mapped[3] = (sx3, sy3);
+                render_interior_4tap_single(
+                    &mut row[interior_start..interior_end],
+                    source_data,
+                    source_stride,
+                    source.height(),
+                    &mut mapped,
+                    step_x,
+                    step_y,
+                );
             } else {
                 for target in &mut row[interior_start..interior_end] {
                     let mut sum = 0u32;
@@ -1534,6 +1966,25 @@ mod tests {
                     actual.data(),
                     expected.data(),
                     "mismatch on {source_name}/{case_name}"
+                );
+                let (pair_a, pair_b) = render_affine_gray_pair(
+                    &white_paper_source,
+                    source,
+                    &plan,
+                    width,
+                    height,
+                    None,
+                );
+                let ref_a = render_affine_plane(&white_paper_source, &plan, width, height);
+                assert_eq!(
+                    pair_a.data(),
+                    ref_a.data(),
+                    "pair tonal mismatch on {source_name}/{case_name}"
+                );
+                assert_eq!(
+                    pair_b.data(),
+                    expected.data(),
+                    "pair routing mismatch on {source_name}/{case_name}"
                 );
             }
         }

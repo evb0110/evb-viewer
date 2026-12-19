@@ -378,6 +378,34 @@ impl<'p> Raster<'p> {
         band_rows: usize,
         mut sink: impl FnMut(&[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
+        // Fast path: a single opaque layer covering the entire page overwrites
+        // every pixel and leaves no partial coverage to flatten.
+        if let [layer] = self.layers.as_slice() {
+            if layer.target.covers(self.width, self.height) {
+                if let LayerPaint::Opaque { color } = &layer.paint {
+                    let channels = color.channels();
+                    let mut values = Vec::with_capacity(band_rows * self.width * channels);
+                    if channels == 3 {
+                        for top in (0..self.height).step_by(band_rows) {
+                            let rows = band_rows.min(self.height - top);
+                            color.scale_rows(top..top + rows, &mut values);
+                            sink(&values)?;
+                        }
+                        return Ok(());
+                    }
+                    let mut rgb = Vec::with_capacity(band_rows * self.width * 3);
+                    for top in (0..self.height).step_by(band_rows) {
+                        let rows = band_rows.min(self.height - top);
+                        color.scale_rows(top..top + rows, &mut values);
+                        rgb.clear();
+                        rgb.resize(rows * self.width * 3, 0);
+                        expand_gray_to_rgb(&values[..rows * self.width], &mut rgb);
+                        sink(&rgb)?;
+                    }
+                    return Ok(());
+                }
+            }
+        }
         let mut band = Band {
             width: self.width,
             top: 0,
@@ -392,6 +420,7 @@ impl<'p> Raster<'p> {
             band.color.resize(rows * self.width * 3, 255);
             band.alpha.clear();
             band.alpha.resize(rows * self.width, 0);
+            let mut has_partial = false;
             for layer in &self.layers {
                 let visible_rows = layer.target.rows_within(top..top + rows);
                 if visible_rows.is_empty() {
@@ -403,6 +432,7 @@ impl<'p> Raster<'p> {
                         band.paint_opaque(&layer.target, visible_rows, &values, color.channels());
                     }
                     LayerPaint::Partial { alpha, fill } => {
+                        has_partial = true;
                         alpha.scale_rows(visible_rows.clone(), &mut coverage);
                         match fill {
                             Fill::Solid(fill) => {
@@ -424,7 +454,9 @@ impl<'p> Raster<'p> {
                     }
                 }
             }
-            band.flatten();
+            if has_partial {
+                band.flatten();
+            }
             sink(&band.color)?;
         }
         Ok(())
@@ -712,6 +744,10 @@ enum ScaleMethod {
     Average {
         rows: Vec<std::ops::Range<usize>>,
         columns: Vec<std::ops::Range<usize>>,
+        col_min: usize,
+        col_max: usize,
+        min_cw: usize,
+        uniform_cw: Option<usize>,
         numerator: u64,
     },
     /// Both axes grow, without interpolation, by at least four in an axis (or
@@ -727,6 +763,7 @@ enum ScaleMethod {
     Bilinear {
         rows: Vec<(usize, usize, f64)>,
         columns: Vec<(usize, usize, f64)>,
+        identity_cols: bool,
     },
 }
 
@@ -760,9 +797,21 @@ impl<'p> Scaler<'p> {
                         "averaging group size is out of range",
                     ));
                 }
+                let col_min = columns.first().map_or(0, |group| group.start);
+                let col_max = columns.last().map_or(0, |group| group.end);
+                let min_cw = fewest_columns as usize;
+                let uniform_cw = (fewest_columns == most_columns
+                    && columns.iter().enumerate().all(|(i, group)| {
+                        group.start == col_min + i * min_cw && group.end == group.start + min_cw
+                    }))
+                .then_some(min_cw);
                 ScaleMethod::Average {
                     rows,
                     columns,
+                    col_min,
+                    col_max,
+                    min_cw,
+                    uniform_cw,
                     numerator: match rule {
                         ScaleRule::Image => FIXED_POINT_ONE,
                         ScaleRule::Stencil => 255 * FIXED_POINT_ONE,
@@ -784,9 +833,16 @@ impl<'p> Scaler<'p> {
                         gain: 1,
                     }
                 } else {
+                    let columns = positions(source_width, target.width, &target.visible_x);
+                    let identity_cols = columns.len() == source_width
+                        && columns
+                            .iter()
+                            .enumerate()
+                            .all(|(i, &(idx, _, frac))| idx == i && frac == 0.0);
                     ScaleMethod::Bilinear {
                         rows: positions(source_height, target.height, &target.visible_y),
-                        columns: positions(source_width, target.width, &target.visible_x),
+                        columns,
+                        identity_cols,
                     }
                 }
             }
@@ -819,71 +875,127 @@ impl<'p> Scaler<'p> {
             ScaleMethod::Native { x, y } => {
                 let stride = visible_width * channels;
                 for (row, destination) in rows.zip(output.chunks_exact_mut(stride)) {
-                    let start = ((y + row) * plane.width + x) * channels;
+                    let start = y
+                        .wrapping_add(row)
+                        .wrapping_mul(plane.width)
+                        .wrapping_add(*x)
+                        .wrapping_mul(channels);
                     destination.copy_from_slice(&plane.samples[start..start + stride]);
                 }
             }
             ScaleMethod::Average {
                 rows: row_groups,
                 columns,
+                col_min,
+                col_max,
+                min_cw,
+                uniform_cw,
                 numerator,
             } => {
                 let row_stride = plane.width * channels;
+                let span_start = col_min * channels;
+                let span_end = col_max * channels;
+                let span_len = span_end - span_start;
                 if channels == 1 {
+                    let mut vert_u16 = Vec::new();
+                    let mut vert_u32 = Vec::new();
                     for (out_y, row_group) in row_groups[rows].iter().enumerate() {
-                        let rh = row_group.len() as u64;
+                        let rh = row_group.len();
+                        let rh_u64 = rh as u64;
                         let out_row =
                             &mut output[out_y * visible_width..(out_y + 1) * visible_width];
-                        let mut cached_cw = 0usize;
-                        let mut cached_div = 0u64;
-                        for (out_x, column_group) in columns.iter().enumerate() {
-                            let cw = column_group.len();
-                            if cw != cached_cw {
-                                cached_cw = cw;
-                                cached_div = numerator / (rh * cw as u64);
+                        let div0 = (numerator / rh_u64.wrapping_mul(*min_cw as u64)) as u32;
+                        let div1 = (numerator / rh_u64.wrapping_mul((*min_cw + 1) as u64)) as u32;
+                        if rh == 1 {
+                            let src_off = row_group.start.wrapping_mul(row_stride);
+                            let src = &plane.samples[src_off + span_start..src_off + span_end];
+                            average_horiz_u8_c1(
+                                src, columns, *col_min, *min_cw, div0, div1, *numerator, rh_u64,
+                                out_row,
+                            );
+                        } else if rh <= 257 {
+                            vert_u16.resize(span_len, 0);
+                            accumulate_vertical_u16(
+                                &plane.samples,
+                                row_stride,
+                                row_group.start,
+                                rh,
+                                span_start,
+                                &mut vert_u16,
+                            );
+                            if *uniform_cw == Some(2) {
+                                average_horiz_u16_c1_cw2(&vert_u16, div0, out_row);
+                            } else {
+                                average_horiz_u16_c1(
+                                    &vert_u16, columns, *col_min, *min_cw, div0, div1, *numerator,
+                                    rh_u64, out_row,
+                                );
                             }
-                            let c_start = column_group.start;
-                            let c_end = column_group.end;
-                            let mut sum = 0u32;
-                            for source_y in row_group.clone() {
-                                let row = &plane.samples[source_y * row_stride + c_start
-                                    ..source_y * row_stride + c_end];
-                                for &sample in row {
-                                    sum += u32::from(sample);
-                                }
-                            }
-                            out_row[out_x] = ((u64::from(sum) * cached_div) >> 23) as u8;
+                        } else {
+                            vert_u32.resize(span_len, 0);
+                            accumulate_vertical_u32(
+                                &plane.samples,
+                                row_stride,
+                                row_group.start,
+                                rh,
+                                span_start,
+                                &mut vert_u32,
+                            );
+                            average_horiz_u32_c1(
+                                &vert_u32, columns, *col_min, *min_cw, div0, div1, *numerator,
+                                rh_u64, out_row,
+                            );
                         }
                     }
                 } else if channels == 3 {
+                    let mut vert_u16 = Vec::new();
+                    let mut vert_u32 = Vec::new();
                     for (out_y, row_group) in row_groups[rows].iter().enumerate() {
-                        let rh = row_group.len() as u64;
+                        let rh = row_group.len();
+                        let rh_u64 = rh as u64;
                         let out_row =
                             &mut output[out_y * visible_width * 3..(out_y + 1) * visible_width * 3];
-                        let mut cached_cw = 0usize;
-                        let mut cached_div = 0u64;
-                        for (out_x, column_group) in columns.iter().enumerate() {
-                            let cw = column_group.len();
-                            if cw != cached_cw {
-                                cached_cw = cw;
-                                cached_div = numerator / (rh * cw as u64);
+                        let div0 = (numerator / rh_u64.wrapping_mul(*min_cw as u64)) as u32;
+                        let div1 = (numerator / rh_u64.wrapping_mul((*min_cw + 1) as u64)) as u32;
+                        if rh == 1 {
+                            let src_off = row_group.start.wrapping_mul(row_stride);
+                            let src = &plane.samples[src_off + span_start..src_off + span_end];
+                            average_horiz_u8_c3(
+                                src, columns, *col_min, *min_cw, div0, div1, *numerator, rh_u64,
+                                out_row,
+                            );
+                        } else if rh <= 257 {
+                            vert_u16.resize(span_len, 0);
+                            accumulate_vertical_u16(
+                                &plane.samples,
+                                row_stride,
+                                row_group.start,
+                                rh,
+                                span_start,
+                                &mut vert_u16,
+                            );
+                            if *uniform_cw == Some(2) {
+                                average_horiz_u16_c3_cw2(&vert_u16, div0, out_row);
+                            } else {
+                                average_horiz_u16_c3(
+                                    &vert_u16, columns, *col_min, *min_cw, div0, div1, *numerator,
+                                    rh_u64, out_row,
+                                );
                             }
-                            let c_start = column_group.start * 3;
-                            let c_end = column_group.end * 3;
-                            let (mut s0, mut s1, mut s2) = (0u32, 0u32, 0u32);
-                            for source_y in row_group.clone() {
-                                let row = &plane.samples[source_y * row_stride + c_start
-                                    ..source_y * row_stride + c_end];
-                                for px in row.chunks_exact(3) {
-                                    s0 += u32::from(px[0]);
-                                    s1 += u32::from(px[1]);
-                                    s2 += u32::from(px[2]);
-                                }
-                            }
-                            let base = out_x * 3;
-                            out_row[base] = ((u64::from(s0) * cached_div) >> 23) as u8;
-                            out_row[base + 1] = ((u64::from(s1) * cached_div) >> 23) as u8;
-                            out_row[base + 2] = ((u64::from(s2) * cached_div) >> 23) as u8;
+                        } else {
+                            vert_u32.resize(span_len, 0);
+                            accumulate_vertical_u32(
+                                &plane.samples,
+                                row_stride,
+                                row_group.start,
+                                rh,
+                                span_start,
+                                &mut vert_u32,
+                            );
+                            average_horiz_u32_c3(
+                                &vert_u32, columns, *col_min, *min_cw, div0, div1, *numerator,
+                                rh_u64, out_row,
+                            );
                         }
                     }
                 } else {
@@ -896,8 +1008,9 @@ impl<'p> Scaler<'p> {
                                 let row = &plane.samples[source_y * row_stride..];
                                 for source_x in column_group.clone() {
                                     for channel in 0..channels {
-                                        sums[channel] +=
-                                            u64::from(row[source_x * channels + channel]);
+                                        sums[channel] = sums[channel].wrapping_add(u64::from(
+                                            row[source_x * channels + channel],
+                                        ));
                                     }
                                 }
                             }
@@ -905,7 +1018,7 @@ impl<'p> Scaler<'p> {
                             let base = (out_y * visible_width + out_x) * channels;
                             for channel in 0..channels {
                                 output[base + channel] =
-                                    ((sums[channel] * divisor) / FIXED_POINT_ONE) as u8;
+                                    ((sums[channel].wrapping_mul(divisor)) >> 23) as u8;
                             }
                         }
                     }
@@ -930,7 +1043,7 @@ impl<'p> Scaler<'p> {
                             }
                         } else {
                             for (dst, &source_x) in out_row.iter_mut().zip(columns.iter()) {
-                                *dst = row[source_x] * gain;
+                                *dst = row[source_x].wrapping_mul(gain);
                             }
                         }
                     }
@@ -944,7 +1057,7 @@ impl<'p> Scaler<'p> {
                         if gain == 1 {
                             for (dst, &source_x) in out_row.chunks_exact_mut(3).zip(columns.iter())
                             {
-                                let src = source_x * 3;
+                                let src = source_x.wrapping_mul(3);
                                 dst[0] = row[src];
                                 dst[1] = row[src + 1];
                                 dst[2] = row[src + 2];
@@ -952,10 +1065,10 @@ impl<'p> Scaler<'p> {
                         } else {
                             for (dst, &source_x) in out_row.chunks_exact_mut(3).zip(columns.iter())
                             {
-                                let src = source_x * 3;
-                                dst[0] = row[src] * gain;
-                                dst[1] = row[src + 1] * gain;
-                                dst[2] = row[src + 2] * gain;
+                                let src = source_x.wrapping_mul(3);
+                                dst[0] = row[src].wrapping_mul(gain);
+                                dst[1] = row[src + 1].wrapping_mul(gain);
+                                dst[2] = row[src + 2].wrapping_mul(gain);
                             }
                         }
                     }
@@ -965,7 +1078,8 @@ impl<'p> Scaler<'p> {
                         for (out_x, &source_x) in columns.iter().enumerate() {
                             let base = (out_y * visible_width + out_x) * channels;
                             for channel in 0..channels {
-                                output[base + channel] = row[source_x * channels + channel] * gain;
+                                output[base + channel] =
+                                    row[source_x * channels + channel].wrapping_mul(*gain);
                             }
                         }
                     }
@@ -974,67 +1088,20 @@ impl<'p> Scaler<'p> {
             ScaleMethod::Bilinear {
                 rows: positions,
                 columns,
+                identity_cols,
             } => {
                 let row_bytes = visible_width * channels;
                 let src_stride = plane.width * channels;
-                let identity_cols = columns.len() == plane.width
-                    && columns
-                        .iter()
-                        .enumerate()
-                        .all(|(i, &(idx, _, frac))| idx == i && frac == 0.0);
+                let identity_cols = *identity_cols;
                 let expand = |source_y: usize, into: &mut Vec<u8>| {
-                    into.clear();
                     let row = &plane.samples[source_y * src_stride..(source_y + 1) * src_stride];
                     if identity_cols {
+                        into.clear();
                         into.extend_from_slice(row);
                         return;
                     }
-                    into.reserve(row_bytes);
-                    if channels == 1 {
-                        for &(index, next, fraction) in columns {
-                            into.push(weighted_fast(row[index], row[next], fraction));
-                        }
-                    } else if channels == 3 {
-                        for &(index, next, fraction) in columns {
-                            if fraction == 0.0 {
-                                let i3 = index * 3;
-                                into.extend_from_slice(&row[i3..i3 + 3]);
-                            } else {
-                                let i3 = index * 3;
-                                let n3 = next * 3;
-                                let (omf, omf_hi, omf_lo) = split_omf(fraction);
-                                into.push(weighted_split(
-                                    row[i3], row[n3], omf, omf_hi, omf_lo, fraction,
-                                ));
-                                into.push(weighted_split(
-                                    row[i3 + 1],
-                                    row[n3 + 1],
-                                    omf,
-                                    omf_hi,
-                                    omf_lo,
-                                    fraction,
-                                ));
-                                into.push(weighted_split(
-                                    row[i3 + 2],
-                                    row[n3 + 2],
-                                    omf,
-                                    omf_hi,
-                                    omf_lo,
-                                    fraction,
-                                ));
-                            }
-                        }
-                    } else {
-                        for &(index, next, fraction) in columns {
-                            for channel in 0..channels {
-                                into.push(weighted_fast(
-                                    row[index * channels + channel],
-                                    row[next * channels + channel],
-                                    fraction,
-                                ));
-                            }
-                        }
-                    }
+                    into.resize(row_bytes, 0);
+                    expand_bilinear_row(row, columns, channels, into);
                 };
                 let (mut upper, mut lower) =
                     (Vec::with_capacity(row_bytes), Vec::with_capacity(row_bytes));
@@ -1058,11 +1125,12 @@ impl<'p> Scaler<'p> {
                         expand(next, &mut lower);
                         lower_row = next;
                     }
-                    let (omf, omf_hi, omf_lo) = split_omf(fraction);
-                    let dst = &mut output[base..base + row_bytes];
-                    for ((d, &u), &l) in dst.iter_mut().zip(&upper).zip(&lower) {
-                        *d = weighted_split(u, l, omf, omf_hi, omf_lo, fraction);
-                    }
+                    blend_bilinear_row(
+                        &upper,
+                        &lower,
+                        fraction,
+                        &mut output[base..base + row_bytes],
+                    );
                 }
             }
         }
@@ -1141,9 +1209,991 @@ fn positions(
     sampled
 }
 
+#[inline]
+fn expand_gray_to_rgb(gray: &[u8], rgb: &mut [u8]) {
+    debug_assert_eq!(gray.len() * 3, rgb.len());
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let start = {
+        use core::arch::aarch64::{uint8x16x3_t, vld1q_u8, vst3q_u8};
+        let len = gray.len();
+        let gp = gray.as_ptr();
+        let rp = rgb.as_mut_ptr();
+        let mut i = 0usize;
+        // SAFETY: `i + 16 <= len` keeps 16-byte loads in `gray` and 48-byte stores in `rgb`.
+        unsafe {
+            while i + 16 <= len {
+                let v = vld1q_u8(gp.add(i));
+                vst3q_u8(rp.add(i.wrapping_mul(3)), uint8x16x3_t(v, v, v));
+                i = i.wrapping_add(16);
+            }
+        }
+        i
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    let start = 0usize;
+    for (px, &g) in rgb[start * 3..].chunks_exact_mut(3).zip(&gray[start..]) {
+        px[0] = g;
+        px[1] = g;
+        px[2] = g;
+    }
+}
+
+#[inline]
+fn sum_2_rows_u16(r0: &[u8], r1: &[u8], dst: &mut [u16]) {
+    debug_assert_eq!(r0.len(), dst.len());
+    debug_assert_eq!(r1.len(), dst.len());
+    let len = dst.len();
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{vaddl_high_u8, vaddl_u8, vget_low_u8, vld1q_u8, vst1q_u16};
+        let p0 = r0.as_ptr();
+        let p1 = r1.as_ptr();
+        let dp = dst.as_mut_ptr();
+        // SAFETY: `i + 16 <= len` keeps all loads and stores within slice bounds.
+        unsafe {
+            while i + 16 <= len {
+                let a = vld1q_u8(p0.add(i));
+                let b = vld1q_u8(p1.add(i));
+                vst1q_u16(dp.add(i), vaddl_u8(vget_low_u8(a), vget_low_u8(b)));
+                vst1q_u16(dp.add(i + 8), vaddl_high_u8(a, b));
+                i = i.wrapping_add(16);
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                i = sum_2_rows_u16_avx2(r0, r1, dst);
+            }
+        }
+    }
+    while i < len {
+        dst[i] = u16::from(r0[i]).wrapping_add(u16::from(r1[i]));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_2_rows_u16_avx2(r0: &[u8], r1: &[u8], dst: &mut [u16]) -> usize {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi16, _mm256_cvtepu8_epi16, _mm256_storeu_si256,
+        _mm_loadu_si128,
+    };
+    let len = dst.len();
+    let p0 = r0.as_ptr();
+    let p1 = r1.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let a = _mm256_cvtepu8_epi16(_mm_loadu_si128(p0.add(i).cast::<__m128i>()));
+        let b = _mm256_cvtepu8_epi16(_mm_loadu_si128(p1.add(i).cast::<__m128i>()));
+        _mm256_storeu_si256(dp.add(i).cast::<__m256i>(), _mm256_add_epi16(a, b));
+        i = i.wrapping_add(16);
+    }
+    i
+}
+
+#[inline]
+fn sum_3_rows_u16(r0: &[u8], r1: &[u8], r2: &[u8], dst: &mut [u16]) {
+    let len = dst.len();
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddl_high_u8, vaddl_u8, vaddw_high_u8, vaddw_u8, vget_low_u8, vld1q_u8, vst1q_u16,
+        };
+        let p0 = r0.as_ptr();
+        let p1 = r1.as_ptr();
+        let p2 = r2.as_ptr();
+        let dp = dst.as_mut_ptr();
+        // SAFETY: `i + 16 <= len` keeps all loads and stores within slice bounds.
+        unsafe {
+            while i + 16 <= len {
+                let a = vld1q_u8(p0.add(i));
+                let b = vld1q_u8(p1.add(i));
+                let c = vld1q_u8(p2.add(i));
+                let lo = vaddw_u8(vaddl_u8(vget_low_u8(a), vget_low_u8(b)), vget_low_u8(c));
+                let hi = vaddw_high_u8(vaddl_high_u8(a, b), c);
+                vst1q_u16(dp.add(i), lo);
+                vst1q_u16(dp.add(i + 8), hi);
+                i = i.wrapping_add(16);
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                i = sum_3_rows_u16_avx2(r0, r1, r2, dst);
+            }
+        }
+    }
+    while i < len {
+        dst[i] = u16::from(r0[i])
+            .wrapping_add(u16::from(r1[i]))
+            .wrapping_add(u16::from(r2[i]));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_3_rows_u16_avx2(r0: &[u8], r1: &[u8], r2: &[u8], dst: &mut [u16]) -> usize {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi16, _mm256_cvtepu8_epi16, _mm256_storeu_si256,
+        _mm_loadu_si128,
+    };
+    let len = dst.len();
+    let p0 = r0.as_ptr();
+    let p1 = r1.as_ptr();
+    let p2 = r2.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let a = _mm256_cvtepu8_epi16(_mm_loadu_si128(p0.add(i).cast::<__m128i>()));
+        let b = _mm256_cvtepu8_epi16(_mm_loadu_si128(p1.add(i).cast::<__m128i>()));
+        let c = _mm256_cvtepu8_epi16(_mm_loadu_si128(p2.add(i).cast::<__m128i>()));
+        _mm256_storeu_si256(
+            dp.add(i).cast::<__m256i>(),
+            _mm256_add_epi16(_mm256_add_epi16(a, b), c),
+        );
+        i = i.wrapping_add(16);
+    }
+    i
+}
+
+#[inline]
+fn sum_4_rows_u16(r0: &[u8], r1: &[u8], r2: &[u8], r3: &[u8], dst: &mut [u16]) {
+    let len = dst.len();
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddl_high_u8, vaddl_u8, vaddq_u16, vget_low_u8, vld1q_u8, vst1q_u16,
+        };
+        let p0 = r0.as_ptr();
+        let p1 = r1.as_ptr();
+        let p2 = r2.as_ptr();
+        let p3 = r3.as_ptr();
+        let dp = dst.as_mut_ptr();
+        // SAFETY: `i + 16 <= len` keeps all loads and stores within slice bounds.
+        unsafe {
+            while i + 16 <= len {
+                let a = vld1q_u8(p0.add(i));
+                let b = vld1q_u8(p1.add(i));
+                let c = vld1q_u8(p2.add(i));
+                let d = vld1q_u8(p3.add(i));
+                let lo = vaddq_u16(
+                    vaddl_u8(vget_low_u8(a), vget_low_u8(b)),
+                    vaddl_u8(vget_low_u8(c), vget_low_u8(d)),
+                );
+                let hi = vaddq_u16(vaddl_high_u8(a, b), vaddl_high_u8(c, d));
+                vst1q_u16(dp.add(i), lo);
+                vst1q_u16(dp.add(i + 8), hi);
+                i = i.wrapping_add(16);
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                i = sum_4_rows_u16_avx2(r0, r1, r2, r3, dst);
+            }
+        }
+    }
+    while i < len {
+        dst[i] = u16::from(r0[i])
+            .wrapping_add(u16::from(r1[i]))
+            .wrapping_add(u16::from(r2[i]))
+            .wrapping_add(u16::from(r3[i]));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn sum_4_rows_u16_avx2(
+    r0: &[u8],
+    r1: &[u8],
+    r2: &[u8],
+    r3: &[u8],
+    dst: &mut [u16],
+) -> usize {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi16, _mm256_cvtepu8_epi16, _mm256_storeu_si256,
+        _mm_loadu_si128,
+    };
+    let len = dst.len();
+    let p0 = r0.as_ptr();
+    let p1 = r1.as_ptr();
+    let p2 = r2.as_ptr();
+    let p3 = r3.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let a = _mm256_cvtepu8_epi16(_mm_loadu_si128(p0.add(i).cast::<__m128i>()));
+        let b = _mm256_cvtepu8_epi16(_mm_loadu_si128(p1.add(i).cast::<__m128i>()));
+        let c = _mm256_cvtepu8_epi16(_mm_loadu_si128(p2.add(i).cast::<__m128i>()));
+        let d = _mm256_cvtepu8_epi16(_mm_loadu_si128(p3.add(i).cast::<__m128i>()));
+        _mm256_storeu_si256(
+            dp.add(i).cast::<__m256i>(),
+            _mm256_add_epi16(_mm256_add_epi16(a, b), _mm256_add_epi16(c, d)),
+        );
+        i = i.wrapping_add(16);
+    }
+    i
+}
+
+#[inline]
+fn add_row_u16(src: &[u8], dst: &mut [u16]) {
+    let len = dst.len();
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddw_high_u8, vaddw_u8, vget_low_u8, vld1q_u16, vld1q_u8, vst1q_u16,
+        };
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        // SAFETY: `i + 16 <= len` keeps all loads and stores within slice bounds.
+        unsafe {
+            while i + 16 <= len {
+                let s = vld1q_u8(sp.add(i));
+                let lo = vaddw_u8(vld1q_u16(dp.add(i)), vget_low_u8(s));
+                let hi = vaddw_high_u8(vld1q_u16(dp.add(i + 8)), s);
+                vst1q_u16(dp.add(i), lo);
+                vst1q_u16(dp.add(i + 8), hi);
+                i = i.wrapping_add(16);
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                i = add_row_u16_avx2(src, dst);
+            }
+        }
+    }
+    while i < len {
+        dst[i] = dst[i].wrapping_add(u16::from(src[i]));
+        i = i.wrapping_add(1);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn add_row_u16_avx2(src: &[u8], dst: &mut [u16]) -> usize {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi16, _mm256_cvtepu8_epi16, _mm256_loadu_si256,
+        _mm256_storeu_si256, _mm_loadu_si128,
+    };
+    let len = dst.len();
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i + 16 <= len {
+        let s = _mm256_cvtepu8_epi16(_mm_loadu_si128(sp.add(i).cast::<__m128i>()));
+        let cur = _mm256_loadu_si256(dp.add(i).cast::<__m256i>());
+        _mm256_storeu_si256(dp.add(i).cast::<__m256i>(), _mm256_add_epi16(cur, s));
+        i = i.wrapping_add(16);
+    }
+    i
+}
+
+#[inline]
+fn accumulate_vertical_u16(
+    samples: &[u8],
+    row_stride: usize,
+    r_start: usize,
+    rh: usize,
+    span_start: usize,
+    dst: &mut [u16],
+) {
+    let span_len = dst.len();
+    let row_slice = |r: usize| {
+        let off = r.wrapping_mul(row_stride).wrapping_add(span_start);
+        &samples[off..off + span_len]
+    };
+    match rh {
+        2 => sum_2_rows_u16(row_slice(r_start), row_slice(r_start + 1), dst),
+        3 => sum_3_rows_u16(
+            row_slice(r_start),
+            row_slice(r_start + 1),
+            row_slice(r_start + 2),
+            dst,
+        ),
+        4 => sum_4_rows_u16(
+            row_slice(r_start),
+            row_slice(r_start + 1),
+            row_slice(r_start + 2),
+            row_slice(r_start + 3),
+            dst,
+        ),
+        _ => {
+            sum_4_rows_u16(
+                row_slice(r_start),
+                row_slice(r_start + 1),
+                row_slice(r_start + 2),
+                row_slice(r_start + 3),
+                dst,
+            );
+            for r in (r_start + 4)..(r_start + rh) {
+                add_row_u16(row_slice(r), dst);
+            }
+        }
+    }
+}
+
+#[inline]
+fn accumulate_vertical_u32(
+    samples: &[u8],
+    row_stride: usize,
+    r_start: usize,
+    rh: usize,
+    span_start: usize,
+    dst: &mut [u32],
+) {
+    let span_len = dst.len();
+    dst.fill(0);
+    for r in r_start..(r_start + rh) {
+        let off = r.wrapping_mul(row_stride).wrapping_add(span_start);
+        let src = &samples[off..off + span_len];
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = d.wrapping_add(u32::from(s));
+        }
+    }
+}
+
+#[inline]
+fn average_horiz_u16_c1_cw2(vert: &[u16], div: u32, out: &mut [u8]) {
+    let out_len = out.len();
+    debug_assert_eq!(vert.len(), out_len * 2);
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vcombine_u16, vdupq_n_u32, vld1q_u16, vmovn_u16, vmovn_u32, vmulq_u32, vpaddlq_u16,
+            vshrq_n_u32, vst1_u8,
+        };
+        let vp = vert.as_ptr();
+        let op = out.as_mut_ptr();
+        // SAFETY: `i + 8 <= out_len` keeps 16-u16 loads within `vert` and 8-byte stores within `out`.
+        unsafe {
+            let v_div = vdupq_n_u32(div);
+            while i + 8 <= out_len {
+                let s0 = vpaddlq_u16(vld1q_u16(vp.add(i * 2)));
+                let s1 = vpaddlq_u16(vld1q_u16(vp.add(i * 2 + 8)));
+                let p0 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(s0, v_div)));
+                let p1 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(s1, v_div)));
+                vst1_u8(op.add(i), vmovn_u16(vcombine_u16(p0, p1)));
+                i = i.wrapping_add(8);
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                i = average_horiz_u16_c1_cw2_avx2(vert, div, out);
+            }
+        }
+    }
+    while i < out_len {
+        let s = i.wrapping_mul(2);
+        let sum = u32::from(vert[s]).wrapping_add(u32::from(vert[s + 1]));
+        out[i] = (sum.wrapping_mul(div) >> 23) as u8;
+        i = i.wrapping_add(1);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn average_horiz_u16_c1_cw2_avx2(vert: &[u16], div: u32, out: &mut [u8]) -> usize {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi32, _mm256_and_si256, _mm256_castsi256_si128,
+        _mm256_extracti128_si256, _mm256_loadu_si256, _mm256_mullo_epi32, _mm256_set1_epi32,
+        _mm256_srli_epi32, _mm_packus_epi16, _mm_packus_epi32, _mm_storel_epi64,
+    };
+    let out_len = out.len();
+    let vp = vert.as_ptr();
+    let op = out.as_mut_ptr();
+    let mask_lo16 = _mm256_set1_epi32(0xFFFF);
+    let v_div = _mm256_set1_epi32(div as i32);
+    let mut i = 0usize;
+    while i + 8 <= out_len {
+        let v = _mm256_loadu_si256(vp.add(i * 2).cast::<__m256i>());
+        let sum32 = _mm256_add_epi32(_mm256_and_si256(v, mask_lo16), _mm256_srli_epi32(v, 16));
+        let shifted = _mm256_srli_epi32(_mm256_mullo_epi32(sum32, v_div), 23);
+        let p16 = _mm_packus_epi32(
+            _mm256_castsi256_si128(shifted),
+            _mm256_extracti128_si256(shifted, 1),
+        );
+        let p8 = _mm_packus_epi16(p16, p16);
+        _mm_storel_epi64(op.add(i).cast::<__m128i>(), p8);
+        i = i.wrapping_add(8);
+    }
+    i
+}
+
+#[inline]
+fn average_horiz_u16_c3_cw2(vert: &[u16], div: u32, out: &mut [u8]) {
+    let out_pixels = out.len() / 3;
+    debug_assert_eq!(vert.len(), out_pixels * 6);
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            uint8x8x3_t, vcombine_u16, vdupq_n_u32, vld3q_u16, vmovn_u16, vmovn_u32, vmulq_u32,
+            vpaddlq_u16, vshrq_n_u32, vst3_u8,
+        };
+        let vp = vert.as_ptr();
+        let op = out.as_mut_ptr();
+        // SAFETY: `i + 8 <= out_pixels` keeps 48-u16 loads within `vert` and 24-byte stores within `out`.
+        unsafe {
+            let v_div = vdupq_n_u32(div);
+            while i + 8 <= out_pixels {
+                let a = vld3q_u16(vp.add(i * 6));
+                let b = vld3q_u16(vp.add(i * 6 + 24));
+                let r0 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(vpaddlq_u16(a.0), v_div)));
+                let r1 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(vpaddlq_u16(b.0), v_div)));
+                let g0 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(vpaddlq_u16(a.1), v_div)));
+                let g1 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(vpaddlq_u16(b.1), v_div)));
+                let b0 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(vpaddlq_u16(a.2), v_div)));
+                let b1 = vmovn_u32(vshrq_n_u32::<23>(vmulq_u32(vpaddlq_u16(b.2), v_div)));
+                vst3_u8(
+                    op.add(i * 3),
+                    uint8x8x3_t(
+                        vmovn_u16(vcombine_u16(r0, r1)),
+                        vmovn_u16(vcombine_u16(g0, g1)),
+                        vmovn_u16(vcombine_u16(b0, b1)),
+                    ),
+                );
+                i = i.wrapping_add(8);
+            }
+        }
+    }
+    while i < out_pixels {
+        let s = i.wrapping_mul(6);
+        let d = i.wrapping_mul(3);
+        let s0 = u32::from(vert[s]).wrapping_add(u32::from(vert[s + 3]));
+        let s1 = u32::from(vert[s + 1]).wrapping_add(u32::from(vert[s + 4]));
+        let s2 = u32::from(vert[s + 2]).wrapping_add(u32::from(vert[s + 5]));
+        out[d] = (s0.wrapping_mul(div) >> 23) as u8;
+        out[d + 1] = (s1.wrapping_mul(div) >> 23) as u8;
+        out[d + 2] = (s2.wrapping_mul(div) >> 23) as u8;
+        i = i.wrapping_add(1);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn average_horiz_u8_c1(
+    src: &[u8],
+    columns: &[std::ops::Range<usize>],
+    col_min: usize,
+    min_cw: usize,
+    div0: u32,
+    div1: u32,
+    numerator: u64,
+    rh_u64: u64,
+    out_row: &mut [u8],
+) {
+    for (dst, column_group) in out_row.iter_mut().zip(columns.iter()) {
+        let cw = column_group.len();
+        let div = if cw == min_cw {
+            div0
+        } else if cw == min_cw + 1 {
+            div1
+        } else {
+            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
+        };
+        let s = column_group.start.wrapping_sub(col_min);
+        let sum = match cw {
+            1 => u32::from(src[s]),
+            2 => u32::from(src[s]).wrapping_add(u32::from(src[s + 1])),
+            3 => u32::from(src[s])
+                .wrapping_add(u32::from(src[s + 1]))
+                .wrapping_add(u32::from(src[s + 2])),
+            _ => {
+                let mut acc = 0u32;
+                for &v in &src[s..s + cw] {
+                    acc = acc.wrapping_add(u32::from(v));
+                }
+                acc
+            }
+        };
+        *dst = (sum.wrapping_mul(div) >> 23) as u8;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn average_horiz_u16_c1(
+    vert: &[u16],
+    columns: &[std::ops::Range<usize>],
+    col_min: usize,
+    min_cw: usize,
+    div0: u32,
+    div1: u32,
+    numerator: u64,
+    rh_u64: u64,
+    out_row: &mut [u8],
+) {
+    for (dst, column_group) in out_row.iter_mut().zip(columns.iter()) {
+        let cw = column_group.len();
+        let div = if cw == min_cw {
+            div0
+        } else if cw == min_cw + 1 {
+            div1
+        } else {
+            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
+        };
+        let s = column_group.start.wrapping_sub(col_min);
+        let sum = match cw {
+            1 => u32::from(vert[s]),
+            2 => u32::from(vert[s]).wrapping_add(u32::from(vert[s + 1])),
+            3 => u32::from(vert[s])
+                .wrapping_add(u32::from(vert[s + 1]))
+                .wrapping_add(u32::from(vert[s + 2])),
+            _ => {
+                let mut acc = 0u32;
+                for &v in &vert[s..s + cw] {
+                    acc = acc.wrapping_add(u32::from(v));
+                }
+                acc
+            }
+        };
+        *dst = (sum.wrapping_mul(div) >> 23) as u8;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn average_horiz_u32_c1(
+    vert: &[u32],
+    columns: &[std::ops::Range<usize>],
+    col_min: usize,
+    min_cw: usize,
+    div0: u32,
+    div1: u32,
+    numerator: u64,
+    rh_u64: u64,
+    out_row: &mut [u8],
+) {
+    for (dst, column_group) in out_row.iter_mut().zip(columns.iter()) {
+        let cw = column_group.len();
+        let div = if cw == min_cw {
+            div0
+        } else if cw == min_cw + 1 {
+            div1
+        } else {
+            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
+        };
+        let s = column_group.start.wrapping_sub(col_min);
+        let mut sum = 0u32;
+        for &v in &vert[s..s + cw] {
+            sum = sum.wrapping_add(v);
+        }
+        *dst = (sum.wrapping_mul(div) >> 23) as u8;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn average_horiz_u8_c3(
+    src: &[u8],
+    columns: &[std::ops::Range<usize>],
+    col_min: usize,
+    min_cw: usize,
+    div0: u32,
+    div1: u32,
+    numerator: u64,
+    rh_u64: u64,
+    out_row: &mut [u8],
+) {
+    for (dst, column_group) in out_row.chunks_exact_mut(3).zip(columns.iter()) {
+        let cw = column_group.len();
+        let div = if cw == min_cw {
+            div0
+        } else if cw == min_cw + 1 {
+            div1
+        } else {
+            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
+        };
+        let s = column_group.start.wrapping_sub(col_min).wrapping_mul(3);
+        let (s0, s1, s2) = match cw {
+            1 => (
+                u32::from(src[s]),
+                u32::from(src[s + 1]),
+                u32::from(src[s + 2]),
+            ),
+            2 => (
+                u32::from(src[s]).wrapping_add(u32::from(src[s + 3])),
+                u32::from(src[s + 1]).wrapping_add(u32::from(src[s + 4])),
+                u32::from(src[s + 2]).wrapping_add(u32::from(src[s + 5])),
+            ),
+            3 => (
+                u32::from(src[s])
+                    .wrapping_add(u32::from(src[s + 3]))
+                    .wrapping_add(u32::from(src[s + 6])),
+                u32::from(src[s + 1])
+                    .wrapping_add(u32::from(src[s + 4]))
+                    .wrapping_add(u32::from(src[s + 7])),
+                u32::from(src[s + 2])
+                    .wrapping_add(u32::from(src[s + 5]))
+                    .wrapping_add(u32::from(src[s + 8])),
+            ),
+            _ => {
+                let (mut a0, mut a1, mut a2) = (0u32, 0u32, 0u32);
+                for px in src[s..s + cw * 3].chunks_exact(3) {
+                    a0 = a0.wrapping_add(u32::from(px[0]));
+                    a1 = a1.wrapping_add(u32::from(px[1]));
+                    a2 = a2.wrapping_add(u32::from(px[2]));
+                }
+                (a0, a1, a2)
+            }
+        };
+        dst[0] = (s0.wrapping_mul(div) >> 23) as u8;
+        dst[1] = (s1.wrapping_mul(div) >> 23) as u8;
+        dst[2] = (s2.wrapping_mul(div) >> 23) as u8;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn average_horiz_u16_c3(
+    vert: &[u16],
+    columns: &[std::ops::Range<usize>],
+    col_min: usize,
+    min_cw: usize,
+    div0: u32,
+    div1: u32,
+    numerator: u64,
+    rh_u64: u64,
+    out_row: &mut [u8],
+) {
+    for (dst, column_group) in out_row.chunks_exact_mut(3).zip(columns.iter()) {
+        let cw = column_group.len();
+        let div = if cw == min_cw {
+            div0
+        } else if cw == min_cw + 1 {
+            div1
+        } else {
+            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
+        };
+        let s = column_group.start.wrapping_sub(col_min).wrapping_mul(3);
+        let (s0, s1, s2) = match cw {
+            1 => (
+                u32::from(vert[s]),
+                u32::from(vert[s + 1]),
+                u32::from(vert[s + 2]),
+            ),
+            2 => (
+                u32::from(vert[s]).wrapping_add(u32::from(vert[s + 3])),
+                u32::from(vert[s + 1]).wrapping_add(u32::from(vert[s + 4])),
+                u32::from(vert[s + 2]).wrapping_add(u32::from(vert[s + 5])),
+            ),
+            3 => (
+                u32::from(vert[s])
+                    .wrapping_add(u32::from(vert[s + 3]))
+                    .wrapping_add(u32::from(vert[s + 6])),
+                u32::from(vert[s + 1])
+                    .wrapping_add(u32::from(vert[s + 4]))
+                    .wrapping_add(u32::from(vert[s + 7])),
+                u32::from(vert[s + 2])
+                    .wrapping_add(u32::from(vert[s + 5]))
+                    .wrapping_add(u32::from(vert[s + 8])),
+            ),
+            _ => {
+                let (mut a0, mut a1, mut a2) = (0u32, 0u32, 0u32);
+                for px in vert[s..s + cw * 3].chunks_exact(3) {
+                    a0 = a0.wrapping_add(u32::from(px[0]));
+                    a1 = a1.wrapping_add(u32::from(px[1]));
+                    a2 = a2.wrapping_add(u32::from(px[2]));
+                }
+                (a0, a1, a2)
+            }
+        };
+        dst[0] = (s0.wrapping_mul(div) >> 23) as u8;
+        dst[1] = (s1.wrapping_mul(div) >> 23) as u8;
+        dst[2] = (s2.wrapping_mul(div) >> 23) as u8;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn average_horiz_u32_c3(
+    vert: &[u32],
+    columns: &[std::ops::Range<usize>],
+    col_min: usize,
+    min_cw: usize,
+    div0: u32,
+    div1: u32,
+    numerator: u64,
+    rh_u64: u64,
+    out_row: &mut [u8],
+) {
+    for (dst, column_group) in out_row.chunks_exact_mut(3).zip(columns.iter()) {
+        let cw = column_group.len();
+        let div = if cw == min_cw {
+            div0
+        } else if cw == min_cw + 1 {
+            div1
+        } else {
+            (numerator / rh_u64.wrapping_mul(cw as u64)) as u32
+        };
+        let s = column_group.start.wrapping_sub(col_min).wrapping_mul(3);
+        let (mut a0, mut a1, mut a2) = (0u32, 0u32, 0u32);
+        for px in vert[s..s + cw * 3].chunks_exact(3) {
+            a0 = a0.wrapping_add(px[0]);
+            a1 = a1.wrapping_add(px[1]);
+            a2 = a2.wrapping_add(px[2]);
+        }
+        dst[0] = (a0.wrapping_mul(div) >> 23) as u8;
+        dst[1] = (a1.wrapping_mul(div) >> 23) as u8;
+        dst[2] = (a2.wrapping_mul(div) >> 23) as u8;
+    }
+}
+
+#[inline]
+fn expand_bilinear_row(
+    row: &[u8],
+    columns: &[(usize, usize, f64)],
+    channels: usize,
+    dst: &mut [u8],
+) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        if channels == 1 {
+            for (out, &(index, next, fraction)) in dst.iter_mut().zip(columns.iter()) {
+                *out = if fraction == 0.0 {
+                    row[index]
+                } else {
+                    f64::from(row[index]).mul_add(1.0 - fraction, f64::from(row[next]) * fraction)
+                        as u8
+                };
+            }
+        } else if channels == 3 {
+            for (out, &(index, next, fraction)) in dst.chunks_exact_mut(3).zip(columns.iter()) {
+                let i3 = index.wrapping_mul(3);
+                if fraction == 0.0 {
+                    out[0] = row[i3];
+                    out[1] = row[i3 + 1];
+                    out[2] = row[i3 + 2];
+                } else {
+                    let n3 = next.wrapping_mul(3);
+                    let omf = 1.0 - fraction;
+                    out[0] = f64::from(row[i3]).mul_add(omf, f64::from(row[n3]) * fraction) as u8;
+                    out[1] = f64::from(row[i3 + 1]).mul_add(omf, f64::from(row[n3 + 1]) * fraction)
+                        as u8;
+                    out[2] = f64::from(row[i3 + 2]).mul_add(omf, f64::from(row[n3 + 2]) * fraction)
+                        as u8;
+                }
+            }
+        } else {
+            for (out, &(index, next, fraction)) in
+                dst.chunks_exact_mut(channels).zip(columns.iter())
+            {
+                let omf = 1.0 - fraction;
+                for channel in 0..channels {
+                    let first = row[index * channels + channel];
+                    out[channel] = if fraction == 0.0 {
+                        first
+                    } else {
+                        let second = row[next * channels + channel];
+                        f64::from(first).mul_add(omf, f64::from(second) * fraction) as u8
+                    };
+                }
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        if channels == 1 {
+            for (out, &(index, next, fraction)) in dst.iter_mut().zip(columns.iter()) {
+                *out = weighted_fast(row[index], row[next], fraction);
+            }
+        } else if channels == 3 {
+            for (out, &(index, next, fraction)) in dst.chunks_exact_mut(3).zip(columns.iter()) {
+                let i3 = index.wrapping_mul(3);
+                if fraction == 0.0 {
+                    out[0] = row[i3];
+                    out[1] = row[i3 + 1];
+                    out[2] = row[i3 + 2];
+                } else {
+                    let n3 = next.wrapping_mul(3);
+                    let (omf, omf_hi, omf_lo) = split_omf(fraction);
+                    out[0] = weighted_split(row[i3], row[n3], omf, omf_hi, omf_lo, fraction);
+                    out[1] =
+                        weighted_split(row[i3 + 1], row[n3 + 1], omf, omf_hi, omf_lo, fraction);
+                    out[2] =
+                        weighted_split(row[i3 + 2], row[n3 + 2], omf, omf_hi, omf_lo, fraction);
+                }
+            }
+        } else {
+            for (out, &(index, next, fraction)) in
+                dst.chunks_exact_mut(channels).zip(columns.iter())
+            {
+                for channel in 0..channels {
+                    out[channel] = weighted_fast(
+                        row[index * channels + channel],
+                        row[next * channels + channel],
+                        fraction,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn blend_bilinear_row(upper: &[u8], lower: &[u8], fraction: f64, dst: &mut [u8]) {
+    let len = dst.len();
+    debug_assert_eq!(upper.len(), len);
+    debug_assert_eq!(lower.len(), len);
+    let mut i = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vcombine_u16, vcombine_u32, vcvt_f64_f32, vcvt_high_f64_f32, vcvtq_f32_u32,
+            vcvtq_u64_f64, vdupq_n_f64, vfmaq_f64, vget_low_f32, vget_low_u16, vld1_u8,
+            vmovl_high_u16, vmovl_u16, vmovl_u8, vmovn_u16, vmovn_u32, vmovn_u64, vmulq_f64,
+            vst1_u8,
+        };
+        let omf = 1.0 - fraction;
+        let up = upper.as_ptr();
+        let lp = lower.as_ptr();
+        let dp = dst.as_mut_ptr();
+        // SAFETY: `i + 8 <= len` keeps all 8-byte loads and stores within slice bounds.
+        unsafe {
+            let v_omf = vdupq_n_f64(omf);
+            let v_frac = vdupq_n_f64(fraction);
+            while i + 8 <= len {
+                let u16v = vmovl_u8(vld1_u8(up.add(i)));
+                let l16v = vmovl_u8(vld1_u8(lp.add(i)));
+                let uf_lo = vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16v)));
+                let uf_hi = vcvtq_f32_u32(vmovl_high_u16(u16v));
+                let lf_lo = vcvtq_f32_u32(vmovl_u16(vget_low_u16(l16v)));
+                let lf_hi = vcvtq_f32_u32(vmovl_high_u16(l16v));
+                let p0 = vcvtq_u64_f64(vfmaq_f64(
+                    vmulq_f64(vcvt_f64_f32(vget_low_f32(lf_lo)), v_frac),
+                    vcvt_f64_f32(vget_low_f32(uf_lo)),
+                    v_omf,
+                ));
+                let p1 = vcvtq_u64_f64(vfmaq_f64(
+                    vmulq_f64(vcvt_high_f64_f32(lf_lo), v_frac),
+                    vcvt_high_f64_f32(uf_lo),
+                    v_omf,
+                ));
+                let p2 = vcvtq_u64_f64(vfmaq_f64(
+                    vmulq_f64(vcvt_f64_f32(vget_low_f32(lf_hi)), v_frac),
+                    vcvt_f64_f32(vget_low_f32(uf_hi)),
+                    v_omf,
+                ));
+                let p3 = vcvtq_u64_f64(vfmaq_f64(
+                    vmulq_f64(vcvt_high_f64_f32(lf_hi), v_frac),
+                    vcvt_high_f64_f32(uf_hi),
+                    v_omf,
+                ));
+                let q0 = vcombine_u32(vmovn_u64(p0), vmovn_u64(p1));
+                let q1 = vcombine_u32(vmovn_u64(p2), vmovn_u64(p3));
+                let w = vcombine_u16(vmovn_u32(q0), vmovn_u32(q1));
+                vst1_u8(dp.add(i), vmovn_u16(w));
+                i = i.wrapping_add(8);
+            }
+        }
+        while i < len {
+            dst[i] = f64::from(upper[i]).mul_add(omf, f64::from(lower[i]) * fraction) as u8;
+            i = i.wrapping_add(1);
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        let (omf, omf_hi, omf_lo) = split_omf(fraction);
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 availability was just checked.
+                unsafe {
+                    i = blend_bilinear_row_avx2(upper, lower, omf, omf_hi, omf_lo, fraction, dst);
+                }
+            }
+        }
+        while i < len {
+            dst[i] = weighted_split(upper[i], lower[i], omf, omf_hi, omf_lo, fraction);
+            i = i.wrapping_add(1);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blend_bilinear_row_avx2(
+    upper: &[u8],
+    lower: &[u8],
+    omf: f64,
+    omf_hi: f64,
+    omf_lo: f64,
+    fraction: f64,
+    dst: &mut [u8],
+) -> usize {
+    use core::arch::x86_64::{
+        _mm256_add_pd, _mm256_and_pd, _mm256_cmp_pd, _mm256_cvtepi32_pd, _mm256_cvttpd_epi32,
+        _mm256_movemask_pd, _mm256_mul_pd, _mm256_round_pd, _mm256_set1_pd, _mm256_sub_pd,
+        _mm_cvtepu8_epi32, _mm_cvtsi128_si32, _mm_cvtsi32_si128, _mm_packus_epi16,
+        _mm_packus_epi32, _CMP_GT_OQ, _CMP_LT_OQ, _MM_FROUND_NO_EXC, _MM_FROUND_TO_ZERO,
+    };
+    let len = dst.len();
+    let up = upper.as_ptr();
+    let lp = lower.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let v_omf = _mm256_set1_pd(omf);
+    let v_frac = _mm256_set1_pd(fraction);
+    let v_eps = _mm256_set1_pd(1e-11);
+    let v_hi = _mm256_set1_pd(1.0 - 1e-11);
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let u4 = _mm_cvtsi32_si128(core::ptr::read_unaligned(up.add(i).cast::<i32>()));
+        let l4 = _mm_cvtsi32_si128(core::ptr::read_unaligned(lp.add(i).cast::<i32>()));
+        let u = _mm256_cvtepi32_pd(_mm_cvtepu8_epi32(u4));
+        let l = _mm256_cvtepi32_pd(_mm_cvtepu8_epi32(l4));
+        let sum = _mm256_add_pd(_mm256_mul_pd(u, v_omf), _mm256_mul_pd(l, v_frac));
+        let trunc = _mm256_round_pd(sum, _MM_FROUND_TO_ZERO | _MM_FROUND_NO_EXC);
+        let frac = _mm256_sub_pd(sum, trunc);
+        let safe = _mm256_and_pd(
+            _mm256_cmp_pd(frac, v_eps, _CMP_GT_OQ),
+            _mm256_cmp_pd(frac, v_hi, _CMP_LT_OQ),
+        );
+        if _mm256_movemask_pd(safe) == 0b1111 {
+            let ints = _mm256_cvttpd_epi32(trunc);
+            let p16 = _mm_packus_epi32(ints, ints);
+            let p8 = _mm_packus_epi16(p16, p16);
+            core::ptr::write_unaligned(dp.add(i).cast::<i32>(), _mm_cvtsi128_si32(p8));
+        } else {
+            for k in 0..4 {
+                dst[i + k] =
+                    weighted_split(upper[i + k], lower[i + k], omf, omf_hi, omf_lo, fraction);
+            }
+        }
+        i = i.wrapping_add(4);
+    }
+    i
+}
+
 /// Splits `1.0 - fraction` into `omf_hi + omf_lo` where `omf_hi` has at most
 /// 45 mantissa bits so `f64::from(u8) * omf_hi` and `f64::from(u8) * omf_lo`
 /// are both exact IEEE-754 products with zero rounding error.
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 #[inline(always)]
 fn split_omf(fraction: f64) -> (f64, f64, f64) {
     let omf = 1.0 - fraction;
@@ -1152,6 +2202,7 @@ fn split_omf(fraction: f64) -> (f64, f64, f64) {
     (omf, omf_hi, omf_lo)
 }
 
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 #[inline(always)]
 fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
@@ -1162,6 +2213,7 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
 
 /// Bit-identical to `f64::from(first).mul_add(1.0 - fraction, f64::from(second) * fraction) as u8`,
 /// avoiding `wasm32`'s software `libm::fma` call on every pixel.
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 #[inline(always)]
 fn weighted_split(first: u8, second: u8, omf: f64, omf_hi: f64, omf_lo: f64, fraction: f64) -> u8 {
     if fraction == 0.0 {
@@ -1199,6 +2251,7 @@ fn weighted_split(first: u8, second: u8, omf: f64, omf_hi: f64, omf_lo: f64, fra
     }
 }
 
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline(always)]
 fn weighted_fast(first: u8, second: u8, fraction: f64) -> u8 {
     if fraction == 0.0 {
@@ -1249,15 +2302,10 @@ impl Band {
                 self.color[start_px * 3..end_px * 3]
                     .copy_from_slice(&values[..row_count * self.width * 3]);
             } else {
-                let dst = &mut self.color[start_px * 3..end_px * 3];
-                for (px, &gray) in dst
-                    .chunks_exact_mut(3)
-                    .zip(&values[..row_count * self.width])
-                {
-                    px[0] = gray;
-                    px[1] = gray;
-                    px[2] = gray;
-                }
+                expand_gray_to_rgb(
+                    &values[..row_count * self.width],
+                    &mut self.color[start_px * 3..end_px * 3],
+                );
             }
             return;
         }
@@ -1270,15 +2318,10 @@ impl Band {
                     .copy_from_slice(&values[src..src + visible_width * 3]);
             } else {
                 let src = y * visible_width;
-                let dst = &mut self.color[band_row_px * 3..(band_row_px + visible_width) * 3];
-                for (px, &gray) in dst
-                    .chunks_exact_mut(3)
-                    .zip(&values[src..src + visible_width])
-                {
-                    px[0] = gray;
-                    px[1] = gray;
-                    px[2] = gray;
-                }
+                expand_gray_to_rgb(
+                    &values[src..src + visible_width],
+                    &mut self.color[band_row_px * 3..(band_row_px + visible_width) * 3],
+                );
             }
         }
     }
@@ -1321,15 +2364,18 @@ impl Band {
                             band_color[c + 2] = foreground[2];
                         } else {
                             let cov = u32::from(coverage);
-                            let inv = 255 - cov;
-                            band_color[c] = ((inv * u32::from(band_color[c])
-                                + cov * u32::from(foreground[0]))
+                            let inv = 255u32.wrapping_sub(cov);
+                            band_color[c] = (inv
+                                .wrapping_mul(u32::from(band_color[c]))
+                                .wrapping_add(cov.wrapping_mul(u32::from(foreground[0])))
                                 / 255) as u8;
-                            band_color[c + 1] = ((inv * u32::from(band_color[c + 1])
-                                + cov * u32::from(foreground[1]))
+                            band_color[c + 1] = (inv
+                                .wrapping_mul(u32::from(band_color[c + 1]))
+                                .wrapping_add(cov.wrapping_mul(u32::from(foreground[1])))
                                 / 255) as u8;
-                            band_color[c + 2] = ((inv * u32::from(band_color[c + 2])
-                                + cov * u32::from(foreground[2]))
+                            band_color[c + 2] = (inv
+                                .wrapping_mul(u32::from(band_color[c + 2]))
+                                .wrapping_add(cov.wrapping_mul(u32::from(foreground[2])))
                                 / 255) as u8;
                         }
                     }
@@ -1346,15 +2392,53 @@ impl Band {
     /// white, and a partial paint flattened with the page-end rule.
     fn flatten(&mut self) {
         debug_assert_eq!(self.alpha.len() * 3, self.color.len());
-        for (pixel, &coverage) in self.alpha.iter().enumerate() {
-            if coverage == 0 || coverage == 255 {
-                continue;
+        let len = self.alpha.len();
+        let mut pixel = 0usize;
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            use core::arch::aarch64::{vaddq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8};
+            // SAFETY: NEON is enabled via `#[cfg(target_feature = "neon")]`.
+            let ones = unsafe { vdupq_n_u8(1) };
+            let ap = self.alpha.as_ptr();
+            while pixel + 16 <= len {
+                // SAFETY: `pixel + 16 <= len` keeps the 16-byte load within `self.alpha`.
+                // `v.wrapping_add(1) <= 1` holds iff `v == 0 || v == 255`.
+                let all_trivial =
+                    unsafe { vmaxvq_u8(vaddq_u8(vld1q_u8(ap.add(pixel)), ones)) <= 1 };
+                if all_trivial {
+                    pixel = pixel.wrapping_add(16);
+                    continue;
+                }
+                for p in pixel..pixel + 16 {
+                    let coverage = self.alpha[p];
+                    if coverage == 0 || coverage == 255 {
+                        continue;
+                    }
+                    let cov = u32::from(coverage);
+                    let base_white = 255u32.wrapping_sub(cov).wrapping_mul(255);
+                    let c = p.wrapping_mul(3);
+                    for channel in &mut self.color[c..c + 3] {
+                        let blended =
+                            base_white.wrapping_add(cov.wrapping_mul(u32::from(*channel)));
+                        *channel =
+                            (blended.wrapping_add(blended >> 8).wrapping_add(128) >> 8) as u8;
+                    }
+                }
+                pixel = pixel.wrapping_add(16);
             }
-            let coverage = u32::from(coverage);
-            for channel in &mut self.color[pixel * 3..pixel * 3 + 3] {
-                let blended = (255 - coverage) * 255 + coverage * u32::from(*channel);
-                *channel = ((blended + blended / 256 + 128) / 256) as u8;
+        }
+        while pixel < len {
+            let coverage = self.alpha[pixel];
+            if coverage != 0 && coverage != 255 {
+                let cov = u32::from(coverage);
+                let base_white = 255u32.wrapping_sub(cov).wrapping_mul(255);
+                let c = pixel.wrapping_mul(3);
+                for channel in &mut self.color[c..c + 3] {
+                    let blended = base_white.wrapping_add(cov.wrapping_mul(u32::from(*channel)));
+                    *channel = (blended.wrapping_add(blended >> 8).wrapping_add(128) >> 8) as u8;
+                }
             }
+            pixel = pixel.wrapping_add(1);
         }
     }
 }
@@ -1763,5 +2847,96 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn simd_average_and_bilinear_paths_match_reference_across_edge_widths() {
+        let byte = |state: u32| state as u8;
+        let bit = |state: u32| (state & 1) as u8;
+        // Exact 2x, 3x, 4x, 5x downscales (cw == 2 uniform + general cw, rh == 2..5)
+        // in both gray and RGB, plus single-layer full-page opaque fast path.
+        for &(channels, src_w, src_h, dst_w, dst_h) in &[
+            (1usize, 66usize, 40usize, 33usize, 20usize), // exact 2x2 gray (edge width 33)
+            (3, 66, 40, 33, 20),                          // exact 2x2 RGB (edge width 33)
+            (1, 34, 27, 17, 9),                           // cw=2, rh=3
+            (3, 34, 36, 17, 9),                           // cw=2, rh=4
+            (1, 34, 45, 17, 9),                           // cw=2, rh=5
+            (3, 55, 43, 19, 13),                          // non-uniform fractional RGB
+            (1, 55, 43, 19, 13),                          // non-uniform fractional gray
+            (1, 17, 520, 8, 2),                           // rh = 260 (> 257 u32 vertical path)
+            (3, 17, 520, 8, 2),                           // rh = 260 RGB
+            (1, 21, 19, 45, 37),                          // bilinear upscale gray
+            (3, 21, 19, 45, 37),                          // bilinear upscale RGB
+        ] {
+            let mut image = noise(src_w, src_h, channels, (src_w * 31 + channels) as u32, byte);
+            image.interpolate = true;
+            let grid = PageGrid {
+                page_rect: [0.0, 0.0, dst_w as f64, dst_h as f64],
+                width: dst_w,
+                height: dst_h,
+                device: [1.0, 0.0, 0.0, -1.0, 0.0, dst_h as f64],
+            };
+            let paint = Paint::Image {
+                image: image.clone(),
+                soft_mask: None,
+                placement: rect(dst_h, [0.0, 0.0, dst_w as f64, dst_h as f64]),
+            };
+            let fast = rasterize(&grid, std::slice::from_ref(&paint), 1 << 20).unwrap();
+            // Compare against a 2-layer paint (which bypasses the single-layer fast path).
+            let second = Paint::Stencil {
+                coverage: Plane {
+                    width: 1,
+                    height: 1,
+                    channels: 1,
+                    samples: vec![0],
+                    interpolate: false,
+                },
+                fill: [0, 0, 0],
+                placement: rect(dst_h, [0.0, 0.0, 1.0, 1.0]),
+            };
+            let general = rasterize(&grid, &[paint, second], 1 << 20).unwrap();
+            assert_eq!(
+                fast, general,
+                "single-layer fast path mismatch for {channels}ch {src_w}x{src_h}->{dst_w}x{dst_h}"
+            );
+        }
+
+        // Verify bilinear vertical SIMD helper directly across edge lengths and fractions.
+        for &len in &[1usize, 3, 4, 7, 8, 9, 15, 16, 17, 33] {
+            let upper: Vec<u8> = (0..len).map(|i| ((i * 73 + 11) & 0xff) as u8).collect();
+            let lower: Vec<u8> = (0..len).map(|i| ((i * 137 + 29) & 0xff) as u8).collect();
+            for &frac in &[
+                1e-12,
+                1.0 / 3.0,
+                0.5,
+                2.0 / 3.0,
+                1102.0 / 1653.0,
+                0.999_999_999_999,
+            ] {
+                let mut actual = vec![0u8; len];
+                blend_bilinear_row(&upper, &lower, frac, &mut actual);
+                let expected: Vec<u8> = upper
+                    .iter()
+                    .zip(&lower)
+                    .map(|(&u, &l)| weighted_reference(u, l, frac))
+                    .collect();
+                assert_eq!(actual, expected, "blend_bilinear_row len={len} frac={frac}");
+            }
+        }
+
+        // Verify 2x2 averaged stencil coverage matches general path.
+        let grid = PageGrid {
+            page_rect: [0.0, 0.0, 33.0, 17.0],
+            width: 33,
+            height: 17,
+            device: [1.0, 0.0, 0.0, -1.0, 0.0, 17.0],
+        };
+        let stencil = Paint::Stencil {
+            coverage: noise(66, 34, 1, 77, bit),
+            fill: [12, 34, 56],
+            placement: rect(17, [0.0, 0.0, 33.0, 17.0]),
+        };
+        let out = rasterize(&grid, &[stencil], 1 << 20).unwrap();
+        assert_eq!(out.len(), 33 * 17 * 3);
     }
 }

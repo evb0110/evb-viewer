@@ -103,9 +103,6 @@ impl ComponentMap {
         let total_runs = runs.len();
         let _ = u32::try_from(total_runs).expect("component map contains more than u32::MAX runs");
         let mut parents: Vec<u32> = (0..total_runs as u32).collect();
-        for (idx, run) in runs.iter_mut().enumerate() {
-            run.label = (idx as u32).wrapping_add(1);
-        }
 
         for y in 1..height {
             let previous_start = row_offsets[y - 1];
@@ -117,7 +114,7 @@ impl ComponentMap {
                 for current in row_start..row_end {
                     let cur_start = runs[current].start;
                     let cur_end = runs[current].end;
-                    let cur_node = runs[current].label.wrapping_sub(1);
+                    let cur_node = current as u32;
                     // Half-open [a, b) and [c, d) runs are 8-connected across
                     // adjacent rows when c <= b and a <= d. Equality is the
                     // one-pixel horizontal offset of a diagonal contact.
@@ -126,11 +123,7 @@ impl ComponentMap {
                     }
                     let mut candidate = previous;
                     while candidate < previous_end && runs[candidate].start <= cur_end {
-                        union(
-                            &mut parents,
-                            cur_node,
-                            runs[candidate].label.wrapping_sub(1),
-                        );
+                        union(&mut parents, cur_node, candidate as u32);
                         candidate = candidate.wrapping_add(1);
                     }
                 }
@@ -139,10 +132,13 @@ impl ComponentMap {
 
         let mut root_labels = vec![0u32; parents.len()];
         let mut components = Vec::<Component>::new();
-        for y in 0..image.height() {
-            for stored_run in &mut runs[row_offsets[y]..row_offsets[y + 1]] {
-                let run = *stored_run;
-                let root = find(&mut parents, run.label.wrapping_sub(1)) as usize;
+        for y in 0..height {
+            let row_start = row_offsets[y];
+            let row_end = row_offsets[y + 1];
+            for (offset, stored_run) in runs[row_start..row_end].iter_mut().enumerate() {
+                let run_start = stored_run.start as usize;
+                let run_end = stored_run.end as usize;
+                let root = find(&mut parents, row_start.wrapping_add(offset) as u32) as usize;
                 let label = if root_labels[root] == 0 {
                     let label = u32::try_from(components.len().wrapping_add(1))
                         .expect("component map contains more than u32::MAX components");
@@ -150,9 +146,9 @@ impl ComponentMap {
                     components.push(Component {
                         label,
                         area: 0,
-                        left: run.start as usize,
+                        left: run_start,
                         top: y,
-                        right: (run.end as usize).wrapping_sub(1),
+                        right: run_end.wrapping_sub(1),
                         bottom: y,
                     });
                     label
@@ -161,11 +157,8 @@ impl ComponentMap {
                 };
                 stored_run.label = label;
                 let component = &mut components[(label as usize).wrapping_sub(1)];
-                component.area = component
-                    .area
-                    .wrapping_add(run.end.wrapping_sub(run.start) as usize);
-                let run_start = run.start as usize;
-                let run_right = (run.end as usize).wrapping_sub(1);
+                component.area = component.area.wrapping_add(run_end.wrapping_sub(run_start));
+                let run_right = run_end.wrapping_sub(1);
                 if run_start < component.left {
                     component.left = run_start;
                 }
@@ -755,56 +748,134 @@ impl ComponentMap {
 
 fn extract_row_runs(words: &[u32], width: u32, runs: &mut Vec<Run>) {
     let width_usize = width as usize;
+    let full_words = (width_usize >> 5).min(words.len());
     let mut prev_end = u32::MAX;
-    for (word_index, &source_word) in words.iter().enumerate() {
-        if source_word == 0 {
+    let mut word_index = 0usize;
+    while word_index + 4 <= full_words {
+        if (words[word_index]
+            | words[word_index + 1]
+            | words[word_index + 2]
+            | words[word_index + 3])
+            == 0
+        {
+            word_index = word_index.wrapping_add(4);
             continue;
         }
-        let base = word_index << 5;
-        let valid_bits = width_usize.saturating_sub(base).min(32);
-        if source_word == u32::MAX {
-            let start = base as u32;
-            let end = (base + valid_bits) as u32;
-            if prev_end == start {
-                runs.last_mut().unwrap().end = end;
-            } else {
-                runs.push(Run {
-                    start,
-                    end,
-                    label: 0,
-                });
+        let end_chunk = word_index.wrapping_add(4);
+        while word_index < end_chunk {
+            let source_word = words[word_index];
+            if source_word != 0 {
+                let base = (word_index << 5) as u32;
+                if source_word == u32::MAX {
+                    let end = base.wrapping_add(32);
+                    if prev_end == base {
+                        runs.last_mut().unwrap().end = end;
+                    } else {
+                        runs.push(Run {
+                            start: base,
+                            end,
+                            label: 0,
+                        });
+                    }
+                    prev_end = end;
+                } else {
+                    let mut word = source_word;
+                    let mut consumed = 0u32;
+                    while word != 0 {
+                        let zeros = word.leading_zeros();
+                        consumed = consumed.wrapping_add(zeros);
+                        word <<= zeros;
+                        let ones = word.leading_ones();
+                        let start = base.wrapping_add(consumed);
+                        let end = start.wrapping_add(ones);
+                        if prev_end == start {
+                            runs.last_mut().unwrap().end = end;
+                        } else {
+                            runs.push(Run {
+                                start,
+                                end,
+                                label: 0,
+                            });
+                        }
+                        prev_end = end;
+                        consumed = consumed.wrapping_add(ones);
+                        word <<= ones;
+                    }
+                }
             }
-            prev_end = end;
-            continue;
+            word_index = word_index.wrapping_add(1);
         }
-        let mut word = source_word;
-        let mut consumed = 0usize;
-        while word != 0 && consumed < valid_bits {
-            let zeros = word.leading_zeros() as usize;
-            let rem = valid_bits - consumed;
-            if zeros >= rem {
-                break;
-            }
-            consumed = consumed.wrapping_add(zeros);
-            word <<= zeros;
-            let ones = (word.leading_ones() as usize).min(valid_bits - consumed);
-            let start = (base + consumed) as u32;
-            let end = (base + consumed + ones) as u32;
-            if prev_end == start {
-                runs.last_mut().unwrap().end = end;
+    }
+    while word_index < full_words {
+        let source_word = words[word_index];
+        if source_word != 0 {
+            let base = (word_index << 5) as u32;
+            if source_word == u32::MAX {
+                let end = base.wrapping_add(32);
+                if prev_end == base {
+                    runs.last_mut().unwrap().end = end;
+                } else {
+                    runs.push(Run {
+                        start: base,
+                        end,
+                        label: 0,
+                    });
+                }
+                prev_end = end;
             } else {
-                runs.push(Run {
-                    start,
-                    end,
-                    label: 0,
-                });
+                let mut word = source_word;
+                let mut consumed = 0u32;
+                while word != 0 {
+                    let zeros = word.leading_zeros();
+                    consumed = consumed.wrapping_add(zeros);
+                    word <<= zeros;
+                    let ones = word.leading_ones();
+                    let start = base.wrapping_add(consumed);
+                    let end = start.wrapping_add(ones);
+                    if prev_end == start {
+                        runs.last_mut().unwrap().end = end;
+                    } else {
+                        runs.push(Run {
+                            start,
+                            end,
+                            label: 0,
+                        });
+                    }
+                    prev_end = end;
+                    consumed = consumed.wrapping_add(ones);
+                    word <<= ones;
+                }
             }
-            prev_end = end;
-            consumed = consumed.wrapping_add(ones);
-            if ones == 32 {
-                break;
+        }
+        word_index = word_index.wrapping_add(1);
+    }
+    let rem_bits = width_usize & 31;
+    if rem_bits != 0 && full_words < words.len() {
+        let valid_mask = !0u32 << (32 - rem_bits);
+        let mut word = words[full_words] & valid_mask;
+        if word != 0 {
+            let base = (full_words << 5) as u32;
+            let mut consumed = 0u32;
+            while word != 0 {
+                let zeros = word.leading_zeros();
+                consumed = consumed.wrapping_add(zeros);
+                word <<= zeros;
+                let ones = word.leading_ones();
+                let start = base.wrapping_add(consumed);
+                let end = start.wrapping_add(ones);
+                if prev_end == start {
+                    runs.last_mut().unwrap().end = end;
+                } else {
+                    runs.push(Run {
+                        start,
+                        end,
+                        label: 0,
+                    });
+                }
+                prev_end = end;
+                consumed = consumed.wrapping_add(ones);
+                word <<= ones;
             }
-            word <<= ones;
         }
     }
 }
