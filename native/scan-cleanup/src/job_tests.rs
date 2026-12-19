@@ -1435,3 +1435,16 @@ fn l7_ocr_clean_parity_scenarios() {
         );
     }
 }
+
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+#[test]
+fn a_single_page_only_limits_nested_parallel_work_when_throttled() {
+    // Even on a single-core test host, give the outer job two Rayon workers.
+    let outer = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    outer.install(|| {
+        let mut pool = PagePool::default();
+        let page = |()| scan_primitives::parallel::current_num_threads();
+        assert_eq!(pool.map(vec![()], true, page).unwrap(), [1]);
+        assert_eq!(pool.map(vec![()], false, page).unwrap(), [2]);
+    });
+}

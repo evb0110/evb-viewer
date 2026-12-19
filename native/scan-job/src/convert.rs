@@ -840,6 +840,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let mut per_page_stream_sizes = vec![];
     let mut warnings = crate::warnings::Warnings::default();
     let mut done = 0;
+    let mut pool = job::PagePool::default();
     for window in pages.chunks(WINDOW) {
         let lossless =
             options.settings["preserveOriginalQuality"] == true && options.preview.is_none();
@@ -1047,17 +1048,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 let batch_end = pos + batch.len();
                 let export_workers = if render_count > 1 { 1 } else { workers };
                 let batch_canvas = conversion.canvas;
-                let outcomes = job::par_map_results(batch, |item| match item {
-                    BatchWork::Ready { key, receipt } => Ok(RenderedPageOutput {
-                        key,
-                        receipt,
-                        leaf_files: Vec::new(),
-                        diagnostic_masks: Vec::new(),
-                    }),
-                    BatchWork::Render(prepared) => {
-                        render_and_export_page(prepared, options, batch_canvas, export_workers)
-                    }
-                })?;
+                let single_worker = workers == 1 && render_count > 0;
+                let outcomes = pool
+                    .map(batch, single_worker, |item| match item {
+                        BatchWork::Ready { key, receipt } => Ok(RenderedPageOutput {
+                            key,
+                            receipt,
+                            leaf_files: Vec::new(),
+                            diagnostic_masks: Vec::new(),
+                        }),
+                        BatchWork::Render(prepared) => {
+                            render_and_export_page(prepared, options, batch_canvas, export_workers)
+                        }
+                    })?
+                    .into_iter()
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
                 for (p, outcome) in window[pos..batch_end].iter().zip(outcomes) {
                     for (file, pdf) in outcome.leaf_files {
                         host.checkpoint(&file, &pdf)?;

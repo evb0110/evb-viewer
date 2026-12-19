@@ -1375,7 +1375,7 @@ fn b4_matched_size_review_emitted_for_detection_and_base_preview(
 }
 
 #[test]
-fn convert_honors_a_lowered_worker_limit_after_the_current_batch(
+fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
     use std::cell::{Cell, RefCell};
@@ -1384,6 +1384,20 @@ fn convert_honors_a_lowered_worker_limit_after_the_current_batch(
         files: Files,
         completed: Cell<u32>,
         admissions: RefCell<Vec<(u32, u32)>>,
+    }
+
+    // Detection checkpoints use zero-based source indices, conversion uses page numbers.
+    fn checkpoint_page(name: &str) -> Option<u32> {
+        if let Some(page) = name.strip_prefix("page-") {
+            return page.parse().ok();
+        }
+        let index: u32 = name
+            .strip_prefix("analysis-")?
+            .split('-')
+            .nth(1)?
+            .parse()
+            .ok()?;
+        Some(index + 1)
     }
 
     impl Host for ThrottledHost {
@@ -1397,16 +1411,16 @@ fn convert_honors_a_lowered_worker_limit_after_the_current_batch(
             self.files.create(name)
         }
         fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
-            if let Some(page) = name.strip_prefix("page-") {
+            if let Some(page) = checkpoint_page(name) {
                 self.admissions
                     .borrow_mut()
-                    .push((page.parse().unwrap(), self.completed.get()));
+                    .push((page, self.completed.get()));
             }
             self.files.scratch(name)
         }
         fn checkpoint(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
             self.files.checkpoint(name, bytes)?;
-            if name.starts_with("page-") {
+            if checkpoint_page(name).is_some() {
                 self.completed.set(self.completed.get() + 1);
             }
             Ok(())
@@ -1472,6 +1486,28 @@ fn convert_honors_a_lowered_worker_limit_after_the_current_batch(
         "normalizeIllumination": false,
         "pageOverrides": {}
     });
+    // Fresh lookups must see each preceding page on disk once the first batch drains.
+    let expected = [
+        (1, 0),
+        (2, 0),
+        (3, 0),
+        (4, 0),
+        (5, 4),
+        (6, 5),
+        (7, 6),
+        (8, 7),
+    ];
+    let detected = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    assert_eq!(detected.page_count, 8);
+    assert_eq!(host.admissions.take(), expected, "detection");
+    host.completed.set(0);
+    host.rename("output", "records")?;
+
     let report = convert(
         &host,
         &ConvertOptions {
@@ -1483,22 +1519,7 @@ fn convert_honors_a_lowered_worker_limit_after_the_current_batch(
     fs::remove_dir_all(dir)?;
     assert_eq!(report.summary.unwrap().output_pages, 8);
     assert_eq!(report.output_mappings.len(), 8);
-    // Record how many pages were on disk at the first lookup of each fresh page.
-    // The first four can overlap. From page five onwards the preceding page must be saved.
-    let admissions = host.admissions.into_inner();
-    assert_eq!(
-        admissions,
-        [
-            (1, 0),
-            (2, 0),
-            (3, 0),
-            (4, 0),
-            (5, 4),
-            (6, 5),
-            (7, 6),
-            (8, 7)
-        ]
-    );
+    assert_eq!(host.admissions.into_inner(), expected, "conversion");
     Ok(())
 }
 

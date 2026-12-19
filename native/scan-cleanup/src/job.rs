@@ -16,7 +16,7 @@ use crate::{io::raster, CleanupOptions};
 use evb_native_support::{
     bounded_io::deserialize_json_slice, job::Host, NativeError, NativeErrorCode,
 };
-use scan_primitives::parallel::prelude::*;
+use scan_primitives::parallel::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use scan_primitives::GrayImage;
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
@@ -82,6 +82,7 @@ pub fn analyze(
     };
     let mut analyses = Vec::new();
     let mut completed = 0;
+    let mut pool = PagePool::default();
     loop {
         match next_analysis_step(&doc, &analyses)? {
             AnalysisStep::Finished(results) => {
@@ -91,9 +92,9 @@ pub fn analyze(
                     .collect()
             }
             AnalysisStep::Analyze(jobs) => {
-                let concurrency = host.workers().clamp(1, 8);
                 let mut iter = jobs.into_iter().peekable();
                 while iter.peek().is_some() {
+                    let concurrency = host.workers().clamp(1, 8);
                     let batch: Vec<_> = iter.by_ref().take(concurrency).collect();
                     enum Prepared {
                         Ready(Option<Box<PageResultMetadata>>),
@@ -189,11 +190,9 @@ pub fn analyze(
                             }
                         }
                     };
-                    let results: Vec<_> = if prepared.len() > 1 {
-                        prepared.into_par_iter().map(classify_one).collect()
-                    } else {
-                        prepared.into_iter().map(classify_one).collect()
-                    };
+                    let single_worker = concurrency == 1
+                        && matches!(prepared.first(), Some(Prepared::Classify { .. }));
+                    let results = pool.map(prepared, single_worker, classify_one)?;
                     for (job, outcome) in batch.into_iter().zip(results) {
                         let (checkpoint_key, metadata) = outcome?;
                         if let (Some(key), Some(m)) = (checkpoint_key, metadata.as_ref()) {
@@ -341,21 +340,37 @@ pub fn render(
     }
     Ok((serde_json::to_value(metadata)?, result))
 }
-/// Executes `op` over `items` on the shared parallel pool (or sequentially on
-/// single-threaded targets / single-item batches) while preserving item order.
-pub fn par_map_results<T, R, E, F>(items: Vec<T>, op: F) -> Result<Vec<R>, E>
-where
-    T: Send,
-    R: Send,
-    E: Send,
-    F: Fn(T) -> Result<R, E> + Sync + Send,
-{
-    let outcomes: Vec<Result<R, E>> = if items.len() > 1 {
-        items.into_par_iter().map(op).collect()
-    } else {
-        items.into_iter().map(op).collect()
-    };
-    outcomes.into_iter().collect()
+
+/// A page can start parallel image operations even when it runs alone.
+/// Isolate those operations only when the host limits the job to one worker.
+#[derive(Default)]
+pub struct PagePool(Option<ThreadPool>);
+
+impl PagePool {
+    pub fn map<T: Send, R: Send>(
+        &mut self,
+        items: Vec<T>,
+        single_worker: bool,
+        op: impl Fn(T) -> R + Sync + Send,
+    ) -> ResultJob<Vec<R>> {
+        if single_worker {
+            let pool = match &self.0 {
+                Some(pool) => pool,
+                None => self.0.insert(
+                    ThreadPoolBuilder::new()
+                        .num_threads(1)
+                        .thread_name(|_| "evb-scan-one".into())
+                        .build()?,
+                ),
+            };
+            return Ok(pool.install(|| items.into_iter().map(op).collect()));
+        }
+        if items.len() > 1 {
+            Ok(items.into_par_iter().map(op).collect())
+        } else {
+            Ok(items.into_iter().map(op).collect())
+        }
+    }
 }
 
 fn invalid(message: impl Into<String>) -> NativeError {
