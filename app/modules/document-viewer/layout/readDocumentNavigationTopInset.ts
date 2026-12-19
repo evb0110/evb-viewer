@@ -3,6 +3,6 @@ export function readDocumentNavigationTopInset(viewport: HTMLElement | null) {
     if (!viewport) {
         return 0;
     }
-    const value = Number.parseFloat(viewport.ownerDocument.defaultView?.getComputedStyle(viewport).scrollPaddingBlockStart ?? '');
+    const value = Number.parseFloat(viewport.ownerDocument?.defaultView?.getComputedStyle(viewport).scrollPaddingBlockStart ?? '');
     return Number.isFinite(value) ? Math.max(0, Math.min(value, viewport.clientHeight)) : 0;
 }

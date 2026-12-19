@@ -13,6 +13,7 @@ import {
     getLayoutPageWidth,
     getLayoutRowHeight,
     getLayoutRowTop as getResolvedLayoutRowTop,
+    readDocumentNavigationTopInset,
 } from '@app/modules/document-viewer/public';
 
 interface IVisiblePageMetrics {
@@ -193,8 +194,9 @@ export function getViewportVisibilityFromLayout(
 }
 
 function collectVisiblePageMetrics(container: HTMLElement): IVisiblePageMetrics {
-    const viewportTop = container.scrollTop;
-    const viewportBottom = viewportTop + container.clientHeight;
+    const topInset = readDocumentNavigationTopInset(container);
+    const viewportTop = container.scrollTop + topInset;
+    const viewportBottom = container.scrollTop + container.clientHeight;
     const viewportLeft = container.scrollLeft;
     const viewportRight = viewportLeft + container.clientWidth;
     const pageContainers = container.querySelectorAll<HTMLElement>('.page_container');

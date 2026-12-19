@@ -52,6 +52,47 @@ describe('getViewportVisibilityFromDom', () => {
             mostVisiblePage: 2,
         });
     });
+
+    it('excludes a preceding page fully occluded behind scrollPaddingBlockStart', () => {
+        const topInset = 90;
+        const pages = [
+            createPageElement({
+                height: 600,
+                left: 0,
+                page: 1,
+                top: topInset + 20,
+                width: 380,
+            }),
+            createPageElement({
+                height: 600,
+                left: 0,
+                page: 2,
+                top: topInset + 640,
+                width: 380,
+            }),
+        ];
+        // Positioned on page 2 with topbar clearance: page 1 bottom (710) == scrollTop (620) + topInset (90).
+        const container = Object.assign(Object.create(null), {
+            clientHeight: 800,
+            clientWidth: 400,
+            ownerDocument: {
+                defaultView: {
+                    getComputedStyle: () => ({ scrollPaddingBlockStart: `${topInset}px` }),
+                },
+            },
+            querySelectorAll: vi.fn(() => pages),
+            scrollLeft: 0,
+            scrollTop: 620,
+        });
+
+        expect(getViewportVisibilityFromDom(container, 2)).toEqual({
+            range: {
+                start: 2,
+                end: 2,
+            },
+            mostVisiblePage: 2,
+        });
+    });
 });
 
 /** The visibility a viewport reports against the layout it was given last. */

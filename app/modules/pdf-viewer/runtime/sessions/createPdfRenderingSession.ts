@@ -957,6 +957,15 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             totalPages: documentSession.numPages.value,
             explicitPages: renderOptions.rasterDemandPages,
         }).map(toPageNumber);
+        const destinationPage = viewport.demand.value.destinationPage;
+        const anchorStart =
+            destinationPage !== null && destinationPage >= range.start && destinationPage <= range.end ? destinationPage : range.start;
+        const resolveJobOrdinal = (pageNumber: TPageNumber, visible: boolean, distance: number) =>
+            visible
+                ? pageNumber >= anchorStart
+                    ? pageNumber - anchorStart
+                    : range.end - anchorStart + 1 + (anchorStart - pageNumber)
+                : distance;
         for (const pageNumber of pageNumbers) {
             if (isAwaitingRotationRevision(pageNumber)) {
                 continue;
@@ -995,7 +1004,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 wantedJob!.demand = {
                     ...wantedJob!.demand,
                     lane,
-                    ordinal: visible ? pageNumber - range.start : distance,
+                    ordinal: resolveJobOrdinal(pageNumber, visible, distance),
                 };
                 pageResources.want(pageNumber, wantedJob);
                 jobs.push(wantedJob!);
@@ -1075,7 +1084,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     retainedShown?.demand.estimatedPixels ??
                     (backdrop ? Math.min(effectiveMaxPixels, backdrop.width * backdrop.height) : boundedDimensions.pixels),
                 lane,
-                ordinal: visible ? pageNumber - range.start : distance,
+                ordinal: resolveJobOrdinal(pageNumber, visible, distance),
                 pageNumber,
                 renderKey:
                     retainedJob?.demand.renderKey ?? retainedShown?.demand.renderKey ?? `${rasterIdentity}:${String(scale)}:${requestId}`,
@@ -1195,7 +1204,14 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                       )
                 : [];
         const jobs = [
-            ...[...residentJobs, ...preservedRenderedJobs].filter(
+            ...residentJobs.filter(
+                (job) =>
+                    !renderOptions.retainOnlyCurrentResidentRaster ||
+                    job.rasterState === 'current' ||
+                    job.demand.lane === 'viewport-visible' ||
+                    (job.rasterState === 'in-flight' && job.demand.lane === 'navigation-target'),
+            ),
+            ...preservedRenderedJobs.filter(
                 (job) =>
                     !renderOptions.retainOnlyCurrentResidentRaster ||
                     job.rasterState === 'current' ||

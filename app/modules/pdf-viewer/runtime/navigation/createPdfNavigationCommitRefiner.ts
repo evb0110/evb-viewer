@@ -6,7 +6,7 @@ import {
     resolveTextAnchorRect,
     type IResolvedPdfNavigationTarget,
 } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
-import { readDocumentNavigationTopInset, type IPdfSemanticAnchor, type IPdfViewportGeometry } from '@app/modules/document-viewer/public';
+import type { IPdfSemanticAnchor, IPdfViewportGeometry } from '@app/modules/document-viewer/public';
 import type { IPdfViewportIntent } from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
@@ -65,12 +65,7 @@ export function createPdfNavigationCommitRefiner(options: ICreatePdfNavigationCo
                 };
             });
         }
-        const rawAnchor = resolvePdfNavigationAnchor(request, resolved, snapshot);
-        const keepReadingPoint = request.target.kind === 'page' && request.target.anchor !== undefined;
-        const anchor =
-            rawAnchor.affinity === 'start' && rawAnchor.viewportYFraction === 0 && !keepReadingPoint && container.clientHeight
-                ? { ...rawAnchor, viewportYFraction: readDocumentNavigationTopInset(container) / container.clientHeight }
-                : rawAnchor;
+        const anchor = resolvePdfNavigationAnchor(request, resolved, snapshot);
         // Navigation layout estimates are enough to mount the target row.
         // Once that row exists, its physical position is the authority.
         // Long scanned PDFs can accumulate several pages of error between
