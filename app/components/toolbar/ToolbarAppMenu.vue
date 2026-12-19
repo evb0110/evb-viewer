@@ -1,64 +1,33 @@
 <template>
-    <nav
+    <Teleport
+        defer
         v-if="isBrowserRuntime"
-        class="app-menu-bar"
-        :aria-label="t('toolbar.appMenu')"
+        to="#editor-global-menubar-host"
+        :disabled="!showMenubar"
     >
-        <Teleport
-            v-if="isPortalMounted"
-            to="body"
-        >
-            <div :data-text-edit-menu="menuPortalId" />
-        </Teleport>
-        <button
-            v-if="isCompactViewport"
-            type="button"
-            data-text-edit-menu
-            :class="['app-menu-trigger', { 'is-open': menuOpen }]"
+        <nav
+            :class="{ 'app-menu-bar--wide': showMenubar }"
+            class="app-menu-bar"
             :aria-label="t('toolbar.appMenu')"
-            :aria-description="compactTabCount >= 2 ? t('mobile.openTabCount', { count: compactTabCount }) : undefined"
-            aria-haspopup="dialog"
-            :aria-expanded="menuOpen"
-            @pointerdown.capture="captureTextEditSource()"
-            @mousedown.prevent
-            @click="openCompactMenu"
         >
-            <AppIcon
-                name="i-ph-list"
-                class="app-menu-trigger-icon"
-            />
-            <span
-                v-if="isCompactViewport && compactTabCount >= 2"
-                class="compact-tab-count"
-                aria-hidden="true"
-                >{{ compactTabCount }}</span
+            <Teleport
+                v-if="isPortalMounted"
+                to="body"
             >
-            <span class="app-menu-trigger-label">{{ t('toolbar.appMenu') }}</span>
-            <AppIcon
-                name="i-ph-caret-down"
-                class="app-menu-trigger-chevron"
-            />
-        </button>
-        <AppDropdownMenu
-            v-else
-            v-model:open="menuOpen"
-            :modal="false"
-            :items="appMenuItems"
-            :content="menuContentOptions"
-            :portal="isPortalMounted ? menuPortalSelector : 'body'"
-            content-class="app-menu toolbar-menu-panel toolbar-menu-panel--sectioned"
-        >
+                <div :data-text-edit-menu="menuPortalId" />
+            </Teleport>
             <button
+                v-if="isCompactViewport"
                 type="button"
                 data-text-edit-menu
                 :class="['app-menu-trigger', { 'is-open': menuOpen }]"
-                :aria-label="
-                    compactTabCount >= 2 && isCompactViewport ? t('mobile.openTabCount', { count: compactTabCount }) : t('toolbar.appMenu')
-                "
-                aria-haspopup="menu"
+                :aria-label="t('toolbar.appMenu')"
+                :aria-description="compactTabCount >= 2 ? t('mobile.openTabCount', { count: compactTabCount }) : undefined"
+                aria-haspopup="dialog"
                 :aria-expanded="menuOpen"
                 @pointerdown.capture="captureTextEditSource()"
                 @mousedown.prevent
+                @click="openCompactMenu"
             >
                 <AppIcon
                     name="i-ph-list"
@@ -76,66 +45,98 @@
                     class="app-menu-trigger-chevron"
                 />
             </button>
-
-            <template #print-current-page-leading>
-                <PrintCurrentPageIcon class="app-menu-icon toolbar-menu-icon" />
-            </template>
-
-            <template #facing-first-single-leading>
-                <span class="app-menu-icon toolbar-menu-icon toolbar-menu-icon--facing-first-single">
-                    <AppIcon
-                        name="i-ph-book-open"
-                        class="toolbar-menu-icon"
-                    />
-                    <span
-                        class="toolbar-menu-icon-badge"
-                        aria-hidden="true"
-                        >1</span
-                    >
-                </span>
-            </template>
-
-            <template #item-trailing="{ item }">
-                <button
-                    v-if="getCompactTab(item)"
-                    type="button"
-                    class="compact-tab-close"
-                    :aria-label="`${t('menu.closeTab')}: ${getCompactTab(item)?.label}`"
-                    @pointerdown.stop
-                    @pointerup.stop
-                    @keydown.enter.stop
-                    @keydown.space.stop
-                    @click.stop.prevent="closeCompactTab(item)"
-                    ><AppIcon name="i-ph-x"
-                /></button>
-                <AppIcon
-                    v-else-if="hasMenuChildren(item)"
-                    name="i-ph-caret-right"
-                    class="app-menu-submenu-icon"
-                />
-                <span
-                    v-else-if="getMenuShortcut(item)"
-                    class="app-menu-shortcut toolbar-menu-shortcut"
+            <template v-else>
+                <AppDropdownMenu
+                    v-for="section in menuSections"
+                    :key="section.id"
+                    :open="menuOpen && activeSection === section.id"
+                    :modal="false"
+                    :items="section.items"
+                    :content="menuContentOptions"
+                    :portal="isPortalMounted ? menuPortalSelector : 'body'"
+                    content-class="app-menu toolbar-menu-panel toolbar-menu-panel--sectioned"
+                    @update:open="updateSection(section.id, $event)"
                 >
-                    {{ getMenuShortcut(item) }}
-                </span>
+                    <button
+                        type="button"
+                        data-text-edit-menu
+                        :class="['app-menu-trigger', { 'is-open': menuOpen && activeSection === section.id }]"
+                        :aria-label="section.label"
+                        aria-haspopup="menu"
+                        :aria-expanded="menuOpen && activeSection === section.id"
+                        @pointerdown.capture="captureTextEditSource()"
+                        @mousedown.prevent
+                        @keydown.left.prevent="moveTrigger($event, -1)"
+                        @keydown.right.prevent="moveTrigger($event, 1)"
+                    >
+                        <AppIcon
+                            v-if="!showMenubar"
+                            name="i-ph-list"
+                            class="app-menu-trigger-icon"
+                        />
+                        <span class="app-menu-trigger-label">{{ section.label }}</span>
+                        <AppIcon
+                            name="i-ph-caret-down"
+                            class="app-menu-trigger-chevron"
+                        />
+                    </button>
+
+                    <template #print-current-page-leading>
+                        <PrintCurrentPageIcon class="app-menu-icon toolbar-menu-icon" />
+                    </template>
+
+                    <template #facing-first-single-leading>
+                        <span class="app-menu-icon toolbar-menu-icon toolbar-menu-icon--facing-first-single">
+                            <AppIcon
+                                name="i-ph-book-open"
+                                class="toolbar-menu-icon"
+                            />
+                            <span
+                                class="toolbar-menu-icon-badge"
+                                aria-hidden="true"
+                                >1</span
+                            >
+                        </span>
+                    </template>
+
+                    <template #item-trailing="{ item }">
+                        <AppIcon
+                            v-if="hasMenuChildren(item)"
+                            name="i-ph-caret-right"
+                            class="app-menu-submenu-icon"
+                        />
+                        <span
+                            v-else-if="getMenuShortcut(item)"
+                            class="app-menu-shortcut toolbar-menu-shortcut"
+                        >
+                            {{ getMenuShortcut(item) }}
+                        </span>
+                    </template>
+                </AppDropdownMenu>
+                <ToolbarButton
+                    v-if="showMenubar"
+                    class="app-menu-settings"
+                    :icon="getReaderCommandToolbarIcon('settings')"
+                    :tooltip="t('toolbar.settings')"
+                    @click="emit('open-settings')"
+                />
             </template>
-        </AppDropdownMenu>
-        <CompactTaskMenu
-            v-if="isCompactViewport"
-            v-model:open="menuOpen"
-            :title="showRecent ? t('menu.openRecent') : t('toolbar.appMenu')"
-            :items="appMenuItems"
-            :close-tab-label="t('menu.closeTab')"
-            :can-go-back="showRecent"
-            @back="showRecent = false"
-            @close-tab="emit('close-tab', $event.paneId, $event.tabId)"
-        />
-    </nav>
+            <CompactTaskMenu
+                v-if="isCompactViewport"
+                v-model:open="menuOpen"
+                :title="showRecent ? t('menu.openRecent') : t('toolbar.appMenu')"
+                :items="appMenuItems"
+                :close-tab-label="t('menu.closeTab')"
+                :can-go-back="showRecent"
+                @back="showRecent = false"
+                @close-tab="emit('close-tab', $event.paneId, $event.tabId)"
+            />
+        </nav>
+    </Teleport>
 </template>
 
 <script setup lang="ts">
-import * as v from 'valibot';
+import ToolbarButton from '@app/components/ToolbarButton.vue';
 import CompactTaskMenu from '@app/components/toolbar/CompactTaskMenu.vue';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { useEventListener } from '@vueuse/core';
@@ -144,7 +145,7 @@ import { useShortcutLabels } from '@app/constants/shortcuts';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
-import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
+import { getReaderCommandMenuIcon, getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
 import { keepMovedFocus } from '@app/utils/menuFocus';
 import { resolveRendererAppVersion } from '@app/utils/appVersion';
@@ -175,6 +176,9 @@ interface IToolbarAppMenuSubmenuItem {
 }
 
 interface IProps {
+    wide: boolean;
+    fullscreenSupported: boolean;
+    isCapturingRegion: boolean;
     open: boolean;
     hasPdf: boolean;
     canPrint?: boolean;
@@ -198,6 +202,9 @@ interface IProps {
 }
 
 const {
+    wide,
+    fullscreenSupported,
+    isCapturingRegion,
     compactTabGroups = [],
     compactAppCommands,
     canExportDocx,
@@ -224,6 +231,8 @@ const {
 // menu has no event for them.
 const emit = defineEmits<{
     'update:open': [value: boolean];
+    'open-settings': [];
+    'toggle-fullscreen': [];
     'combine-files': [];
     'convert-to-pdf': [];
     'activate-tab': [paneId: string, tabId: string];
@@ -251,8 +260,8 @@ const isExportDocxCommandDisabled = computed(
 );
 const menuContentOptions = {
     side: 'bottom' as const,
-    align: 'start' as const,
-    sideOffset: 8,
+    align: 'end' as const,
+    sideOffset: 5,
     collisionPadding: 8,
     onPointerDownOutside: (event: CustomEvent<{ originalEvent: Event }>) =>
         inTextEditMenu(event.detail.originalEvent.target) || (textEditSource.value = null),
@@ -518,35 +527,80 @@ watch([menuOpen, isCompactViewport], ([isOpen, isCompact]) => {
     }
 });
 
-// The dropdown keys its groups and entries by position, so each top-level
-// section is a group of its own: Pages coming or going with the active
-// document never turns an open View or Help submenu into another one.
-const desktopMenuItems = computed((): TToolbarAppMenuItem[][] => [
-    buildFileItems(),
-    buildEditItems(),
-    (menuState.value?.supportsPdfMutation ?? menuState.value?.hasDocument)
-        ? [createSubmenu(t('menu.pages'), 'i-ph-files', buildPagesItems())]
-        : [],
-    [createSubmenu(t('menu.view'), 'i-ph-eye', buildViewItems())],
-    [
-        createSubmenu(t('menu.help'), 'i-ph-question', [
-            {
-                label: t('menu.acknowledgements'),
-                icon: 'i-ph-info',
-                onSelect: () => {
-                    close();
-                    void navigateTo('/about');
+const showMenubar = computed(() => wide && !isCompactViewport.value);
+const activeSection = ref('file');
+function updateSection(id: string, value: boolean) {
+    if (value) {
+        activeSection.value = id;
+        menuOpen.value = true;
+    } else if (activeSection.value === id) {
+        close();
+    }
+}
+function moveTrigger(event: KeyboardEvent, step: number) {
+    if (!(event.currentTarget instanceof HTMLElement)) {
+        return;
+    }
+    const buttons = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('.app-menu-trigger') ?? []);
+    const index = buttons.findIndex((button) => button === event.currentTarget);
+    buttons[(index + step + buttons.length) % buttons.length]?.focus();
+}
+watch([showMenubar, isCompactViewport], close);
+
+interface IMenuSection {
+    id: string;
+    label: string;
+    icon: string;
+    items: TToolbarAppMenuItem[];
+}
+
+const menuSections = computed<IMenuSection[]>(() => {
+    const sections: IMenuSection[] = [
+        { id: 'file', label: t('menu.file'), icon: 'i-ph-file', items: buildFileItems() },
+        { id: 'edit', label: t('menu.edit'), icon: 'i-ph-pencil-simple-line', items: buildEditItems() },
+        { id: 'pages', label: t('menu.pages'), icon: 'i-ph-files', items: buildPagesItems() },
+        { id: 'view', label: t('menu.view'), icon: 'i-ph-eye', items: buildViewItems() },
+        {
+            id: 'help',
+            label: t('menu.help'),
+            icon: 'i-ph-question',
+            items: [
+                {
+                    label: t('menu.acknowledgements'),
+                    icon: 'i-ph-info',
+                    onSelect: () => {
+                        close();
+                        void navigateTo('/about');
+                    },
                 },
-            },
-            { type: 'separator' },
-            {
-                type: 'label',
-                label: t('about.version', { version: appVersion }),
-                class: 'app-menu-version',
-            },
-        ]),
-    ],
-]);
+                { type: 'separator' },
+                { type: 'label', label: t('about.version', { version: appVersion }), class: 'app-menu-version' },
+            ],
+        },
+    ];
+    if (showMenubar.value) {
+        return sections;
+    }
+    return [
+        {
+            id: 'menu',
+            label: t('toolbar.appMenu'),
+            icon: 'i-ph-list',
+            items: [
+                ...sections.map(({ label, icon, items }) => createSubmenu(label, icon, items)),
+                { type: 'separator' },
+                {
+                    label: t('toolbar.settings'),
+                    icon: getReaderCommandMenuIcon('settings'),
+                    onSelect: () => {
+                        close();
+                        emit('open-settings');
+                    },
+                },
+            ],
+        },
+    ];
+});
 
 function libraryItems(): IBrowserMenuCommandItem[] {
     if (!openLibrary) {
@@ -629,44 +683,32 @@ const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
 ]);
 
 const appMenuItems = computed((): TToolbarAppMenuItem[][] => {
-    if (!isCompactViewport.value) {
-        return desktopMenuItems.value;
-    }
     return showRecent.value ? [buildOpenRecentItems()] : compactRootGroups.value;
 });
 useMenuFocusPreservation(
     () => menuOpen.value,
-    () => appMenuItems.value,
+    () => menuSections.value,
     '.app-menu.toolbar-menu-panel',
 );
 
 function buildFileItems(): TToolbarAppMenuItem[] {
     const writeBlocked = !hasInteractiveDocument.value || isAnySaving || isHistoryBusy;
     const items: TToolbarAppMenuItem[] = [
-        {
-            type: 'label',
-            label: t('menu.file'),
-        },
         ...libraryItems(),
         createMenuEventItem('onMenuOpenPdf', t('menu.openFile'), getReaderCommandMenuIcon('open-file'), {
             shortcut: shortcutLabels.value.openFile,
         }),
         createSubmenu(t('menu.openRecent'), 'i-ph-clock', buildOpenRecentItems()),
+        { type: 'separator' },
         createMenuEventItem('onMenuSave', saveLabel ?? t('menu.save'), getReaderCommandMenuIcon('save'), {
             disabled: writeBlocked || !canSave || isDjvuMode,
             shortcut: shortcutLabels.value.save,
-        }),
-        ...sharePdfItems(sharePdfState),
-        createMenuEventItem('onMenuRepairSave', t('menu.repairAndSave'), 'i-ph-magic-wand', {
-            disabled: writeBlocked || !canRepairSave || isDjvuMode,
-        }),
-        createMenuEventItem('onMenuOptimizePdfForInteraction', t('menu.optimizePdfForInteraction'), 'i-ph-gauge', {
-            disabled: writeBlocked || !canOptimizePdf || isDjvuMode,
         }),
         createMenuEventItem('onMenuSaveAs', t('menu.saveAs'), getReaderCommandMenuIcon('save-as'), {
             disabled: writeBlocked || !canSaveAs,
             shortcut: shortcutLabels.value.saveAs,
         }),
+        ...sharePdfItems(sharePdfState),
         createMenuEventItem('onMenuPrint', t('menu.print'), getReaderCommandMenuIcon('print'), {
             disabled: isPrintCommandDisabled.value,
             shortcut: shortcutLabels.value.print,
@@ -676,6 +718,18 @@ function buildFileItems(): TToolbarAppMenuItem[] {
             slot: 'print-current-page',
         }),
         { type: 'separator' },
+        createMenuEventItem(
+            'onMenuExportDocx',
+            isExportingDocx ? t('toolbar.cancelDocxExport') : t('menu.exportDocx'),
+            isExportingDocx ? 'i-ph-stop' : getReaderCommandMenuIcon('export-docx'),
+            { disabled: isExportDocxCommandDisabled.value, shortcut: shortcutLabels.value.exportDocx },
+        ),
+        createSubmenu(t('menu.exportRaster'), 'i-ph-images', [
+            createMenuEventItem('onMenuExportImages', t('menu.exportImages'), 'i-ph-image', { disabled: !hasExportableRasterSource.value }),
+            createMenuEventItem('onMenuExportMultiPageTiff', t('menu.exportMultiPageTiff'), 'i-ph-images', {
+                disabled: !hasExportableRasterSource.value,
+            }),
+        ]),
         {
             label: t('menu.combineFiles'),
             icon: 'i-ph-stack-plus',
@@ -684,21 +738,12 @@ function buildFileItems(): TToolbarAppMenuItem[] {
                 close();
             },
         },
-        { type: 'separator' },
-        // Desktop's File > Export submenu.
-        createSubmenu(t('menu.export'), 'i-ph-export', [
-            createMenuEventItem(
-                'onMenuExportDocx',
-                isExportingDocx ? t('ocr.cancel') : t('menu.exportDocx'),
-                isExportingDocx ? 'i-ph-stop' : getReaderCommandMenuIcon('export-docx'),
-                {
-                    disabled: isExportDocxCommandDisabled.value,
-                    shortcut: shortcutLabels.value.exportDocx,
-                },
-            ),
-            createMenuEventItem('onMenuExportImages', t('menu.exportImages'), 'i-ph-image', { disabled: !hasExportableRasterSource.value }),
-            createMenuEventItem('onMenuExportMultiPageTiff', t('menu.exportMultiPageTiff'), 'i-ph-images', {
-                disabled: !hasExportableRasterSource.value,
+        createSubmenu(t('menu.pdfMaintenance'), 'i-ph-gauge', [
+            createMenuEventItem('onMenuRepairSave', t('menu.repairAndSave'), 'i-ph-magic-wand', {
+                disabled: writeBlocked || !canRepairSave || isDjvuMode,
+            }),
+            createMenuEventItem('onMenuOptimizePdfForInteraction', t('menu.optimizePdfForInteraction'), 'i-ph-gauge', {
+                disabled: writeBlocked || !canOptimizePdf || isDjvuMode,
             }),
         ]),
     ];
@@ -728,11 +773,6 @@ function buildEditItems(): TToolbarAppMenuItem[] {
     const editDisabled = !hasInteractiveDocument.value || isDjvuMode;
     const historyDisabled = editDisabled || isAnySaving || isHistoryBusy;
     return [
-        { type: 'separator' },
-        {
-            type: 'label',
-            label: t('menu.edit'),
-        },
         createMenuEventItem('onMenuUndo', t('menu.undo'), getReaderCommandMenuIcon('undo'), {
             disabled: historyDisabled || !canUndo,
             shortcut: shortcutLabels.value.undo,
@@ -747,12 +787,6 @@ function buildEditItems(): TToolbarAppMenuItem[] {
             disabled: !hasInteractiveDocument.value,
             shortcut: shortcutLabels.value.search,
         }),
-        { type: 'separator' },
-        createMenuEventItem('onMenuInsertImageFromFile', t('menu.insertImageFromFile'), 'i-ph-image', { disabled: editDisabled }),
-        createMenuEventItem('onMenuPasteImageFromClipboard', t('menu.pasteImageFromClipboard'), 'i-ph-clipboard-text', {
-            disabled: editDisabled,
-        }),
-        { type: 'separator' },
     ];
 }
 
@@ -796,19 +830,20 @@ function buildPagesItems(): TToolbarAppMenuItem[] {
     const state = menuState.value;
     const selectedPageCount = state?.selectedPageCount ?? 0;
     const canOperateOnSelection = (state?.canMutatePages ?? state?.hasDocument ?? false) && selectedPageCount > 0;
+    const disabled = !(state?.canMutatePages ?? state?.hasDocument ?? false);
     return [
-        createMenuEventItem('onMenuDeletePages', t('menu.deleteSelectedPages'), 'i-ph-trash', {
-            disabled: !canOperateOnSelection || selectedPageCount >= (state?.totalPages ?? 0),
-        }),
-        createMenuEventItem('onMenuExtractPages', t('menu.extractSelectedPages'), 'i-ph-export', { disabled: !canOperateOnSelection }),
-        { type: 'separator' },
+        createMenuEventItem('onMenuInsertPages', t('menu.insertPages'), 'i-ph-file-plus', { disabled }),
         createMenuEventItem('onMenuRotateCw', t('menu.rotateClockwise'), 'i-ph-arrow-clockwise', { disabled: !canOperateOnSelection }),
         createMenuEventItem('onMenuRotateCcw', t('menu.rotateCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
             disabled: !canOperateOnSelection,
         }),
+        createMenuEventItem('onMenuCrop', t('toolbar.crop'), getReaderCommandMenuIcon('crop'), { disabled }),
+        createMenuEventItem('onMenuNumberPages', t('pageNumbering.numberPages'), 'i-ph-hash', { disabled }),
         { type: 'separator' },
-        createMenuEventItem('onMenuInsertPages', t('menu.insertPages'), 'i-ph-file-plus', {
-            disabled: !(state?.canMutatePages ?? state?.hasDocument ?? false),
+        createMenuEventItem('onMenuExtractPages', t('menu.extractSelectedPages'), 'i-ph-export', { disabled: !canOperateOnSelection }),
+        { type: 'separator' },
+        createMenuEventItem('onMenuDeletePages', t('menu.deleteSelectedPages'), 'i-ph-trash', {
+            disabled: !canOperateOnSelection || selectedPageCount >= (state?.totalPages ?? 0),
         }),
     ];
 }
@@ -851,15 +886,6 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             createMenuEventItem('onMenuToggleContinuousScroll', t('zoom.continuousScroll'), getReaderCommandMenuIcon('continuous-scroll'), {
                 disabled: disabled || state?.canContinuousScroll !== true,
                 checked: state?.continuousScroll === true,
-            }),
-        );
-    }
-    if (state?.supportsTextReview) {
-        items.push(
-            { type: 'separator' },
-            createMenuEventItem('onMenuToggleTextReview', t('textReview.title'), getReaderCommandMenuIcon('toggle-text-review'), {
-                disabled,
-                checked: state.showTextReview === true,
             }),
         );
     }
@@ -915,6 +941,22 @@ function buildViewItems(): TToolbarAppMenuItem[] {
         ),
         createMenuEventItem('onMenuSplitEditor', t('menu.newPaneDown'), 'i-ph-square-split-vertical', { disabled: paneDisabled }, 'down'),
     );
+    items.push(
+        { type: 'separator' },
+        createMenuEventItem('onMenuCaptureRegion', t('toolbar.captureRegion'), getReaderCommandMenuIcon('capture-region'), {
+            disabled: disabled || isDjvuMode,
+            checked: isCapturingRegion,
+        }),
+        {
+            label: t('toolbar.fullscreen'),
+            icon: getReaderCommandMenuIcon('fullscreen'),
+            disabled: disabled || !fullscreenSupported,
+            onSelect: () => {
+                close();
+                emit('toggle-fullscreen');
+            },
+        },
+    );
     return items;
 }
 
@@ -928,24 +970,6 @@ function createSubmenu(label: string, icon: string, children: TToolbarAppMenuIte
         icon,
         children,
     };
-}
-
-const COMPACT_TAB_MENU_ITEM_SCHEMA = v.object({
-    label: v.string(),
-    compactTab: v.object({ paneId: v.string(), tabId: v.string() }),
-});
-
-// The menu hands its slots the item it renders; read the tab back from it.
-function getCompactTab(item: unknown) {
-    const parsed = v.safeParse(COMPACT_TAB_MENU_ITEM_SCHEMA, item);
-    return parsed.success ? { ...parsed.output.compactTab, label: parsed.output.label } : undefined;
-}
-
-function closeCompactTab(item: unknown) {
-    const target = getCompactTab(item);
-    if (target) {
-        emit('close-tab', target.paneId, target.tabId);
-    }
 }
 
 function hasMenuChildren(item: unknown) {
@@ -1042,12 +1066,7 @@ function getMenuShortcut(item: unknown) {
 }
 
 .app-menu-trigger.is-open {
-    background: var(--app-toolbar-control-hover-bg);
-    border-color: var(--app-toolbar-control-hover-border);
-    color: var(--app-text);
-}
-
-.app-menu-trigger.is-open {
+    color: var(--app-primary);
     background: var(--app-toolbar-control-active-bg);
     border-color: var(--app-toolbar-control-active-border);
 }
@@ -1077,20 +1096,20 @@ function getMenuShortcut(item: unknown) {
 }
 
 @container (max-width: 520px) {
-    .app-menu-trigger {
+    .app-menu-bar:not(.app-menu-bar--wide) .app-menu-trigger {
         width: var(--toolbar-control-height, var(--app-toolbar-control-size));
         padding: 0;
         justify-content: center;
     }
 
-    .app-menu-trigger-icon {
+    .app-menu-bar:not(.app-menu-bar--wide) .app-menu-trigger-icon {
         display: inline-block;
         width: var(--app-toolbar-icon-size);
         height: var(--app-toolbar-icon-size);
     }
 
-    .app-menu-trigger-label,
-    .app-menu-trigger-chevron {
+    .app-menu-bar:not(.app-menu-bar--wide) .app-menu-trigger-label,
+    .app-menu-bar:not(.app-menu-bar--wide) .app-menu-trigger-chevron {
         display: none;
     }
 }
@@ -1137,15 +1156,22 @@ html[data-shell-layout='compact'] .app-menu-trigger-chevron {
     font-variant-numeric: tabular-nums;
 }
 
-.compact-tab-close {
-    display: grid;
-    place-items: center;
-    min-inline-size: var(--app-compact-touch-target);
-    min-block-size: var(--app-compact-touch-target);
+.app-menu-bar--wide {
+    gap: var(--app-space-3xs);
 }
 
-.compact-tab-close:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
+.app-menu-bar--wide .app-menu-trigger {
+    padding-inline: var(--app-space-3xl);
+    gap: var(--app-space-md);
+}
+
+.app-menu-settings {
+    margin-inline-start: var(--app-space-3xl);
+}
+
+@media (forced-colors: active) {
+    .app-menu-trigger:focus-visible {
+        outline: var(--app-hairline-height) solid Highlight;
+    }
 }
 </style>

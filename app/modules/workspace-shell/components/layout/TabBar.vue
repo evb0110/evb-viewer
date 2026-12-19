@@ -99,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
+import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -452,7 +452,7 @@ const tabRows = computed(() => {
     const dragging = isDragging.value;
     const activeDragIndex = dragIndex.value;
     return tabs.map((tab, index) => {
-        const row = resolveTabRow(tab, activeTabId, t('tabs.newTab'));
+        const row = resolveTabRow(tab, activeTabId, t(startTabLabelKey(tab.startSection)));
         return {
             ...row,
             index,
@@ -484,7 +484,9 @@ function findTabElement(tabId: string) {
 }
 
 function focusTab(tabId: string) {
-    findTabElement(tabId)?.focus({ preventScroll: true });
+    const tab = findTabElement(tabId);
+    tab?.focus({ preventScroll: true });
+    tab?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
 
 // The strip hides its scrollbar, so the tab that becomes active scrolls into
@@ -606,16 +608,18 @@ function runContextCommand(command: TTabContextCommand) {
 .tab-bar {
     --app-tab-action-icon-size: 14px;
     --app-tab-dirty-dot-size: 0.4375rem;
-    --app-tab-new-radius: 0.75rem;
-    --app-tab-max-width: 12.5rem;
+    --app-tab-new-radius: var(--app-control-radius);
+    --app-tab-max-width: 15rem;
+    --app-tab-ribbon-width: 0.625rem;
+    --app-tab-ribbon-height: 1.25rem;
     --app-tab-active-overlap: -1px;
     --app-tab-busy-mark-size: 0.625rem;
     --app-tab-busy-mark-stroke: 0.09375rem;
-    --app-tab-list-start-padding: 0.25rem;
+    --app-tab-list-start-padding: var(--app-space-3xl);
     --app-tab-divider: color-mix(in oklab, var(--app-border) 55%, transparent);
     --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 55%, var(--app-bg) 45%);
     --app-tab-active-bg: var(--app-bg);
-    --app-tab-active-radius: 0.5rem;
+    --app-tab-active-radius: var(--app-control-radius);
     --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 86%, var(--app-text-muted) 14%);
     --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 60%, var(--app-text-muted) 40%);
     --app-editor-pane-active-tabbar-glow: transparent;
@@ -680,7 +684,8 @@ html.dark .tab-bar {
     overflow: auto hidden;
     min-width: 0;
     scrollbar-width: none;
-    padding-left: var(--app-tab-list-start-padding);
+    padding-inline-start: var(--app-tab-list-start-padding);
+    padding-block-start: var(--app-space-3xs);
 }
 
 .tab-list::-webkit-scrollbar {
@@ -691,14 +696,15 @@ html.dark .tab-bar {
     display: flex;
     align-items: center;
     gap: var(--app-space-sm);
-    padding: 0 calc(var(--app-tab-close-size) + var(--app-space-3xl) + var(--app-space-sm)) 0 var(--app-space-9xl);
+    padding-block: 0;
+    padding-inline: var(--app-space-9xl) calc(var(--app-tab-close-size) + var(--app-space-3xl) + var(--app-space-sm));
     min-width: calc((var(--app-tab-close-size) + var(--app-space-3xl) + var(--app-space-sm)) * 2);
     max-width: var(--app-tab-max-width);
     height: 100%;
     border: none;
     background: transparent;
     color: var(--app-text-dimmed);
-    font-size: var(--app-text-size-kicker);
+    font-size: var(--app-text-size-body-sm);
     position: relative;
     touch-action: pan-x;
     -webkit-app-region: no-drag;
@@ -721,6 +727,9 @@ html.dark .tab-bar {
 }
 
 .tab.is-active {
+    padding-inline-start: calc(2 * var(--app-space-6xl) + var(--app-tab-ribbon-width));
+    max-width: var(--app-content-width-xs);
+    font-weight: var(--app-font-weight-medium);
     color: var(--app-text);
     background: var(--app-tab-active-bg);
     border-top-left-radius: var(--app-tab-active-radius);
@@ -729,10 +738,38 @@ html.dark .tab-bar {
     z-index: var(--app-z-local-raised);
 }
 
+.tab.is-active::after {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: var(--app-space-6xl);
+    inline-size: var(--app-tab-ribbon-width);
+    block-size: var(--app-tab-ribbon-height);
+    background: var(--app-primary);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%);
+    pointer-events: none;
+}
+
+.tab-bar.is-split-pane:not(.is-split-active-pane) .tab.is-active::after {
+    background: var(--app-text-dimmed);
+}
+
+@media (forced-colors: active) {
+    .tab.is-active {
+        border-block-end: 2px solid Highlight;
+    }
+
+    .tab:focus-visible,
+    .tab-new:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
+
 .tab + .tab::before {
     content: '';
     position: absolute;
-    left: 0;
+    inset-inline-start: 0;
     top: 28%;
     bottom: 28%;
     width: var(--app-divider-width);
@@ -760,7 +797,7 @@ html.dark .tab-bar {
 
 .tab-close {
     position: absolute;
-    right: var(--app-space-3xl);
+    inset-inline-end: var(--app-space-3xl);
     display: flex;
     align-items: center;
     justify-content: center;

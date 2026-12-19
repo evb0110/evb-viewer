@@ -1,63 +1,38 @@
 <template>
     <div
         class="app-shell-root"
-        :class="{ 'is-zen-mode': isFullscreen }"
+        :class="{ 'is-zen-mode': isFullscreen, 'is-single-pane': panes.length === 1 && !assistantPanelOpen }"
     >
+        <!-- Keep the menu mount stable across document and pane changes. A
+             wide browser window shares its file row with the tab strip. -->
         <div
-            v-if="showBrowserInstallHint"
-            class="browser-install-hint"
-        >
-            <AppIcon
-                name="i-ph-download-simple"
-                class="browser-install-icon"
-            />
-            <a
-                :href="browserInstallUrl"
-                target="_blank"
-                rel="noreferrer"
-                class="browser-install-link"
-                @click="handleBrowserInstallHintClick"
-            >
-                {{ t('webApp.installDesktop') }}
-                <AppIcon
-                    name="i-ph-arrow-up-right"
-                    class="browser-install-link-icon"
-                />
-            </a>
-            <span class="browser-install-divider" />
-            <button
-                type="button"
-                class="browser-install-dismiss"
-                :aria-label="t('webApp.dismissInstallDesktop')"
-                @click="dismissBrowserInstallHint('manual')"
-            >
-                <AppIcon
-                    name="i-ph-x"
-                    class="browser-install-dismiss-icon"
-                />
-            </button>
-        </div>
-        <!-- The window's Menu and More tools live in this row, beside whichever
-             reader toolbar the active document shows, so they stay open while
-             the workspace mounts and tabs change. -->
+            id="editor-global-menubar-host"
+            ref="menubarHost"
+            v-show="wideMenus"
+        />
         <div
             class="editor-global-toolbar-shell"
             :role="isCompactViewport && shellMenusShown ? 'banner' : undefined"
-            :data-collapse-tier="shellToolbarCollapseTier"
             :data-shell-menus="shellMenusShown"
+            :data-inline-menu="isBrowserShellRoute && shellMenusShown && !wideMenus"
             :data-shell-document="shellToolbarHasPdf"
             :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar || isCompactSidebarOverlay }"
             :inert="hideImmersiveToolbar || isCompactSidebarOverlay"
             :aria-hidden="isCompactSidebarOverlay ? 'true' : undefined"
         >
             <div
-                v-show="shellMenusShown"
+                v-show="shellMenusShown && !wideMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--start"
             >
                 <!-- The desktop window menu replaces it; mounting it there would only load recent files. -->
                 <ToolbarAppMenu
                     v-if="isBrowserShellRoute"
                     v-model:open="shellToolbarAppMenuOpen"
+                    :wide="wideMenus"
+                    :fullscreen-supported="fullscreenSupported"
+                    :is-capturing-region="shellToolbarSnapshot.isCapturingRegion"
+                    @open-settings="openSettingsPage"
+                    @toggle-fullscreen="handleToggleFullscreen"
                     :has-pdf="shellToolbarHasPdf"
                     :save-label="shellToolbarSnapshot.localPdfSaveKey ? t(shellToolbarSnapshot.localPdfSaveKey) : undefined"
                     :share-pdf-state="shellToolbarSnapshot.sharePdfState"
@@ -98,7 +73,7 @@
                 data-compact-search-trigger
                 :aria-label="t('menu.find')"
                 :disabled="!activeWorkspace || shellToolbarDocumentBusy"
-                @click="openCompactSearch"
+                @click="windowMenuListeners['open-search']"
                 ><AppIcon name="i-ph-magnifying-glass"
             /></button>
             <div
@@ -114,13 +89,13 @@
             >
                 <WorkspacePdfToolbarView
                     v-show="shellMenusShown"
-                    ref="readerToolbarRef"
                     v-bind="readerToolbarState"
                     :toolbar-surface="readerToolbarSurface"
                     v-model:equalize-page-widths="equalizePageWidths"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
                     v-on="readerToolbarListeners"
+                    @open-search="windowMenuListeners['open-search']"
                     @open-settings="openSettingsPage"
                     @toggle-fullscreen="handleToggleFullscreen"
                 />
@@ -135,56 +110,17 @@
                     :document-info="shellToolbarSnapshot"
                     :compact-app-commands="compactAppCommands"
                     @open-annotate="activeWorkspace?.openCompactAnnotationTools?.()"
-                    :collapse-tier="shellToolbarCollapseTier"
-                    :navigation-history-collapsed="shellToolbarNavigationHistoryCollapsed"
-                    :can-toggle-sidebar="shellToolbarSnapshot.canToggleSidebar"
                     :has-pdf="shellToolbarHasPdf"
-                    :scan-cleanup-disabled="shellToolbarSnapshot.scanCleanupDisabled"
                     :scan-cleanup-running="shellScanCleanupTrigger.running"
                     :scan-cleanup-label="shellScanCleanupTrigger.label"
-                    :ocr-disabled="shellToolbarSnapshot.ocrTriggerDisabled"
-                    :can-export-docx="shellToolbarSnapshot.canExportDocx"
-                    :is-exporting-docx="shellToolbarSnapshot.isExportingDocx"
                     :can-use-assistant="assistantToggleShown"
                     :assistant-available="assistantPanelAvailable"
                     :assistant-open="assistantPanelOpen"
                     :assistant-label="t('assistant.toggle')"
-                    :can-toggle-continuous-scroll="shellToolbarSnapshot.viewerCapabilities.continuousScroll"
-                    :can-use-view-modes="shellToolbarSnapshot.viewerCapabilities.viewMode"
-                    :show-sidebar="shellToolbarSnapshot.showSidebar"
-                    :show-text-review="shellToolbarSnapshot.showTextReview === true"
-                    :can-review-text="shellToolbarSnapshot.viewerCapabilities.pdfDocument && !shellToolbarSnapshot.isDjvuMode"
-                    :drag-mode="shellToolbarSnapshot.dragMode"
-                    :continuous-scroll="shellToolbarSnapshot.continuousScroll"
-                    :view-mode="shellToolbarSnapshot.viewMode"
-                    :is-djvu-mode="shellToolbarSnapshot.viewerCapabilities.conversionBanner"
-                    :is-fit-width-active="shellToolbarSnapshot.isFitWidthActive"
-                    :is-fit-height-active="shellToolbarSnapshot.isFitHeightActive"
-                    :is-capturing-region="shellToolbarSnapshot.isCapturingRegion"
-                    :is-crop-selecting="shellToolbarSnapshot.isCropSelecting"
-                    :is-placing-page-note="shellToolbarSnapshot.isPlacingPageNote"
                     :document-busy="shellToolbarDocumentBusy"
-                    :mutation-locked="shellToolbarMutationLocked"
                     :surface="readerToolbarSurface"
-                    :show-document-section="isDesktopRuntime"
-                    can-combine-files
-                    :can-print="shellToolbarSnapshot.viewerCapabilities.print"
-                    :can-save="shellToolbarSnapshot.canSave"
-                    :can-save-as="shellToolbarSnapshot.viewerCapabilities.saveAs"
-                    :can-undo="shellToolbarSnapshot.canUndo"
-                    :can-redo="shellToolbarSnapshot.canRedo"
-                    :can-navigate-back="shellToolbarSnapshot.canNavigateBack === true"
-                    :can-navigate-forward="shellToolbarSnapshot.canNavigateForward === true"
-                    can-print-current-page
-                    :can-convert-to-pdf="shellToolbarSnapshot.viewerCapabilities.conversionDialog"
-                    :is-preparing-print="shellToolbarSnapshot.isPreparingPrint"
-                    :is-any-saving="shellToolbarSnapshot.isAnySaving"
-                    :is-history-busy="shellToolbarSnapshot.isHistoryBusy"
-                    :is-saving="shellToolbarSnapshot.isSaving"
-                    :is-saving-as="shellToolbarSnapshot.isSavingAs"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
-                    trigger-icon="i-ph-dots-three"
                     v-on="windowMenuListeners"
                     @open-file="handleFallbackToolbarOpenFile"
                     @toggle-assistant="assistantPanel.toggle()"
@@ -195,7 +131,10 @@
             </div>
         </div>
 
-        <div class="workspace-main-shell">
+        <div
+            class="workspace-main-shell"
+            :style="{ '--app-menubar-width': wideMenus ? `${menubarWidth}px` : undefined }"
+        >
             <EditorPanesHost
                 :layout="layout"
                 :panes="panes"
@@ -248,6 +187,40 @@
                 id="editor-global-status-host"
                 class="editor-global-status-host"
             />
+            <div
+                v-if="showBrowserInstallHint"
+                class="browser-install-hint"
+            >
+                <AppIcon
+                    name="i-ph-download-simple"
+                    class="browser-install-icon"
+                />
+                <a
+                    :href="browserInstallUrl"
+                    target="_blank"
+                    rel="noreferrer"
+                    class="browser-install-link"
+                    @click="handleBrowserInstallHintClick"
+                >
+                    <span>{{ t('webApp.installDesktop') }}</span>
+                    <AppIcon
+                        name="i-ph-arrow-up-right"
+                        class="browser-install-link-icon"
+                    />
+                </a>
+                <span class="browser-install-divider" />
+                <button
+                    type="button"
+                    class="browser-install-dismiss"
+                    :aria-label="t('webApp.dismissInstallDesktop')"
+                    @click="dismissBrowserInstallHint('manual')"
+                >
+                    <AppIcon
+                        name="i-ph-x"
+                        class="browser-install-dismiss-icon"
+                    />
+                </button>
+            </div>
             <AppUpdateStatusItem
                 v-if="isUpdateSupported"
                 :status="updatesStatus"
@@ -313,7 +286,8 @@ import { assertNever } from '@contracts/assertNever';
 import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
 import { provideBackStack } from '@app/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import { useEventListener } from '@vueuse/core';
+import { useElementSize, useEventListener, useMediaQuery, useMounted } from '@vueuse/core';
+import { useUiScale } from '@app/composables/useUiScale';
 import { guardAsync } from '@app/utils/asyncGuard';
 import { createDisposalFlag } from '@app/utils/createDisposalFlag';
 import { resolveAppWindowTitle } from '@app/utils/appWindowTitle';
@@ -382,7 +356,7 @@ import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@
 import type { ICompactTabGroup, ITab } from '@app/types/tabs';
 import { useDocumentVisibility } from '@vueuse/core';
 import { isElectronRoutePath, usesSystemUpdateInstaller } from '@app/utils/platform';
-import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
+import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/composables/useTabRows';
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
 import { getHostCapability } from '@app/utils/getHostCapability';
@@ -730,7 +704,6 @@ useBrowserDirtyUnloadGuard(
 const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
     () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
-const readerToolbarRef = useTemplateRef<{ $el: HTMLElement }>('readerToolbarRef');
 const activeTabDocument = computed(() => {
     const session = activeDocumentSession.value;
     return session ? describeTabDocument(session.snapshot.value) : null;
@@ -927,8 +900,6 @@ onUnmounted(() => {
 
 const {
     shellToolbarAppMenuOpen,
-    shellToolbarCollapseTier,
-    shellToolbarNavigationHistoryCollapsed,
     shellToolbarDocumentBusy,
     shellToolbarMutationLocked,
     shellToolbarHasPdf,
@@ -942,8 +913,6 @@ const {
 } = useShellWorkspaceToolbar({
     activeDocumentSession,
     activeDocumentView,
-    readerToolbar: computed(() => readerToolbarRef.value?.$el ?? null),
-    assistantToggleShown,
     isToolbarHidden: () => !isShellActive.value || isFullscreen.value,
 });
 const { managedDocuments, libraryOpen } = provideManagedLibrary();
@@ -1090,6 +1059,22 @@ const compactToolPageActive = computed(
         (startPresentationByTabId.value[activeTabId.value]?.section ?? 'recent') !== 'recent',
 );
 const shellMenusShown = computed(() => showShellMenus.value && !compactToolPageActive.value);
+const menubarHost = useTemplateRef<HTMLElement>('menubarHost');
+const { width: menubarWidth } = useElementSize(menubarHost);
+const { effectiveScale } = useUiScale();
+const hasMenuSpace = useMediaQuery(() => `(min-width: ${56 * effectiveScale.value}rem) and (pointer: fine)`);
+const mounted = useMounted();
+const wideMenus = computed(
+    () =>
+        mounted.value &&
+        isBrowserShellRoute.value &&
+        shellMenusShown.value &&
+        panes.value.length === 1 &&
+        !assistantPanelOpen.value &&
+        !isFullscreen.value &&
+        !isCompactViewport.value &&
+        hasMenuSpace.value,
+);
 const isCompactSidebarOverlay = computed(
     () =>
         isShellActive.value &&
@@ -1098,10 +1083,6 @@ const isCompactSidebarOverlay = computed(
         activeWorkspace.value !== null &&
         shellToolbarSnapshot.value.sidebarVisible,
 );
-
-function openCompactSearch() {
-    activeWorkspace.value?.focusCompactSearch();
-}
 
 const compactTabGroups = computed<ICompactTabGroup[]>(() =>
     panes.value.map((pane) => ({
@@ -1121,8 +1102,7 @@ const compactTabGroups = computed<ICompactTabGroup[]>(() =>
                             assistantTabStore.assistantBusyTabIds.value.has(id),
                     },
                     pane.paneId === activePaneId.value ? pane.activeTabId : null,
-                    // The phone's top bar names an empty tab Start; its menu row says the same.
-                    t('emptyState.start'),
+                    t(startTabLabelKey(startPresentationByTabId.value[id]?.section)),
                 ),
             ];
         }),

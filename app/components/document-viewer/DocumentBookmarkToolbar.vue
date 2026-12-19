@@ -150,7 +150,7 @@ const displayModeOptions = computed<
     flex-wrap: wrap;
     align-items: center;
     gap: var(--app-space-sm) var(--app-space-3xl);
-    padding: var(--app-space-lg) var(--app-space-3xl);
+    padding: 0 var(--app-space-sm) var(--app-space-3xl);
     border-bottom: 1px solid var(--app-sidebar-border);
 }
 
@@ -176,11 +176,29 @@ const displayModeOptions = computed<
 
 .document-bookmarks-toolbar__button {
     flex: 0 0 auto;
+    min-inline-size: var(--app-control-height-sm);
+    min-block-size: var(--app-control-height-sm);
+    justify-content: center;
+    border-radius: var(--app-control-radius);
 }
 
 .document-bookmarks-toolbar__button.is-active {
     background: var(--app-control-active-bg);
     border-color: var(--app-control-active-border);
-    color: var(--app-text);
+    color: var(--app-primary);
+}
+
+@media (pointer: coarse) {
+    .document-bookmarks-toolbar__button {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+@media (forced-colors: active) {
+    .document-bookmarks-toolbar__button.is-active {
+        outline: var(--app-drop-indicator-height) solid Highlight;
+        outline-offset: calc(-1 * var(--app-drop-indicator-height));
+    }
 }
 </style>

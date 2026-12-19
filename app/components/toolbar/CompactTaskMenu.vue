@@ -2,7 +2,7 @@
     <AppModal
         :open="open"
         :title="title"
-        :fullscreen="true"
+        :fullscreen="fullscreen"
         :transition="false"
         :content="{ onOpenAutoFocus: handleOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus }"
         content-class="compact-task-menu-dialog"
@@ -50,6 +50,7 @@
                 v-show="!filtering || resultCount > 0"
                 :tabindex="firstEnabled ? undefined : 0"
                 class="compact-task-menu app-scrollbar"
+                :class="{ 'compact-task-menu--floating': !fullscreen }"
                 @keydown="handleKeydown"
             >
                 <div
@@ -100,7 +101,7 @@
                             >
                                 <ScanCleanupScissorsIcon
                                     v-if="item.slot === 'scan-cleanup'"
-                                    class="compact-task-icon"
+                                    class="compact-task-icon toolbar-menu-scan-cleanup-icon"
                                 />
                                 <PrintCurrentPageIcon
                                     v-else-if="item.slot === 'print-current-page'"
@@ -149,6 +150,7 @@
 </template>
 
 <script setup lang="ts">
+import { matchUiLabels } from '@app/utils/matchUiLabels';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
@@ -174,6 +176,7 @@ const {
     items,
     searchGroups,
     canGoBack = false,
+    fullscreen = true,
 } = defineProps<{
     open: boolean;
     title: string;
@@ -183,6 +186,7 @@ const {
     documentDetails?: string | undefined;
     closeTabLabel?: string;
     canGoBack?: boolean;
+    fullscreen?: boolean;
 }>();
 const emit = defineEmits<{
     'update:open': [open: boolean];
@@ -197,22 +201,29 @@ const search = useTemplateRef<InstanceType<typeof AppSearchInput>>('search');
 const query = ref('');
 let parentPosition: { id: string; scrollTop: number } | null = null;
 
-function fold(text: string) {
-    return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
-}
-
 const filtering = computed(() => Boolean(searchGroups && query.value.trim()));
 const visibleGroups = computed(() => {
     if (!filtering.value || !searchGroups) {
         return items;
     }
-    const words = fold(query.value.trim()).split(/\s+/u);
+    const includes = matchUiLabels(query.value);
     return searchGroups.flatMap((group) => {
         const heading = group.find((item) => item.type === 'label');
-        const matches = group.filter((item) => {
-            const label = fold(`${heading?.label ?? ''} ${item.label ?? ''} ${item.searchText ?? ''}`);
-            return item.onSelect && words.every((word) => label.includes(word));
-        });
+        // A search for OCR should focus Recognize text before tools that
+        // only match because they are in the Scan & OCR group.
+        const direct: ICompactMenuItem[] = [];
+        const related: ICompactMenuItem[] = [];
+        for (const item of group) {
+            if (!item.onSelect) {
+                continue;
+            }
+            if (includes(item.label ?? '', item.searchText ?? '')) {
+                direct.push(item);
+            } else if (heading && includes(heading.label ?? '', item.label ?? '', item.searchText ?? '')) {
+                related.push(item);
+            }
+        }
+        const matches = [...direct, ...related];
         return matches.length ? [heading ? [heading, ...matches] : matches] : [];
     });
 });
@@ -242,11 +253,11 @@ function handleSearchKeydown(event: KeyboardEvent) {
     if (event.isComposing) {
         return;
     }
-    if (event.target instanceof HTMLInputElement && (event.key === 'ArrowDown' || event.key === 'Enter')) {
+    if (event.target instanceof HTMLInputElement && (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === 'End')) {
         // IME Search moves to a result; it must never run a destructive command.
         event.preventDefault();
         event.stopPropagation();
-        focusItem(0);
+        focusItem(event.key === 'End' ? -1 : 0);
     } else if (event.key === 'Escape' && filtering.value) {
         event.preventDefault();
         event.stopPropagation();
@@ -292,6 +303,10 @@ function resetTabStop() {
 }
 function focusInitial() {
     const first = resetTabStop();
+    if (!fullscreen && search.value) {
+        search.value.focus();
+        return;
+    }
     if (first) {
         first.focus({ preventScroll: true });
     } else {
@@ -359,7 +374,7 @@ function activate(item: ICompactMenuItem, event: MouseEvent) {
     event.stopPropagation();
 }
 function handleKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' || (canGoBack && event.key === 'ArrowLeft')) {
         event.preventDefault();
         event.stopPropagation();
         if (filtering.value) {
@@ -367,6 +382,11 @@ function handleKeydown(event: KeyboardEvent) {
         } else {
             handleOpenChange(false);
         }
+        return;
+    }
+    if (event.key === 'ArrowRight' && event.target instanceof HTMLButtonElement && event.target.dataset.submenuId) {
+        event.preventDefault();
+        event.target.click();
         return;
     }
     const enabled = enabledItems();
@@ -401,8 +421,7 @@ function handleKeydown(event: KeyboardEvent) {
 </script>
 
 <style scoped>
-/* A Material list: 16px side insets, 56px rows, and icons the size of the top bar's,
-   so rows line up whether or not they carry an icon. */
+/* Touch rows share the top bar's insets and icon sizes. */
 .compact-task-menu {
     min-height: 0;
     height: 100%;
@@ -535,5 +554,63 @@ function handleKeydown(event: KeyboardEvent) {
 .compact-task-tab-close:focus-visible {
     outline: 2px solid var(--app-primary);
     outline-offset: -2px;
+}
+
+:global(.compact-task-menu-dialog.app-modal--floating) {
+    inline-size: min(29rem, var(--app-floating-panel-viewport-width));
+    block-size: min(45rem, calc(100dvh - 2 * var(--app-overlay-viewport-gutter)));
+
+    --app-compact-page-inset: var(--app-space-16xl);
+}
+
+:global(.compact-task-menu-dialog.app-modal--floating > .compact-task-menu-body) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-block-size: 0;
+}
+
+/* The directory should show its final group without scrolling on a laptop.
+   Keep the search field in place while the number of results changes. */
+@media (pointer: fine) {
+    .compact-task-menu--floating {
+        --app-compact-list-row-height: var(--app-control-height-sm);
+        --app-compact-topbar-icon-size: var(--app-toolbar-icon-size);
+    }
+
+    .compact-task-menu--floating .compact-task-document {
+        flex-flow: row wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        column-gap: var(--app-space-3xl);
+        padding-block: var(--app-space-3xl);
+        font-size: var(--app-text-size-body-sm);
+    }
+
+    .compact-task-menu--floating .compact-task-group + .compact-task-group:not(:empty) {
+        margin-block-start: var(--app-space-sm);
+        padding-block-start: var(--app-space-sm);
+    }
+
+    .compact-task-menu--floating .compact-task-label {
+        padding-block: var(--app-space-sm);
+    }
+
+    .compact-task-menu--floating .compact-task-action {
+        padding-block: var(--app-space-sm);
+        gap: var(--app-space-9xl);
+    }
+}
+
+.compact-task-action.compact-save-primary {
+    color: var(--app-primary);
+    font-weight: var(--app-font-weight-semibold);
+}
+
+@media (hover: hover) {
+    .compact-task-action:hover:not(:disabled) {
+        color: var(--app-primary);
+        background: var(--app-toolbar-control-active-bg);
+    }
 }
 </style>

@@ -8,8 +8,8 @@
             <div class="annotation-tool-options">
                 <AppCheckbox
                     :model-value="keepActive"
-                    color="neutral"
-                    size="xs"
+                    color="primary"
+                    size="sm"
                     :disabled="tool === 'note'"
                     :label="t('annotations.keepActive')"
                     @update:model-value="handleKeepActiveUpdate"
@@ -18,6 +18,7 @@
         </div>
 
         <PdfAnnotationCommentsList
+            class="annotation-comments"
             :comments="comments"
             :status="commentsStatus"
             :inventory="inventory"
@@ -158,7 +159,7 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 
     /* What the tool picker, the list header and one comment card need above
        the inspector. The inspector yields this much of a short pane first. */
-    --app-annotation-list-reserve-height: 17rem;
+    --app-annotation-list-reserve-height: 18rem;
 
     display: flex;
     flex-direction: column;
@@ -181,14 +182,16 @@ function deleteComment(comment: IAnnotationCommentSummary) {
     display: flex;
     flex-direction: column;
     gap: var(--app-sidebar-row-gap);
-    padding-bottom: var(--app-sidebar-content-padding);
-    border-bottom: 1px solid var(--app-border);
+    padding-block-end: var(--app-space-sm);
 }
 
 .annotation-tool-options {
+    --app-checkbox-label-size: var(--app-sidebar-row-font-size);
+
     display: flex;
     align-items: center;
     min-height: var(--app-control-height-xs);
+    padding-inline: var(--app-sidebar-content-padding);
 }
 
 html[data-shell-layout='compact'] .annotation-tool-options {
@@ -209,9 +212,14 @@ html[data-shell-layout='compact'] .annotation-tool-options {
     min-height: var(--app-annotation-inspector-min-height);
     background: var(--app-sidebar-bg);
     gap: var(--app-sidebar-row-gap);
-    padding-top: var(--app-sidebar-content-padding);
-    border-top: 1px solid var(--app-border);
+    padding-top: var(--app-sidebar-row-padding-inline);
+    border-top: var(--app-hairline-height) solid var(--app-sidebar-border);
     overflow: hidden;
+}
+
+.annotation-properties-inline:has(.annotation-style-editor.is-idle),
+.annotation-properties-inline:has(.annotation-style-editor.is-idle) .annotation-properties-body {
+    flex-basis: auto;
 }
 
 .annotation-properties-body {
@@ -224,8 +232,55 @@ html[data-shell-layout='compact'] .annotation-tool-options {
 .annotation-properties-title {
     flex: 0 0 auto;
     margin: 0;
-    color: var(--app-text-muted);
-    font-size: var(--app-sidebar-caption-font-size);
-    font-weight: 600;
+    padding-inline: var(--app-space-sm);
+    color: var(--app-text);
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-semibold);
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+/* On a rotated phone the touch palette and pinned inspector would cover
+   nearly the whole list. Let comments use the full height alongside both. */
+@media (orientation: landscape) and (width >= 30rem) {
+    html[data-shell-layout='compact'] .notes-panel {
+        display: grid;
+        grid-template:
+            'tools comments' auto
+            'properties comments' minmax(var(--app-annotation-inspector-min-height), 1fr) / min(42%, 22rem) minmax(0, 1fr);
+        column-gap: var(--app-sidebar-row-padding-inline);
+        scroll-padding-block-end: var(--app-sidebar-content-padding);
+    }
+
+    html[data-shell-layout='compact'] .annotation-tools {
+        grid-area: tools;
+        min-inline-size: 0;
+    }
+
+    html[data-shell-layout='compact'] .annotation-comments {
+        grid-area: comments;
+        min-inline-size: 0;
+        padding-inline-start: var(--app-sidebar-row-padding-inline);
+        border-inline-start: var(--app-hairline-height) solid var(--app-sidebar-border);
+    }
+
+    html[data-shell-layout='compact'] .annotation-properties-inline {
+        grid-area: properties;
+        min-inline-size: 0;
+        position: static;
+    }
+}
+
+@media (pointer: coarse) {
+    .annotation-tool-options {
+        --app-checkbox-label-display: flex;
+        --app-checkbox-label-min-height: var(--app-compact-touch-target);
+        --app-checkbox-container-height: var(--app-compact-touch-target);
+    }
+
+    .annotation-properties-inline {
+        --app-annotation-action-size: var(--app-compact-touch-target);
+        --app-annotation-color-control-size: var(--app-compact-touch-target);
+    }
 }
 </style>

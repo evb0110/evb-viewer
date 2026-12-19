@@ -27,6 +27,7 @@
 
                 <p
                     :id="summaryId"
+                    aria-live="polite"
                     class="export-scope-summary"
                     :class="{ 'is-error': rangeError }"
                 >
@@ -39,7 +40,7 @@
             <AppButton
                 v-if="!isCompactViewport"
                 color="neutral"
-                variant="outline"
+                variant="ghost"
                 :label="t('common.cancel')"
                 @click="open = false"
             />
@@ -208,9 +209,11 @@ whenever(open, () => {
 }
 
 .export-scope-summary {
-    margin: var(--app-space-sm) 0 0;
+    margin: 0;
+    padding-block-start: var(--app-space-9xl);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
     color: var(--app-text-muted);
-    font-size: var(--app-font-size-xs);
+    font-size: var(--app-text-size-body-sm);
     line-height: var(--app-line-height-xs);
 }
 

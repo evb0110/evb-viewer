@@ -394,22 +394,8 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
             .poll(() => page.locator('.document-search-results:visible').first().textContent(), { timeout: 30_000 })
             .toMatch(/No results/u);
 
-        const toolbar = page.locator('.editor-global-toolbar-shell');
-        const ocrButton = toolbar.getByRole('button', {
-            name: 'OCR',
-            exact: true,
-        });
-        if (await ocrButton.isVisible()) {
-            await ocrButton.click();
-        } else {
-            await toolbar.getByRole('button', { name: 'More tools' }).first().click();
-            await page
-                .getByRole('menuitem', {
-                    name: 'OCR',
-                    exact: true,
-                })
-                .click();
-        }
+        await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
         const dialog = page.getByRole('dialog');
         await dialog
             .getByText(/^Current page/u)

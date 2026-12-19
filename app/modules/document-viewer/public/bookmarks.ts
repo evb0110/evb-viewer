@@ -1,4 +1,5 @@
 export {
+    createDocumentSectionLookup,
     getDocumentBookmarkVisibleRows,
     isDocumentBookmarkExpanded,
     resolveDocumentBookmarkRevealRowIndex,

@@ -1,6 +1,9 @@
 <template>
     <DefineUpdates>
-        <section class="app-inspector-section settings-band">
+        <section
+            v-show="matches.updates"
+            class="app-inspector-section settings-band"
+        >
             <SettingsUpdatesPanel
                 :focus-updates="focusUpdates && isLoaded"
                 :is-check-in-progress="isCheckInProgress"
@@ -39,18 +42,39 @@
     </div>
 
     <div
+        v-if="isLoaded"
+        class="settings-filter"
+    >
+        <AppSearchInput
+            v-model="query"
+            type="search"
+            icon="i-ph-magnifying-glass"
+            :aria-label="t('settings.search')"
+            :placeholder="t('settings.search')"
+            @keydown.esc.stop="query = ''"
+        />
+    </div>
+    <p
+        v-if="isLoaded && !hasMatches"
+        class="settings-empty"
+        role="status"
+        >{{ t('searchResults.noResults') }}</p
+    >
+    <div
         class="settings-grid"
         :aria-busy="!isLoaded"
         :inert="!isLoaded ? true : undefined"
     >
-        <section class="app-inspector-section settings-band">
+        <section
+            v-show="matches.general"
+            class="app-inspector-section settings-band"
+        >
             <SettingsGeneralPanel
                 :settings="settings"
                 :locale-items="localeItems"
                 :selected-flag-icon="selectedFlagIcon"
                 :show-windows-scale-help="isDesktopRuntime && hostSnapshot.platform === 'win32'"
                 @update:author-name="updateSettingSafely('authorName', $event)"
-                @update:suppress-unencrypted-save-notice="updateSettingSafely('suppressUnencryptedSaveNotice', $event)"
                 @update:theme="applyTheme"
                 @update:locale="applyLocale"
                 @update:ui-scale="updateSettingSafely('uiScale', $event)"
@@ -61,7 +85,10 @@
              scroll its heading to the top even on a tall phone. -->
         <ReuseUpdates v-if="systemInstaller && isUpdateSupported" />
 
-        <section class="app-inspector-section settings-band">
+        <section
+            v-show="matches.viewer"
+            class="app-inspector-section settings-band"
+        >
             <SettingsViewerDefaultsPanel
                 :settings="settings"
                 :zoom-preset-items="zoomPresetItems"
@@ -75,18 +102,34 @@
                 @update:remember-document-view="updateSettingSafely('rememberDocumentView', $event)"
                 @update:tab-memory-policy="applyTabMemoryPolicy"
                 @update:annotation-color="updateSettingSafely('defaultAnnotationColor', $event)"
-                @update:optimize-pdf-on-save-as="updateSettingSafely('optimizePdfOnSaveAs', $event)"
             />
         </section>
 
-        <section class="app-inspector-section settings-band">
+        <section
+            v-show="matches.save"
+            class="app-inspector-section settings-band"
+        >
+            <SettingsSavePanel
+                :settings="settings"
+                @update:optimize-pdf-on-save-as="updateSettingSafely('optimizePdfOnSaveAs', $event)"
+                @update:suppress-unencrypted-save-notice="updateSettingSafely('suppressUnencryptedSaveNotice', $event)"
+            />
+        </section>
+
+        <section
+            v-show="matches.performance"
+            class="app-inspector-section settings-band"
+        >
             <SettingsPerformancePanel
                 :settings="settings"
                 @update:performance-mode="applyPerformanceMode"
             />
         </section>
 
-        <section class="app-inspector-section settings-band">
+        <section
+            v-show="matches.privacy"
+            class="app-inspector-section settings-band"
+        >
             <SettingsPrivacyPanel
                 :settings="settings"
                 :show-usage-count="isDesktopRuntime"
@@ -95,7 +138,10 @@
             />
         </section>
 
-        <section class="app-inspector-section settings-band">
+        <section
+            v-show="matches.shortcuts"
+            class="app-inspector-section settings-band"
+        >
             <SettingsShortcutsPanel
                 :open="openDisclosures.includes('keyboardShortcuts')"
                 :description="shortcutsDescription"
@@ -110,6 +156,7 @@
              provider/status expansion cannot shift Shortcuts or Updates controls. -->
         <section
             v-if="isDesktopRuntime"
+            v-show="matches.assistant"
             class="app-inspector-section settings-band"
         >
             <SettingsAgentPanel
@@ -123,7 +170,10 @@
             />
         </section>
 
-        <section class="app-inspector-section settings-band">
+        <section
+            v-show="matches.about"
+            class="app-inspector-section settings-band"
+        >
             <div class="settings-section settings-about">
                 <div class="settings-about-copy">
                     <h2 class="settings-section-title app-inspector-title">{{ t('settings.aboutTitle') }}</h2>
@@ -155,6 +205,7 @@
 
 <script setup lang="ts">
 import { createReusableTemplate } from '@vueuse/core';
+import { matchUiLabels } from '@app/utils/matchUiLabels';
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import type { TAppUpdateChannel } from '@contracts/updatesPlatformFeature';
 import type { ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
@@ -177,6 +228,7 @@ import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue'
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
 import SettingsPerformancePanel from '@app/components/settings/SettingsPerformancePanel.vue';
 import SettingsPrivacyPanel from '@app/components/settings/SettingsPrivacyPanel.vue';
+import SettingsSavePanel from '@app/components/settings/SettingsSavePanel.vue';
 import SettingsShortcutsPanel from '@app/components/settings/SettingsShortcutsPanel.vue';
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
@@ -398,6 +450,83 @@ const shortcutItems = computed(() =>
         label: t(item.labelKey),
         keys: item.keys,
     })),
+);
+
+// Filter whole sections. Keep them mounted so changing the query cannot
+// dispose an update transfer, an unsaved provider form or a shortcut list.
+const query = ref('');
+const matches = computed(() => {
+    const includes = matchUiLabels(query.value);
+    return {
+        general: includes(
+            t('settings.general'),
+            t('settings.author'),
+            t('settings.authorDescription'),
+            t('settings.theme'),
+            t('settings.themeLight'),
+            t('settings.themeDark'),
+            t('settings.language'),
+            t('settings.uiScale'),
+            t('settings.uiScaleAuto'),
+            t('settings.uiScaleCompact'),
+            t('settings.uiScaleDefault'),
+            t('settings.uiScaleComfortable'),
+            t('settings.uiScaleLarge'),
+            ...localeItems.value.map(({ label }) => label),
+        ),
+        viewer: includes(
+            t('settings.viewerDefaults'),
+            t('settings.defaultZoom'),
+            t('settings.defaultViewMode'),
+            t('settings.defaultScrollMode'),
+            t('settings.rememberDocumentView'),
+            t('settings.defaultAnnotationColor'),
+            t('settings.tabMemoryPolicy'),
+            ...[...viewModeItems.value, ...scrollModeItems.value, ...zoomPresetItems.value, ...tabMemoryPolicyItems.value].map(
+                ({ label }) => label,
+            ),
+        ),
+        save: includes(
+            t('settings.pdfSaveAs'),
+            t('settings.optimizePdfOnSaveAs'),
+            t('settings.optimizePdfOnSaveAsDescription'),
+            t('settings.suppressUnencryptedSaveNotice'),
+            t('settings.suppressUnencryptedSaveNoticeDescription'),
+        ),
+        performance: includes(
+            t('settings.performance'),
+            t('settings.performanceMode'),
+            t('settings.performanceDescription'),
+            t('settings.performanceModeDescription'),
+        ),
+        privacy: includes(
+            t('settings.privacy'),
+            t('settings.clientDiagnostics'),
+            t('settings.clientDiagnosticsDescription'),
+            isDesktopRuntime.value ? t('settings.usageCount') : '',
+        ),
+        shortcuts: includes(
+            t('settings.shortcuts'),
+            shortcutsDescription.value,
+            ...shortcutItems.value.flatMap(({ label, keys }) => [label, ...keys]),
+        ),
+        updates: isUpdateSupported.value && includes(t('settings.updates'), t('settings.checkForUpdates'), t('updates.channel')),
+        assistant:
+            isDesktopRuntime.value &&
+            includes(t('settings.assistantPanel'), t('settings.agentMcp'), t('settings.agentMcpDescription'), t('assistant.providers')),
+        about: includes(t('settings.aboutTitle'), t('settings.aboutDescription'), t('settings.openAbout'), appVersion),
+    };
+});
+const hasMatches = computed(() => Object.values(matches.value).some(Boolean));
+
+// A menu jump to Updates must also reveal a section hidden by a filter.
+watch(
+    () => focusUpdates,
+    (focus) => {
+        if (focus) {
+            query.value = '';
+        }
+    },
 );
 
 async function retrySettingsLoad() {
@@ -731,6 +860,26 @@ onBeforeUnmount(() => {
     color: var(--app-text-dimmed);
 }
 
+.settings-filter {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: var(--app-z-local-sticky);
+    display: flex;
+    padding-block: var(--app-space-sm) var(--app-space-9xl);
+    border-block-end: var(--app-hairline-height) solid var(--app-border);
+    background: var(--app-start-bg);
+}
+
+.settings-filter > * {
+    width: min(100%, var(--app-content-width-sm));
+}
+
+.settings-empty {
+    margin-block-start: var(--app-space-12xl);
+    color: var(--app-text-muted);
+    font-size: var(--app-text-size-body);
+}
+
 .settings-grid {
     display: flex;
     flex-direction: column;
@@ -740,6 +889,14 @@ onBeforeUnmount(() => {
 
 .settings-band {
     min-inline-size: 0;
+    padding-block: var(--app-space-15xl);
+    scroll-margin-block-start: var(--app-overlay-header-height);
+}
+
+.settings-band :deep(input),
+.settings-band :deep(button),
+.settings-band :deep(fieldset) {
+    scroll-margin-block-start: var(--app-overlay-header-height);
 }
 
 .settings-band :deep([aria-haspopup='listbox']) {

@@ -1,13 +1,28 @@
-# EVB Viewer design-system roles and scales
+# Folio design system
 
 Canonical tokens live in `app/assets/css/main.css`, and `stylelint.config.mjs` enforces token usage for app chrome (`evb/known-custom-properties`, `evb/chrome-values`, and `declaration-property-value-disallowed-list`).
+
+## Workspace
+
+The file is the primary surface. Keep the page white unless the document or a reading mode supplies another color. The light canvas is warm gray (`--app-document-viewer-bg`), the controls sit on `--app-chrome`, and menus and dialogs use `--app-surface-overlay`. The ink accent (`--app-primary`) marks the current position, selected values, links and the main action. Use semantic colors for warnings, failures and completion. A document annotation keeps its own color.
+
+Use the UI face (`--app-font-ui`) for controls, filenames, labels, numbers and body copy. Reserve `--app-font-display` for page, panel and dialog headings. The active file has a ribbon. An unsaved change has its own dot and a save action in the status bar.
+
+A single pane puts the file strip first. Each split pane keeps its own tabs, and the document toolbar is shared. Desktop uses the operating system's menu. A wide browser puts File, Edit, Pages, View and Help beside the tabs. Narrow windows and splits gather them under Menu. Keep the controls that operate on a file out of Start.
+
+- **Menus** group commands by the object they change. Page rotation belongs under Pages and temporary view rotation belongs under View. Separate destructive actions from ordinary ones. Keep More tools searchable even when a command is also on the toolbar.
+- **Sidebars** stay open for repeated work. In Pages, a leading line marks the current page and a checkbox marks selection. The page position, document label and bookmark title have different meanings. Only show a distinct label or title if the document supplies it.
+- **Dialogs** summarize the current choices before revealing detailed options. Keep the title, fields and footer aligned. Preserve scope and other choices when moving between the main task and a detail view. Use a single prominent action, a quiet Cancel and a separate destructive command when needed.
+- **Small displays** use the full-screen task page, a close or back control and a reachable bottom action. Reserve room for the touch target around the icon or label. In forced colors, keep active and focused states distinguishable when shadows and fills disappear.
+
+See [the workspace guide](user/workspace.md) for command paths and [visual review](visual-review.md) for reproducible states.
 
 ## Preferred chrome scales
 
 - **Spacing (`rem`):** use `--app-space-3xs` (`0.125rem`) and `--app-space-sm` (`0.25rem`) for tight gaps, `--app-space-lg` (`0.375rem`) and `--app-space-3xl` (`0.5rem`) for control padding, and `--app-space-9xl` (`0.75rem`), `--app-space-12xl` (`1rem`), or `--app-space-16xl` (`1.5rem`) for section spacing. Prefer component role tokens when defined.
 - **Typography:** use `--app-text-size-caption` for captions, `--app-text-size-meta` for metadata, `--app-text-size-body-sm` for dense rows, `--app-text-size-body` for reading text, `--app-text-size-ui` for controls, and `--app-text-size-panel-title` for panel headings.
 - **Control heights:** use `--app-toolbar-control-size` for toolbar buttons and `--app-toolbar-row-height` for the full toolbar row. Use `--app-control-height-*` for other controls (for example `--app-control-height-sm` for dense preview controls) and `--app-tabbar-height` or `--app-statusbar-height` for shell bars.
-- **Elevation:** use `--shadow-popup` for overlay cards and popups.
+- **Elevation:** use `--app-shadow-popup` for menus and popovers and `--app-shadow-lg` for floating dialogs.
 
 ## Stylesheets
 
@@ -19,7 +34,7 @@ App styles are standard CSS: Vue SFCs use `<style scoped>` and shared sheets in 
 - **Selection:**
     - _Single-choice segments_ (including hidden-indicator radio groups and grouped `app-choice-toggle` buttons) use `--app-primary` with `--app-primary-fg`. Keep the contrasting keyboard outline inside the fill. Panel-scope tabs remain underlined.
     - _Supporting selection_ (visible-dot radios, chips, search option toggles) uses `--app-choice-selected-bg` and `--app-choice-selected-border`.
-    - _Standalone toggle / current row_: `--app-control-active-bg` and `--app-control-active-border`.
+    - _Standalone toggles_ use `--app-control-active-bg` and an accent foreground. Mark a current row with a leading rule or an explicit check as well.
     - _Row hover_: `--app-sidebar-control-hover-bg`. Keep focus visible on selected rows.
 - **Reduced motion:** reuse `AppSpinner` for loading indicators, add `motion-reduce:animate-none` to utility spin icons, and provide static indicators under `@media (prefers-reduced-motion: reduce)` for progress dots, skeletons, and focus highlights.
 - **Directionality:** prefer logical CSS properties (`inset-inline-*`, `border-inline-*`, `padding-inline`, `margin-inline-*`) for chrome layout; keep document/canvas pointer coordinates physical.

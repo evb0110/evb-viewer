@@ -8,7 +8,7 @@ import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/cre
 import { createFixturePath } from '@tests/e2e/electron/helpers/fixtures';
 import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
-import { openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { clickVisibleToolbarButton, openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf'), 'EvbOcrGeometrySans');
 
@@ -142,32 +142,7 @@ async function clickVisibleButton(page: Page, scope: string, label: string, time
 }
 
 async function runOcrOnCurrentDocument(page: Page) {
-    const directOcrButton = await page.evaluateHandle(() =>
-        Array.from(document.querySelectorAll<HTMLButtonElement>('#editor-global-toolbar-host button')).find(
-            (button) =>
-                (button.getAttribute('aria-label') ?? button.textContent ?? '').trim() === 'OCR' &&
-                !button.disabled &&
-                button.checkVisibility(),
-        ),
-    );
-    const directElement = directOcrButton.asElement() as ElementHandle<HTMLButtonElement> | null;
-    if (directElement) {
-        await clickAsUser(page, directElement);
-    } else {
-        await clickVisibleButton(page, '.editor-global-toolbar-shell', 'More tools');
-        const ocrItem = await page.waitForFunction(
-            () =>
-                Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-                    (item) =>
-                        item.textContent?.trim() === 'OCR' &&
-                        !item.hasAttribute('data-disabled') &&
-                        item.getAttribute('aria-disabled') !== 'true' &&
-                        item.checkVisibility(),
-                ),
-            { timeout: 30_000 },
-        );
-        await clickAsUser(page, ocrItem.asElement() as ElementHandle<HTMLElement>);
-    }
+    await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
     await page.waitForSelector('[role="dialog"]', { visible: true, timeout: 15_000 });
     await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
     await page.waitForSelector('[role="dialog"]', { hidden: true, timeout: 15_000 });

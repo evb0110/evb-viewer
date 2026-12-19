@@ -188,14 +188,14 @@ const dismissGuards = computed(() => (dismissible ? {} : { interactOutside: prev
     .app-modal-overlay {
         position: fixed;
         inset: 0;
-        background-color: color-mix(in oklab, var(--app-bg-elevated) 75%, transparent);
+        background-color: var(--app-modal-scrim);
     }
 
     .app-modal {
         position: fixed;
         display: flex;
         flex-direction: column;
-        background-color: var(--app-bg);
+        background-color: var(--app-surface-overlay);
     }
 
     .app-modal:focus {
@@ -214,7 +214,7 @@ const dismissGuards = computed(() => (dismissible ? {} : { interactOutside: prev
         max-width: var(--app-modal-max-width);
         max-height: calc(100dvh - var(--app-overlay-viewport-gutter));
         overflow: hidden;
-        border-radius: var(--app-radius-2xl);
+        border-radius: var(--app-radius-3xl);
         box-shadow:
             0 0 0 var(--app-hairline-height) var(--app-border),
             var(--app-shadow-lg);
@@ -259,7 +259,11 @@ const dismissGuards = computed(() => (dismissible ? {} : { interactOutside: prev
 
     .app-modal__title {
         color: var(--app-text-highlighted);
-        font-weight: var(--app-font-weight-semibold);
+        font-family: var(--app-font-display);
+        font-size: var(--app-text-size-display);
+        font-weight: normal;
+        line-height: var(--app-line-height-snug);
+        overflow-wrap: anywhere;
     }
 
     .app-modal__description {
@@ -270,14 +274,17 @@ const dismissGuards = computed(() => (dismissible ? {} : { interactOutside: prev
     }
 
     .app-modal__close {
-        position: absolute;
-        top: var(--app-space-12xl);
-        inset-inline-end: var(--app-space-12xl);
+        flex: none;
+        align-self: flex-start;
+        margin-inline-start: auto;
     }
 
     .app-modal__body {
         flex: 1;
         overflow-y: auto;
+        overscroll-behavior: contain;
+        font-size: var(--app-text-size-body);
+        line-height: var(--app-line-height-body);
         padding: var(--app-space-12xl);
     }
 

@@ -9,7 +9,12 @@ import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/cre
 import { FIXTURE_SERIF_FONT_FAMILY } from '@tests/e2e/electron/helpers/fixtureFonts';
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
-import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import {
+    clickVisibleToolbarButton,
+    openPdfInApp,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
 
 // Some scanners store each image pixel as one PDF point. This page's 2912x4368
 // scan therefore declares a sheet over a metre tall, and a fixed 150-DPI
@@ -68,7 +73,7 @@ describe('scan cleanup of a scan stored at one pixel per point', () => {
             }
         }
 
-        await clickAsUser(session.page, 'button[aria-label="Scan cleanup"]');
+        await clickVisibleToolbarButton(session.page, 'Clean up scan…');
         await session.page.waitForSelector('.scan-cleanup-surface', {
             visible: true,
             timeout: 20_000,

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest';
-import { computed, effectScope, nextTick, ref, shallowRef } from 'vue';
+import { computed, effectScope, nextTick, shallowRef } from 'vue';
 import { useShellWorkspaceToolbar } from '@app/modules/workspace-shell/composables/useShellWorkspaceToolbar';
 import {
     createDefaultWorkspaceToolbarSnapshot,
@@ -68,8 +68,6 @@ function useToolbar(activeTab: { value: { session: IWorkspaceDocumentController;
     return useShellWorkspaceToolbar({
         activeDocumentSession,
         activeDocumentView: computed(() => activeTab.value?.session.getView(activeTab.value.tabId) ?? null),
-        readerToolbar: ref(null),
-        assistantToggleShown: ref(false),
         isToolbarHidden: () => false,
     });
 }

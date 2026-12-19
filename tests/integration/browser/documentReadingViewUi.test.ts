@@ -490,18 +490,7 @@ describe('browser document lifecycle UI', () => {
                 await page.keyboard.press('Enter');
                 await page.locator('#editor-global-toolbar-host button[aria-label^="Zoom In"]:not([disabled])').first().click();
                 await expect.poll(async () => (await readView()).zoom, { timeout: 15_000 }).not.toBe(opened.zoom);
-                await page
-                    .getByRole('button', {
-                        name: 'Menu',
-                        exact: true,
-                    })
-                    .click();
-                await page
-                    .getByRole('menuitem', {
-                        name: 'View',
-                        exact: true,
-                    })
-                    .click();
+                await page.getByRole('button', { name: 'View', exact: true }).click();
                 await page
                     .getByRole('menuitem', {
                         name: 'Rotate View Clockwise',
@@ -1701,6 +1690,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
 
         // Mobile crop overlay prevents scroll-hijacking (touch-action: none); the mode bar under the page has a tappable Cancel.
         await page.getByRole('button', { name: 'More tools' }).click();
+        await page.getByRole('menuitem', { name: 'Pages', exact: true }).click();
         await page.getByRole('menuitem', { name: 'Crop Pages' }).click();
         const cropOverlay = page.locator('.crop-overlay.is-active');
         await cropOverlay.waitFor({
@@ -1941,7 +1931,7 @@ it.each([
             await fitWidth.waitFor({ state: 'hidden' });
 
             await page.getByRole('button', { name: 'More tools' }).click();
-            await page.getByRole('menuitemcheckbox', { name: 'Text Review' }).click();
+            await page.getByRole('menuitemcheckbox', { name: 'Review text' }).click();
             await page.locator('.review').waitFor();
             await page.getByRole('radio', { name: 'Page', exact: true }).click();
             await reader.waitFor();
@@ -1950,6 +1940,7 @@ it.each([
             await page.getByRole('radio', { name: 'Text', exact: true }).click();
             await page.locator('.review').waitFor();
             await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Pages', exact: true }).click();
             await page.getByRole('menuitem', { name: 'Crop Pages' }).click();
             await reader.waitFor();
             const cropOverlay = page.locator('.crop-overlay.is-active');
@@ -1989,7 +1980,7 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         await openPdfFromChooser(page, { name: 'mobile-ocr.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
         await settleActiveOpen(page);
         await page.getByRole('button', { name: 'More tools', exact: true }).tap();
-        for (const name of ['Scan cleanup', 'OCR']) {
+        for (const name of ['Clean up scan…', 'Recognize text (OCR)…']) {
             const item = page.getByRole('menuitem', { name, exact: true });
             await item.waitFor();
             const geometry = await item.evaluate((element) => {
@@ -2014,12 +2005,12 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         await searchTools.fill('view zoom in');
         const zoom = page.getByRole('menuitem', { name: 'Zoom In', exact: true });
         await zoom.waitFor();
-        expect(await page.getByRole('menuitem', { name: 'OCR', exact: true }).count()).toBe(0);
+        expect(await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).count()).toBe(0);
         await searchTools.press('Enter');
         await expect.poll(() => zoom.evaluate((button) => button === document.activeElement)).toBe(true);
         await page.keyboard.press('Escape');
         await expect.poll(() => searchTools.inputValue()).toBe('');
-        await page.getByRole('menuitem', { name: 'OCR', exact: true }).waitFor();
+        await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).waitFor();
         // Edit and Pages are pages of their own on a phone; Back returns to the tools.
         for (const section of ['Edit', 'Pages']) {
             await page.getByRole('menuitem', { name: section, exact: true }).tap();
@@ -2034,11 +2025,12 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
             expect(labelDetails.some((label) => label.text === text)).toBe(true);
         }
         expect(labelDetails.every((label) => label.fits)).toBe(true);
-        await page.getByRole('menuitem', { name: 'OCR', exact: true }).tap();
-        const dialog = page.getByRole('dialog', { name: 'Run OCR' });
+        await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).tap();
+        const dialog = page.getByRole('dialog', { name: 'Recognize text' });
         await dialog.waitFor();
-        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Pages', exact: true }).count()).toBe(1);
-        await expect.poll(() => dialog.getByRole('radiogroup', { name: 'Existing text', exact: true }).count()).toBe(1);
+        await expect.poll(() => dialog.getByRole('combobox', { name: 'Pages', exact: true }).count()).toBe(1);
+        await expect.poll(() => dialog.getByRole('combobox', { name: 'Existing text', exact: true }).count()).toBe(1);
+        expect(await dialog.locator('.ocr-document').innerText()).toContain('mobile-ocr.pdf');
         await setViewportSizeAndSettle(page, { width: 320, height: 786 });
         await dialog.locator('.language-summary').tap();
         const languageDialog = page.getByRole('dialog', { name: 'Recognition languages', exact: true });
@@ -2046,19 +2038,26 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
         const languageBack = languageDialog.getByRole('button', { name: 'Back', exact: true });
         await expect.poll(async () => (await languageBack.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(48);
         expect(
-            await languageDialog.getByRole('textbox', { name: 'Search by name or code' }).evaluate((el) => document.activeElement === el),
+            await languageDialog
+                .getByRole('textbox', { name: 'Search by language or code' })
+                .evaluate((el) => document.activeElement === el),
         ).toBe(false);
         await setViewportSizeAndSettle(page, { width: 320, height: 480 });
         expect(await languageDialog.locator('.language-picker-list').evaluate((el) => getComputedStyle(el).overflowY)).toBe('auto');
-        const german = languageDialog.locator('[data-language-code="deu"] .language-chip-toggle');
-        await german.tap();
-        expect(await german.getAttribute('aria-checked')).toBe('true');
+        const german = languageDialog.locator('[data-language-code="deu"] .language-choice');
         expect(await german.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(48);
+        await german.tap();
+        const removeGerman = languageDialog.getByRole('button', { name: 'Remove German', exact: true });
+        expect((await removeGerman.boundingBox())!.height).toBeGreaterThanOrEqual(48);
         expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
         await dialog.waitFor();
+        expect(await dialog.locator('.language-summary').textContent()).not.toContain('German');
         await setViewportSizeAndSettle(page, { width: 320, height: 786 });
-        await dialog.getByRole('button', { name: /Recognition options/ }).tap();
-        const dictionaries = dialog.locator('.ocr-segmented [data-slot="label"]', { hasText: /^Use dictionaries$/u });
+        await dialog.locator('.recognition-toggle').tap();
+        const options = page.getByRole('dialog', { name: 'Recognition options' });
+        const mode = options.getByRole('combobox', { name: 'Mode', exact: true });
+        await mode.tap();
+        const dictionaries = page.getByRole('option', { name: 'Use dictionaries', exact: true });
         const fragments = await dictionaries.evaluate((element) => {
             const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
             while (walker.nextNode()) {
@@ -2075,8 +2074,21 @@ it('keeps compact reader commands and OCR settings usable on a narrow touch scre
             return 0;
         });
         expect(fragments).toBe(1);
+        await dictionaries.tap();
+        await expect.poll(() => mode.innerText()).toBe('Use dictionaries');
+        const layout = options.getByRole('combobox', { name: 'Text layout', exact: true });
+        const label = await options.getByText('Text layout', { exact: true }).boundingBox();
+        await page.touchscreen.tap(label!.x + 10, label!.y + label!.height / 2);
+        await page.getByRole('option', { name: 'Single block', exact: true }).waitFor();
+        expect(await page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })))).toBe(true);
+        await page.getByRole('listbox').waitFor({ state: 'hidden' });
+        expect(await options.isVisible()).toBe(true);
+        expect(await layout.innerText()).toBe('Auto');
+        expect(await mode.innerText()).toBe('Use dictionaries');
+        await options.getByRole('button', { name: 'Done', exact: true }).tap();
+        expect(await dialog.locator('.recognition-toggle').textContent()).toContain('Use dictionaries');
         const footer = dialog.locator('.ocr-dialog-footer');
-        const primary = footer.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/ });
+        const primary = footer.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/ });
         const footerGeometry = await primary.evaluate((element) => {
             const box = element.getBoundingClientRect();
             return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: innerWidth, height: innerHeight };
@@ -2260,10 +2272,10 @@ it.each([
         language: 'en',
         openLabel: 'Open File',
         moreTools: 'More tools',
-        dialogName: 'Run OCR',
+        dialogName: 'Recognize text',
         close: 'Close',
-        help: 'About Recognition mode',
-        search: 'Search by name or code',
+        mode: 'Mode',
+        search: 'Search by language or code',
         clear: 'Clear search',
     },
     {
@@ -2271,9 +2283,9 @@ it.each([
         language: 'de',
         openLabel: 'Datei öffnen',
         moreTools: 'Weitere Werkzeuge',
-        dialogName: 'OCR ausführen',
+        dialogName: 'Text erkennen',
         close: 'Schließen',
-        help: 'Über Erkennungsmodus',
+        mode: 'Modus',
         search: 'Nach Name oder Code suchen',
         clear: 'Suche löschen',
     },
@@ -2282,15 +2294,15 @@ it.each([
         language: 'ru',
         openLabel: 'Открыть файл',
         moreTools: 'Ещё',
-        dialogName: 'Запустить OCR',
+        dialogName: 'Распознать текст',
         close: 'Закрыть',
-        help: 'О параметре «Режим распознавания»',
+        mode: 'Режим',
         search: 'Поиск по названию или коду',
         clear: 'Очистить поиск',
     },
 ] as const)(
     'keeps large mobile OCR controls readable in $locale',
-    async ({ locale, language, openLabel, moreTools, dialogName, close, help, search, clear }) => {
+    async ({ locale, language, openLabel, moreTools, dialogName, close, mode, search, clear }) => {
         const context = await lifecycle.browser.newContext({
             viewport: { width: 320, height: 720 },
             hasTouch: true,
@@ -2333,22 +2345,28 @@ it.each([
             expect(await page.locator('html').getAttribute('lang')).toMatch(new RegExp(`^${language}`, 'u'));
             expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('20px');
             await page.getByRole('button', { name: moreTools, exact: true }).tap();
-            await page.getByRole('menuitem', { name: 'OCR', exact: true }).tap();
+            await page.getByRole('menuitem', { name: /\(OCR\)…$/u }).tap();
             const dialog = page.getByRole('dialog', { name: dialogName });
             const closeButton = dialog.getByRole('button', { name: close, exact: true });
             expect((await closeButton.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-            await expectTouchButtonRows(dialog.locator('.ocr-dialog-footer button'), 1);
+            await expectTouchButtonRows(dialog.locator('.ocr-dialog-footer button'), 2);
             await dialog.locator('.recognition-toggle').tap();
-            // On a phone the explanation expands in place from a disclosure.
-            const helpTrigger = dialog.locator('summary').and(dialog.getByLabel(help, { exact: true }));
-            expect((await helpTrigger.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-            expect((await helpTrigger.boundingBox())!.width).toBeGreaterThanOrEqual(48);
-            await helpTrigger.tap();
-            const helpOptions = helpTrigger.locator('xpath=ancestor::details[1]').locator('.ocr-setting-help-options');
-            await helpOptions.waitFor({ state: 'visible' });
-            await helpTrigger.tap();
-            await helpOptions.waitFor({ state: 'hidden' });
-            expect(await helpTrigger.evaluate((element) => element === document.activeElement)).toBe(true);
+            const options = page.locator('.ocr-dialog-content');
+            const modeSelect = options.getByRole('combobox', { name: mode, exact: true });
+            expect((await modeSelect.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+            expect((await modeSelect.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+            expect(
+                await modeSelect.evaluate((el) => Boolean(document.getElementById(el.getAttribute('aria-describedby')!)?.textContent)),
+            ).toBe(true);
+            await modeSelect.tap();
+            await page.getByRole('option').first().waitFor();
+            expect(await page.getByRole('option').count()).toBe(3);
+            await page.keyboard.press('Escape');
+            await expect.poll(() => modeSelect.evaluate((element) => element === document.activeElement)).toBe(true);
+            await page.keyboard.press('Escape');
+            await expect
+                .poll(() => dialog.locator('.recognition-toggle').evaluate((element) => element === document.activeElement))
+                .toBe(true);
             await dialog.locator('.language-summary').tap();
             const languagePage = page.locator('.ocr-dialog-content');
             const searchInput = languagePage.getByRole('textbox', { name: search, exact: true });
@@ -2359,42 +2377,53 @@ it.each([
             expect((await clearButton.boundingBox())!.width).toBeGreaterThanOrEqual(48);
             await clearButton.tap();
             expect(await searchInput.inputValue()).toBe('');
-            const german = languagePage.locator('[data-language-code="deu"] .language-chip-toggle');
-            await german.tap();
-            expect(await german.getAttribute('aria-checked')).toBe('true');
-            const geometry = await german.evaluate((toggle) => {
-                const word = toggle.querySelector('.chip-name')!;
+            await languagePage.locator('[data-language-code="deu"] .language-choice').tap();
+            const german = languagePage.locator('.language-selected[data-language-code="deu"]');
+            const geometry = await german.evaluate((row) => {
+                const word = row.querySelector('.language-name')!;
                 const range = document.createRange();
                 range.selectNodeContents(word);
-                const toggleBox = toggle.getBoundingClientRect();
-                const promoteBox = toggle.parentElement!.querySelector('.chip-promote-button')!.getBoundingClientRect();
-                return { lines: range.getClientRects().length, toggleBottom: toggleBox.bottom, promoteTop: promoteBox.top };
+                const wordBox = range.getBoundingClientRect();
+                const promoteBox = row.querySelector('.language-promote')!.getBoundingClientRect();
+                const removeBox = row.querySelector('.language-remove')!.getBoundingClientRect();
+                return {
+                    lines: range.getClientRects().length,
+                    nameRight: wordBox.right,
+                    promoteLeft: promoteBox.left,
+                    promoteRight: promoteBox.right,
+                    removeLeft: removeBox.left,
+                    fits: row.scrollWidth <= row.clientWidth + 1,
+                };
             });
             expect(geometry.lines).toBe(1);
-            expect(geometry.promoteTop).toBeGreaterThanOrEqual(geometry.toggleBottom - 1);
+            expect(geometry.fits).toBe(true);
+            expect(geometry.promoteLeft).toBeGreaterThanOrEqual(geometry.nameRight - 1);
+            expect(geometry.removeLeft).toBeGreaterThanOrEqual(geometry.promoteRight - 1);
+            await expectTouchButtonRows(german.locator('button'), 2);
             expect(await languagePage.locator('.language-selection-count').isVisible()).toBe(true);
             await page.keyboard.press('Escape');
             await dialog.waitFor();
             const combobox = dialog.getByRole('combobox').first();
             expect((await combobox.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-            const pageLabels = dialog.locator('.ocr-settings > .section').first().locator('.ocr-segmented [data-slot="label"]');
+            await combobox.tap();
+            const pageLabels = page.getByRole('option');
+            await pageLabels.first().waitFor();
             expect(await pageLabels.count()).toBe(3);
-            const labelGeometry = await pageLabels.evaluateAll((labels) => {
-                const body = labels[0]!.closest('.ocr-dialog-body')!.getBoundingClientRect();
-                return labels.map((label) => {
+            const labelGeometry = await pageLabels.evaluateAll((labels) =>
+                labels.map((label) => {
                     const rect = label.getBoundingClientRect();
+                    const text = label.querySelector('.app-select-content__item-label')!;
                     return {
                         left: rect.left,
                         right: rect.right,
-                        bodyLeft: body.left,
-                        bodyRight: body.right,
-                        fits: label.scrollWidth <= label.clientWidth + 1,
+                        viewport: window.innerWidth,
+                        fits: text.scrollWidth <= text.clientWidth + 1,
                     };
-                });
-            });
+                }),
+            );
             for (const label of labelGeometry) {
-                expect(label.left).toBeGreaterThanOrEqual(label.bodyLeft);
-                expect(label.right).toBeLessThanOrEqual(label.bodyRight);
+                expect(label.left).toBeGreaterThanOrEqual(0);
+                expect(label.right).toBeLessThanOrEqual(label.viewport);
                 expect(label.fits).toBe(true);
             }
         } finally {

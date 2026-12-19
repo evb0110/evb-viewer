@@ -6,6 +6,7 @@
         :width-px="sidebarWidth"
         :model-value="activeTab ?? ''"
         :tabs="localizedTabs"
+        :summary="activeTab === 'thumbnails' && totalPages > 0 ? t('export.pageCount', totalPages) : undefined"
         :outer-scroll="false"
         @update:model-value="handleShellTabUpdate"
     >
@@ -37,6 +38,7 @@
         >
             <PdfThumbnails
                 :source="pageSource"
+                :bookmark-items="bookmarkItems"
                 :page-geometry="pageGeometry"
                 :current-page="currentPage"
                 :total-pages="totalPages"
@@ -76,6 +78,7 @@
                     @deselect="clearPageSelection"
                 />
                 <PdfSidebarPageNumbering
+                    ref="pageNumbering"
                     :total-pages="totalPages"
                     :selected-page-selection="selectedPageSelectionProp ?? null"
                     :page-labels="pageLabels"
@@ -215,6 +218,8 @@ interface IProps {
 }
 
 const { t } = useTypedI18n();
+const pageNumbering = useTemplateRef<InstanceType<typeof PdfSidebarPageNumbering>>('pageNumbering');
+defineExpose({ openPageNumbering: () => pageNumbering.value?.openPageNumbering() });
 
 const {
     activeTab,

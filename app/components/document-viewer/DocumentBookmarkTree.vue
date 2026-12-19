@@ -432,4 +432,10 @@ watch(
     min-height: 0;
     overflow-y: auto;
 }
+
+@media (pointer: coarse) {
+    .document-bookmark-tree {
+        --app-sidebar-action-size: var(--app-compact-touch-target);
+    }
+}
 </style>

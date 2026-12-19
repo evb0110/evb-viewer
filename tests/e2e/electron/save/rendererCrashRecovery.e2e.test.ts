@@ -106,7 +106,7 @@ it('does not reopen a document whose restore ended the renderer, says so, and ke
 
         // The next recovery keeps the workspace, leaves that document closed
         // and says so.
-        await expect.poll(() => readTabTitles(session.page).catch(() => []), { timeout: 60_000 }).toEqual(['good.pdf', 'New Tab']);
+        await expect.poll(() => readTabTitles(session.page).catch(() => []), { timeout: 60_000 }).toEqual(['good.pdf', 'Start']);
         await expect
             .poll(
                 () =>
@@ -145,7 +145,7 @@ it('does not reopen a document whose restore ended the renderer, says so, and ke
             crashElectronBeforeStop: true,
         });
         session = await startElectronE2ESession(sessionName, { clean: false });
-        await expect.poll(() => readTabTitles(session.page).catch(() => []), { timeout: 60_000 }).toEqual(['good.pdf', 'New Tab']);
+        await expect.poll(() => readTabTitles(session.page).catch(() => []), { timeout: 60_000 }).toEqual(['good.pdf', 'Start']);
     } finally {
         await session.stop();
         rmSync(directory, {

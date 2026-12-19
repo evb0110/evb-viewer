@@ -196,11 +196,9 @@ describe('annotation comment search', () => {
         await scrollTo(9 * rowStridePx);
         expect(readWrapper(host).marginTopPx).toBeGreaterThan(0);
 
-        host.querySelector<HTMLButtonElement>('.notes-header-btn')?.click();
-        await nextTick();
-        await nextTick();
-        const input = host.querySelector<HTMLInputElement>('.notes-search input, input.notes-search, input');
+        const input = host.querySelector<HTMLInputElement>('.notes-list-header input[type="search"]');
         expect(input).not.toBeNull();
+        expect(input!.getAttribute('aria-label')).toBe('annotations.searchAnnotations');
         input!.value = 'body 2';
         input!.dispatchEvent(new Event('input'));
         await nextTick();

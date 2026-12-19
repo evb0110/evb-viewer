@@ -47,6 +47,8 @@ const EMPTY_MENU_DOCUMENT_STATE: TResolvedApplicationMenuDocumentState = {
     canMutatePages: false,
     selectedPageCount: 0,
     totalPages: 0,
+    canOpenOcr: false,
+    canOpenScanCleanup: false,
     supportsTextReview: false,
     showTextReview: false,
     supportsContinuousScroll: false,
@@ -336,32 +338,26 @@ function buildRecentFilesSubmenu(): MenuItemConstructorOptions[] {
 }
 
 function getFileMenu(state: TResolvedApplicationMenuDocumentState): MenuItemConstructorOptions {
-    const exportItems: MenuItemConstructorOptions[] = [
-        ...(state.supportsExportDocx
-            ? [
-                  createWindowMenuAction({
-                      label: state.isExportingDocx ? te('toolbar.cancelDocxExport') : te('menu.exportDocx'),
-                      accelerator: 'CmdOrCtrl+Shift+E',
-                      enabled: state.canExportDocx,
-                      channel: DOCUMENTS_EVENT_CHANNELS.onMenuExportDocx,
-                  }),
-              ]
-            : []),
-        ...(state.supportsRasterExport
-            ? [
-                  createWindowMenuAction({
-                      label: te('menu.exportImages'),
-                      enabled: state.canExportRaster,
-                      channel: DOCUMENTS_EVENT_CHANNELS.onMenuExportImages,
-                  }),
-                  createWindowMenuAction({
-                      label: te('menu.exportMultiPageTiff'),
-                      enabled: state.canExportRaster,
-                      channel: DOCUMENTS_EVENT_CHANNELS.onMenuExportMultiPageTiff,
-                  }),
-              ]
-            : []),
-    ];
+    const maintenance: MenuItemConstructorOptions[] = [];
+    if (state.supportsRepairSave) {
+        maintenance.push(
+            createWindowMenuAction({
+                label: te('menu.repairAndSave'),
+                enabled: state.canRepairSave,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuRepairSave,
+            }),
+        );
+    }
+    if (state.supportsOptimizePdf) {
+        maintenance.push(
+            createWindowMenuAction({
+                id: 'optimize-pdf',
+                label: te('menu.optimizePdfForInteraction'),
+                enabled: state.canOptimizePdf,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuOptimizePdfForInteraction,
+            }),
+        );
+    }
 
     return {
         label: te('menu.file'),
@@ -375,31 +371,13 @@ function getFileMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 label: te('menu.openRecent'),
                 submenu: buildRecentFilesSubmenu(),
             },
+            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.save'),
                 accelerator: 'CmdOrCtrl+S',
                 enabled: state.canSave,
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuSave,
             }),
-            ...(state.supportsRepairSave
-                ? [
-                      createWindowMenuAction({
-                          label: te('menu.repairAndSave'),
-                          enabled: state.canRepairSave,
-                          channel: DOCUMENTS_EVENT_CHANNELS.onMenuRepairSave,
-                      }),
-                  ]
-                : []),
-            ...(state.supportsOptimizePdf
-                ? [
-                      createWindowMenuAction({
-                          id: 'optimize-pdf',
-                          label: te('menu.optimizePdfForInteraction'),
-                          enabled: state.canOptimizePdf,
-                          channel: DOCUMENTS_EVENT_CHANNELS.onMenuOptimizePdfForInteraction,
-                      }),
-                  ]
-                : []),
             ...(state.supportsSaveAs
                 ? [
                       createWindowMenuAction({
@@ -425,14 +403,37 @@ function getFileMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                       }),
                   ]
                 : []),
-            ...(exportItems.length > 0
+            ...(state.supportsExportDocx || state.supportsRasterExport ? [{ type: 'separator' as const }] : []),
+            ...(state.supportsExportDocx
                 ? [
-                      {
-                          label: te('menu.export'),
-                          submenu: exportItems,
-                      } satisfies MenuItemConstructorOptions,
+                      createWindowMenuAction({
+                          label: state.isExportingDocx ? te('toolbar.cancelDocxExport') : te('menu.exportDocx'),
+                          accelerator: 'CmdOrCtrl+Shift+E',
+                          enabled: state.canExportDocx,
+                          channel: DOCUMENTS_EVENT_CHANNELS.onMenuExportDocx,
+                      }),
                   ]
                 : []),
+            ...(state.supportsRasterExport
+                ? [
+                      {
+                          label: te('menu.exportRaster'),
+                          submenu: [
+                              createWindowMenuAction({
+                                  label: te('menu.exportImages'),
+                                  enabled: state.canExportRaster,
+                                  channel: DOCUMENTS_EVENT_CHANNELS.onMenuExportImages,
+                              }),
+                              createWindowMenuAction({
+                                  label: te('menu.exportMultiPageTiff'),
+                                  enabled: state.canExportRaster,
+                                  channel: DOCUMENTS_EVENT_CHANNELS.onMenuExportMultiPageTiff,
+                              }),
+                          ],
+                      },
+                  ]
+                : []),
+            ...(maintenance.length ? [{ label: te('menu.pdfMaintenance'), submenu: maintenance }] : []),
             { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.newTab'),
@@ -465,23 +466,6 @@ function getEditMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
     return {
         label: te('menu.edit'),
         submenu: [
-            ...(state.supportsPdfMutation
-                ? [
-                      createWindowMenuAction({
-                          label: te('menu.insertImageFromFile'),
-                          accelerator: 'CmdOrCtrl+Shift+I',
-                          enabled: state.canMutatePages,
-                          channel: DOCUMENTS_EVENT_CHANNELS.onMenuInsertImageFromFile,
-                      }),
-                      createWindowMenuAction({
-                          label: te('menu.pasteImageFromClipboard'),
-                          accelerator: 'CmdOrCtrl+Shift+V',
-                          enabled: state.canMutatePages,
-                          channel: DOCUMENTS_EVENT_CHANNELS.onMenuPasteImageFromClipboard,
-                      }),
-                      { type: 'separator' as const },
-                  ]
-                : []),
             createTextAwareWindowMenuAction({
                 label: te('menu.undo'),
                 accelerator: 'CmdOrCtrl+Z',
@@ -533,22 +517,15 @@ function getEditMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
 }
 
 function getPagesMenu(state: TResolvedApplicationMenuDocumentState): MenuItemConstructorOptions {
-    const hasSelection = state.selectedPageCount > 0;
-    const canOperateOnSelection = state.canMutatePages && hasSelection;
+    const canOperateOnSelection = state.canMutatePages && state.selectedPageCount > 0;
     return {
         label: te('menu.pages'),
         submenu: [
             createWindowMenuAction({
-                label: te('menu.deleteSelectedPages'),
-                enabled: canOperateOnSelection && state.selectedPageCount < state.totalPages,
-                channel: DOCUMENTS_EVENT_CHANNELS.onMenuDeletePages,
+                label: te('menu.insertPages'),
+                enabled: state.canMutatePages,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuInsertPages,
             }),
-            createWindowMenuAction({
-                label: te('menu.extractSelectedPages'),
-                enabled: canOperateOnSelection,
-                channel: DOCUMENTS_EVENT_CHANNELS.onMenuExtractPages,
-            }),
-            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.rotateClockwise'),
                 enabled: canOperateOnSelection,
@@ -560,12 +537,88 @@ function getPagesMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCon
                 enabled: canOperateOnSelection,
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuRotateCcw,
             }),
+            createWindowMenuAction({
+                id: 'crop',
+                label: te('toolbar.crop'),
+                enabled: state.canMutatePages,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuCrop,
+            }),
+            createWindowMenuAction({
+                id: 'number-pages',
+                label: te('pageNumbering.numberPages'),
+                enabled: state.canMutatePages,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuNumberPages,
+            }),
             { type: 'separator' },
             createWindowMenuAction({
-                label: te('menu.insertPages'),
-                enabled: state.canMutatePages,
-                channel: DOCUMENTS_EVENT_CHANNELS.onMenuInsertPages,
+                label: te('menu.extractSelectedPages'),
+                enabled: canOperateOnSelection,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuExtractPages,
             }),
+            { type: 'separator' },
+            createWindowMenuAction({
+                label: te('menu.deleteSelectedPages'),
+                enabled: canOperateOnSelection && state.selectedPageCount < state.totalPages,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuDeletePages,
+            }),
+        ],
+    };
+}
+
+function getAnnotateMenu(state: TResolvedApplicationMenuDocumentState): MenuItemConstructorOptions {
+    return {
+        label: te('mobile.annotate'),
+        submenu: [
+            createWindowMenuAction({
+                id: 'annotations',
+                label: te('toolbar.annotations'),
+                enabled: state.interactive,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuOpenAnnotations,
+            }),
+            { type: 'separator' },
+            createWindowMenuAction({
+                label: te('menu.insertImageFromFile'),
+                accelerator: 'CmdOrCtrl+Shift+I',
+                enabled: state.canMutatePages,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuInsertImageFromFile,
+            }),
+            createWindowMenuAction({
+                label: te('menu.pasteImageFromClipboard'),
+                accelerator: 'CmdOrCtrl+Shift+V',
+                enabled: state.canMutatePages,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuPasteImageFromClipboard,
+            }),
+        ],
+    };
+}
+
+function getScanMenu(state: TResolvedApplicationMenuDocumentState): MenuItemConstructorOptions {
+    return {
+        // Electron parses a single ampersand as a Windows/Linux mnemonic.
+        label: config.isMac ? te('toolbar.scanAndOcr') : te('toolbar.scanAndOcr').replaceAll('&', '&&'),
+        submenu: [
+            createWindowMenuAction({
+                id: 'scan-cleanup',
+                label: te('toolbar.cleanUpScan'),
+                enabled: state.canOpenScanCleanup,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuOpenScanCleanup,
+            }),
+            createWindowMenuAction({
+                id: 'ocr',
+                label: te('toolbar.recognizeText'),
+                enabled: state.canOpenOcr,
+                channel: DOCUMENTS_EVENT_CHANNELS.onMenuOpenOcr,
+            }),
+            {
+                ...createWindowMenuAction({
+                    id: 'text-review',
+                    label: te('toolbar.reviewText'),
+                    enabled: state.interactive && state.supportsTextReview,
+                    channel: DOCUMENTS_EVENT_CHANNELS.onMenuToggleTextReview,
+                }),
+                type: 'checkbox',
+                checked: state.showTextReview,
+            },
         ],
     };
 }
@@ -696,19 +749,15 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuNavigateForward,
                 id: 'navigate-forward',
             }),
-            ...(state.supportsTextReview
+            ...(state.supportsPdfMutation
                 ? [
                       { type: 'separator' as const },
-                      {
-                          ...createWindowMenuAction({
-                              id: 'text-review',
-                              label: te('textReview.title'),
-                              enabled: documentActionsEnabled,
-                              channel: DOCUMENTS_EVENT_CHANNELS.onMenuToggleTextReview,
-                          }),
-                          type: 'checkbox' as const,
-                          checked: state.showTextReview,
-                      },
+                      createWindowMenuAction({
+                          id: 'capture-region',
+                          label: te('toolbar.captureRegion'),
+                          enabled: documentActionsEnabled,
+                          channel: DOCUMENTS_EVENT_CHANNELS.onMenuCaptureRegion,
+                      }),
                   ]
                 : []),
             ...(state.canToggleAssistant
@@ -865,6 +914,8 @@ function buildMenuTemplate(activeWindow: BrowserWindow | null): MenuItemConstruc
         getEditMenu(state),
         ...(state.supportsPdfMutation ? [getPagesMenu(state)] : []),
         getViewMenu(state),
+        ...(state.supportsPdfMutation ? [getAnnotateMenu(state)] : []),
+        ...(state.supportsTextReview || state.canOpenOcr || state.canOpenScanCleanup ? [getScanMenu(state)] : []),
         getWindowMenu(activeWindow, state),
         getHelpMenu(),
     );
@@ -1006,6 +1057,8 @@ function normalizeMenuDocumentState(state: boolean | IApplicationMenuDocumentSta
         canMutatePages: value?.canMutatePages ?? hasDocument,
         selectedPageCount: value?.selectedPageCount ?? 0,
         totalPages: value?.totalPages ?? 0,
+        canOpenOcr: value?.canOpenOcr ?? false,
+        canOpenScanCleanup: value?.canOpenScanCleanup ?? false,
         supportsTextReview: value?.supportsTextReview ?? false,
         showTextReview: value?.showTextReview ?? false,
         supportsContinuousScroll: value?.supportsContinuousScroll ?? canContinuousScroll,

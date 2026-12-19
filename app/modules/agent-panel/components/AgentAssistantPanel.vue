@@ -15,21 +15,29 @@
             @pointerdown.prevent="emit('resize-start', $event)"
         />
         <header class="agent-assistant-header">
-            <AppIcon name="i-ph-chat-circle-dots" />
+            <AppIcon
+                name="i-ph-chat-circle-dots"
+                class="agent-assistant-symbol"
+            />
             <AppTooltip
                 :text="documentTitle || t('assistant.title')"
                 usefulness="overflow"
                 ><span class="agent-assistant-title">{{ documentTitle || t('assistant.title') }}</span></AppTooltip
             >
-            <AppButton
-                :aria-label="t('assistant.newChat')"
-                icon="i-ph-plus"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                :disabled="!scope || !!busyAction"
-                @click="reset"
-            />
+            <AppTooltip
+                :text="t('assistant.newChat')"
+                usefulness="no-text"
+            >
+                <AppButton
+                    :aria-label="t('assistant.newChat')"
+                    icon="i-ph-plus"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    :disabled="!scope || !!busyAction"
+                    @click="reset"
+                />
+            </AppTooltip>
             <AppButton
                 :aria-label="t('assistant.close')"
                 icon="i-ph-x"
@@ -53,8 +61,9 @@
                     :label="presetLabel(preset.id)"
                     :icon="preset.icon"
                     color="neutral"
-                    variant="soft"
+                    variant="outline"
                     size="xs"
+                    wrap-label
                     :disabled="!!providerDisabledReason || sending"
                     @click="sendPreset(preset.id)"
                 />
@@ -244,7 +253,13 @@ const panelStyle = computed(() => ({
     border-bottom: 1px solid var(--app-border);
 }
 
+.agent-assistant-symbol {
+    flex: none;
+    color: var(--app-primary);
+}
+
 .agent-assistant-title {
+    min-width: 0;
     flex: 1;
     color: var(--app-text);
     font-size: var(--app-text-size-body);
@@ -259,6 +274,10 @@ const panelStyle = computed(() => ({
     flex-wrap: wrap;
     justify-content: center;
     gap: var(--app-space-sm);
+}
+
+.assistant-preset {
+    text-align: start;
 }
 
 .assistant-presets-footer {

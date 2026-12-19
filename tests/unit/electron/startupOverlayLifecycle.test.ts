@@ -76,17 +76,17 @@ describe('installStartupOverlayLifecycle', () => {
     it('matches the dark startup surface when dark theme is active so slow starts do not flash white', () => {
         install('dark');
         const styleText = document.getElementById(OVERLAY_STYLE_ID)?.textContent ?? '';
-        expect(styleText).toContain('background: #18181b;');
-        expect(styleText).toContain('color: #d4d4d8;');
-        expect(styleText).not.toContain('background: #ffffff;');
+        expect(styleText).toContain('background: #222321;');
+        expect(styleText).toContain('color: #b3cde4;');
+        expect(styleText).not.toContain('background: #fcfbf8;');
     });
 
     it('uses light surface colors with prefers-color-scheme dark fallback when theme is unset', () => {
         install(null);
         const styleText = document.getElementById(OVERLAY_STYLE_ID)?.textContent ?? '';
-        expect(styleText).toContain('background: #ffffff;');
+        expect(styleText).toContain('background: #fcfbf8;');
         expect(styleText).toContain('@media (prefers-color-scheme: dark)');
-        expect(styleText).toContain('background: #18181b;');
+        expect(styleText).toContain('background: #222321;');
     });
 
     it('decodes the preload startup theme argument safely', () => {
