@@ -935,11 +935,20 @@ fn glyph_outside(layout: &Layout<Piece>) -> (f32, String) {
                 if left <= right {
                     let distance = (left - x).max(x - right).max(0.0);
                     if distance > outside {
+                        let raw: Vec<String> = part
+                            .line
+                            .runs
+                            .iter()
+                            .flat_map(|r| r.glyphs.iter())
+                            .map(|g| format!("{}@{:.1}", g.index, f32::from(g.position.x)))
+                            .collect();
                         worst = format!(
-                            "part {:?} at {:.1}, glyph byte {} at {x:.1} outside {left:.1}-{right:.1}",
+                            "part {:?} at {:.1}, glyph byte {} at {x:.1} outside {left:.1}-{right:.1}; shaped width {:.1}, glyphs {}",
                             part.line.text,
                             run.x + part.x,
-                            bytes.start
+                            bytes.start,
+                            f32::from(part.line.width),
+                            raw.join(" ")
                         );
                     }
                     outside = outside.max(distance);
