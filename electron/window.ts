@@ -17,7 +17,8 @@ import {
     resolveWindowRendererReadyTimeoutMs,
     waitForInitialRendererReady,
 } from '@electron/window/rendererReady';
-import { loadStartupPlaceholder, STARTUP_WINDOW_BACKGROUNDS } from '@electron/window/loadStartupPlaceholder';
+import { STARTUP_OVERLAY_PALETTES } from '@electron/startupPalette';
+import { loadStartupPlaceholder } from '@electron/window/loadStartupPlaceholder';
 import { getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow } from '@electron/window/registry';
 import { onWindowClosed } from '@electron/window/onWindowClosed';
 import { attachShowLifecycle } from '@electron/window/attachShowLifecycle';
@@ -716,7 +717,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
         autoHideMenuBar: false,
         show: false,
         ...(keepAutomationRendererActive ? { paintWhenInitiallyHidden: true } : {}),
-        backgroundColor: useDarkBackground ? STARTUP_WINDOW_BACKGROUNDS.dark : config.window.backgroundColor,
+        backgroundColor: STARTUP_OVERLAY_PALETTES[useDarkBackground ? 'dark' : 'light'].background,
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,

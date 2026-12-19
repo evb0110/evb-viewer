@@ -1,4 +1,5 @@
 import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type { IAnnotationCommentSummary, IAnnotationSettings } from '@app/types/annotations';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
@@ -14,6 +15,7 @@ export interface IPdfThumbnailPageGeometry {
 
 export interface IPdfThumbnailsProps {
     source: IDocumentPageSource | null;
+    bookmarkItems?: readonly IPdfBookmarkEntry[] | undefined;
     pageGeometry?: IPdfThumbnailPageGeometry | null | undefined;
     currentPage: number;
     totalPages: number;

@@ -437,11 +437,17 @@ onBeforeUnmount(() => {
 
 .timeline-empty h2 {
     color: var(--app-text);
-    font-weight: var(--app-font-weight-semibold);
+    font-family: var(--app-font-display);
+    font-weight: normal;
+    font-size: var(--app-text-size-title-lg);
+    text-wrap: balance;
 }
 
 .timeline-empty p {
     margin: 0 0 var(--app-space-3xl);
+    line-height: var(--app-line-height-text);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
 }
 
 .timeline-error {

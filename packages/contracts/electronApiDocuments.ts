@@ -585,6 +585,12 @@ export interface IDocumentsMenuCapability {
     onMenuActualSize: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuFitWidth: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuFitHeight: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuCrop: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuNumberPages: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuOpenOcr: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuOpenScanCleanup: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuOpenAnnotations: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuCaptureRegion: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuToggleTextReview: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuToggleContinuousScroll: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuViewModeSingle: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;

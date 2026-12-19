@@ -2,34 +2,6 @@
     <fieldset class="settings-section">
         <legend class="settings-section-title app-inspector-title">{{ t('settings.general') }}</legend>
 
-        <SettingsFormField
-            :label="t('settings.author')"
-            :help="t('settings.authorDescription')"
-        >
-            <AppInput
-                id="settings-author"
-                class="settings-text-input"
-                :model-value="settings.authorName"
-                :placeholder="t('settings.authorPlaceholder')"
-                icon="i-ph-user"
-                @update:model-value="updateAuthorName"
-            />
-        </SettingsFormField>
-
-        <div class="settings-field-row settings-field-row--offset app-inspector-row">
-            <div class="settings-field-control-col">
-                <AppSwitch
-                    id="settings-suppress-unencrypted-save-notice"
-                    class="settings-suppress-switch settings-control"
-                    :model-value="settings.suppressUnencryptedSaveNotice === true"
-                    :label="t('settings.suppressUnencryptedSaveNotice')"
-                    size="sm"
-                    @update:model-value="emit('update:suppress-unencrypted-save-notice', $event === true)"
-                />
-                <p class="settings-field-hint app-inspector-note">{{ t('settings.suppressUnencryptedSaveNoticeDescription') }}</p>
-            </div>
-        </div>
-
         <SettingsFormField :label="t('settings.theme')">
             <AppRadioGroup
                 class="settings-choice-group settings-theme-options"
@@ -71,6 +43,20 @@
                 @update:model-value="updateUiScale"
             />
         </SettingsFormField>
+
+        <SettingsFormField
+            :label="t('settings.author')"
+            :help="t('settings.authorDescription')"
+        >
+            <AppInput
+                id="settings-author"
+                class="settings-text-input"
+                :model-value="settings.authorName"
+                :placeholder="t('settings.authorPlaceholder')"
+                icon="i-ph-user"
+                @update:model-value="updateAuthorName"
+            />
+        </SettingsFormField>
     </fieldset>
 </template>
 
@@ -106,7 +92,6 @@ defineProps<{
 
 const emit = defineEmits<{
     'update:author-name': [value: string];
-    'update:suppress-unencrypted-save-notice': [value: boolean];
     'update:theme': [value: TAppTheme];
     'update:locale': [value: string | { value: string }];
     'update:ui-scale': [value: TUiScalePreference];

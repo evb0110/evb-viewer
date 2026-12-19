@@ -57,7 +57,7 @@
                         :legend="t('djvu.convertDialog.method')"
                         :aria-label="t('djvu.convertDialog.method')"
                         :items="recommendedPresets"
-                        variant="card"
+                        variant="table"
                         class="convert-preset-group"
                     >
                         <template #label="{ item }">
@@ -114,7 +114,7 @@
                                     :legend="t('djvu.convertDialog.advancedRaster')"
                                     :aria-label="t('djvu.convertDialog.advancedRaster')"
                                     :items="advancedDirectPresets"
-                                    variant="card"
+                                    variant="table"
                                     hide-legend
                                     class="convert-preset-group"
                                 >
@@ -177,7 +177,7 @@
                 v-if="!isCompactViewport"
                 :label="t('common.cancel')"
                 color="neutral"
-                variant="outline"
+                variant="ghost"
                 @click="close"
             />
             <AppButton
@@ -536,6 +536,8 @@ function handleConvert() {
 }
 
 .convert-presets {
+    padding-block-start: var(--app-space-12xl);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xl);
@@ -544,7 +546,7 @@ function handleConvert() {
 .convert-preset-group {
     --app-radio-fieldset-gap: var(--app-space-3xl);
     --app-radio-legend-color: var(--app-text);
-    --app-radio-legend-size: var(--app-text-size-body-sm);
+    --app-radio-legend-size: var(--app-text-size-body);
     --app-radio-legend-weight: var(--app-font-weight-semibold);
     --app-radio-item-cursor: pointer;
     --app-radio-label-weight: 400;

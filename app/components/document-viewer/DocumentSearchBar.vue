@@ -47,36 +47,24 @@
 
         <div class="document-search-bar-options">
             <div class="search-toggle-group">
-                <AppButton
-                    label="Aa"
-                    variant="ghost"
-                    color="neutral"
-                    size="xs"
-                    class="search-toggle"
-                    :aria-pressed="options.matchCase"
-                    :aria-label="t('search.caseSensitive')"
-                    @click="toggleOption('matchCase')"
-                />
-                <AppButton
-                    label="W"
-                    variant="ghost"
-                    color="neutral"
-                    size="xs"
-                    class="search-toggle"
-                    :aria-pressed="options.wholeWord"
-                    :aria-label="t('search.wholeWord')"
-                    @click="toggleOption('wholeWord')"
-                />
-                <AppButton
-                    label=".*"
-                    variant="ghost"
-                    color="neutral"
-                    size="xs"
-                    class="search-toggle"
-                    :aria-pressed="options.useRegex"
-                    :aria-label="t('search.regex')"
-                    @click="toggleOption('useRegex')"
-                />
+                <AppTooltip
+                    v-for="toggle in searchToggles"
+                    :key="toggle.key"
+                    :text="t(toggle.label)"
+                    usefulness="always"
+                    :delay-duration="400"
+                >
+                    <AppButton
+                        :label="toggle.symbol"
+                        variant="ghost"
+                        color="neutral"
+                        size="xs"
+                        class="search-toggle"
+                        :aria-pressed="options[toggle.key]"
+                        :aria-label="t(toggle.label)"
+                        @click="toggleOption(toggle.key)"
+                    />
+                </AppTooltip>
             </div>
 
             <div class="document-search-bar-run">
@@ -86,7 +74,7 @@
                 >
                     <AppButton
                         :label="t('search.runSearch')"
-                        variant="outline"
+                        variant="solid"
                         color="primary"
                         size="xs"
                         class="search-run-button"
@@ -105,6 +93,11 @@ import type { IResolvedSearchMatchOptions } from '@contracts/search';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 
 const { t } = useTypedI18n();
+const searchToggles = [
+    { key: 'matchCase', label: 'search.caseSensitive', symbol: 'Aa' },
+    { key: 'wholeWord', label: 'search.wholeWord', symbol: 'W' },
+    { key: 'useRegex', label: 'search.regex', symbol: '.*' },
+] as const satisfies readonly { readonly key: keyof IResolvedSearchMatchOptions; readonly label: string; readonly symbol: string }[];
 
 interface IProps {
     modelValue: string;
@@ -160,10 +153,12 @@ defineExpose<IDocumentSearchBarExpose>({ focus });
 
 <style scoped>
 .document-search-bar {
+    --search-action-size: var(--app-control-height-sm);
+
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-lg);
-    padding: var(--app-space-lg) var(--app-space-3xl);
+    gap: var(--app-space-3xl);
+    padding: var(--app-space-3xl) var(--app-sidebar-row-padding-inline) var(--app-space-9xl);
 }
 
 .document-search-bar-input {
@@ -173,59 +168,32 @@ defineExpose<IDocumentSearchBarExpose>({ focus });
 .document-search-bar-options {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--app-space-sm);
 }
 
 .document-search-bar-run {
-    margin-left: auto;
+    margin-inline-start: auto;
+    max-inline-size: 100%;
 }
 
 .search-toggle-group {
-    --search-toggle-radius: calc(var(--app-radius-md) - var(--app-hairline-height));
-
     display: inline-flex;
-    align-items: stretch;
-    height: var(--app-control-height-xs);
-    border: 1px solid var(--app-border);
-    border-radius: var(--app-radius-md);
-    overflow: hidden;
+    gap: var(--app-space-3xs);
 }
 
 .search-toggle,
 .search-run-button {
-    font-size: var(--app-sidebar-caption-font-size);
-    font-weight: 600;
+    justify-content: center;
+    min-block-size: var(--search-action-size);
+    min-inline-size: var(--search-action-size);
+    font-size: var(--app-sidebar-row-font-size);
+    font-weight: var(--app-font-weight-semibold);
+    border-radius: var(--app-control-radius);
 }
 
 .search-toggle {
-    min-width: auto;
-    border-radius: 0;
-    padding-inline: var(--app-sidebar-row-padding-inline);
-}
-
-.search-toggle:first-child {
-    border-start-start-radius: var(--search-toggle-radius);
-    border-end-start-radius: var(--search-toggle-radius);
-}
-
-.search-toggle:last-child {
-    border-start-end-radius: var(--search-toggle-radius);
-    border-end-end-radius: var(--search-toggle-radius);
-}
-
-.search-toggle:focus {
-    outline: none;
-}
-
-.search-toggle:focus-visible {
-    position: relative;
-    z-index: var(--app-z-local-raised);
-    outline: none;
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
-}
-
-.search-toggle + .search-toggle {
-    border-inline-start: var(--app-hairline-height) solid var(--app-border);
+    padding-inline: var(--app-space-sm);
 }
 
 .search-toggle:hover {
@@ -233,19 +201,20 @@ defineExpose<IDocumentSearchBarExpose>({ focus });
     color: var(--app-text);
 }
 
-/* Grouped toggles press in like other grouped choices (`.app-choice`); the
-   focus ring replaces the selected ring while it shows. */
 .search-toggle[aria-pressed='true'] {
-    background: var(--app-choice-selected-bg);
-    color: var(--app-text-highlighted);
-}
-
-.search-toggle[aria-pressed='true']:not(:focus-visible) {
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-choice-selected-border);
+    background: var(--app-control-active-bg);
+    color: var(--app-primary);
 }
 
 .search-run-button {
-    height: var(--app-control-height-xs);
+    padding-inline: var(--app-sidebar-row-padding-inline);
+    max-inline-size: 100%;
+}
+
+@media (pointer: coarse) {
+    .document-search-bar {
+        --search-action-size: var(--app-compact-touch-target);
+    }
 }
 
 @media (forced-colors: active) {

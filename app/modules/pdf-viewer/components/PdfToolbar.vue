@@ -1,19 +1,19 @@
 <template>
     <header
         class="toolbar"
-        :data-toolbar-layout="toolbarLayout"
         :data-has-document="hasPdf ? 'true' : 'false'"
         role="toolbar"
         :aria-label="t('toolbar.readerToolbar')"
     >
         <span
-            class="toolbar-collapse-probe"
-            aria-hidden="true"
-        />
+            v-if="!hasPdf"
+            class="toolbar-title"
+            >{{ t('app.title') }}</span
+        >
         <div class="toolbar-section toolbar-left">
             <span
                 class="toolbar-collapsible"
-                data-collapse-at="8"
+                data-collapse-at="edges"
             >
                 <ToolbarButton
                     v-if="isCommandInline('toggle-sidebar')"
@@ -24,11 +24,18 @@
                     :disabled="!hasInteractiveDocument || canToggleSidebar === false"
                     @click="handleToolbarCommand('toggle-sidebar')"
                 />
+                <ToolbarButton
+                    icon="ph:magnifying-glass"
+                    :tooltip="t('menu.find')"
+                    :shortcut="shortcutLabels.search"
+                    :disabled="!hasInteractiveDocument"
+                    @click="emit('open-search')"
+                />
             </span>
 
             <div
                 v-if="showFileActionsCluster"
-                data-collapse-at="6"
+                data-collapse-at="file"
                 class="toolbar-cluster"
             >
                 <div class="toolbar-action toolbar-action--save">
@@ -59,8 +66,9 @@
 
             <div
                 v-if="showHistoryCluster"
-                data-collapse-at="5"
+                data-collapse-at="history"
                 class="toolbar-cluster"
+                :class="{ 'is-history-empty': !canUndo && !canRedo }"
             >
                 <div class="toolbar-action toolbar-action--undo">
                     <ToolbarButton
@@ -89,6 +97,7 @@
             <div
                 v-if="showNavigationHistoryCluster"
                 class="toolbar-nav-history app-toolbar-group"
+                :class="{ 'is-history-empty': !canNavigateBack && !canNavigateForward }"
             >
                 <div
                     v-if="isCommandInline('navigate-back')"
@@ -133,7 +142,7 @@
             </div>
 
             <div
-                data-collapse-at="2"
+                data-collapse-at="fit"
                 class="toolbar-button-group toolbar-button-group--fit"
             >
                 <div
@@ -162,48 +171,21 @@
                         @click="handleToolbarCommand('fit-height')"
                     />
                 </div>
-                <div
-                    v-if="isCommandInline('continuous-scroll')"
-                    class="toolbar-group-item toolbar-group-item--continuous-scroll"
-                >
-                    <ToolbarButton
-                        :icon="getReaderCommandToolbarIcon('continuous-scroll')"
-                        :active="continuousScroll"
-                        :tooltip="t('zoom.continuousScroll')"
-                        :disabled="!hasInteractiveDocument || !canToggleContinuousScroll"
-                        @click="handleToolbarCommand('toggle-continuous-scroll')"
-                    />
-                </div>
             </div>
+        </div>
 
+        <div class="toolbar-section toolbar-right">
             <div
-                data-collapse-at="4"
-                class="toolbar-separator"
-            />
-
-            <div
-                data-collapse-at="4"
+                data-collapse-at="interaction"
                 class="toolbar-button-group toolbar-button-group--interaction"
             >
-                <div
-                    v-if="isCommandInline('quick-note')"
-                    class="toolbar-group-item toolbar-group-item--quick-note"
-                >
-                    <ToolbarButton
-                        :icon="getReaderCommandToolbarIcon('quick-note')"
-                        :active="isPlacingPageNote"
-                        :tooltip="isPlacingPageNote ? t('annotations.placeHint') : t('annotations.stickyDescription')"
-                        :disabled="isPdfEditCommandDisabled"
-                        @click="handleToolbarCommand('quick-note')"
-                    />
-                </div>
                 <div
                     v-if="isCommandInline('drag-mode')"
                     class="toolbar-group-item toolbar-group-item--drag-mode"
                 >
                     <ToolbarButton
                         :icon="getReaderCommandToolbarIcon('drag-mode')"
-                        :active="dragMode && !isPlacingPageNote"
+                        :active="dragMode && !isAuthoringAnnotationTool(annotationTool)"
                         :tooltip="t('zoom.handTool')"
                         :disabled="!hasInteractiveDocument"
                         @click="handleToolbarCommand('enable-drag')"
@@ -215,92 +197,45 @@
                 >
                     <ToolbarButton
                         :icon="getReaderCommandToolbarIcon('text-select')"
-                        :active="!dragMode && !isPlacingPageNote"
+                        :active="!dragMode && !isAuthoringAnnotationTool(annotationTool)"
                         :tooltip="t('zoom.textSelect')"
                         :disabled="!hasInteractiveDocument"
                         @click="handleToolbarCommand('disable-drag')"
                     />
                 </div>
-            </div>
-        </div>
-
-        <div class="toolbar-section toolbar-right">
-            <div
-                v-if="showRegionToolsCluster"
-                data-collapse-at="3"
-                class="toolbar-cluster"
-            >
-                <div class="toolbar-action toolbar-action--capture-region">
+                <div
+                    v-if="isCommandInline('quick-note')"
+                    class="toolbar-group-item toolbar-group-item--quick-note"
+                >
                     <ToolbarButton
-                        v-if="isCommandInline('capture-region')"
-                        :icon="getReaderCommandToolbarIcon('capture-region')"
-                        :active="isCapturingRegion"
-                        :tooltip="t('toolbar.captureRegion')"
-                        :disabled="isPdfOnlyCommandDisabled"
-                        @click="handleToolbarCommand('capture-region')"
-                    />
-                </div>
-                <div class="toolbar-action toolbar-action--crop">
-                    <ToolbarButton
-                        v-if="isCommandInline('crop')"
-                        :icon="getReaderCommandToolbarIcon('crop')"
-                        :active="isCropSelecting"
-                        :tooltip="t('toolbar.crop')"
+                        :icon="getReaderCommandToolbarIcon('quick-note')"
+                        :active="annotationTool === 'note'"
+                        :tooltip="annotationTool === 'note' ? t('annotations.placeHint') : t('annotations.stickyDescription')"
                         :disabled="isPdfEditCommandDisabled"
-                        @click="handleToolbarCommand('crop')"
+                        @click="handleToolbarCommand('quick-note')"
                     />
                 </div>
             </div>
-
             <div
-                v-if="showDocumentToolsCluster"
-                data-collapse-at="1"
-                class="toolbar-cluster"
-            >
-                <div
-                    v-if="isCommandInline('scan-cleanup')"
-                    class="toolbar-action toolbar-action--scan-cleanup"
-                >
-                    <slot name="scan-cleanup" />
-                </div>
-                <div
-                    v-if="isCommandInline('ocr')"
-                    class="toolbar-action toolbar-action--ocr"
-                >
-                    <slot name="ocr" />
-                </div>
-                <div class="toolbar-action toolbar-action--text-review">
-                    <ToolbarButton
-                        v-if="isCommandInline('toggle-text-review')"
-                        :icon="getReaderCommandToolbarIcon('toggle-text-review')"
-                        :active="showTextReview"
-                        :tooltip="t('textReview.title')"
-                        :disabled="!hasInteractiveDocument || !canReviewText"
-                        @click="handleToolbarCommand('toggle-text-review')"
-                    />
-                </div>
-                <div class="toolbar-action toolbar-action--export-docx">
-                    <ToolbarButton
-                        v-if="isCommandInline('export-docx')"
-                        :icon="getReaderCommandToolbarIcon('export-docx')"
-                        :loading="isExportingDocx"
-                        :tooltip="t('toolbar.exportDocx')"
-                        :shortcut="shortcutLabels.exportDocx"
-                        :disabled="isExportDocxCommandDisabled"
-                        @click="handleToolbarCommand('export-docx')"
-                    />
-                </div>
-            </div>
-
-            <div
-                data-collapse-at="1"
+                data-collapse-at="interaction"
                 class="toolbar-separator"
             />
-
+            <!-- The window owns these dropdowns and the searchable directory
+                 that runs the same commands when the row contracts. -->
+            <div
+                id="editor-global-reader-tasks"
+                class="toolbar-cluster"
+                data-collapse-at="tasks"
+            />
+            <div
+                data-collapse-at="tasks"
+                class="toolbar-separator"
+            />
             <div class="toolbar-cluster">
                 <span
+                    v-if="hasPdf"
                     class="toolbar-collapsible"
-                    data-collapse-at="8"
+                    data-collapse-at="edges"
                 >
                     <ToolbarButton
                         v-if="isCommandInline('fullscreen')"
@@ -310,6 +245,12 @@
                         :disabled="!hasInteractiveDocument || !fullscreenSupported"
                         @click="handleToolbarCommand('toggle-fullscreen')"
                     />
+                </span>
+                <span
+                    v-if="!isBrowserRuntime"
+                    class="toolbar-collapsible"
+                    data-collapse-at="edges"
+                >
                     <AssistantToolbarToggle />
                     <ToolbarButton
                         v-if="isCommandInline('settings')"
@@ -325,12 +266,13 @@
 </template>
 
 <script setup lang="ts">
+import { isAuthoringAnnotationTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import type { TAnnotationTool } from '@app/types/annotations';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 import ToolbarSaveSplitButton from '@app/components/toolbar/ToolbarSaveSplitButton.vue';
 import { AssistantToolbarToggle } from '@app/modules/agent-panel/public/component-exports/assistantToolbarToggle';
 import { useShortcutLabels } from '@app/constants/shortcuts';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
-import { useAssistantPanel } from '@app/composables/useAssistantPanel';
 import { getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
 import { isReaderCommandInline, type TReaderCommandId, type IReaderCommandSurface } from '@app/utils/readerCommandSurface';
@@ -351,11 +293,8 @@ const {
     canRedo,
     canNavigateBack = false,
     canNavigateForward = false,
-    canExportDocx,
-    canToggleContinuousScroll = true,
     isAnySaving,
     isHistoryBusy,
-    isExportingDocx,
     isPreparingPrint = false,
     isDjvuMode = false,
 } = defineProps<{
@@ -369,53 +308,41 @@ const {
     canPrint?: boolean;
     canSaveAs?: boolean;
     saveLabel?: string | undefined;
-    canToggleContinuousScroll?: boolean;
     canSave: boolean;
     canUndo: boolean;
     canRedo: boolean;
     canNavigateBack?: boolean;
     canNavigateForward?: boolean;
-    canExportDocx: boolean;
     isSaving: boolean;
     isSavingAs: boolean;
     isAnySaving: boolean;
     isHistoryBusy: boolean;
-    isExportingDocx: boolean;
     isOpeningDocument?: boolean;
     isPreparingPrint?: boolean;
     isFitWidthActive: boolean;
     isFitHeightActive: boolean;
     showSidebar: boolean;
-    showTextReview?: boolean;
-    canReviewText?: boolean;
     dragMode: boolean;
-    isCapturingRegion: boolean;
-    isCropSelecting: boolean;
-    isPlacingPageNote: boolean;
-    continuousScroll: boolean;
+    annotationTool: TAnnotationTool;
     isDjvuMode?: boolean;
     surface?: IReaderCommandSurface;
 }>();
 
 const emit = defineEmits<{
     'open-settings': [];
+    'open-search': [];
     save: [];
     'save-as': [];
     print: [];
-    'export-docx': [];
     undo: [];
     redo: [];
     'navigate-back': [];
     'navigate-forward': [];
-    'toggle-text-review': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
-    'toggle-continuous-scroll': [];
     'enable-drag': [];
     'disable-drag': [];
-    'capture-region': [];
-    crop: [];
     'quick-note': [];
     'toggle-fullscreen': [];
 }>();
@@ -425,20 +352,15 @@ type TToolbarCommand =
     | 'save'
     | 'save-as'
     | 'print'
-    | 'export-docx'
     | 'undo'
     | 'redo'
     | 'navigate-back'
     | 'navigate-forward'
-    | 'toggle-text-review'
     | 'toggle-sidebar'
     | 'fit-width'
     | 'fit-height'
-    | 'toggle-continuous-scroll'
     | 'enable-drag'
     | 'disable-drag'
-    | 'capture-region'
-    | 'crop'
     | 'quick-note'
     | 'toggle-fullscreen';
 
@@ -456,7 +378,6 @@ const isUndoCommandDisabled = computed(() => isPdfMutationDisabled.value || !can
 const isRedoCommandDisabled = computed(() => isPdfMutationDisabled.value || !canRedo);
 const isNavigateBackCommandDisabled = computed(() => !hasInteractiveDocument.value || !canNavigateBack);
 const isNavigateForwardCommandDisabled = computed(() => !hasInteractiveDocument.value || !canNavigateForward);
-const isExportDocxCommandDisabled = computed(() => isExportingDocx || isDocumentWorkDisabled.value || !canExportDocx);
 const isPrintCommandDisabled = computed(() =>
     isReaderPrintCommandDisabled({
         hasInteractiveDocument: hasInteractiveDocument.value && !mutationLocked,
@@ -469,45 +390,22 @@ const isPrintCommandDisabled = computed(() =>
 const showFileActionsCluster = computed(() => isCommandInline('save') || isCommandInline('print'));
 const showHistoryCluster = computed(() => isCommandInline('undo') || isCommandInline('redo'));
 const showNavigationHistoryCluster = computed(() => isCommandInline('navigate-back') || isCommandInline('navigate-forward'));
-const showRegionToolsCluster = computed(() => isCommandInline('capture-region') || isCommandInline('crop'));
-const showDocumentToolsCluster = computed(
-    () =>
-        isCommandInline('scan-cleanup') ||
-        isCommandInline('ocr') ||
-        isCommandInline('toggle-text-review') ||
-        isCommandInline('export-docx'),
-);
-// The toolbar's container queries decide which groups it shows, so the
-// prerendered page already has the final layout. The window's More tools
-// lists what they hid; it reads the tier those queries set on the probe.
 const { isBrowserRuntime } = useRuntimeEnvironment();
-const { isEnabled: isAssistantToggleShown } = useAssistantPanel();
-const toolbarLayout = computed(() => {
-    if (isBrowserRuntime.value) {
-        return 'browser';
-    }
-    return isAssistantToggleShown.value ? 'desktop-assistant' : 'desktop';
-});
 
 const toolbarCommandHandlers = {
     'open-settings': () => emit('open-settings'),
     save: () => emit('save'),
     'save-as': () => emit('save-as'),
     print: () => emit('print'),
-    'export-docx': () => emit('export-docx'),
     undo: () => emit('undo'),
     redo: () => emit('redo'),
     'navigate-back': () => emit('navigate-back'),
     'navigate-forward': () => emit('navigate-forward'),
-    'toggle-text-review': () => emit('toggle-text-review'),
     'toggle-sidebar': () => emit('toggle-sidebar'),
     'fit-width': () => emit('fit-width'),
     'fit-height': () => emit('fit-height'),
-    'toggle-continuous-scroll': () => emit('toggle-continuous-scroll'),
     'enable-drag': () => emit('enable-drag'),
     'disable-drag': () => emit('disable-drag'),
-    'capture-region': () => emit('capture-region'),
-    crop: () => emit('crop'),
     'quick-note': () => emit('quick-note'),
     'toggle-fullscreen': () => emit('toggle-fullscreen'),
 } satisfies Record<TToolbarCommand, () => void>;
@@ -522,17 +420,6 @@ function handleToolbarCommand(command: TToolbarCommand) {
 </script>
 
 <style scoped>
-/*
- * Toolbar layout
- * ──────────────
- * All interactive controls share --toolbar-control-height (2rem / 32px).
- *
- * Two button types:
- *   1. ToolbarButton — wraps AppButton and handles sizing, hover, focus,
- *      disabled, active, loading and segmented styles.
- *   2. Zoom/Page controls — composite widgets in their own components, using
- *      ToolbarButton for icon buttons and native elements for displays/inputs.
- */
 .toolbar {
     display: flex;
     align-items: center;
@@ -552,6 +439,10 @@ function handleToolbarCommand(command: TToolbarCommand) {
         border-color var(--app-transition-standard);
     container-type: inline-size;
 
+    /* Container queries in em count toolbar controls, including the taller
+       touch targets and the user's UI scale. Reset type on the sections. */
+    font-size: var(--app-toolbar-control-size);
+
     --toolbar-control-height: var(--app-toolbar-control-size, 2.25rem);
     --toolbar-micro-gap: var(--app-toolbar-group-gap);
     --toolbar-cluster-gap: var(--app-toolbar-section-gap);
@@ -561,6 +452,7 @@ function handleToolbarCommand(command: TToolbarCommand) {
     display: flex;
     align-items: center;
     gap: var(--toolbar-cluster-gap);
+    font-size: var(--app-text-size-body);
     min-width: max-content;
 }
 
@@ -580,12 +472,6 @@ function handleToolbarCommand(command: TToolbarCommand) {
     overflow: visible;
 }
 
-@container (max-width: 520px) {
-    .toolbar-center {
-        --pdf-toolbar-page-field-width: 4.5rem;
-    }
-}
-
 .toolbar-right {
     min-width: max-content;
 
@@ -597,12 +483,6 @@ function handleToolbarCommand(command: TToolbarCommand) {
     display: flex;
     align-items: center;
     flex-shrink: 0;
-}
-
-.toolbar-action--ocr,
-.toolbar-action--scan-cleanup {
-    inline-size: var(--toolbar-control-height, var(--app-toolbar-control-size));
-    min-inline-size: var(--toolbar-control-height, var(--app-toolbar-control-size));
 }
 
 .toolbar-separator {
@@ -651,613 +531,112 @@ function handleToolbarCommand(command: TToolbarCommand) {
     min-width: max-content;
 }
 
-/*
- * Collapse tiers
- * ──────────────
- * The toolbar's own width decides which groups it shows, so the prerendered
- * page paints the layout the live page keeps. An element marked
- * data-collapse-at="N" is hidden from tier N on; the probe carries the tier
- * for the window's More tools, which lists what is hidden. Each threshold is the
- * widest content of the tier below it (desktop scan cleanup, the assistant
- * toggle, four-digit page counts) and keeps the tiers in rem, so they follow
- * the UI scale.
- */
+/* Keep the page and zoom controls in place when a first edit or link
+   creates history. Edit and View still list the inactive commands. */
+.is-history-empty {
+    visibility: hidden;
+}
+
+.toolbar-title {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-inline-start: var(--toolbar-menu-gap-start, var(--app-space-sm));
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-title-lg);
+    font-weight: normal;
+    color: var(--app-text);
+}
+
 .toolbar-collapsible {
     display: contents;
 }
 
-.toolbar-collapse-probe {
-    position: absolute;
-    width: 0;
-    height: 0;
-    overflow: hidden;
-    pointer-events: none;
-
-    --toolbar-collapse-tier: 0;
-    --toolbar-nav-history-collapsed: 0;
+.toolbar[data-has-document='false'] :is(.toolbar-left, .toolbar-center, [data-collapse-at='interaction'], [data-collapse-at='tasks']) {
+    display: none;
 }
 
-/* Widest content of the tier below each threshold, plus headroom for longer
-   locale labels, measured at UI scale 1 with a four-digit page count:
-   browser 1281/1190/1070/859/577 px when the toolbar held the Menu (85 px)
-   and More tools (36 px), which now sit beside it in the window's row, so
-   those widths are subtracted; desktop held only More tools. The sections'
-   gaps beside them stay in the toolbar. Scan cleanup at tier 0 measures
-   1212 px in the browser. The assistant toggle adds 38 px to tiers 0-7.
-   Each tier sheds one cluster so resizing does not empty large stretches of
-   the bar at once: region tools (Screenshot/Crop, 82 px) at tier 3,
-   interaction tools (Note/Hand/Select, 129 px) at tier 4, Undo/Redo (82 px)
-   at tier 5, Save/Print (96 px) at tier 6, and zoom steps at tier 7. */
+/* Keep page and zoom in the middle. Groups drop as a unit, with every
+   document action still available by name in More tools. */
+@container (width < 38em) {
+    .toolbar-nav-history {
+        display: none;
+    }
 
-/* Back/Forward (5.125rem) collapses first. While the document tools
-   still fit, reclaim the Text Review button's space from the two fields.
-   Each layout then sheds tiers 1-8 at its own widths. */
-
-/* browser layout */
-@container (77.125rem < width <= 84.625rem) {
-    .toolbar[data-toolbar-layout='browser'] .toolbar-center {
+    .toolbar-center {
         --pdf-toolbar-page-field-width: 5.75rem;
         --pdf-toolbar-zoom-display-width: 5.25rem;
     }
 }
 
-@container (width <= 84.625rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-nav-history-collapsed: 1;
-        }
-
-        .toolbar-nav-history {
-            display: none;
-        }
+@container (width < 34em) {
+    [data-collapse-at='fit'] {
+        display: none;
     }
 }
 
-@container (width <= 77.125rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 1;
-        }
-
-        [data-collapse-at='1'] {
-            display: none;
-        }
+@container (width < 31em) {
+    [data-collapse-at='interaction'] {
+        display: none;
     }
 }
 
-@container (width <= 67.9375rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 2;
-        }
-
-        [data-collapse-at='2'] {
-            display: none;
-        }
+/* Desktop also keeps Assistant and Settings at the end of this row.
+   Move the task menus into More tools before giving up Undo and Redo. */
+@container (width < 28.5em) {
+    html[data-shell-runtime='desktop'] [data-collapse-at='tasks'] {
+        display: none;
     }
 }
 
-@container (width <= 60.4375rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 3;
-        }
-
-        [data-collapse-at='3'] {
-            display: none;
-        }
+@container (width < 26.5em) {
+    [data-collapse-at='tasks'] {
+        display: none;
     }
 }
 
-@container (width <= 55.3125rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 4;
-        }
-
-        [data-collapse-at='4'] {
-            display: none;
-        }
+@container (width < 22em) {
+    [data-collapse-at='history'] {
+        display: none;
     }
 }
 
-@container (width <= 46.9375rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 5;
-        }
-
-        [data-collapse-at='5'] {
-            display: none;
-        }
+@container (width < 20em) {
+    [data-collapse-at='file'] {
+        display: none;
     }
 }
 
-@container (width <= 41.8125rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 6;
-        }
-
-        [data-collapse-at='6'] {
-            display: none;
-        }
+@container (width < 17em) {
+    .toolbar-center {
+        --pdf-toolbar-zoom-step-display: none;
+        --pdf-toolbar-zoom-display-width: 4.5rem;
+        --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
     }
 }
 
-@container (width <= 35.8125rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 7;
-        }
-
-        [data-collapse-at='7'] {
-            display: none;
-        }
-
-        .toolbar-center {
-            --pdf-toolbar-zoom-step-display: none;
-            --pdf-toolbar-zoom-display-width: 4.5rem;
-            --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
-        }
+@container (max-width: 520px) {
+    .toolbar-center {
+        --pdf-toolbar-page-field-width: 4.5rem;
     }
 }
 
-@container (width <= 29.9375rem) {
-    .toolbar[data-toolbar-layout='browser'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 8;
-        }
-
-        [data-collapse-at='8'] {
-            display: none;
-        }
-
-        /* Menu and More tools stand alone beside the centre here. */
-        .toolbar-left,
-        .toolbar-right {
-            padding-inline: 0;
-        }
-
-        .toolbar-center {
-            flex: 1 1 auto;
-            flex-wrap: wrap;
-            justify-content: center;
-            min-width: 0;
-        }
-
-        /* A phone without a document shows no empty page and zoom
-           fields; they keep their place for the document's values. */
-        &[data-has-document='false'] .toolbar-center {
-            visibility: hidden;
-        }
-    }
-}
-
-/* desktop layout */
-@container (76.25rem < width <= 83.75rem) {
-    .toolbar[data-toolbar-layout='desktop'] .toolbar-center {
-        --pdf-toolbar-page-field-width: 5.75rem;
-        --pdf-toolbar-zoom-display-width: 5.25rem;
-    }
-}
-
-@container (width <= 83.75rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-nav-history-collapsed: 1;
-        }
-
-        .toolbar-nav-history {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 76.25rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 1;
-        }
-
-        [data-collapse-at='1'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 68.25rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 2;
-        }
-
-        [data-collapse-at='2'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 60.75rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 3;
-        }
-
-        [data-collapse-at='3'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 55.625rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 4;
-        }
-
-        [data-collapse-at='4'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 47.25rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 5;
-        }
-
-        [data-collapse-at='5'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 42.125rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 6;
-        }
-
-        [data-collapse-at='6'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 36.125rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 7;
-        }
-
-        [data-collapse-at='7'] {
-            display: none;
-        }
-
-        .toolbar-center {
-            --pdf-toolbar-zoom-step-display: none;
-            --pdf-toolbar-zoom-display-width: 4.5rem;
-            --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
-        }
-    }
-}
-
-@container (width <= 29.75rem) {
-    .toolbar[data-toolbar-layout='desktop'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 8;
-        }
-
-        [data-collapse-at='8'] {
-            display: none;
-        }
-
-        /* Menu and More tools stand alone beside the centre here. */
-        .toolbar-left,
-        .toolbar-right {
-            padding-inline: 0;
-        }
-
-        .toolbar-center {
-            flex: 1 1 auto;
-            flex-wrap: wrap;
-            justify-content: center;
-            min-width: 0;
-        }
-
-        /* A phone without a document shows no empty page and zoom
-           fields; they keep their place for the document's values. */
-        &[data-has-document='false'] .toolbar-center {
-            visibility: hidden;
-        }
-    }
-}
-
-/* desktop-assistant layout */
-@container (78.25rem < width <= 85.75rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] .toolbar-center {
-        --pdf-toolbar-page-field-width: 5.75rem;
-        --pdf-toolbar-zoom-display-width: 5.25rem;
-    }
-}
-
-@container (width <= 85.75rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-nav-history-collapsed: 1;
-        }
-
-        .toolbar-nav-history {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 78.25rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 1;
-        }
-
-        [data-collapse-at='1'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 70.75rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 2;
-        }
-
-        [data-collapse-at='2'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 62.75rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 3;
-        }
-
-        [data-collapse-at='3'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 57.625rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 4;
-        }
-
-        [data-collapse-at='4'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 49.75rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 5;
-        }
-
-        [data-collapse-at='5'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 44.625rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 6;
-        }
-
-        [data-collapse-at='6'] {
-            display: none;
-        }
-    }
-}
-
-@container (width <= 38.625rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 7;
-        }
-
-        [data-collapse-at='7'] {
-            display: none;
-        }
-
-        .toolbar-center {
-            --pdf-toolbar-zoom-step-display: none;
-            --pdf-toolbar-zoom-display-width: 4.5rem;
-            --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
-        }
-    }
-}
-
-@container (width <= 32.25rem) {
-    .toolbar[data-toolbar-layout='desktop-assistant'] {
-        .toolbar-collapse-probe {
-            --toolbar-collapse-tier: 8;
-        }
-
-        [data-collapse-at='8'] {
-            display: none;
-        }
-
-        /* Menu and More tools stand alone beside the centre here. */
-        .toolbar-left,
-        .toolbar-right {
-            padding-inline: 0;
-        }
-
-        .toolbar-center {
-            flex: 1 1 auto;
-            flex-wrap: wrap;
-            justify-content: center;
-            min-width: 0;
-        }
-
-        /* A phone without a document shows no empty page and zoom
-           fields; they keep their place for the document's values. */
-        &[data-has-document='false'] .toolbar-center {
-            visibility: hidden;
-        }
-    }
-}
-
-/* 48 px targets replace 36 px controls. Keep collapsed commands in More
-   tools using the same probe and tier definitions as the fine-pointer UI:
-   the browser thresholds above scaled by 48/36. */
-@media (pointer: coarse) and (width > 640px) and (height > 500px) {
-    @container (102.8333333333rem < width <= 112.8333333333rem) {
-        .toolbar[data-toolbar-layout='browser'] .toolbar-center {
-            --pdf-toolbar-page-field-width: 5.75rem;
-            --pdf-toolbar-zoom-display-width: 5.25rem;
-        }
+@container (width < 15em) {
+    .toolbar[data-has-document='true'] [data-collapse-at='edges'] {
+        display: none;
     }
 
-    @container (width <= 112.8333333333rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-nav-history-collapsed: 1;
-            }
-
-            .toolbar-nav-history {
-                display: none;
-            }
-        }
+    .toolbar-left,
+    .toolbar-right {
+        padding-inline: 0;
     }
 
-    @container (width <= 102.8333333333rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 1;
-            }
-
-            [data-collapse-at='1'] {
-                display: none;
-            }
-        }
-    }
-
-    @container (width <= 90.5833333333rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 2;
-            }
-
-            [data-collapse-at='2'] {
-                display: none;
-            }
-        }
-    }
-
-    @container (width <= 80.5833333333rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 3;
-            }
-
-            [data-collapse-at='3'] {
-                display: none;
-            }
-        }
-    }
-
-    @container (width <= 73.75rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 4;
-            }
-
-            [data-collapse-at='4'] {
-                display: none;
-            }
-        }
-    }
-
-    @container (width <= 62.5833333333rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 5;
-            }
-
-            [data-collapse-at='5'] {
-                display: none;
-            }
-        }
-    }
-
-    @container (width <= 55.75rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 6;
-            }
-
-            [data-collapse-at='6'] {
-                display: none;
-            }
-        }
-    }
-
-    @container (width <= 47.75rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 7;
-            }
-
-            [data-collapse-at='7'] {
-                display: none;
-            }
-
-            .toolbar-center {
-                --pdf-toolbar-zoom-step-display: none;
-                --pdf-toolbar-zoom-display-width: 4.5rem;
-                --pdf-toolbar-zoom-display-radius: var(--app-toolbar-segmented-inner-radius);
-            }
-        }
-    }
-
-    @container (width <= 39.9166666667rem) {
-        .toolbar[data-toolbar-layout='browser'] {
-            .toolbar-collapse-probe {
-                --toolbar-collapse-tier: 8;
-            }
-
-            [data-collapse-at='8'] {
-                display: none;
-            }
-
-            /* Menu and More tools stand alone beside the centre here. */
-            .toolbar-left,
-            .toolbar-right {
-                padding-inline: 0;
-            }
-
-            .toolbar-center {
-                flex: 1 1 auto;
-                flex-wrap: wrap;
-                justify-content: center;
-                min-width: 0;
-            }
-
-            /* A phone without a document shows no empty page and zoom
-               fields; they keep their place for the document's values. */
-            &[data-has-document='false'] .toolbar-center {
-                visibility: hidden;
-            }
-        }
+    .toolbar-center {
+        flex: 1 1 auto;
+        flex-wrap: wrap;
+        justify-content: center;
+        min-width: 0;
     }
 }
 </style>

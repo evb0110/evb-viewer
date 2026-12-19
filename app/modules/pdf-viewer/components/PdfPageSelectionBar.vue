@@ -3,14 +3,22 @@
         v-if="selectedCount > 0"
         class="page-selection-bar"
     >
-        <AppTooltip
-            :text="t('pageOps.pagesSelected', selectedCount)"
-            usefulness="overflow"
+        <span
+            class="page-selection-bar-label"
+            role="status"
+            >{{ t('pageOps.pagesSelected', selectedCount) }}</span
         >
-            <span class="page-selection-bar-label">
-                {{ t('pageOps.pagesSelected', selectedCount) }}
-            </span>
-        </AppTooltip>
+
+        <AppButton
+            type="button"
+            class="page-selection-bar-deselect"
+            color="primary"
+            variant="link"
+            size="xs"
+            wrap-label
+            :label="t('pageOps.deselect')"
+            @click="onDeselect"
+        />
 
         <div class="page-selection-bar-actions">
             <AppTooltip
@@ -91,7 +99,7 @@
             >
                 <AppButton
                     type="button"
-                    class="page-selection-bar-button"
+                    class="page-selection-bar-button page-selection-bar-delete"
                     color="error"
                     variant="ghost"
                     size="xs"
@@ -103,16 +111,6 @@
                 />
             </AppTooltip>
         </div>
-
-        <AppButton
-            type="button"
-            class="page-selection-bar-deselect"
-            color="neutral"
-            variant="outline"
-            size="xs"
-            :label="t('pageOps.deselect')"
-            @click="onDeselect"
-        />
     </div>
 </template>
 
@@ -161,77 +159,64 @@ function onDeselect() {
 
 <style scoped>
 .page-selection-bar {
+    --selection-target-size: var(--app-control-height-sm);
+
     display: flex;
+    flex: none;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--app-sidebar-row-gap);
-    padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-content-padding);
-    border-top: 1px solid var(--app-sidebar-border);
-    background: var(--app-sidebar-bg);
-    flex-shrink: 0;
+    gap: var(--app-space-3xs) var(--app-space-3xl);
+    padding: var(--app-space-sm) var(--app-sidebar-row-padding-inline) var(--app-space-3xl);
+    border-block-start: var(--app-hairline-height) solid var(--app-sidebar-border);
+    background: var(--app-control-active-bg);
 }
 
 .page-selection-bar-label {
-    flex: 1 1 7rem;
-    font-size: var(--app-sidebar-caption-font-size);
+    min-width: 0;
+    font-size: var(--app-sidebar-row-font-size);
+    font-variant-numeric: tabular-nums;
     font-weight: var(--app-font-weight-semibold);
     color: var(--app-text);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+}
+
+.page-selection-bar-deselect {
+    min-inline-size: var(--selection-target-size);
+    min-block-size: var(--selection-target-size);
+    padding-inline: 0;
+    margin-inline-start: auto;
+    font-size: var(--app-text-size-meta);
 }
 
 .page-selection-bar-actions {
     display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
     align-items: center;
-    flex: 0 0 auto;
     gap: var(--app-space-3xs);
-    margin-left: auto;
 }
 
 .page-selection-bar-button {
-    flex: 0 0 auto;
+    flex: none;
+    justify-content: center;
+    min-inline-size: var(--selection-target-size);
+    min-block-size: var(--selection-target-size);
 }
 
-.page-selection-bar-deselect {
-    margin-left: auto;
-    white-space: nowrap;
-    flex-shrink: 0;
+.page-selection-bar-delete {
+    margin-inline-start: auto;
+}
+
+@media (orientation: landscape) and (width >= 30rem) {
+    html[data-shell-layout='compact'] .page-selection-bar-actions {
+        flex-basis: auto;
+    }
 }
 
 /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
 @media (max-width: 640px), (pointer: coarse) {
     html[data-shell-runtime='browser'] .page-selection-bar {
-        .page-selection-bar-label {
-            flex: 1 0 100%;
-            overflow: visible;
-            white-space: normal;
-            overflow-wrap: anywhere;
-            text-overflow: clip;
-        }
-
-        .page-selection-bar-actions {
-            flex: 1 1 100%;
-            flex-wrap: wrap;
-            justify-content: space-evenly;
-            margin-inline-start: 0;
-        }
-
-        .page-selection-bar-button {
-            min-inline-size: var(--app-compact-touch-target);
-            min-block-size: var(--app-compact-touch-target);
-            justify-content: center;
-        }
-
-        .page-selection-bar-deselect {
-            flex: 1 1 100%;
-            min-block-size: var(--app-compact-touch-target);
-            justify-content: center;
-            margin-inline-start: 0;
-            white-space: normal;
-            overflow-wrap: anywhere;
-        }
+        --selection-target-size: var(--app-compact-touch-target);
     }
 }
 </style>

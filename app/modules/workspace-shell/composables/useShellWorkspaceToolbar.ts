@@ -1,5 +1,5 @@
 import type { Ref } from 'vue';
-import { useEventListener, useResizeObserver, whenever } from '@vueuse/core';
+import { useEventListener, whenever } from '@vueuse/core';
 import { pick } from 'es-toolkit/object';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IReaderToolbarBinding, IReaderToolbarState, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
@@ -13,10 +13,6 @@ import type {
 interface IUseShellWorkspaceToolbarOptions {
     activeDocumentSession: Readonly<Ref<IWorkspaceDocumentController | null>>;
     activeDocumentView: Readonly<Ref<IWorkspaceDocumentView | null>>;
-    /** The window's reader toolbar element; its collapse probe sets the tier More tools reads. */
-    readerToolbar: Readonly<Ref<HTMLElement | null>>;
-    /** The toolbar's threshold set changes with the assistant toggle it shows. */
-    assistantToggleShown: Readonly<Ref<boolean>>;
     /** The window's toolbar row is out of view: the shell is inactive, on a tool page or in zen mode. */
     isToolbarHidden: () => boolean;
 }
@@ -43,6 +39,7 @@ const MORE_TOOLS_READER_EVENTS = [
     'crop',
     'quick-note',
     'open-scan-cleanup',
+    'set-annotation-tool',
 ];
 const VIEW_MODE_COMMANDS = {
     single: 'handleViewModeSingle',
@@ -92,7 +89,26 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
         const workspace = activeWorkspace.value;
         return {
             ...pick(readerToolbarListeners.value, MORE_TOOLS_READER_EVENTS),
+            'open-search': () => workspace?.handleOpenSearch(),
             'open-ocr': () => workspace?.handleOpenOcr(),
+            'open-annotations': () => workspace?.handleOpenAnnotations(),
+            'insert-image': () => workspace?.handleInsertImageFromFile(),
+            'paste-image': () => workspace?.handlePasteImageFromClipboard(),
+            'number-pages': () => workspace?.handleNumberPages(),
+            'insert-pages': () => workspace?.handleInsertPages(),
+            'delete-pages': () => workspace?.handleDeletePages(),
+            'extract-pages': () => workspace?.handleExtractPages(),
+            'rotate-cw': () => workspace?.handleRotateCw(),
+            'rotate-ccw': () => workspace?.handleRotateCcw(),
+            'repair-save': () => workspace?.handleRepairSave(),
+            'optimize-pdf': () => workspace?.handleOptimizePdfForInteraction(),
+            'export-images': () => workspace?.handleExportImages(),
+            'export-tiff': () => workspace?.handleExportMultiPageTiff(),
+            'zoom-in': () => workspace?.handleZoomIn(),
+            'zoom-out': () => workspace?.handleZoomOut(),
+            'actual-size': () => workspace?.handleActualSize(),
+            'rotate-view-cw': () => workspace?.handleViewRotationCw(),
+            'rotate-view-ccw': () => workspace?.handleViewRotationCcw(),
             'print-current-page': () => workspace?.handlePrintCurrentPage(),
             'set-view-mode': (mode: TPdfViewMode) => workspace?.[VIEW_MODE_COMMANDS[mode]](),
             'convert-to-pdf': () => workspace?.handleConvertToPdf(),
@@ -100,25 +116,6 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
     });
     // A view that stops being the active one takes its open popovers with it.
     watch(activeWorkspace, (_next, previous) => previous?.closeAllDropdowns());
-
-    // The reader toolbar's container queries decide which of its groups show,
-    // so the prerendered page already has the final layout. More tools lists
-    // what they hid; it reads the tier they set on the toolbar's probe.
-    const shellToolbarCollapseTier = ref(0);
-    const shellToolbarNavigationHistoryCollapsed = ref(false);
-    function readCollapseTier() {
-        const probe = options.readerToolbar.value?.querySelector('.toolbar-collapse-probe');
-        const probeStyle = probe ? getComputedStyle(probe) : null;
-        shellToolbarCollapseTier.value = probeStyle ? Number.parseInt(probeStyle.getPropertyValue('--toolbar-collapse-tier'), 10) || 0 : 0;
-        shellToolbarNavigationHistoryCollapsed.value = probeStyle
-            ? Number.parseInt(probeStyle.getPropertyValue('--toolbar-nav-history-collapsed'), 10) === 1
-            : false;
-    }
-    // The tier changes with the toolbar's width (and its rem-based height when
-    // the UI scale changes) or with the layout's threshold set, which can
-    // switch without a resize when the assistant setting loads.
-    useResizeObserver(options.readerToolbar, readCollapseTier);
-    watch(options.assistantToggleShown, readCollapseTier, { flush: 'post' });
 
     // Opening one window menu closes the other and the active view's popovers.
     function updateShellMenuOpen(menu: Ref<boolean>, open: boolean) {
@@ -156,8 +153,6 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
             get: () => shellToolbarAppMenuOpen.value,
             set: (open) => updateShellMenuOpen(shellToolbarAppMenuOpen, open),
         }),
-        shellToolbarCollapseTier,
-        shellToolbarNavigationHistoryCollapsed,
         shellToolbarDocumentBusy,
         shellToolbarMutationLocked,
         shellToolbarHasPdf,

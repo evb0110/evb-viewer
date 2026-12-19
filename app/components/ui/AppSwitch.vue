@@ -206,6 +206,7 @@ function toggle() {
         line-height: var(--app-switch-label-line-height, inherit);
     }
 
+    html[data-shell-layout='compact'] .app-switch:has(.app-switch__label) .app-switch__container,
     html[data-shell-layout='compact'] .app-switch__label {
         display: flex;
         align-items: center;
@@ -213,6 +214,7 @@ function toggle() {
     }
 
     @media (pointer: coarse) {
+        html[data-shell-runtime='browser'] .app-switch:has(.app-switch__label) .app-switch__container,
         html[data-shell-runtime='browser'] .app-switch__label {
             display: flex;
             align-items: center;

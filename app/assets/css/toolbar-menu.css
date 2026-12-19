@@ -2,11 +2,6 @@
     --app-toolbar-overflow-badge-offset-top: -0.125rem;
     --app-toolbar-overflow-badge-offset-inline-end: -0.3125rem;
     --app-toolbar-overflow-badge-font-size: 0.5625rem;
-    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 82%, var(--app-border) 18%);
-}
-
-.dark .toolbar-menu-panel {
-    --app-toolbar-menu-item-hover-bg: color-mix(in oklab, var(--app-bg) 68%, var(--app-border) 32%);
 }
 
 /* Toolbar dropdowns (app, overflow, save and tab menus). The panel class scopes
@@ -51,11 +46,11 @@
     width: 100%;
     padding: var(--app-space-3xl) var(--app-space-9xl);
     border: 1px solid transparent;
-    border-radius: var(--app-radius-md);
+    border-radius: var(--app-toolbar-button-radius);
     background: transparent;
     color: var(--app-text);
     font-size: var(--app-text-size-body);
-    text-align: left;
+    text-align: start;
     cursor: pointer;
 
     transition:
@@ -68,20 +63,18 @@
     opacity: var(--app-toolbar-control-disabled-opacity);
 }
 
-.toolbar-menu-panel .app-dropdown__item:hover:not([data-disabled]) {
-    background-color: var(--app-toolbar-menu-item-hover-bg);
-    border-color: var(--app-toolbar-control-hover-border);
+.toolbar-menu-panel .app-dropdown__item:is([data-highlighted], [data-state='open']):not([data-disabled]) {
+    background: var(--app-toolbar-control-active-bg);
+    color: var(--app-primary);
 }
 
-.toolbar-menu-panel .app-dropdown__item.is-active {
-    background-color: var(--app-toolbar-control-active-bg);
-    border-color: var(--app-toolbar-control-active-border);
-    color: var(--app-text);
+.toolbar-menu-panel .app-dropdown__item:focus-visible {
+    outline: var(--app-hairline-height) solid var(--app-toolbar-focus-ring);
+    outline-offset: calc(-1 * var(--app-hairline-height));
 }
 
-.toolbar-menu-panel .app-dropdown__item.is-active:hover:not([data-disabled]) {
-    background-color: var(--app-toolbar-control-active-hover-bg);
-    border-color: var(--app-toolbar-control-active-hover-border);
+.toolbar-menu-panel .app-dropdown__item[data-state='checked'] .app-dropdown-item__trailing-icon {
+    color: var(--app-primary);
 }
 
 .toolbar-menu-panel .app-dropdown-item__leading-icon,
@@ -92,9 +85,8 @@
     color: var(--app-text-muted);
 }
 
-.toolbar-menu-panel .app-dropdown__item:hover:not([data-disabled]) :is(.app-dropdown-item__leading-icon, .toolbar-menu-icon),
-.toolbar-menu-panel .app-dropdown__item.is-active :is(.app-dropdown-item__leading-icon, .toolbar-menu-icon) {
-    color: var(--app-text);
+.toolbar-menu-panel .app-dropdown__item[data-highlighted] :is(.app-dropdown-item__leading-icon, .toolbar-menu-icon) {
+    color: currentColor;
 }
 
 .toolbar-menu-panel .app-dropdown-item__label {
@@ -106,7 +98,7 @@
 
 .toolbar-menu-shortcut {
     flex-shrink: 0;
-    margin-left: var(--app-space-3xl);
+    margin-inline-start: var(--app-space-3xl);
     color: var(--app-text-muted);
     font-size: var(--app-text-size-kicker);
 }

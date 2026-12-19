@@ -1,7 +1,10 @@
 <template>
     <DocumentThumbnailList
         ref="list"
+        inline-labels
         :source="source"
+        :page-labels="pageLabels"
+        :section-title="sectionTitle"
         :current-page="currentPage"
         :defer-slot-shape-sampling="deferSlotShapeSampling"
         :focus-page="rovingFocusPage"
@@ -85,13 +88,12 @@
                 </span>
             </AppTooltip>
         </template>
-        <template #label="{ pageNumber }">{{ formatPageIndicatorWithOptions(pageNumber, pageLabels ?? null) }}</template>
     </DocumentThumbnailList>
 </template>
 
 <script setup lang="ts">
 import { groupBy } from 'es-toolkit/array';
-import { formatPageIndicatorWithOptions } from '@app/modules/document-viewer/public/pageLabels';
+import { createDocumentSectionLookup } from '@app/modules/document-viewer/public/bookmarks';
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
 import { usePageDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop';
 import { usePdfThumbnailSelection } from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';
@@ -108,6 +110,7 @@ import type { TPageMoveOperation, TPageSelection } from '@contracts/pageNumbers'
 const {
     annotationComments = undefined,
     annotationSettings = undefined,
+    bookmarkItems = undefined,
     currentPage,
     deferSlotShapeSampling = false,
     hiddenAnnotationIds = undefined,
@@ -124,6 +127,13 @@ const {
 } = defineProps<IPdfThumbnailsProps>();
 const emit = defineEmits<IPdfThumbnailsEmits>();
 const { t } = useTypedI18n();
+const sectionTitle = computed(() =>
+    createDocumentSectionLookup(
+        bookmarkItems ?? [],
+        (item) => (item.pageIndex === null ? null : item.pageIndex + 1),
+        (item) => item.items,
+    ),
+);
 const hasPageSelectionModel = computed(() => selectedPageSelection !== undefined);
 const list = useTemplateRef<InstanceType<typeof DocumentThumbnailList>>('list');
 const containerRef = computed<HTMLElement | null>(() => list.value?.scrollRoot ?? null);
@@ -379,10 +389,6 @@ function getThumbnailSelectionLabel(page: number) {
 </script>
 <style scoped src="./PdfThumbnails.css"></style>
 <style scoped>
-.pdf-thumbnails :deep([data-document-thumbnail-item]:hover .pdf-thumbnail-selection-toggle) {
-    opacity: 1;
-}
-
 .pdf-thumbnails :deep([data-document-thumbnail-item]:has(> .pdf-thumbnail-dragged)) {
     opacity: 0.35;
 }

@@ -269,14 +269,15 @@ function handleDrop(event: DragEvent) {
     box-sizing: border-box;
     scroll-margin-block: var(--app-space-xs);
     height: var(--bookmark-row-height);
-    margin-inline-start: calc(var(--bookmark-depth, 0) * var(--app-space-12xl));
+    margin-inline-start: min(35%, calc(var(--bookmark-depth, 0) * var(--app-space-12xl)));
     display: flex;
     align-items: center;
     gap: var(--app-sidebar-row-gap);
-    padding: var(--app-sidebar-row-padding-block) var(--app-sidebar-row-padding-inline);
-    border-radius: var(--app-radius-md);
+    padding: var(--app-sidebar-row-padding-block) var(--app-space-sm);
+    border-radius: var(--app-control-radius);
     cursor: pointer;
     border: 1px solid transparent;
+    border-inline-start-width: var(--app-focus-ring-width);
     transition:
         background-color var(--app-transition-standard),
         border-color var(--app-transition-standard),
@@ -294,23 +295,22 @@ function handleDrop(event: DragEvent) {
     outline-offset: -4px;
 }
 
-.document-bookmark-item__row.is-active {
-    border-color: var(--app-control-active-border);
-    background: var(--app-control-active-bg);
-    color: var(--app-text);
-}
-
 .document-bookmark-item__row.is-selected {
     border-color: var(--app-choice-selected-border);
     background: var(--app-choice-selected-bg);
 }
 
-.document-bookmark-item__row.is-active.is-selected {
+.document-bookmark-item__row.is-editing {
+    border-color: var(--app-control-active-border);
     background: var(--app-control-active-bg);
 }
 
-.document-bookmark-item__row.is-editing {
-    border-color: var(--app-control-active-border);
+.document-bookmark-item__row.is-active {
+    border-inline-start-color: var(--app-primary);
+    color: var(--app-primary);
+}
+
+.document-bookmark-item__row.is-active:not(.is-selected) {
     background: var(--app-control-active-bg);
 }
 
@@ -324,8 +324,8 @@ function handleDrop(event: DragEvent) {
         border-style: dashed;
     }
 
-    .document-bookmark-item__row.is-active.is-selected {
-        border-inline-start-style: solid;
+    .document-bookmark-item__row.is-active {
+        border-inline-start-style: double;
     }
 }
 
@@ -368,6 +368,7 @@ function handleDrop(event: DragEvent) {
 
 .document-bookmark-item__toggle {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
     width: var(--app-sidebar-action-size);
@@ -380,8 +381,12 @@ function handleDrop(event: DragEvent) {
     border-radius: var(--app-radius-xs);
 }
 
+.document-bookmark-item__toggle[aria-expanded='false']:dir(rtl) .document-bookmark-item__icon {
+    transform: scaleX(-1);
+}
+
 .document-bookmark-item__toggle:hover {
-    background: var(--app-bg-elevated);
+    background: var(--app-control-active-hover-bg);
 }
 
 .document-bookmark-item__spacer {
@@ -394,7 +399,7 @@ function handleDrop(event: DragEvent) {
     min-width: 0;
     color: var(--bookmark-color, inherit);
     font-size: var(--app-sidebar-row-font-size);
-    font-weight: 500;
+    font-weight: var(--app-font-weight-medium);
     font-style: normal;
     line-height: 1.4;
     overflow: hidden;

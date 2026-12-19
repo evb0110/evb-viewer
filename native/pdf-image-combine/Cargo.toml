@@ -18,7 +18,7 @@ evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }
 fax = "0.3.0"
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
-hayro-jpeg2000 = { version = "0.6.0", default-features = false, features = ["std"] }
+hayro-jpeg2000 = { version = "0.6.0", default-features = false, features = ["std", "simd"] }
 jbig2-codec = { version = "0.1.0", path = "../jbig2-codec" }
 jpeg-encoder = "0.7.1"
 serde = { version = "1.0", features = ["derive"] }

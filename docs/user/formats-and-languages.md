@@ -53,11 +53,11 @@ OCR on the resulting PDF when searchable text is needed.
 
 ### OCR Languages
 
-Select 1 to 4 languages present in the document. The first selected language is
-marked **Primary** and guides layout and reading order; click **Make primary** on
-any other selected language to promote it to the primary slot without clearing
-your selection. Select only the languages the pages actually contain: extra
-languages across different writing systems run additional recognition passes,
+Open **Scan & OCR → Recognize text (OCR) → Languages**. On a phone, start
+from **More tools**. Search by language or code and choose up to four. The first
+selection is **Primary** and guides layout and reading order. Choose **Make primary**
+on another selected language to change it without clearing the others. Select
+only the languages on the pages. Extra writing systems add recognition passes,
 and extra same-script models give the recognizer more ways to misread a word.
 
 Pages that mix several right-to-left scripts are the weakest case. Arabic, Hebrew
@@ -66,8 +66,8 @@ synthetic pages, against under 1.3% for any single language. Recognizing such a
 document one script at a time gives better text.
 
 Every language model downloads on demand, on desktop, in the browser and on
-Android. The OCR dialog marks a language that is not installed yet as needing a
-download, and its start button reads "Download and start OCR". Each model is
+Android. The language picker groups models available to download. The main
+dialog shows how many packs are needed and offers **Download & start OCR**. Each model is
 verified against its pinned digest, downloaded once, and then used offline.
 The supported languages are:
 

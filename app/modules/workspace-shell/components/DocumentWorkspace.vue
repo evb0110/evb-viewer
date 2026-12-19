@@ -22,6 +22,7 @@
             >
                 <template #sidebar>
                     <WorkspaceDocumentSidebar
+                        ref="documentSidebar"
                         :is-open="isSidebarPresented"
                         :is-active="isDocumentSidebarActive"
                         :is-source-resizing="isSourceSidebarResizing"
@@ -99,7 +100,7 @@
                     :can-show-in-folder="statusBar.statusCanShowInFolder.value"
                     :show-in-folder-tooltip="statusBar.statusShowInFolderTooltip.value"
                     :show-in-folder-aria-label="statusBar.statusShowInFolderAriaLabel.value"
-                    :save-dot-class="statusBar.statusSaveDotClass.value"
+                    :save-state="statusBar.statusSaveDotState.value"
                     :save-dot-tooltip="statusBar.statusSaveDotTooltip.value"
                     :save-dot-aria-label="statusBar.statusSaveDotAriaLabel.value"
                     :can-save="
@@ -243,6 +244,7 @@ import { createDocumentOpenSurfaceSession, documentOpenSurfaceSessionKey } from 
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { TPdfViewMode } from '@contracts/shared';
+import type { TAnnotationTool } from '@app/types/annotations';
 import type { IReaderToolbarBinding } from '@app/types/workspaceExpose';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 const documentOpenSurface = createDocumentOpenSurfaceSession();
@@ -606,6 +608,16 @@ const readerToolbar: IReaderToolbarBinding = {
         'capture-region': () => runToolbarAction(handleCaptureAction),
         crop: () => runToolbarAction(handleCropAction),
         'quick-note': () => runToolbarAction(handleQuickNoteToolbarAction),
+        'set-annotation-tool': (tool: TAnnotationTool) =>
+            runToolbarAction(() =>
+                runPdfEditAction(async () => {
+                    if (context.isCompactViewport.value) {
+                        await compactMode.pickTool(tool);
+                    } else {
+                        await context.annotationToolState.handleAnnotationToolChange(tool);
+                    }
+                }),
+            ),
         'go-to-page': navigation.handleGoToPage,
     },
 };
@@ -628,9 +640,9 @@ function closeCompactSearch() {
 }
 context.setCompactSearchFocus(focusCompactSearch);
 
+const documentSidebar = useTemplateRef('documentSidebar');
 const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     statusBar,
-    focusCompactSearch,
     immersiveChromeHidden: immersiveChrome.hidden,
     openCompactAnnotationTools: () => {
         if (documentContext.isMutationLocked.value || documentContext.isMoving.value) {
@@ -644,6 +656,13 @@ const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     handleSaveAs,
     handleExportDocx,
     handleGoToPage: (page, options) => documentLifecycle.goToPage(page, options),
+    handleNumberPages: () =>
+        runToolbarAction(async () => {
+            view.sidebarTab.value = 'thumbnails';
+            showSidebar.value = true;
+            await nextTick();
+            documentSidebar.value?.openPageNumbering();
+        }),
     handleCrop: () => {
         void handleCropAction();
     },

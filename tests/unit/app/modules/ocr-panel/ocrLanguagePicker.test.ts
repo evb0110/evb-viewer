@@ -43,7 +43,7 @@ describe('OCR language picker ordering and filtering', () => {
         },
     ] satisfies IOcrLanguage[];
 
-    it('orders the selected languages in Primary-first selection order and disables unselected chips at the 4-language cap', () => {
+    it('orders the selected languages in Primary-first selection order and disables unselected languages at the 4-language cap', () => {
         const items = buildOcrLanguagePickerItems(languages, ['rus', 'eng', 'spa'], 'en', '', new Set());
 
         expect(items.map((item) => [item.value, item.group, item.isPrimary, item.isDisabled])).toEqual([

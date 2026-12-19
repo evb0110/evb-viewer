@@ -3,14 +3,99 @@ import { resolve } from 'node:path';
 import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import {
+    expectTouchButtonRows,
     lifecycle,
     waitForOpenFileReady,
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
     openPdfFromChooser,
+    setViewportSizeAndSettle,
+    settleActiveOpen,
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('keeps an entire annotation thread and a selected page visible when a phone rotates to landscape', async () => {
+        const portrait = { width: 390, height: 844 };
+        const landscape = { width: 844, height: 390 };
+        const page = await lifecycle.browser.newPage({ viewport: portrait, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+        const problems = collectConsoleProblems(page);
+        try {
+            await openPdfFromChooser(page, resolve('tests/fixtures/electron/reader-highlight-replies.pdf'));
+            await settleActiveOpen(page);
+            await page.getByRole('button', { name: 'More tools', exact: true }).tap();
+            await page.getByRole('menuitemcheckbox', { name: 'Pages and bookmarks' }).tap();
+            const sidebar = page.getByRole('dialog', { name: 'Document sidebar' });
+            await sidebar.getByRole('tab', { name: 'Annotations' }).tap();
+            const tools = sidebar.getByRole('group', { name: 'Annotations' }).getByRole('button');
+            const first = sidebar.getByRole('button', { name: /Reader reply on square/u });
+            await first.waitFor();
+            for (const viewport of [portrait, landscape]) {
+                await setViewportSizeAndSettle(page, viewport);
+                await expectTouchButtonRows(tools, 12);
+                // A sticky inspector can cover an otherwise visible row. Hit-test
+                // both the top of the comment and the bottom of its reply.
+                await expect
+                    .poll(() =>
+                        first.evaluate((button) => {
+                            const bounds = button.getBoundingClientRect();
+                            const x = bounds.x + bounds.width / 2;
+                            return [bounds.top + 1, bounds.bottom - 1].map((y) => button.contains(document.elementFromPoint(x, y)));
+                        }),
+                    )
+                    .toEqual([true, true]);
+            }
+            const deleteButtons = sidebar.getByRole('button', { name: 'Delete', exact: true });
+            await expectTouchButtonRows(deleteButtons, 2);
+            const search = sidebar.getByRole('searchbox', { name: /Search annotations/u });
+            await search.fill('Reader reply on highlight');
+            await first.waitFor({ state: 'hidden' });
+            const second = sidebar.getByRole('button', { name: /Reader reply on highlight/u });
+            await second.tap();
+            await expect.poll(() => second.getAttribute('aria-pressed')).toBe('true');
+            await setViewportSizeAndSettle(page, portrait);
+            expect(await search.inputValue()).toBe('Reader reply on highlight');
+            await expectTouchButtonRows(deleteButtons, 1);
+
+            await sidebar.getByRole('tab', { name: 'Pages', exact: true }).tap();
+            await sidebar.getByRole('button', { name: 'Select page 1', exact: true }).tap();
+            const selected = sidebar.getByRole('row', { name: 'Go to page 1', selected: true });
+            await selected.locator('canvas').waitFor();
+            await sidebar.getByRole('button', { name: 'Deselect All' }).waitFor();
+            await setViewportSizeAndSettle(page, landscape);
+            await expectTouchButtonRows(sidebar.locator('.page-selection-bar button'), 6);
+            // A selected row used to grow taller than the rail, leaving its
+            // preview, page label and toggle behind the selection toolbar.
+            await expect
+                .poll(() =>
+                    selected.evaluate((row) => {
+                        const viewport = row.closest('[role="grid"]')!.getBoundingClientRect();
+                        const bounds = row.getBoundingClientRect();
+                        const canvas = row.querySelector('canvas')?.getBoundingClientRect();
+                        return (
+                            bounds.top >= viewport.top &&
+                            bounds.bottom <= viewport.bottom &&
+                            !!canvas &&
+                            canvas.width > 0 &&
+                            canvas.height > 0 &&
+                            canvas.top >= bounds.top &&
+                            canvas.bottom <= bounds.bottom
+                        );
+                    }),
+                )
+                .toBe(true);
+            await selected.getByRole('gridcell', { name: 'Page 1', exact: true }).waitFor();
+            const toggle = selected.getByRole('button', { name: 'Deselect page 1' });
+            await expectTouchButtonRows(toggle, 1);
+            await toggle.tap();
+            await sidebar.getByRole('button', { name: 'Deselect All' }).waitFor({ state: 'hidden' });
+            await page.keyboard.press('Escape');
+            await sidebar.waitFor({ state: 'hidden' });
+            expect(problems).toEqual([]);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('retains an editable text draft when native appearance fails after a pointer move', async () => {
         const canvasFailure = '[pdf-renderer] Failed to render PDF page stage {pageNumber: 1, stage: canvas,';
         const evidenceDir = resolve(process.cwd(), `.devkit/browser-refused-text-pointer-${process.pid}`);

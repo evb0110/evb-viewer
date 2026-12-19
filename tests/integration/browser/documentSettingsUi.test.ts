@@ -16,6 +16,34 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('finds PDF saving preferences by label and restores the other sections on Escape', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1180, height: 780 } });
+        try {
+            await openBrowserViewer(page, lifecycle.origin);
+            await page.locator('.start-shell').getByRole('button', { name: 'Settings', exact: true }).click();
+            const filter = page.getByRole('searchbox', { name: 'Search settings' });
+            const theme = page.getByRole('radiogroup', { name: 'Theme', exact: true });
+            const password = page.getByRole('switch', { name: 'Do not warn before removing PDF password protection' });
+            await theme.waitFor();
+            await filter.fill('password');
+            await password.waitFor();
+            expect(await theme.isVisible()).toBe(false);
+            expect(await page.getByRole('switch', { name: 'Optimize saved PDFs' }).isVisible()).toBe(true);
+            expect(await password.isChecked()).toBe(false);
+            await filter.fill('PDF optimize');
+            await password.waitFor();
+            expect(await theme.isVisible()).toBe(false);
+            await filter.fill('unknown preference xyz');
+            await page.getByRole('status').filter({ hasText: 'No results' }).waitFor();
+            await filter.press('Escape');
+            await theme.waitFor();
+            expect(await filter.inputValue()).toBe('');
+            expect(await password.isChecked()).toBe(false);
+        } finally {
+            await page.close();
+        }
+    });
+
     it('shows the switch thumb moving in forced colors after focus leaves settings controls', async () => {
         const page = await lifecycle.browser.newPage({ forcedColors: 'active', viewport: { width: 1440, height: 900 } });
         try {
@@ -460,14 +488,10 @@ describe('browser document lifecycle UI', () => {
                 };
                 page.on('filechooser', onChooser);
                 page.on('download', onDownload);
-                await page
-                    .getByRole('button', {
-                        name: 'Settings',
-                        exact: true,
-                    })
-                    .filter({ visible: true })
-                    .first()
-                    .click();
+                // Both panes keep their own tab strip. The window menu moves
+                // into the shared toolbar so it cannot cover either strip.
+                await page.getByRole('button', { name: 'Menu', exact: true }).click();
+                await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
                 const tabCount = await page.locator('.tab[data-tab-id]').count();
                 await page
                     .getByRole('link', {

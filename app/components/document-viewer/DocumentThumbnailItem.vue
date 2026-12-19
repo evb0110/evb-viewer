@@ -136,4 +136,63 @@ const {
 .document-thumbnail-item.is-current .document-thumbnail-item__label {
     font-weight: 600;
 }
+
+/* The reader places metadata alongside the page. Only the measured frame and
+   a three-line minimum determine its stride, including before labels arrive. */
+.document-thumbnail-item.is-inline {
+    --document-thumbnail-page-shadow: var(--app-document-page-shadow);
+
+    flex-direction: row;
+    gap: 0 var(--app-space-6xl);
+    min-height: calc(4rem + 2 * var(--app-space-6xl));
+    padding: var(--app-space-6xl) var(--app-sidebar-content-padding);
+    text-align: start;
+    border-radius: var(--app-control-radius);
+}
+
+.document-thumbnail-item.is-inline .document-thumbnail-item__frame {
+    width: var(--document-thumbnail-preview-width);
+}
+
+.document-thumbnail-item.is-inline .document-thumbnail-item__label {
+    flex: 1 1 0%;
+    container-type: inline-size;
+    min-inline-size: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xs);
+    line-height: 1.4;
+}
+
+.document-thumbnail-item.is-inline.is-selected {
+    background: var(--app-choice-selected-bg);
+}
+
+.document-thumbnail-item.is-inline.is-current {
+    --document-thumbnail-action-opacity: 1;
+
+    background: var(--app-control-active-bg);
+}
+
+.document-thumbnail-item.is-inline.is-current::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    border-inline-start: var(--app-focus-ring-width) solid var(--app-primary);
+}
+
+.document-thumbnail-item.is-inline:is(.is-current, .is-selected):hover {
+    background: var(--app-control-active-hover-bg);
+}
+
+@media (forced-colors: active) {
+    .document-thumbnail-item.is-inline.is-current::before {
+        border-color: currentcolor;
+    }
+
+    .document-thumbnail-item.is-inline.is-selected {
+        border: var(--app-hairline-height) dashed currentcolor;
+    }
+}
 </style>

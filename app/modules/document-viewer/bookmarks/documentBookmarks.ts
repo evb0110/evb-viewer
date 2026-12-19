@@ -1,3 +1,4 @@
+import sortedLastIndex from 'es-toolkit/compat/sortedLastIndex';
 import type { IDocumentOutlineItem } from '@app/modules/document-viewer/source/documentPageSource';
 
 export type TDocumentBookmarkDisplayMode = 'top-level' | 'all-expanded' | 'current-expanded';
@@ -23,6 +24,33 @@ export interface IDocumentBookmarkTreeItem {
 
 function normalizeTitle(title: string) {
     return title.trim();
+}
+
+/** Index settled destinations once. As in the tree, the last bookmark in
+ * document order wins ties at a page. Pages before the first have no section. */
+export function createDocumentSectionLookup<T extends { readonly title: string }>(
+    items: readonly T[],
+    pageOf: (item: T) => number | null,
+    childrenOf: (item: T) => readonly T[],
+) {
+    const titles = new Map<number, string>();
+    const pending = items.toReversed();
+    for (let item = pending.pop(); item; item = pending.pop()) {
+        const page = pageOf(item);
+        const title = normalizeTitle(item.title);
+        if (page !== null && page > 0 && title) {
+            titles.set(page, title);
+        }
+        const children = childrenOf(item);
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+            pending.push(children[index]!);
+        }
+    }
+    const pages = [...titles.keys()].sort((left, right) => left - right);
+    return (page: number) => {
+        const start = pages[sortedLastIndex(pages, page) - 1];
+        return start === undefined ? undefined : titles.get(start);
+    };
 }
 
 function createBookmarkId(path: readonly number[]) {

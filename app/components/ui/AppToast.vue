@@ -145,11 +145,11 @@ defineExpose({ height });
         gap: var(--app-space-6xl);
         overflow: hidden;
         padding: var(--app-space-12xl);
-        border-radius: var(--app-radius-2xl);
-        background-color: var(--app-bg);
+        border-radius: var(--app-radius-xl);
+        background-color: var(--app-surface-overlay);
         box-shadow:
             0 0 0 var(--app-hairline-height) var(--app-border),
-            var(--app-shadow-lg);
+            var(--app-shadow-popup);
         outline-color: color-mix(in oklab, var(--app-toast-tone) 25%, transparent);
     }
 
@@ -158,7 +158,7 @@ defineExpose({ height });
         outline-width: var(--app-focus-ring-width);
         box-shadow:
             0 0 0 var(--app-hairline-height) var(--app-toast-tone),
-            var(--app-shadow-lg);
+            var(--app-shadow-popup);
     }
 
     :global(.app-toast--success) {

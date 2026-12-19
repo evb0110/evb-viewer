@@ -1,87 +1,101 @@
 .pdf-thumbnails {
-    --app-thumbnail-selection-offset: calc(var(--app-sidebar-row-padding-block) + var(--app-space-sm));
+    --app-thumbnail-selection-offset: var(--app-space-sm);
     --app-thumbnail-drop-radius: 1px;
+    --thumbnail-target-size: var(--app-control-height-sm);
 }
 
+/* The selection control has its own column. It never covers the preview or
+   shifts a page label as the current page or selection changes. */
 .pdf-thumbnail-selection-cell {
-    position: absolute;
-    z-index: var(--app-z-local-overlay);
-    top: var(--app-thumbnail-selection-offset);
-    left: var(--app-thumbnail-selection-offset);
     display: flex;
+    order: 1;
+    flex: none;
+    margin-inline: calc(-1 * var(--app-space-3xl));
 }
 
 .pdf-thumbnail-selection-toggle {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--app-sidebar-action-size);
-    height: var(--app-sidebar-action-size);
-    border: 1px solid var(--app-border);
-    border-radius: var(--app-radius-xs);
-    background: var(--app-bg);
+    display: grid;
+    place-items: center;
+    width: var(--thumbnail-target-size);
+    height: var(--thumbnail-target-size);
     padding: 0;
-    font: inherit;
-    line-height: 1;
-    appearance: none;
-    box-shadow: var(--app-document-page-shadow);
+    border: none;
+    border-radius: var(--app-control-radius);
+    background: transparent;
     color: var(--app-primary);
-    opacity: 0;
     cursor: pointer;
-    transition:
-        background-color var(--app-transition-standard),
-        border-color var(--app-transition-standard),
-        color var(--app-transition-standard),
-        opacity var(--app-transition-standard);
+    opacity: var(--document-thumbnail-action-opacity);
+    transition: opacity var(--app-transition-quick);
 }
 
-.pdf-thumbnail-selection-toggle.is-selected {
-    opacity: 1;
+.pdf-thumbnail-selection-toggle::before,
+.pdf-thumbnail-selection-icon {
+    grid-area: 1 / 1;
 }
 
-@media (hover: none) {
-    .pdf-thumbnail-selection-toggle {
-        opacity: 1;
-    }
+.pdf-thumbnail-selection-toggle::before {
+    content: '';
+    width: var(--app-control-icon-sm);
+    height: var(--app-control-icon-sm);
+    border: var(--app-hairline-height) solid currentcolor;
+    border-radius: var(--app-space-3xs);
+    background: var(--app-sidebar-bg);
+}
+
+.pdf-thumbnail-selection-toggle.is-selected::before {
+    background: var(--app-primary);
 }
 
 .pdf-thumbnail-selection-toggle:hover {
-    border-color: var(--app-primary);
     background: var(--app-sidebar-control-hover-bg);
 }
 
 .pdf-thumbnail-selection-toggle:focus-visible {
     opacity: 1;
-    outline: 2px solid var(--app-toolbar-focus-ring);
-    outline-offset: 2px;
-}
-
-.pdf-thumbnail-selection-toggle.is-selected {
-    border-color: var(--app-primary);
-    background: var(--app-primary);
-    color: var(--app-bg);
+    outline: var(--app-drop-indicator-height) solid var(--app-primary);
+    outline-offset: calc(-1 * var(--app-drop-indicator-height));
 }
 
 .pdf-thumbnail-selection-icon {
-    width: var(--app-icon-size-sm);
-    height: var(--app-icon-size-sm);
+    width: var(--app-icon-size-xs);
+    height: var(--app-icon-size-xs);
+    color: var(--app-primary-fg);
+}
+
+@media (forced-colors: active) {
+    .pdf-thumbnail-selection-icon {
+        color: inherit;
+    }
+}
+
+html[data-shell-layout='compact'] .pdf-thumbnails {
+    --thumbnail-target-size: var(--app-compact-touch-target);
+}
+
+@media (pointer: coarse) {
+    .pdf-thumbnails {
+        --thumbnail-target-size: var(--app-compact-touch-target);
+    }
+
+    .pdf-thumbnail-selection-toggle {
+        opacity: 1;
+    }
 }
 
 .pdf-thumbnail-opening-badge {
     position: absolute;
     z-index: var(--app-z-local-overlay);
     top: var(--app-thumbnail-selection-offset);
-    right: var(--app-thumbnail-selection-offset);
+    inset-inline-start: var(--app-thumbnail-selection-offset);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: var(--app-sidebar-action-size);
-    height: var(--app-sidebar-action-size);
+    width: var(--app-control-height-xs);
+    height: var(--app-control-height-xs);
     border: 1px solid var(--app-primary);
     border-radius: var(--app-radius-xs);
     background: var(--app-primary);
-    color: var(--app-bg);
+    color: var(--app-primary-fg);
     box-shadow: var(--app-document-page-shadow);
     pointer-events: auto;
 }
@@ -89,45 +103,6 @@
 .pdf-thumbnail-opening-icon {
     width: var(--app-icon-size-sm);
     height: var(--app-icon-size-sm);
-}
-
-/* The real button is the touch target; its visible box stays compact and
-   anchored in the corner so the page preview remains tappable. */
-html[data-shell-layout='compact'] {
-    .pdf-thumbnail-selection-toggle {
-        width: var(--app-compact-touch-target);
-        height: var(--app-compact-touch-target);
-        align-items: flex-start;
-        justify-content: flex-start;
-        border-color: transparent;
-        background: transparent;
-        box-shadow: none;
-    }
-
-    .pdf-thumbnail-selection-toggle::before {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: var(--app-sidebar-action-size);
-        height: var(--app-sidebar-action-size);
-        border: 1px solid var(--app-text-dimmed);
-        border-radius: var(--app-radius-xs);
-        background: var(--app-bg);
-        box-shadow: var(--app-document-page-shadow);
-        content: '';
-    }
-
-    .pdf-thumbnail-selection-toggle.is-selected::before {
-        border-color: var(--app-primary);
-        background: var(--app-primary);
-    }
-
-    .pdf-thumbnail-selection-icon {
-        position: absolute;
-        top: calc((var(--app-sidebar-action-size) - var(--app-icon-size-sm)) / 2);
-        left: calc((var(--app-sidebar-action-size) - var(--app-icon-size-sm)) / 2);
-        z-index: var(--app-z-local-overlay);
-    }
 }
 
 /* Rows clip their paint (`contain: paint`), so the insertion guide sits inside

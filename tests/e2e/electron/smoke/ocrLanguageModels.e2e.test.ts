@@ -6,8 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { createFixturePath } from '@tests/e2e/electron/helpers/fixtures';
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { setOcrLanguageSelected } from '@tests/e2e/electron/helpers/ocrLanguages';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
-import { openPdfInApp, saveViaVisibleToolbar, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import {
+    clickVisibleToolbarButton,
+    openPdfInApp,
+    saveViaVisibleToolbar,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 
 const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-ocr-language-models-${Date.now()}` });
@@ -30,80 +36,27 @@ async function clickButton(page: Page, scope: string, label: string) {
     await clickAsUser(page, button.asElement() as ElementHandle<HTMLButtonElement>);
 }
 
-async function toggleLanguageChip(page: Page, languageCode: string, expectedChecked: boolean) {
-    const checkbox = await page.waitForFunction(
-        (code: string) => {
-            const candidate = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
-                .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility())
-                ?.querySelector<HTMLButtonElement>('[role="checkbox"]');
-            return candidate && !candidate.disabled ? candidate : null;
-        },
-        { timeout: 30_000 },
-        languageCode,
-    );
-    await clickAsUser(page, checkbox.asElement() as ElementHandle<HTMLButtonElement>);
-    await waitForFunctionInPage(
-        page,
-        (code: string, checked: string) =>
-            Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).some(
-                (item) =>
-                    item.querySelector('.chip-code')?.textContent?.trim() === code &&
-                    item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === checked,
-            ),
-        { timeout: 10_000 },
-        languageCode,
-        expectedChecked ? 'true' : 'false',
-    );
-}
-
-/** Picks a single recognition language in the OCR dialog without toggling off an already-selected target. */
+/** Keep a language selected throughout, even when the picker initially has four. */
 async function chooseSingleLanguage(page: Page, languageCode: string) {
-    await page.waitForFunction(
-        (code: string) =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]')).some(
-                (item) => item.querySelector('.chip-code')?.textContent?.trim() === code && item.checkVisibility(),
-            ),
-        { timeout: 30_000 },
-        languageCode,
+    await clickAsUser(page, '[role="dialog"] .language-summary');
+    await page.waitForSelector(`[role="dialog"] [data-language-code="${languageCode}"]`, { visible: true, timeout: 30_000 });
+    const selected = await page.$$eval('[role="dialog"] .language-selected', (items) =>
+        items.map((item) => item.getAttribute('data-language-code')!),
     );
-    const { alreadyChecked, othersChecked } = await page.$$eval(
-        '[role="dialog"] [data-slot="item"]',
-        (items, targetCode) => {
-            let targetChecked = false;
-            const otherCodes: string[] = [];
-            for (const item of items) {
-                const itemCode = item.querySelector('.chip-code')?.textContent?.trim() ?? '';
-                if (!itemCode) {
-                    continue;
-                }
-                const checked = item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === 'true';
-                if (itemCode === targetCode) {
-                    targetChecked = checked;
-                } else if (checked) {
-                    otherCodes.push(itemCode);
-                }
-            }
-            return { alreadyChecked: targetChecked, othersChecked: otherCodes };
-        },
-        languageCode,
-    );
-    if (!alreadyChecked) {
-        // Free capacity below the 4-language cap while keeping one non-target selected
-        // until the target is checked, then deselect the final non-target language.
-        const othersToUncheckBefore = othersChecked.length > 1 ? othersChecked.slice(0, -1) : [];
-        const remainingOther = othersChecked.at(-1);
-        for (const otherCode of othersToUncheckBefore) {
-            await toggleLanguageChip(page, otherCode, false);
-        }
-        await toggleLanguageChip(page, languageCode, true);
-        if (remainingOther) {
-            await toggleLanguageChip(page, remainingOther, false);
-        }
-        return;
+    const others = selected.filter((code) => code !== languageCode);
+    for (const code of others.slice(1)) {
+        await setOcrLanguageSelected(page, code, false);
     }
-    for (const otherCode of othersChecked) {
-        await toggleLanguageChip(page, otherCode, false);
+    if (!selected.includes(languageCode)) {
+        await setOcrLanguageSelected(page, languageCode, true);
     }
+    if (others[0]) {
+        await setOcrLanguageSelected(page, others[0], false);
+    }
+    expect(
+        await page.$$eval('[role="dialog"] .language-selected', (items) => items.map((item) => item.getAttribute('data-language-code'))),
+    ).toEqual([languageCode]);
+    await clickButton(page, '[role="dialog"]', 'Done');
 }
 
 /** OCRs a one-page scan with one language in the app, then reads the text layer and the saved PDF. */
@@ -126,7 +79,7 @@ async function recognizeScan(scanPath: string, ppi: number, languageCode: string
     await openPdfInApp(page, sourcePath, 90_000);
     await waitForViewerInteractive(page, 90_000);
     await session.command('windowResize', [1440, 900]);
-    await clickButton(page, '#editor-global-toolbar-host', 'OCR');
+    await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
     await page.waitForSelector('[role="dialog"]', { visible: true });
     // Select only the target language (deselecting default English or any prior selection) so this test measures one model.
     await chooseSingleLanguage(page, languageCode);

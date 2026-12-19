@@ -25,6 +25,13 @@ export function createReaderToolbarSurface(capabilities: IReaderToolbarCapabilit
         inline: Object.freeze({
             ...menu,
             'open-file': false,
+            'capture-region': false,
+            'continuous-scroll': false,
+            crop: false,
+            'export-docx': false,
+            ocr: false,
+            'scan-cleanup': false,
+            'toggle-text-review': false,
             'optimize-pdf-for-interaction': false,
             'print-current-page': false,
         }),

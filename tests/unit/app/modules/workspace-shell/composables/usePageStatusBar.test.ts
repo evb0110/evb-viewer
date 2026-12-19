@@ -69,14 +69,14 @@ describe('usePageStatusBar', () => {
             }),
         );
 
-        expect(statusBar.statusSaveDotClass.value).toBe('is-failed');
+        expect(statusBar.statusSaveDotState.value).toBe('failed');
         expect(statusBar.statusSaveDotTooltip.value).toBe('status.saveFailed');
         expect(statusBar.statusSaveDotAriaLabel.value).toBe('status.saveFailed');
         expect(statusBar.statusSaveDotCanSave.value).toBe(true);
 
         hasSaveFailure.value = false;
 
-        expect(statusBar.statusSaveDotClass.value).toBe('is-clean');
+        expect(statusBar.statusSaveDotState.value).toBe('clean');
         expect(statusBar.statusSaveDotTooltip.value).toBe('status.allSaved');
     });
 
@@ -100,7 +100,7 @@ describe('usePageStatusBar', () => {
         expect(statusBar.statusFilePath.value).toBe('/tmp/example.pdf');
         expect(statusBar.statusFileSizeLabel.value).toBe('');
         expect(statusBar.statusZoomLabel.value).toBe('');
-        expect(statusBar.statusSaveDotClass.value).toBe('is-idle');
+        expect(statusBar.statusSaveDotState.value).toBe('idle');
         expect(statusBar.statusSaveDotCanSave.value).toBe(false);
         expect(statFileMock).not.toHaveBeenCalled();
 
@@ -108,7 +108,7 @@ describe('usePageStatusBar', () => {
 
         expect(statusBar.statusFileSizeLabel.value).toContain('status.fileSizeValue');
         expect(statusBar.statusZoomLabel.value).toBe('status.zoomValue:{"zoom":124}');
-        expect(statusBar.statusSaveDotClass.value).toBe('is-dirty');
+        expect(statusBar.statusSaveDotState.value).toBe('dirty');
         expect(statusBar.statusSaveDotCanSave.value).toBe(true);
     });
 });

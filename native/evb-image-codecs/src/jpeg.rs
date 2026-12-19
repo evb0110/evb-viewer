@@ -622,31 +622,38 @@ fn decode_for_recompress(
             .jpeg_set_out_colorspace(color_space)
     };
     let not_decodable = |error| format!("JPEG scan data is not decodable: {error}");
-    let channels = match metadata.components {
-        1 => 1u8,
+    let (pixels, channels) = match metadata.components {
+        1 => {
+            let pixels =
+                JpegDecoder::new_with_options(Cursor::new(bytes), options(ColorSpace::Luma))
+                    .decode()
+                    .map_err(not_decodable)?;
+            (pixels, 1u8)
+        }
         3 if grayscale => {
             let mut decoder =
                 JpegDecoder::new_with_options(Cursor::new(bytes), options(ColorSpace::RGB));
             decoder.decode_headers().map_err(not_decodable)?;
-            if decoder.input_colorspace() == Some(ColorSpace::YCbCr) {
-                1
+            let channels = if decoder.input_colorspace() == Some(ColorSpace::YCbCr) {
+                decoder.set_options(options(ColorSpace::Luma));
+                1u8
             } else {
-                3
-            }
+                3u8
+            };
+            let pixels = decoder.decode().map_err(not_decodable)?;
+            (pixels, channels)
         }
-        3 => 3,
+        3 => {
+            let pixels =
+                JpegDecoder::new_with_options(Cursor::new(bytes), options(ColorSpace::RGB))
+                    .decode()
+                    .map_err(not_decodable)?;
+            (pixels, 3u8)
+        }
         components => {
             return Err(format!("Unsupported JPEG component count: {components}").into());
         }
     };
-    let color_space = if channels == 1 {
-        ColorSpace::Luma
-    } else {
-        ColorSpace::RGB
-    };
-    let pixels = JpegDecoder::new_with_options(Cursor::new(bytes), options(color_space))
-        .decode()
-        .map_err(not_decodable)?;
     if pixels.len() != metadata.width as usize * metadata.height as usize * usize::from(channels) {
         return Err("Decoded JPEG does not match its frame size".into());
     }
