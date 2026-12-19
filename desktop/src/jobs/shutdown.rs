@@ -496,12 +496,20 @@ mod tests {
         preservation: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
         cleanup: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
     ) -> Run {
+        run_with(SCALED, preservation, cleanup)
+    }
+
+    fn run_with(
+        clocks: Clocks,
+        preservation: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
+        cleanup: impl Fn(Context) -> Vec<Step> + Send + Sync + 'static,
+    ) -> Run {
         let (sender, exits) = mpsc::channel();
         let sender = Mutex::new(sender);
         let log = Arc::new(Mutex::new(Vec::new()));
         let lines = log.clone();
         let coordinator = Coordinator::new(
-            SCALED,
+            clocks,
             Phases {
                 preservation: Box::new(preservation),
                 cleanup: Box::new(cleanup),
@@ -664,7 +672,14 @@ mod tests {
         let flag = installed.clone();
         let seen = Arc::new(Mutex::new(None));
         let context_seen = seen.clone();
-        let run = run(
+        // This checks what a settled system shutdown preserves and skips,
+        // so its clock is long enough for a slow runner to settle first.
+        let clocks = Clocks {
+            system: Duration::from_secs(5),
+            ..SCALED
+        };
+        let run = run_with(
+            clocks,
             |_| vec![busy(Duration::from_millis(20))],
             move |context| {
                 *context_seen.lock().unwrap() = Some(context);

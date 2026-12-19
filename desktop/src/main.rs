@@ -15,8 +15,8 @@ mod djvu_check;
 mod engine;
 mod job_check;
 // The windows start submitting jobs with M20 to M22; `--job-check` drives
-// the supervisor until then.
-#[cfg_attr(not(test), allow(dead_code))]
+// the supervisor until then, and its lifecycle tests run on Unix.
+#[cfg_attr(any(not(test), not(unix)), allow(dead_code))]
 mod jobs;
 mod print;
 mod probe;
