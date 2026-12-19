@@ -845,7 +845,7 @@ it('keeps a different-height Fit Height neighbor aligned through pinch release',
     }
 });
 
-it('keeps the gap between equal pages fixed through a pinch in and out that starts in it', async () => {
+it('scales the gap between equal pages around the pinch point through zoom and release', async () => {
     const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 668 } });
     try {
         const pdf = await PDFDocument.create();
@@ -917,8 +917,11 @@ it('keeps the gap between equal pages fixed through a pinch in and out that star
             await waitForAnimationFrames(page, 3);
             const final = await measure();
             expect(held.boxes[0]!.height / before.boxes[0]!.height).toBeCloseTo(radii.at(-1)! / radii[0]!, 1);
-            expect(Math.abs(held.edge - before.edge)).toBeLessThan(1);
-            expect(Math.abs(held.gap - initial.gap)).toBeLessThan(0.05);
+            const expectedGap = before.gap * (radii.at(-1)! / radii[0]!);
+            for (const frame of [held, final]) {
+                expect(Math.abs(frame.gap - expectedGap)).toBeLessThan(0.1);
+                expect(Math.abs(frame.edge + frame.gap / 2 - y)).toBeLessThan(1);
+            }
             for (const [index, box] of final.boxes.entries()) {
                 for (const axis of ['width', 'height', 'x', 'y'] as const) {
                     expect(Math.abs(held.boxes[index]![axis] - box[axis])).toBeLessThan(2);
@@ -995,7 +998,7 @@ it('keeps facing pages in place when a pinch settles on a fractional display sca
     }
 });
 
-it('keeps continuous rows in place and gaps fixed when pinching out at DPR 2.25', async () => {
+it('keeps continuous rows aligned and gaps proportional when pinching out at DPR 2.25', async () => {
     const page = await lifecycle.browser.newPage({
         hasTouch: true,
         isMobile: true,
@@ -1043,7 +1046,7 @@ it('keeps continuous rows in place and gaps fixed when pinching out at DPR 2.25'
         const held = await measure();
         for (const frame of moves) {
             for (const gap of gaps(frame)) {
-                expect(Math.abs(gap - 20)).toBeLessThan(0.1);
+                expect(Math.abs(gap - (20 * frame[0]!.height) / 360)).toBeLessThan(0.1);
             }
         }
         let frozen = 0;
@@ -1063,7 +1066,7 @@ it('keeps continuous rows in place and gaps fixed when pinching out at DPR 2.25'
             expect(Math.abs(row.top - held[index]!.top)).toBeLessThan(1.5);
         }
         for (const gap of gaps(settled)) {
-            expect(Math.abs(gap - 20)).toBeLessThan(0.1);
+            expect(Math.abs(gap - (20 * settled[0]!.height) / 360)).toBeLessThan(0.1);
         }
     } finally {
         await page.context().close();

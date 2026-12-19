@@ -75,6 +75,8 @@ export {
     getLayoutRowHeight,
     getLayoutRowScale,
     getLayoutRowTop,
+    getLayoutRowGap,
+    scalePdfRowGap,
     type IPdfPageLayoutMetrics,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';

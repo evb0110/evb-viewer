@@ -747,7 +747,9 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             held.left === container.scrollLeft &&
             held.top === container.scrollTop &&
             Math.abs(held.anchor.viewportXFraction - viewportXFraction) < 0.001 &&
-            Math.abs(held.anchor.viewportYFraction - viewportYFraction) < 0.001
+            (held.anchor.pointerY === undefined
+                ? Math.abs(held.anchor.viewportYFraction - viewportYFraction) < 0.001
+                : held.anchor.pointerY === point?.y)
         ) {
             return held.anchor;
         }
@@ -947,7 +949,10 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             // A pointer anchor keeps its point under the pointer, and a held
             // page edge can move the anchor off the centre; the committed
             // reading point is the viewport centre (R3).
-            if (anchor.affinity !== 'start' && (edgeHold || anchor.viewportXFraction !== 0.5 || anchor.viewportYFraction !== 0.5)) {
+            if (
+                anchor.affinity !== 'start' &&
+                (anchor.rowGapFraction !== undefined || edgeHold || anchor.viewportXFraction !== 0.5 || anchor.viewportYFraction !== 0.5)
+            ) {
                 committed = resolveAnchorForViewport(snapshot, anchor.page);
             }
         }
@@ -1019,7 +1024,13 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 pageXFraction: mounted.pageRatioX,
                 pageYFraction: mounted.pageRatioY,
                 viewportXFraction: mounted.viewportRatioX,
-                viewportYFraction: mounted.viewportRatioY,
+                ...(mounted.rowGapFraction !== undefined && viewportPoint && container && options.continuousScroll.value
+                    ? {
+                          rowGapFraction: mounted.rowGapFraction,
+                          pointerY: viewportPoint.y,
+                          viewportYFraction: viewportPoint.y / container.clientHeight,
+                      }
+                    : { viewportYFraction: mounted.viewportRatioY }),
                 affinity: 'center' as const,
             };
         }

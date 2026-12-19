@@ -6,6 +6,7 @@ import {
     getLayoutPageTop,
     getLayoutPageWidth,
     getLayoutRowHeight,
+    getLayoutRowGap,
     getLayoutRowTop,
     getPageMetricMaximum,
     type IDocumentViewportFlingBackdrop,
@@ -57,7 +58,7 @@ export function getLeadingSpacerHeightForPage(layout: IPdfPageLayoutMetrics, fir
         return 0;
     }
 
-    return Math.max(0, getLayoutRowTop(layout, rowIndex) - layout.paddingTop - layout.gap);
+    return Math.max(0, getLayoutRowTop(layout, rowIndex) - layout.paddingTop - getLayoutRowGap(layout));
 }
 
 export function getTrailingSpacerHeightForPage(layout: IPdfPageLayoutMetrics, lastVisiblePage: number) {
@@ -77,7 +78,7 @@ export function getTrailingSpacerHeightForPage(layout: IPdfPageLayoutMetrics, la
     }
 
     const rowBottom = getLayoutRowTop(layout, rowIndex) + getLayoutRowHeight(layout, rowIndex);
-    return Math.max(0, getLayoutContentHeight(layout) - layout.paddingBottom - rowBottom - layout.gap);
+    return Math.max(0, getLayoutContentHeight(layout) - layout.paddingBottom - rowBottom - getLayoutRowGap(layout));
 }
 
 /**
@@ -115,7 +116,7 @@ export function getInterSegmentSpacerHeight(layout: IPdfPageLayoutMetrics, previ
     const previousTop = getLayoutPageTop(layout, previousPageIndex) ?? 0;
     const previousHeight = getLayoutRowHeight(layout, previousRowIndex);
     const nextTop = getLayoutPageTop(layout, nextPageIndex) ?? previousTop + previousHeight;
-    return Math.max(0, nextTop - previousTop - previousHeight - 2 * layout.gap);
+    return Math.max(0, nextTop - previousTop - previousHeight - 2 * getLayoutRowGap(layout));
 }
 
 export function resolveDocumentBaseMetric(
@@ -160,11 +161,11 @@ function resolvePdfLayoutRowShape(layout: IPdfPageLayoutMetrics, page: TPageNumb
             width: getLayoutPageWidth(layout, index),
         });
     }
-    const pitch = getLayoutRowHeight(layout, rowIndex) + layout.gap;
+    const pitch = getLayoutRowHeight(layout, rowIndex) + getLayoutRowGap(layout);
     if (
         pages.length === 0 ||
         !Number.isFinite(pitch) ||
-        pitch <= layout.gap ||
+        pitch <= getLayoutRowGap(layout) ||
         pages.some((shapePage) => !(shapePage.width > 0 && shapePage.height > 0))
     ) {
         return null;

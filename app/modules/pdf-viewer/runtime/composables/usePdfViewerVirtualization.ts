@@ -183,6 +183,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             ...(isPerRowHeight ? { targetRowHeight: targetRowHeight.value } : {}),
             dimensionRoundStep: scaleRoundY,
             gap: scaledMargin.value,
+            scaleRowGap: continuousScroll.value,
             paddingTop: scaledMargin.value,
             paddingBottom: scaledMargin.value,
         });

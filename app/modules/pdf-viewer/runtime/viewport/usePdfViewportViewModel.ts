@@ -6,6 +6,7 @@ import { onScopeDispose, type ComputedRef, type Ref } from 'vue';
 import { useResizeObserver } from '@vueuse/core';
 import {
     getLayoutContentWidth,
+    getLayoutRowGap,
     getLayoutRowHeight,
     getLayoutRowTop,
     type TPdfLayoutRowScaleMode,
@@ -366,8 +367,14 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         return (renderedSpreadBounds.value?.width ?? 0) + options.scaledMargin.value * 2;
     });
 
+    const rowGap = computed(() => {
+        const layout = virtualization.pageLayout.value;
+        return layout ? getLayoutRowGap(layout) : options.scaledMargin.value;
+    });
+
     const containerStyle = computed(() => ({
         ...options.scaleContainerStyle.value,
+        rowGap: `${rowGap.value}px`,
         ...(options.selectionMarkupStyle.value ?? {}),
         '--pdf-virtual-scroll-height': `${virtualization.virtualScrollHeight.value}px`,
         '--pdf-virtual-scroll-width': `${virtualScrollWidth.value}px`,
@@ -638,6 +645,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
 
     return {
         ...virtualization,
+        rowGap,
         containerStyle,
         scrollTrackExtent: virtualScrollWidth,
         viewerClass,

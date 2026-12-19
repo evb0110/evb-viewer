@@ -5,6 +5,16 @@ import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/doc
 import { resolveFitHeightRowScale } from '@app/modules/document-viewer/layout/resolveFitLayout';
 import type { IDocumentViewportWrite, IDocumentViewportWritePort } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
 
+// Match Chromium's subpixel layout grid so repeated CSS gaps and the
+// virtual track agree even hundreds of rows into the document.
+export function scalePdfRowGap(gap: number, scale: number) {
+    return Math.round(gap * scale * 64) / 64;
+}
+
+export function getLayoutRowGap(layout: Pick<IPdfPageLayoutMetrics, 'gap' | 'rowGap'>) {
+    return layout.rowGap ?? layout.gap;
+}
+
 export type TPdfLayoutRowScaleMode = 'uniform' | 'fit-height';
 
 export interface IPdfPerRowHeightPrefix {
@@ -50,6 +60,7 @@ export interface IPdfPageLayoutMetrics {
     /** Cached maximum rendered row width (pages + internal column gaps, excluding outer paddingInline). */
     resolveMaxRenderedRowWidth?: () => number;
     gap: number;
+    rowGap?: number;
     paddingTop: number;
     paddingBottom: number;
 }
@@ -57,7 +68,15 @@ export interface IPdfPageLayoutMetrics {
 // Physical scrolling needs the vertical rows, independent of page-width policy.
 type TLayoutScrollMetrics = Pick<
     IPdfPageLayoutMetrics,
-    'scale' | 'rowScaleMode' | 'targetRowHeight' | 'dimensionRoundStep' | 'perRowHeightPrefix' | 'gap' | 'paddingTop' | 'paddingBottom'
+    | 'scale'
+    | 'rowScaleMode'
+    | 'targetRowHeight'
+    | 'dimensionRoundStep'
+    | 'perRowHeightPrefix'
+    | 'gap'
+    | 'rowGap'
+    | 'paddingTop'
+    | 'paddingBottom'
 > & {
     base: Pick<IPdfPageLayoutBase, 'totalPages' | 'rowHeights' | 'rowHeightPrefixSums' | 'rowStartPages' | 'rowEndPages'>;
 };
@@ -189,7 +208,7 @@ export function getLayoutRowTop(layout: TLayoutScrollMetrics, rowIndex: number) 
     const heightSum = layout.perRowHeightPrefix
         ? layout.perRowHeightPrefix.sumBefore(rowIndex)
         : (layout.base.rowHeightPrefixSums[rowIndex - 1] ?? 0) * layout.scale;
-    return layout.paddingTop + heightSum + rowIndex * layout.gap;
+    return layout.paddingTop + heightSum + rowIndex * getLayoutRowGap(layout);
 }
 
 export function getLayoutPageTop(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
@@ -202,7 +221,7 @@ export function getLayoutContentHeight(layout: TLayoutScrollMetrics) {
     const heightSum = layout.perRowHeightPrefix
         ? layout.perRowHeightPrefix.sumBefore(rowCount)
         : (layout.base.rowHeightPrefixSums[rowCount - 1] ?? 0) * layout.scale;
-    return layout.paddingTop + layout.paddingBottom + heightSum + Math.max(0, rowCount - 1) * layout.gap;
+    return layout.paddingTop + layout.paddingBottom + heightSum + Math.max(0, rowCount - 1) * getLayoutRowGap(layout);
 }
 
 export function collectSparseCandidateRowIndices(

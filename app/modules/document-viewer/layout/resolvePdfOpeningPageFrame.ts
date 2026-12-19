@@ -11,6 +11,7 @@ import {
     getLayoutContentHeight,
     getLayoutPageTop,
     getLayoutRowHeight,
+    getLayoutRowGap,
     resolveLayoutPhysicalScrollOrigin,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import {
@@ -243,6 +244,7 @@ function placeOnPageLayout(
             : {}),
         dimensionRoundStep,
         gap: gutter,
+        scaleRowGap: policy.continuousScroll,
         paddingTop: gutter,
         paddingBottom: gutter,
     });
@@ -321,7 +323,10 @@ function placeOnPageLayout(
             const rowTop = getLayoutPageTop(layout, requirePageIndex(page - 1)) ?? 0;
             const openingRowHeight = getLayoutRowHeight(layout, openingRowIndex);
             const segmentHeight = laidOut.physicalScrollHeight;
-            const fullTrailing = Math.max(0, getLayoutContentHeight(layout) - gutter - (rowTop + openingRowHeight) - gutter);
+            const fullTrailing = Math.max(
+                0,
+                getLayoutContentHeight(layout) - gutter - (rowTop + openingRowHeight) - getLayoutRowGap(layout),
+            );
             const segmentTrailing = Math.max(0, segmentHeight - (rowTop - origin + openingRowHeight));
             trailingSpacerHeight = Math.min(fullTrailing, segmentTrailing);
         }
