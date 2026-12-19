@@ -426,6 +426,9 @@ export function buildVerifyPlan({
     if (plan.needs_desktop_build) {
         ciGated.push('build:desktop');
     }
+    if (plan.needs_desktop_native) {
+        ciGated.push('desktop-native (cd desktop && cargo fmt --check && cargo clippy --all-targets && cargo test)');
+    }
     if (plan.needs_native_integration) {
         ciGated.push('native-integration');
     }
