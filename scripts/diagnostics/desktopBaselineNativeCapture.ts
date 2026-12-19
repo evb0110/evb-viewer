@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createCanvas, loadImage, type Image } from '@napi-rs/canvas';
-import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import type { TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 
@@ -38,20 +37,6 @@ function exactly(image: Image, size: TFrameSize): IWindowCapture {
     return { image, origin: { x: 0, y: 0 } };
 }
 
-/** X11: the X server's copy of the window, which is the client area. */
-async function captureX11(pid: number, size: TFrameSize): Promise<IWindowCapture> {
-    const { stdout } = await exec('xdotool', ['search', '--all', '--onlyvisible', '--pid', String(pid), '--name', TITLE], {
-        timeout: 3000,
-    });
-    const id = v.parse(v.pipe(v.string(), v.regex(/^[0-9]+$/u)), stdout.trim());
-    const shot = await exec('import', ['-silent', '-window', id, 'png:-'], {
-        timeout: 15000,
-        maxBuffer: 32 * 1024 * 1024,
-        encoding: 'buffer',
-    });
-    return exactly(await loadImage(shot.stdout), size);
-}
-
 /** Logical position of the borderless window on BGK's KWin screen. */
 const KWIN_ORIGIN = { x: 40, y: 40 } as const;
 
@@ -71,18 +56,21 @@ async function runKwinScript(name: string, source: string) {
 }
 
 /**
- * Wayland: a client cannot read its own place on screen. KWin removes the
- * frame and moves the window to a known point once per session, and the
- * screen capture is KWin's composited output, what the user sees.
+ * Linux, X11 and Wayland alike: KWin removes the frame and moves the window
+ * to a known point once per session, and the screen capture is KWin's
+ * composited output, what the user sees. A Wayland client cannot read its
+ * own place on screen, and under Xwayland `import` reads the X server's copy
+ * of the window, which lagged the presented frame after a DjVu jump (M07 P05).
  */
-function waylandCapture() {
+function kwinCapture() {
     let placed = false;
     return async (pid: number, size: TFrameSize, scale: number): Promise<IWindowCapture> => {
         if (!placed) {
             await runKwinScript(
                 `m07-place-${pid}`,
                 `for (const w of workspace.windowList()) {
-    if (w.pid === ${pid} && w.caption === ${JSON.stringify(TITLE)}) {
+    // Xwayland windows may carry no _NET_WM_PID; the caption is unique under the desktop lock.
+    if ((w.pid === ${pid} || !(w.pid > 0)) && w.caption === ${JSON.stringify(TITLE)}) {
         w.noBorder = true;
         w.frameGeometry = { x: ${KWIN_ORIGIN.x}, y: ${KWIN_ORIGIN.y}, width: w.clientGeometry.width, height: w.clientGeometry.height };
     }
@@ -214,7 +202,7 @@ function macosCapture() {
 export function windowCapture(target: TPilotLane): (pid: number, size: TFrameSize, scale: number) => Promise<IWindowCapture> {
     switch (target.platform) {
         case 'linux':
-            return target.display === 'x11' ? captureX11 : waylandCapture();
+            return kwinCapture();
         case 'win32':
             return captureWindows;
         case 'darwin':
