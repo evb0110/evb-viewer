@@ -1,0 +1,53 @@
+EVB Viewer desktop notices
+
+This file covers the desktop workspace across all platforms. It includes
+build, development and target-specific packages for completeness. A package
+listed here may be absent from a particular installation. The shared engine
+and other EVB components have their existing notices reproduced below.
+
+The EVB Viewer icons (icon.icns, icon.ico, icon.png) and desktop application
+are distributed under EVB Viewer's MIT license. The desktop UI embeds
+DejaVu Sans, Noto Sans Hebrew and Noto Sans Syriac from the annotation
+font set. Their source receipts and licenses follow. System fonts remain
+on the host. GPUI's example artwork and test fixtures (including IBM Plex
+Sans, Lilex and GpuiTestColor) are not application assets.
+
+GPUI 0.3.0, Zed Industries, Inc. and contributors
+https://github.com/zed-industries/gpui
+Apache-2.0, including the Metal shaders (gpui_platform_apple, metallib or
+stitched Metal source), Direct3D shaders (gpui_renderer_d3d11, compiled
+HLSL .cso objects) and WGSL sources (gpui_renderer_wgpu). The rounded
+rectangle blur follows Raph Levien's approximation.
+
+The following adaptations are distributed under the MIT license below.
+* Slug curve coverage in Metal, HLSL and WGSL. Copyright (c) 2017 Eric Lengyel.
+  https://github.com/EricLengyel/Slug/blob/be3c13eb7d63f9e8aa5c583e42d92c374cb91d98/SlugPixelShader.hlsl
+* Windows Terminal text contrast and gamma correction in HLSL, WGSL and
+  GPUI's platform code. Copyright (c) Microsoft Corporation.
+  https://github.com/microsoft/terminal/tree/1283c0f5b99a2961673249fa77c6b986efb5086c/src/renderer/atlas
+* macOS display link bindings derived from Brainium's display-link.
+  https://github.com/BrainiumLLC/display-link/blob/master/LICENSE-MIT
+
+GPUI's X11 clipboard code is distributed under Apache-2.0.
+Copyright 2022 - 2025 Zed Industries, Inc.
+Adapted from Arboard, Copyright 2022 The Arboard contributors.
+
+The Wayland client uses the KDE blur interface. The Rust bindings are MIT.
+The protocol definition used to generate them (blur.xml) is LGPL-2.1-or-later,
+Copyright 2015 Martin Gräßlin and Marco Martin. Its terms are included with
+wayland-protocols-plasma. The XML is available in that crate's source archive.
+
+Where FreeType is bundled, portions of this software are copyright ©
+1996-2023 The FreeType Project (www.freetype.org). All rights reserved.
+We select the FreeType License (FTL). On Windows the desktop client uses
+the statically linked Microsoft C runtime. Application-local Visual C++
+runtime DLLs supplied with the native helpers are Microsoft components
+distributed under the Visual Studio redistributable terms.
+
+Source availability
+
+The source code of each MPL-2.0 component is available under the Mozilla
+Public License 2.0 free of charge at the version-specific source URL in
+its entry. Download the .crate archive and unpack it as gzip-compressed
+tar. These components are used unmodified. The MPL terms below apply to
+those files, including your right to obtain, modify and redistribute them.
