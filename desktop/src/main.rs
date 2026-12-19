@@ -14,6 +14,7 @@
 mod djvu;
 mod djvu_check;
 mod engine;
+pub mod field;
 mod layout;
 mod ledger;
 mod print;
