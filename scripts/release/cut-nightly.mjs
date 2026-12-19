@@ -95,10 +95,21 @@ function inventory(runCommand, currentRun = '') {
     return { lastTag, latest, newest: published[0]?.tag, withdrawn, used, releases, remoteTags, base };
 }
 
+// Planning selects the exact green origin/main tip. A build takes long enough
+// for main to move on, so publication, like Stable's, needs only a candidate
+// that is still on main and includes the latest Stable and Nightly.
 /** @param {string} sha @param {ReturnType<typeof inventory>} state @param {TRun} runCommand */
 function requireAncestry(sha, { lastTag, latest }, runCommand) {
-    if (!/^[0-9a-f]{40}$/u.test(sha) || runCommand('git', ['rev-parse', 'origin/main']) !== sha) {
-        throw new Error('Nightly requires the current exact origin/main SHA.');
+    let onMain = /^[0-9a-f]{40}$/u.test(sha);
+    if (onMain) {
+        try {
+            runCommand('git', ['merge-base', '--is-ancestor', sha, 'origin/main']);
+        } catch {
+            onMain = false;
+        }
+    }
+    if (!onMain) {
+        throw new Error('Nightly requires a candidate on origin/main.');
     }
     requireAncestor(lastTag, sha, runCommand);
     if (latest) {

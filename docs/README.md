@@ -6,3 +6,4 @@
 - [Connecting an MCP client](user/mcp-clients.md)
 - [Stable and Nightly releases](release-channels.md)
 - [Rust migration ledger](rust-migration.md)
+- [Native desktop migration ledger (Rust and GPUI)](gpui-migration.md)
