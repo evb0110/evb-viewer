@@ -24,7 +24,25 @@ use std::fmt;
 use std::path::Path;
 
 pub use selector::{Candidate, CheckRequest, Selection, Updater, VerifiedStage};
-pub use version::{Channel, ReleaseTag};
+pub use version::{APP_VERSION, Channel, ReleaseTag};
+
+/// Package verification runs this before signing and again on the installed
+/// files. Never read the environment of the process doing the verification.
+pub fn build_info(binary: &str) -> serde_json::Value {
+    serde_json::json!({
+        "binary":binary,
+        "version":APP_VERSION,
+        "distribution":option_env!("EVB_APP_DISTRIBUTION").filter(|s| !s.is_empty()).unwrap_or("next"),
+        "platform":std::env::consts::OS,
+        "arch":std::env::consts::ARCH,
+        "release":ReleaseTag::this_build().is_some(),
+        "rehearsal":cfg!(feature = "rehearsal-feed"),
+        "fixture":cfg!(feature = "fixture"),
+        "debug":cfg!(debug_assertions),
+        "macTeam":option_env!("EVB_MACOS_DEVELOPER_TEAM_ID").filter(|s| !s.is_empty()),
+        "windowsPublisher":option_env!("EVB_WINDOWS_UPDATER_PUBLISHER").filter(|s| !s.is_empty()),
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {

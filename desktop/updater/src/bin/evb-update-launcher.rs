@@ -17,6 +17,10 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next()) {
         (Some(flag), None) if flag == "--handoff" => run(),
+        (Some(flag), None) if flag == "--build-info" => {
+            println!("{}", evb_updater::build_info(env!("CARGO_BIN_NAME")));
+            ExitCode::SUCCESS
+        }
         _ => ExitCode::from(USAGE),
     }
 }

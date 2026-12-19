@@ -5,6 +5,13 @@
 use std::cmp::Ordering;
 use std::fmt;
 
+/// Compile the same identity into the app and its out-of-process installer.
+/// A fallback crate version is display-only, never proof of a release.
+pub const APP_VERSION: &str = match option_env!("EVB_APP_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Channel {
     Stable,

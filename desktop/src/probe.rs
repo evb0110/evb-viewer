@@ -508,7 +508,7 @@ pub fn run(log_path: Option<PathBuf>, origin: Option<(f32, f32)>) {
     log::info!(
         target: "probe",
         "start evb-viewer-next {} {} {} backend {}",
-        env!("CARGO_PKG_VERSION"),
+        evb_desktop::version::APP_VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH,
         backend()

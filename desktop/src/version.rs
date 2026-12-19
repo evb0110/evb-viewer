@@ -1,9 +1,13 @@
 //! Packaging supplies the tag without "v". Development builds report the
 //! crate version (D12). That fallback is never an updater credential.
-pub const APP_VERSION: &str = match option_env!("EVB_APP_VERSION") {
-    Some(version) if !version.is_empty() => version,
-    _ => env!("CARGO_PKG_VERSION"),
-};
+pub use evb_updater::{APP_VERSION, build_info};
+
+pub fn product_name() -> &'static str {
+    match option_env!("EVB_APP_DISTRIBUTION") {
+        Some("direct" | "store") if evb_updater::ReleaseTag::this_build().is_some() => "EVB Viewer",
+        _ => "EVB Viewer Next",
+    }
+}
 
 #[cfg(test)]
 mod tests {

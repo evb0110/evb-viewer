@@ -9,6 +9,8 @@
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
 //! holds without changing it (U1).
+//! M26: `--version` and `--build-info` inspect the compiled package before
+//! opening a profile, launching a helper or starting the window system.
 mod djvu;
 mod djvu_check;
 mod engine;
@@ -19,6 +21,7 @@ mod session;
 mod text_layout;
 mod view_check;
 
+use evb_desktop::version;
 use gpui::{
     App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
@@ -142,6 +145,17 @@ impl Render for Viewer {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if let Some(flag @ ("--version" | "--build-info")) = first.as_deref().and_then(|a| a.to_str()) {
+        if args.next().is_some() {
+            eprintln!("{flag} takes no arguments");
+            std::process::exit(2);
+        }
+        match flag {
+            "--version" => println!("{}", version::APP_VERSION),
+            _ => println!("{}", version::build_info(env!("CARGO_BIN_NAME"))),
+        }
+        return;
+    }
     if first.as_deref() == Some("--probe".as_ref()) {
         let log = args.next().map(PathBuf::from);
         let origin = args.next().and_then(|origin| {
@@ -193,7 +207,7 @@ fn main() {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some("EVB Viewer Next".into()),
+                title: Some(version::product_name().into()),
                 ..Default::default()
             }),
             ..Default::default()

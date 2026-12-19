@@ -14,13 +14,10 @@
 //! version: `codesign --force --options runtime --timestamp --sign <Developer
 //! ID Application> <app>/Contents/MacOS/evb-update-helper`, before the bundle.
 
+use evb_updater::APP_VERSION as VERSION;
 use std::process::ExitCode;
 
 const USAGE: u8 = 2;
-const VERSION: &str = match option_env!("EVB_APP_VERSION") {
-    Some(version) if !version.is_empty() => version,
-    _ => env!("CARGO_PKG_VERSION"),
-};
 
 #[cfg(target_os = "macos")]
 mod embedded {
@@ -62,6 +59,10 @@ fn main() -> ExitCode {
     match (args.next(), args.next()) {
         (Some(flag), None) if flag == "--handoff" => run(Mode::Handoff),
         (Some(flag), None) if flag == "--recover" => run(Mode::Recover),
+        (Some(flag), None) if flag == "--build-info" => {
+            println!("{}", evb_updater::build_info(env!("CARGO_BIN_NAME")));
+            ExitCode::SUCCESS
+        }
         (Some(flag), None) if flag == "--version" => {
             println!(
                 "evb-update-helper {} handoff schema {}",
