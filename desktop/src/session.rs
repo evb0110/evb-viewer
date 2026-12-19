@@ -2,7 +2,7 @@
 //! `evb-engine view` process serving it. Cancelling work in flight kills that
 //! process and starts a fresh one at the same revision. A reply from an
 //! earlier process or for an older view generation never reaches the caller.
-use crate::engine::{Error, Reply, Request, ViewProcess};
+use crate::engine::{ComponentGrant, Error, Reply, Request, ViewProcess};
 use serde_json::Value;
 use std::{
     path::PathBuf,
@@ -24,9 +24,23 @@ pub struct TileRequest {
     pub slice: Value,
 }
 
+/// One rectangle of a DjVu page at its device size after rotation.
+pub struct DjvuTileRequest {
+    pub generation: u64,
+    pub page: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Clockwise degrees: 0, 90, 180 or 270.
+    pub rotation: u16,
+    /// `[x, y, width, height]` on the rotated page.
+    pub rect: [u32; 4],
+}
+
 pub struct Session {
     path: PathBuf,
     revision: String,
+    /// Sibling files the UI authorized for an indirect DjVu document.
+    components: Vec<ComponentGrant>,
     process: Option<ViewProcess>,
     /// Counts the processes this session started. Replies carry theirs.
     epoch: u64,
@@ -43,6 +57,7 @@ impl Session {
         let mut session = Self {
             path,
             revision,
+            components: Vec::new(),
             process: None,
             epoch: 0,
             generation: 0,
@@ -55,13 +70,25 @@ impl Session {
 
     fn start(&mut self) -> Result<(), Error> {
         self.epoch += 1;
-        let mut process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;
-        process.send(&Request::Open {
+        let process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;
+        self.process = Some(process);
+        self.send_open()
+    }
+
+    fn send_open(&mut self) -> Result<(), Error> {
+        let request = Request::Open {
             path: self.path.clone(),
             revision: self.revision.clone(),
-        })?;
-        self.process = Some(process);
-        Ok(())
+            components: self.components.clone(),
+        };
+        self.send(self.generation, &request)
+    }
+
+    /// Opens the same revision again in the running process with these
+    /// sibling grants. A restart keeps them.
+    pub fn grant(&mut self, components: Vec<ComponentGrant>) -> Result<(), Error> {
+        self.components = components;
+        self.send_open()
     }
 
     /// Cancels all work in flight. Returns once the old process is gone and
@@ -100,6 +127,30 @@ impl Session {
             slice: tile.slice,
         };
         self.send(tile.generation, &request)
+    }
+
+    pub fn render_djvu(&mut self, tile: DjvuTileRequest) -> Result<(), Error> {
+        let [_, _, width, height] = tile.rect;
+        let request = Request::DjvuRender {
+            generation: tile.generation,
+            page: tile.page,
+            width: tile.width,
+            height: tile.height,
+            rotation: tile.rotation,
+            rect: tile.rect,
+            max_bytes: u64::from(width) * u64::from(height) * 4,
+        };
+        self.send(tile.generation, &request)
+    }
+
+    /// Asks the open DjVu document one `djvu-read` task.
+    pub fn read_djvu(&mut self, generation: u64, task: Value) -> Result<(), Error> {
+        self.send(generation, &Request::DjvuRead { generation, task })
+    }
+
+    /// Drops what the engine retains for this document.
+    pub fn release(&mut self) -> Result<(), Error> {
+        self.send(self.generation, &Request::Release)
     }
 
     pub fn read_viewer_data(&mut self, generation: u64, query: Value) -> Result<(), Error> {
@@ -166,6 +217,7 @@ fn wanted(epoch: u64, generation: u64, from: u64, reply: &Result<Reply, Error>) 
     from == epoch
         && match reply {
             Ok(Reply::Tile(tile)) => tile.generation >= generation,
+            Ok(Reply::DjvuTile(tile)) => tile.generation >= generation,
             Ok(
                 Reply::Data { generation: of, .. }
                 | Reply::Failed {

@@ -6,7 +6,12 @@
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 //! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads the PDF in the
-//! viewport.
+//! viewport. M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
+//! without a window; a DjVu file opens a summary window until the viewport
+//! reads DjVu.
+mod djvu;
+mod djvu_check;
+mod djvu_summary;
 mod engine;
 mod layout;
 mod ledger;
@@ -38,6 +43,17 @@ fn main() {
         };
         if let Err(error) = view_check::run(file.into(), log.into()) {
             eprintln!("evb-viewer-next: view check failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if first.as_deref() == Some("--djvu-check".as_ref()) {
+        let (Some(fixtures), Some(log)) = (args.next(), args.next()) else {
+            eprintln!("Usage: evb-viewer-next --djvu-check FIXTURES LOG");
+            std::process::exit(2);
+        };
+        if let Err(error) = djvu_check::run(fixtures.into(), log.into()) {
+            eprintln!("evb-viewer-next: DjVu check failed: {error}");
             std::process::exit(1);
         }
         return;
@@ -114,12 +130,29 @@ fn main() {
             }),
             ..Default::default()
         };
-        let window = cx.open_window(options_window, |window, cx| {
-            cx.new(|cx| viewport::Viewer::new(options, window, cx))
-        });
+        // A DjVu file opens M06's summary until the viewport reads DjVu.
+        let djvu_file = options.file.clone().filter(|file| djvu::is_djvu(file));
+        let opened: gpui::Task<Result<(), String>> = match djvu_file {
+            Some(file) => {
+                let window = cx.open_window(options_window, |_, cx| {
+                    cx.new(|cx| djvu_summary::DjvuSummary::new(file, cx))
+                });
+                cx.spawn(async move |_| {
+                    window.await.map(drop).map_err(|error| format!("{error:#}"))
+                })
+            }
+            None => {
+                let window = cx.open_window(options_window, |window, cx| {
+                    cx.new(|cx| viewport::Viewer::new(options, window, cx))
+                });
+                cx.spawn(async move |_| {
+                    window.await.map(drop).map_err(|error| format!("{error:#}"))
+                })
+            }
+        };
         cx.spawn(async move |cx| {
-            if let Err(error) = window.await {
-                eprintln!("evb-viewer-next: cannot open a window: {error:#}");
+            if let Err(error) = opened.await {
+                eprintln!("evb-viewer-next: cannot open a window: {error}");
                 cx.update(|cx| cx.quit());
             }
         })

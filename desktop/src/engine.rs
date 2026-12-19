@@ -84,6 +84,42 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     parse_reply(BufReader::new(stdout.take(MAX_REPLY_BYTES)))
 }
 
+/// Runs one `evb-engine run` job over `inputs` and returns its result and
+/// the bytes of the file it wrote, if any.
+pub fn run_job(inputs: &[PathBuf], job: Value) -> Result<(Value, Option<Vec<u8>>), Error> {
+    let scratch = Scratch::create()?;
+    let request = serde_json::json!({"inputs": inputs, "scratch": scratch.0, "job": job});
+    let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
+    line.push(b'\n');
+    let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    let mut stdin = engine.child.stdin.take().expect("piped stdin");
+    stdin.write_all(&line)?;
+    drop(stdin);
+    let stdout = engine.child.stdout.take().expect("piped stdout");
+    for line in BufReader::new(stdout.take(MAX_REPLY_BYTES)).split(b'\n') {
+        let event: Value =
+            serde_json::from_slice(&line?).map_err(|error| Error::new("protocol", error))?;
+        match event["type"].as_str() {
+            Some("progress") => continue,
+            Some("result") => {
+                let result = event["result"].clone();
+                let output = match result["output"].as_str() {
+                    Some(name) => Some(fs::read(scratch.0.join(name))?),
+                    None => None,
+                };
+                return Ok((result, output));
+            }
+            _ => {
+                return Err(Error::new(
+                    event["code"].as_str().unwrap_or("protocol"),
+                    event["message"].as_str().unwrap_or("unexpected job event"),
+                ));
+            }
+        }
+    }
+    Err(Error::new("protocol", "engine exited without a reply"))
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum Event {
@@ -208,6 +244,14 @@ const MAX_TILE_PIXELS: u64 = 16_777_216;
 /// The largest viewer data or slice payload a view process sends.
 const MAX_DATA_BYTES: usize = 256 << 20;
 
+/// A sibling file the UI authorized for an indirect DjVu document, by the
+/// component name its index uses.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ComponentGrant {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 /// A request line to an `evb-engine view` process.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -215,6 +259,8 @@ pub enum Request {
     Open {
         path: PathBuf,
         revision: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        components: Vec<ComponentGrant>,
     },
     Render {
         generation: u64,
@@ -232,6 +278,23 @@ pub enum Request {
         page: Option<u32>,
         payload: Value,
     },
+    /// One rectangle of a DjVu page. `width` and `height` are the page's
+    /// device size after the clockwise `rotation`, and `rect` lies on it.
+    DjvuRender {
+        generation: u64,
+        page: u32,
+        width: u32,
+        height: u32,
+        rotation: u16,
+        rect: [u32; 4],
+        max_bytes: u64,
+    },
+    /// A `djvu-read` task answered from the open DjVu document.
+    DjvuRead {
+        generation: u64,
+        task: Value,
+    },
+    Release,
     Close,
 }
 
@@ -239,12 +302,16 @@ pub enum Request {
 #[derive(Debug)]
 pub enum Reply {
     Opened,
+    /// A DjVu document opened, with its page count and upright page sizes.
+    DjvuOpened(DjvuDocument),
     Tile(Tile),
+    DjvuTile(DjvuTile),
     Data {
         generation: u64,
         data: Option<Value>,
         payload: Vec<u8>,
     },
+    Released,
     Closed,
     /// The engine refused or failed one request. The process stays usable.
     Failed {
@@ -264,6 +331,46 @@ pub struct Tile {
     pub pixels: Vec<u8>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DjvuPageSize {
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DjvuDocument {
+    /// Counts the DjVu documents this process opened.
+    pub epoch: u64,
+    pub page_count: u32,
+    pub doc_type: String,
+    /// `None` for a page whose component the engine could not read.
+    pub pages: Vec<Option<DjvuPageSize>>,
+}
+
+/// Work a DjVu session did since it opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DjvuCounters {
+    pub epoch: u64,
+    pub component_reads: u64,
+    pub decodes: u64,
+    pub retained_bytes: u64,
+}
+
+/// Straight RGBA rows of one DjVu rectangle, `4 × width` bytes per row.
+#[derive(Debug)]
+pub struct DjvuTile {
+    pub generation: u64,
+    pub rect: [u32; 4],
+    /// False when the page has no layer for the mode; the tile is white.
+    pub present: bool,
+    pub counters: DjvuCounters,
+    pub pixels: Vec<u8>,
+}
+
 #[derive(Deserialize)]
 struct Header {
     #[serde(flatten)]
@@ -278,7 +385,9 @@ struct Header {
     rename_all_fields = "camelCase"
 )]
 enum WireReply {
-    Opened,
+    Opened {
+        djvu: Option<DjvuDocument>,
+    },
     Tile {
         generation: u64,
         width: u32,
@@ -289,6 +398,18 @@ enum WireReply {
         generation: u64,
         data: Option<Value>,
     },
+    DjvuTile {
+        generation: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+        format: String,
+        present: bool,
+        counters: DjvuCounters,
+    },
+    Released,
     Closed,
     Error {
         generation: Option<u64>,
@@ -324,6 +445,17 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
         serde_json::from_slice(&line).map_err(|error| protocol(error.to_string()))?;
     let admitted = match &reply {
         WireReply::Tile { width, height, .. } => tile_bytes(*width, *height) == Some(bytes),
+        WireReply::DjvuTile {
+            width,
+            height,
+            stride,
+            format,
+            ..
+        } => {
+            format == "rgba8"
+                && u64::from(*stride) == u64::from(*width) * 4
+                && tile_bytes(*width, *height) == Some(bytes)
+        }
         WireReply::Data { .. } => bytes <= MAX_DATA_BYTES,
         _ => bytes == 0,
     };
@@ -338,7 +470,20 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             _ => error.into(),
         })?;
     Ok(match reply {
-        WireReply::Opened => Reply::Opened,
+        WireReply::Opened { djvu: None } => Reply::Opened,
+        WireReply::Opened {
+            djvu: Some(document),
+        } => {
+            let sized = document
+                .pages
+                .iter()
+                .flatten()
+                .all(|page| page.width > 0 && page.height > 0);
+            if document.page_count as usize != document.pages.len() || !sized {
+                return Err(protocol("inconsistent DjVu page sizes".into()));
+            }
+            Reply::DjvuOpened(document)
+        }
         WireReply::Tile {
             generation,
             width,
@@ -356,6 +501,23 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             data,
             payload,
         },
+        WireReply::DjvuTile {
+            generation,
+            x,
+            y,
+            width,
+            height,
+            present,
+            counters,
+            ..
+        } => Reply::DjvuTile(DjvuTile {
+            generation,
+            rect: [x, y, width, height],
+            present,
+            counters,
+            pixels: payload,
+        }),
+        WireReply::Released => Reply::Released,
         WireReply::Closed => Reply::Closed,
         WireReply::Error {
             generation,
@@ -629,6 +791,71 @@ mod tests {
             let error = read_reply(&mut stream.as_slice()).unwrap_err();
             assert_eq!(error.code, "protocol", "{error}");
             assert!(error.message.ends_with("payload bytes"), "{error}");
+        }
+    }
+
+    fn djvu_tile_frame(stride: u32, format: &str, bytes: usize) -> Vec<u8> {
+        let header = format!(
+            r#"{{"type":"djvu-tile","generation":2,"x":4,"y":6,"width":2,"height":1,"stride":{stride},"format":"{format}","present":true,"counters":{{"epoch":1,"componentReads":3,"decodes":1,"retainedBytes":90}},"bytes":{bytes}}}"#
+        );
+        frame(&header, &[9; 8][..bytes.min(8)])
+    }
+
+    #[test]
+    fn reads_djvu_replies() {
+        let stream = [
+            frame(
+                r#"{"type":"opened","djvu":{"epoch":2,"pageCount":2,"docType":"indirect","pages":[{"width":640,"height":480,"dpi":100},null]},"bytes":0}"#,
+                b"",
+            ),
+            djvu_tile_frame(8, "rgba8", 8),
+            frame(r#"{"type":"released","bytes":0}"#, b""),
+            frame(r#"{"type":"opened","bytes":0}"#, b""),
+        ]
+        .concat();
+        let mut reader = stream.as_slice();
+        let Reply::DjvuOpened(document) = read_reply(&mut reader).unwrap() else {
+            panic!("a DjVu document")
+        };
+        assert_eq!((document.epoch, document.page_count), (2, 2));
+        assert_eq!(document.pages[0].as_ref().unwrap().dpi, 100);
+        assert!(document.pages[1].is_none());
+        let Reply::DjvuTile(tile) = read_reply(&mut reader).unwrap() else {
+            panic!("a DjVu tile")
+        };
+        assert_eq!(
+            (tile.generation, tile.rect, tile.present),
+            (2, [4, 6, 2, 1], true)
+        );
+        assert_eq!(tile.counters.decodes, 1);
+        assert_eq!(tile.pixels, vec![9; 8]);
+        assert!(matches!(read_reply(&mut reader), Ok(Reply::Released)));
+        assert!(matches!(read_reply(&mut reader), Ok(Reply::Opened)));
+    }
+
+    #[test]
+    fn rejects_a_djvu_reply_the_engine_cannot_send() {
+        for stream in [
+            djvu_tile_frame(12, "rgba8", 8),
+            djvu_tile_frame(8, "rgb8", 8),
+            djvu_tile_frame(8, "rgba8", 7),
+        ] {
+            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            assert!(error.message.ends_with("payload bytes"), "{error}");
+        }
+        for document in [
+            r#"{"epoch":1,"pageCount":2,"docType":"single","pages":[{"width":1,"height":1,"dpi":1}]}"#,
+            r#"{"epoch":1,"pageCount":1,"docType":"single","pages":[{"width":0,"height":1,"dpi":1}]}"#,
+        ] {
+            let stream = frame(
+                &format!(r#"{{"type":"opened","djvu":{document},"bytes":0}}"#),
+                b"",
+            );
+            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            assert_eq!(
+                error,
+                Error::new("protocol", "inconsistent DjVu page sizes")
+            );
         }
     }
 
