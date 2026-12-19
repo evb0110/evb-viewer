@@ -21,6 +21,8 @@ import { resolveOcrResourcesBase } from '@electron/features/ocr/main/resolveOcrR
 import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 import {
     AVAILABLE_OCR_LANGUAGES,
+    combineOcrModelStates,
+    getEarlyPrintModelCodes,
     getOcrModelDownloadUrl,
     isAvailableOcrLanguageCode,
     OCR_LANGUAGE_MODEL_SHA256,
@@ -886,12 +888,14 @@ export async function getOcrLanguageModelStates() {
             ),
         ),
     );
+    const stateOf = (models: readonly TOcrModelCode[]) => combineOcrModelStates(models.map((model) => modelStates.get(model) ?? 'missing'));
     // A language is installed once every model file its run reads is.
     return AVAILABLE_OCR_LANGUAGES.map(({ code }) => {
-        const states = withOcrModelSublanguages([code]).map((model) => modelStates.get(model) ?? ('missing' as const));
+        const earlyPrintModels = getEarlyPrintModelCodes(code);
         return {
             code,
-            state: states.find((state) => state !== 'installed') ?? ('installed' as const),
+            state: stateOf(withOcrModelSublanguages([code])),
+            ...(earlyPrintModels.length > 0 ? { earlyPrintState: stateOf(earlyPrintModels) } : {}),
         };
     });
 }

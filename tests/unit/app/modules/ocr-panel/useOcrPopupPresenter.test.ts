@@ -427,6 +427,39 @@ describe('useOcrPopupPresenter', () => {
         }
     });
 
+    it('labels a run as downloading when a selected model or the early-print models a Latin-only run reads are missing', async () => {
+        const ocr = createOcrMock();
+        ocr.availableLanguages.value = createLanguages().map((language) => ({
+            ...language,
+            modelState: 'installed' as const,
+            ...(language.script === 'latin' ? { earlyPrintModelState: 'missing' as const } : {}),
+        }));
+        const harness = createPresenterHarness(ocr);
+
+        try {
+            // English is installed, but an English-only run also fetches ita_old and fra.
+            expect(harness.presenter.selectedLanguagesModel.value).toEqual(['eng']);
+            expect(harness.presenter.hasSelectedLanguageDownload.value).toBe(true);
+
+            // A mixed-script run reads no early-print models, so nothing downloads.
+            harness.presenter.toggleLanguageSelection('rus');
+            expect(harness.presenter.hasSelectedLanguageDownload.value).toBe(false);
+
+            harness.presenter.toggleLanguageSelection('rus');
+            ocr.availableLanguages.value = ocr.availableLanguages.value.map((language) =>
+                language.code === 'eng' ? { ...language, earlyPrintModelState: 'installed' as const } : language,
+            );
+            expect(harness.presenter.hasSelectedLanguageDownload.value).toBe(false);
+
+            ocr.availableLanguages.value = ocr.availableLanguages.value.map((language) =>
+                language.code === 'eng' ? { ...language, modelState: 'missing' as const } : language,
+            );
+            expect(harness.presenter.hasSelectedLanguageDownload.value).toBe(true);
+        } finally {
+            stopHarness(harness.scope);
+        }
+    });
+
     it('caps multi-select at 4 languages, badges index 0 as Primary, promotes secondary languages, guards final chip removal, and shows the note iff >1 selected', async () => {
         const harness = createPresenterHarness();
 

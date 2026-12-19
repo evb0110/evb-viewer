@@ -12,7 +12,13 @@ import type {
 import { isAbortError } from '@contracts/isAbortError';
 import { getOcrPageSelectionCount } from '@contracts/ocrJob';
 import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
-import { AVAILABLE_OCR_LANGUAGES, type IOcrLanguage, withOcrModelSublanguages } from '@contracts/ocrLanguages';
+import {
+    AVAILABLE_OCR_LANGUAGES,
+    getEarlyPrintModelCodes,
+    type IOcrLanguage,
+    type TOcrModelCode,
+    withOcrModelSublanguages,
+} from '@contracts/ocrLanguages';
 import { createJobId, type TRequestId } from '@contracts/shared';
 import { isBrowserLegacyDocumentRef, requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
@@ -364,17 +370,31 @@ export const browserOcrCapability: IOcrCapability = {
         if (findBrowserOcrUnsupportedReason() !== null) {
             return [];
         }
+        const cached = new Map<TOcrModelCode, Promise<boolean>>();
+        const stateOf = async (models: readonly TOcrModelCode[]) => {
+            const present = await Promise.all(
+                models.map((code) => {
+                    let check = cached.get(code);
+                    if (!check) {
+                        check = hasCachedOcrModel(code).catch(() => false);
+                        cached.set(code, check);
+                    }
+                    return check;
+                }),
+            );
+            return present.every(Boolean) ? ('installed' as const) : ('missing' as const);
+        };
         return Promise.all(
-            AVAILABLE_OCR_LANGUAGES.map(async (language): Promise<IOcrLanguage> => ({
-                code: language.code,
-                script: language.script,
-                direction: language.direction,
-                modelState: (
-                    await Promise.all(withOcrModelSublanguages([language.code]).map((code) => hasCachedOcrModel(code).catch(() => false)))
-                ).every(Boolean)
-                    ? 'installed'
-                    : 'missing',
-            })),
+            AVAILABLE_OCR_LANGUAGES.map(async (language): Promise<IOcrLanguage> => {
+                const earlyPrintModels = getEarlyPrintModelCodes(language.code);
+                return {
+                    code: language.code,
+                    script: language.script,
+                    direction: language.direction,
+                    modelState: await stateOf(withOcrModelSublanguages([language.code])),
+                    ...(earlyPrintModels.length > 0 ? { earlyPrintModelState: await stateOf(earlyPrintModels) } : {}),
+                };
+            }),
         );
     },
     resolveDocumentTextCatalog(workingCopyPath, documentRevision, pageCount?: number, requestId?: TRequestId) {

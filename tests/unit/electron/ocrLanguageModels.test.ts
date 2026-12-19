@@ -310,6 +310,10 @@ describe('verified model download publication', () => {
         expect(states.get('eng')).toBe('installed');
         expect(states.get('rus')).toBe('installed');
         expect(states.get('deu')).toBe('missing');
+        // The early-print models an English-only run fetches were never installed; Russian reads none.
+        const inventory = await getOcrLanguageModelStates();
+        expect(inventory.find((language) => language.code === 'eng')).toMatchObject({ earlyPrintState: 'missing' });
+        expect(inventory.find((language) => language.code === 'rus')).not.toHaveProperty('earlyPrintState');
         await ensureTessdataLanguages(['eng', 'rus']);
         expect(fetch).not.toHaveBeenCalled();
         expect((await files.readdir(tessdataDir)).sort()).toEqual(['.evb-seeded-earlier-release', 'eng.traineddata', 'rus.traineddata']);

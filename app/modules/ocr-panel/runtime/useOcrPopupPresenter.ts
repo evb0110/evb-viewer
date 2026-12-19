@@ -2,7 +2,12 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentCommitReceipt } from '@contracts/documentRevision';
 import type { IDebugLogEntry } from '@contracts/electronApiCommon';
 import type { TOcrProgressPhase } from '@contracts/electronApiOcr';
-import { OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection, type TOcrLanguageCode } from '@contracts/ocrLanguages';
+import {
+    isLatinScriptOcrLanguage,
+    OCR_MAX_LANGUAGES_PER_PAGE,
+    validateOcrLanguageSelection,
+    type TOcrLanguageCode,
+} from '@contracts/ocrLanguages';
 import type { IOcrLanguage } from '@contracts/shared';
 import type { TTranslationKey } from '@i18n-app';
 import { useClipboard, useTimeoutFn } from '@vueuse/core';
@@ -258,11 +263,25 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     const stateByCode = computed(
         () => new Map<string, IOcrLanguage['modelState']>(availableLanguages.value.map((language) => [language.code, language.modelState])),
     );
+    const earlyPrintStateByCode = computed(
+        () =>
+            new Map<string, IOcrLanguage['earlyPrintModelState']>(
+                availableLanguages.value.map((language) => [language.code, language.earlyPrintModelState]),
+            ),
+    );
+    // A run in Latin-script languages only also fetches the early-print models
+    // (`getEarlyPrintModelCodes`), so it downloads when any of those is missing.
     const hasSelectedLanguageDownload = computed(() => {
-        return settings.value.selectedLanguages.some((code) => {
+        const selected = settings.value.selectedLanguages;
+        const needsLanguageModel = selected.some((code) => {
             const state = stateByCode.value.get(code);
             return state === 'missing' || failedLanguageCodes.value.has(code);
         });
+        const needsEarlyPrintModels =
+            selected.length > 0 &&
+            selected.every(isLatinScriptOcrLanguage) &&
+            selected.some((code) => earlyPrintStateByCode.value.get(code) === 'missing');
+        return needsLanguageModel || needsEarlyPrintModels;
     });
     const canRunOcr = computed(
         () => !toValue(context.busy) && !progress.value.isRunning && hasSelectedAvailableLanguage.value && Boolean(workingCopyPath.value),
