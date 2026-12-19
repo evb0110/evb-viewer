@@ -1,0 +1,203 @@
+//! Recorded engine inputs and independent §8.1 expectations. Horizontal
+//! probes use Identity-H, 20 pt at (100,700), ascent 800, descent -200.
+//! Each scalar advances 500 units except space (300), i (250), emoji and
+//! the ffi ligature (1000), and the Syriac vowel (0). The second baseline
+//! is 650. The source glyph order of the mixed line is "abc םלוע 123".
+//! Vertical and empty pages are tests/fixtures/browser/search/vertical.pdf
+//! and native/pdf-page-ops/tests/fixtures/semtext/blank.pdf, page one.
+//! Search entries retain the three page-window fields of search/pages for the
+//! indicated logical page strings. None of the expected quads come from
+//! the Rust code under test.
+use super::*;
+
+fn corpus() -> Value {
+    serde_json::from_str(include_str!("engine.json")).unwrap()
+}
+
+fn inventory(name: &str) -> Inventory {
+    Inventory::from_data(corpus()[name].take()).unwrap()
+}
+
+fn hits(name: &str, options: Value) -> Vec<Occurrence> {
+    let data = corpus();
+    let sample = data["search"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sample| sample["page"] == name && sample["options"] == options)
+        .unwrap();
+    serde_json::from_value(sample["hits"].clone()).unwrap()
+}
+
+fn drag(page: &Inventory, start: [f64; 2], end: [f64; 2]) -> Selection<'_> {
+    let (a, b) = (page.hit(start).unwrap(), page.hit(end).unwrap());
+    let selected = page.select(a, b).unwrap();
+    assert_eq!(selected, page.select(b, a).unwrap());
+    selected
+}
+
+#[test]
+fn syllable_keeps_the_vowel_when_selected_or_found() {
+    let page = inventory("syriac");
+    assert_eq!(page.text(), "ܫܠܡܐ\nܫܠܵܡܵܐ");
+    let found = |word| {
+        hits("syriac", json!({"query":word}))
+            .iter()
+            .map(|hit| page.occurrence(hit).unwrap().text)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found("ܫܠܡܐ"), ["ܫܠܡܐ", "ܫܠܵܡܵܐ"]);
+    assert_eq!(found("ܫܠܵܡܵܐ"), ["ܫܠܵܡܵܐ"]);
+    let lamedh = drag(&page, [129., 650.], [121., 650.]);
+    assert_eq!(lamedh.text, "ܠܵ");
+    assert_eq!(lamedh.utf16, 6..8);
+    assert_eq!(lamedh.bytes, 11..15);
+    assert_eq!(
+        lamedh.quads,
+        [[120., 666., 130., 666., 120., 646., 130., 646.]]
+    );
+    assert!(page.select(6, 7).is_err());
+    let both = page.select(11, 0).unwrap();
+    assert_eq!(both.text, "ܫܠܡܐ\nܫܠܵܡܵܐ");
+    assert_eq!(both.quads.len(), 2);
+}
+
+#[test]
+fn skewed_marked_run_uses_its_own_axes_after_zoom() {
+    // Apply a known shear to the recorded pointed run. In PDF space the
+    // lamedh's top moves 8 points right and its bottom 2 points left.
+    let mut data = corpus()["syriac"].take();
+    data["content"]["items"][1]["transform"][2] = json!(10.);
+    let page = Inventory::from_data(data).unwrap();
+    let matrix = [2., 0., 0., -2., -40., 1584.];
+    let anchor = page.hit_projected(matrix, [232., 256.]).unwrap();
+    let focus = page.hit_projected(matrix, [216., 256.]).unwrap();
+    let selected = page.select(anchor, focus).unwrap();
+    assert_eq!(selected.text, "ܠܵ");
+    assert_eq!(
+        selected.quads,
+        [[128., 666., 138., 666., 118., 646., 128., 646.]]
+    );
+    assert_eq!(page.hit([102., 664.]), None);
+}
+
+#[test]
+fn normalized_hits_keep_the_original_ligature_and_separate_ordinals() {
+    let page = inventory("ligature");
+    assert_eq!(page.text(), "oﬃce");
+    let office = hits("ligature", json!({"query":"office"}));
+    assert_eq!(office.len(), 1);
+    let selection = page.occurrence(&office[0]).unwrap();
+    assert_eq!(selection.utf16, 0..4);
+    assert_eq!(selection.text, "oﬃce");
+    let ffi = hits("ligature", json!({"query":"ffi"}));
+    assert_eq!(ffi.len(), 1);
+    assert_eq!(page.occurrence(&ffi[0]).unwrap().text, "ﬃ");
+    let plain = inventory("plain");
+    for (window, index) in [
+        (json!(0), 0),
+        (json!(1), 1),
+        (json!("last"), 1),
+        (json!(0), 0),
+    ] {
+        let options = json!({"query":"f","limit":1,"resultOffset":window});
+        let ligatures = hits("ligature", options.clone());
+        let letters = hits("plain", options);
+        assert_eq!((ligatures.len(), letters.len()), (1, 1));
+        let ligature = page.occurrence(&ligatures[0]).unwrap();
+        let letter = plain.occurrence(&letters[0]).unwrap();
+        assert_eq!(ligature.page_match_index, Some(index));
+        assert_eq!(ligature.utf16, 1..2);
+        assert_eq!(ligature.bytes, 1..4);
+        assert_eq!(ligature.text, "ﬃ");
+        assert_eq!(
+            ligature.quads,
+            [[110., 716., 130., 716., 110., 696., 130., 696.]]
+        );
+        assert_eq!(letter.utf16, 1 + index..2 + index);
+        assert_eq!(letter.text, "f");
+    }
+}
+
+#[test]
+fn emoji_boundaries_are_neither_bytes_nor_scalar_counts() {
+    let page = inventory("emoji");
+    assert_eq!(page.text(), "A😀");
+    assert_eq!(page.items().collect::<Vec<_>>(), [(0, 0..5)]);
+    let emoji = drag(&page, [110., 700.], [130., 700.]);
+    assert_eq!((emoji.text, emoji.utf16, emoji.bytes), ("😀", 1..3, 1..5));
+    assert!(page.select(0, 2).is_err());
+    assert!(page.select(0, 4).is_err());
+    assert!(page.select(3, 3).unwrap().quads.is_empty());
+    assert_eq!(page.select(3, 0).unwrap().text, "A😀");
+}
+
+// 612 by 792 points, PDF bottom-left to unrounded page-local layout space.
+const TURNS: [[f64; 6]; 4] = [
+    [1., 0., 0., -1., 0., 792.],
+    [0., 1., 1., 0., 0., 0.],
+    [-1., 0., 0., 1., 612., 0.],
+    [0., -1., -1., 0., 792., 612.],
+];
+
+#[test]
+fn active_bidi_selection_does_not_paint_intervening_digits() {
+    let page = inventory("mixed");
+    assert_eq!(page.text(), "123 עולם abc");
+    let selected = drag(&page, [203., 700.], [167., 700.]);
+    assert_eq!(selected.utf16, 2..5);
+    assert_eq!(
+        selected.quads,
+        [
+            [166., 716., 182., 716., 166., 696., 182., 696.],
+            [202., 716., 212., 716., 202., 696., 212., 696.],
+        ]
+    );
+    let drags = [
+        ([203., 92.], [167., 92.]),
+        ([700., 203.], [700., 167.]),
+        ([409., 700.], [445., 700.]),
+        ([92., 409.], [92., 445.]),
+    ];
+    for (matrix, (start, end)) in TURNS.into_iter().zip(drags) {
+        let anchor = page.hit_projected(matrix, start).unwrap();
+        let focus = page.hit_projected(matrix, end).unwrap();
+        let turned = page.select(anchor, focus).unwrap();
+        assert_eq!(turned.project(matrix).len(), 2);
+        assert_eq!(turned.text, "3 ע");
+    }
+}
+
+#[test]
+fn vertical_japanese_advances_down_and_rotates_with_the_page() {
+    let page = inventory("vertical");
+    assert_eq!(page.text(), "日本語文");
+    let selected = drag(&page, [200., 660.], [200., 640.]);
+    assert_eq!(selected.text, "語");
+    assert_eq!(selected.utf16, 2..3);
+    assert_eq!(selected.bytes, 6..9);
+    let expected = [
+        [210., 132., 210., 152., 190., 132., 190., 152.],
+        [660., 210., 640., 210., 660., 190., 640., 190.],
+        [402., 660., 402., 640., 422., 660., 422., 640.],
+        [132., 402., 152., 402., 132., 422., 152., 422.],
+    ];
+    for (matrix, quad) in TURNS.into_iter().zip(expected) {
+        assert_eq!(selected.project(matrix), [quad]);
+        let start = [(quad[0] + quad[4]) / 2., (quad[1] + quad[5]) / 2.];
+        let end = [(quad[2] + quad[6]) / 2., (quad[3] + quad[7]) / 2.];
+        assert_eq!(page.hit_projected(matrix, start), Some(2));
+        assert_eq!(page.hit_projected(matrix, end), Some(3));
+    }
+}
+
+#[test]
+fn empty_page_is_distinct_from_a_declined_or_wrong_reply() {
+    assert_eq!(text_query(1), corpus()["query"]);
+    let blank = inventory("empty");
+    assert_eq!(blank.text(), "");
+    assert!(!blank.incomplete());
+    assert_eq!(blank.hit([100., 700.]), None);
+    assert!(Inventory::from_data(json!({"kind":"text","content":null})).is_err());
+    assert!(Inventory::from_data(json!({"kind":"page"})).is_err());
+}
