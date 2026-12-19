@@ -259,7 +259,8 @@ pub fn run(fixtures: PathBuf, log: PathBuf) -> Result<(), Error> {
         file: File::create(log)?,
         failures: Vec::new(),
     };
-    let scratch = std::env::temp_dir().join(format!("evb-djvu-check-{}", std::process::id()));
+    let scratch =
+        std::env::temp_dir().join(format!("evb-viewer-next-djvu-check-{}", std::process::id()));
     let result = p05(&fixtures, &mut log).and_then(|()| p06(&fixtures, &scratch, &mut log));
     let _ = fs::remove_dir_all(&scratch);
     let error = match result {
