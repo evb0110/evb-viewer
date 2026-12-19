@@ -251,27 +251,571 @@ impl AreaTaps {
 }
 
 #[inline]
-fn write_gray_pixel(out: &mut [u8], col: usize, gray: u8, format: PixelFormat) {
+fn write_rgb_pixel(out: &mut [u8], col: usize, r: u8, g: u8, b: u8, format: PixelFormat) {
     match format {
         PixelFormat::Rgb => {
             let dst = &mut out[col * 3..col * 3 + 3];
-            dst[0] = gray;
-            dst[1] = gray;
-            dst[2] = gray;
+            dst[0] = r;
+            dst[1] = g;
+            dst[2] = b;
         }
         PixelFormat::Rgba => {
             let dst = &mut out[col * 4..col * 4 + 4];
-            dst[0] = gray;
-            dst[1] = gray;
-            dst[2] = gray;
+            dst[0] = r;
+            dst[1] = g;
+            dst[2] = b;
             dst[3] = 255;
         }
         PixelFormat::Pbm => {
-            if gray < 128 {
+            if u16::from(r) + u16::from(g) + u16::from(b) < 384 {
                 out[col / 8] |= 128 >> (col % 8);
             }
         }
     }
+}
+
+#[inline]
+fn write_gray_pixel(out: &mut [u8], col: usize, gray: u8, format: PixelFormat) {
+    write_rgb_pixel(out, col, gray, gray, gray, format);
+}
+
+fn build_gamma_lut(page: &DjVuPage) -> Option<[u8; 256]> {
+    let gamma = page.gamma();
+    if gamma > 0.0 && gamma.is_finite() {
+        let exponent = gamma / 2.2;
+        if (exponent - 1.0).abs() >= 1e-4 {
+            let mut lut = [0u8; 256];
+            for (i, slot) in lut.iter_mut().enumerate() {
+                *slot = ((i as f32 / 255.0).powf(exponent) * 255.0 + 0.5) as u8;
+            }
+            return Some(lut);
+        }
+    }
+    None
+}
+
+#[inline]
+fn upright_to_raw(
+    ux: usize,
+    uy: usize,
+    raw_tw: usize,
+    raw_th: usize,
+    rotation: u16,
+) -> (usize, usize) {
+    match rotation {
+        90 => (raw_tw - 1 - uy, ux),
+        180 => (raw_tw - 1 - ux, raw_th - 1 - uy),
+        270 => (uy, raw_th - 1 - ux),
+        _ => (ux, uy),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_mask_row(
+    mask: &djvu_rs::Bitmap,
+    w: usize,
+    h: usize,
+    rotation: u16,
+    row_bytes: usize,
+    min_sx: usize,
+    max_sx: usize,
+    first_y: usize,
+    y_weights: &[u64],
+    ink_cols: &mut [u32],
+) -> bool {
+    ink_cols[min_sx..max_sx].fill(0);
+    let mut row_has_ink = false;
+    for (dy, &wy_u64) in y_weights.iter().enumerate() {
+        let wy = wy_u64 as u32;
+        let sy = first_y + dy;
+        match rotation {
+            0 => {
+                let src = &mask.data[sy * row_bytes..(sy + 1) * row_bytes];
+                let b0 = min_sx / 8;
+                let b1 = max_sx.div_ceil(8);
+                for (bi, &raw_byte) in src[b0..b1].iter().enumerate() {
+                    let mut byte = raw_byte;
+                    if byte == 0 {
+                        continue;
+                    }
+                    row_has_ink = true;
+                    let base = (b0 + bi) * 8;
+                    if byte == 0xFF && base + 8 <= w {
+                        for slot in &mut ink_cols[base..base + 8] {
+                            *slot += wy;
+                        }
+                        continue;
+                    }
+                    while byte != 0 {
+                        let bit = byte.leading_zeros() as usize;
+                        let sx = base + bit;
+                        if sx < w {
+                            ink_cols[sx] += wy;
+                        }
+                        byte &= !(0x80u8 >> bit);
+                    }
+                }
+            }
+            180 => {
+                let my = h - 1 - sy;
+                let src = &mask.data[my * row_bytes..(my + 1) * row_bytes];
+                let m_min = w - max_sx;
+                let m_max = w - min_sx;
+                let b0 = m_min / 8;
+                let b1 = m_max.div_ceil(8);
+                for (bi, &raw_byte) in src[b0..b1].iter().enumerate() {
+                    let mut byte = raw_byte;
+                    if byte == 0 {
+                        continue;
+                    }
+                    row_has_ink = true;
+                    let base = (b0 + bi) * 8;
+                    while byte != 0 {
+                        let bit = byte.leading_zeros() as usize;
+                        let mx = base + bit;
+                        if mx < w {
+                            ink_cols[w - 1 - mx] += wy;
+                        }
+                        byte &= !(0x80u8 >> bit);
+                    }
+                }
+            }
+            90 => {
+                let mx = (h - 1 - sy) as u32;
+                for (sx, slot) in ink_cols.iter_mut().enumerate().take(max_sx).skip(min_sx) {
+                    if mask.get(mx, sx as u32) {
+                        *slot += wy;
+                        row_has_ink = true;
+                    }
+                }
+            }
+            270 => {
+                let mx = sy as u32;
+                for (sx, slot) in ink_cols.iter_mut().enumerate().take(max_sx).skip(min_sx) {
+                    if mask.get(mx, (w - 1 - sx) as u32) {
+                        *slot += wy;
+                        row_has_ink = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    row_has_ink
+}
+
+enum ColorPlane {
+    Uniform([u8; 3]),
+    GrayExact(GrayImage),
+    RgbExact(RgbImage),
+    GrayScaled {
+        img: GrayImage,
+        x_lut: Vec<(usize, usize, u32)>,
+        y_lut: Vec<(usize, usize, u32)>,
+    },
+    RgbScaled {
+        img: RgbImage,
+        x_lut: Vec<(usize, usize, u32)>,
+        y_lut: Vec<(usize, usize, u32)>,
+    },
+    RgbaScaled {
+        pm: std::sync::Arc<Pixmap>,
+        x_lut: Vec<(usize, usize, u32)>,
+        y_lut: Vec<(usize, usize, u32)>,
+    },
+}
+
+fn build_bilinear_lut(out_len: usize, src_len: usize) -> Vec<(usize, usize, u32)> {
+    let mut lut = Vec::with_capacity(out_len);
+    let den = (out_len * 2) as u64;
+    for i in 0..out_len {
+        if src_len <= 1 {
+            lut.push((0, 0, 0));
+            continue;
+        }
+        let num = ((i * 2 + 1) * src_len) as u64;
+        let scaled = (num << 8) / den;
+        let centered = scaled.saturating_sub(128);
+        let i0 = ((centered >> 8) as usize).min(src_len - 1);
+        let i1 = (i0 + 1).min(src_len - 1);
+        let frac = if i0 == i1 {
+            0
+        } else {
+            (centered & 0xFF) as u32
+        };
+        lut.push((i0, i1, frac));
+    }
+    lut
+}
+
+impl ColorPlane {
+    #[inline]
+    fn sample(&self, rx: usize, ry: usize) -> [u8; 3] {
+        match self {
+            ColorPlane::Uniform(c) => *c,
+            ColorPlane::GrayExact(img) => {
+                let g = img.get(rx, ry);
+                [g, g, g]
+            }
+            ColorPlane::RgbExact(img) => img.get(rx, ry),
+            ColorPlane::GrayScaled { img, x_lut, y_lut } => {
+                let (x0, x1, fx) = x_lut[rx];
+                let (y0, y1, fy) = y_lut[ry];
+                let ifx = 256 - fx;
+                let ify = 256 - fy;
+                let top = u32::from(img.get(x0, y0)) * ifx + u32::from(img.get(x1, y0)) * fx;
+                let bot = u32::from(img.get(x0, y1)) * ifx + u32::from(img.get(x1, y1)) * fx;
+                let g = ((top * ify + bot * fy + 32768) >> 16) as u8;
+                [g, g, g]
+            }
+            ColorPlane::RgbScaled { img, x_lut, y_lut } => {
+                let (x0, x1, fx) = x_lut[rx];
+                let (y0, y1, fy) = y_lut[ry];
+                let ifx = 256 - fx;
+                let ify = 256 - fy;
+                let p00 = img.get(x0, y0);
+                let p10 = img.get(x1, y0);
+                let p01 = img.get(x0, y1);
+                let p11 = img.get(x1, y1);
+                [
+                    (((u32::from(p00[0]) * ifx + u32::from(p10[0]) * fx) * ify
+                        + (u32::from(p01[0]) * ifx + u32::from(p11[0]) * fx) * fy
+                        + 32768)
+                        >> 16) as u8,
+                    (((u32::from(p00[1]) * ifx + u32::from(p10[1]) * fx) * ify
+                        + (u32::from(p01[1]) * ifx + u32::from(p11[1]) * fx) * fy
+                        + 32768)
+                        >> 16) as u8,
+                    (((u32::from(p00[2]) * ifx + u32::from(p10[2]) * fx) * ify
+                        + (u32::from(p01[2]) * ifx + u32::from(p11[2]) * fx) * fy
+                        + 32768)
+                        >> 16) as u8,
+                ]
+            }
+            ColorPlane::RgbaScaled { pm, x_lut, y_lut } => {
+                let (x0, x1, fx) = x_lut[rx];
+                let (y0, y1, fy) = y_lut[ry];
+                let ifx = 256 - fx;
+                let ify = 256 - fy;
+                let stride = pm.width as usize * 4;
+                let r0 = &pm.data[y0 * stride..];
+                let r1 = &pm.data[y1 * stride..];
+                let o0 = x0 * 4;
+                let o1 = x1 * 4;
+                [
+                    (((u32::from(r0[o0]) * ifx + u32::from(r0[o1]) * fx) * ify
+                        + (u32::from(r1[o0]) * ifx + u32::from(r1[o1]) * fx) * fy
+                        + 32768)
+                        >> 16) as u8,
+                    (((u32::from(r0[o0 + 1]) * ifx + u32::from(r0[o1 + 1]) * fx) * ify
+                        + (u32::from(r1[o0 + 1]) * ifx + u32::from(r1[o1 + 1]) * fx) * fy
+                        + 32768)
+                        >> 16) as u8,
+                    (((u32::from(r0[o0 + 2]) * ifx + u32::from(r0[o1 + 2]) * fx) * ify
+                        + (u32::from(r1[o0 + 2]) * ifx + u32::from(r1[o1 + 2]) * fx) * fy
+                        + 32768)
+                        >> 16) as u8,
+                ]
+            }
+        }
+    }
+}
+
+fn iw44_reduction_is_legal(page_w: usize, page_h: usize, plane_w: usize, plane_h: usize) -> bool {
+    if page_w == 0 || page_h == 0 || plane_w == 0 || plane_h == 0 {
+        return false;
+    }
+    (1..=12usize).any(|red| page_w.div_ceil(red) == plane_w && page_h.div_ceil(red) == plane_h)
+}
+
+fn bg44_header_dims(page: &DjVuPage) -> Option<(usize, usize)> {
+    let header = page.raw_chunk(b"BG44")?.get(4..8)?;
+    let w = u16::from_be_bytes([header[0], header[1]]) as usize;
+    let h = u16::from_be_bytes([header[2], header[3]]) as usize;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn decode_bg_plane(
+    page: &DjVuPage,
+    raw_tw: usize,
+    raw_th: usize,
+    allow_relaxed_bg_subsample: bool,
+) -> Result<Option<ColorPlane>> {
+    if page.raw_chunk(b"BG44").is_some() {
+        let Some((bg_w, bg_h)) = bg44_header_dims(page) else {
+            return Ok(None);
+        };
+        if !iw44_reduction_is_legal(page.width() as usize, page.height() as usize, bg_w, bg_h) {
+            return Ok(None);
+        }
+        let sub = [8usize, 4, 2, 1]
+            .into_iter()
+            .find(|&s| {
+                let sw = bg_w.div_ceil(s);
+                let sh = bg_h.div_ceil(s);
+                if allow_relaxed_bg_subsample {
+                    sw * 3 >= raw_tw * 2 && sh * 3 >= raw_th * 2
+                } else {
+                    sw >= raw_tw && sh >= raw_th
+                }
+            })
+            .unwrap_or(1);
+        let bg_ref = if sub >= 4 {
+            page.decoded_bg44_partial()
+                .or_else(|| page.decoded_bg44())
+                .ok_or(Error::Invalid("Invalid DjVu IW44 image"))?
+        } else {
+            page.decoded_bg44()
+                .ok_or(Error::Invalid("Invalid DjVu IW44 image"))?
+        };
+        if is_grayscale_bg44(page) {
+            let gray = bg_ref
+                .to_gray8_subsample(sub as u32)
+                .map_err(|_| Error::Invalid("Invalid grayscale layer"))?;
+            let img = GrayImage::from_vec(
+                gray.width as usize,
+                gray.height as usize,
+                gray.width as usize,
+                gray.data,
+            )
+            .ok_or(Error::Invalid("Invalid DjVu image size"))?;
+            if img.width() == raw_tw && img.height() == raw_th {
+                return Ok(Some(ColorPlane::GrayExact(img)));
+            }
+            if img.width() > raw_tw || img.height() > raw_th {
+                return Ok(Some(ColorPlane::GrayExact(
+                    img.resample_to_dimensions(raw_tw, raw_th),
+                )));
+            }
+            let x_lut = build_bilinear_lut(raw_tw, img.width());
+            let y_lut = build_bilinear_lut(raw_th, img.height());
+            return Ok(Some(ColorPlane::GrayScaled { img, x_lut, y_lut }));
+        }
+        let pm = bg_ref
+            .to_rgb_subsample(sub as u32)
+            .map_err(|_| Error::Invalid("Invalid IW44 background layer"))?;
+        let pm_w = pm.width as usize;
+        let pm_h = pm.height as usize;
+        if pm_w > raw_tw || pm_h > raw_th {
+            let img = rgb(pm)?;
+            return Ok(Some(ColorPlane::RgbExact(
+                img.resample_to_dimensions(raw_tw, raw_th),
+            )));
+        }
+        if pm_w == raw_tw && pm_h == raw_th {
+            return Ok(Some(ColorPlane::RgbExact(rgb(pm)?)));
+        }
+        let x_lut = build_bilinear_lut(raw_tw, pm_w);
+        let y_lut = build_bilinear_lut(raw_th, pm_h);
+        return Ok(Some(ColorPlane::RgbaScaled {
+            pm: std::sync::Arc::new(pm),
+            x_lut,
+            y_lut,
+        }));
+    }
+    if let Some(bytes) = page.raw_chunk(b"BGjp") {
+        let img = jpeg_layer(bytes)?;
+        if img.width() == raw_tw && img.height() == raw_th {
+            return Ok(Some(ColorPlane::RgbExact(img)));
+        }
+        if img.width() > raw_tw || img.height() > raw_th {
+            return Ok(Some(ColorPlane::RgbExact(
+                img.resample_to_dimensions(raw_tw, raw_th),
+            )));
+        }
+        let x_lut = build_bilinear_lut(raw_tw, img.width());
+        let y_lut = build_bilinear_lut(raw_th, img.height());
+        return Ok(Some(ColorPlane::RgbScaled { img, x_lut, y_lut }));
+    }
+    Ok(Some(ColorPlane::Uniform([255, 255, 255])))
+}
+
+fn decode_fg_plane(page: &DjVuPage, raw_tw: usize, raw_th: usize) -> Result<Option<ColorPlane>> {
+    if page.raw_chunk(b"FG44").is_some() {
+        let pm = page
+            .decoded_fg44()
+            .ok_or(Error::Invalid("Invalid DjVu FG44 layer"))?;
+        let pm_w = pm.width as usize;
+        let pm_h = pm.height as usize;
+        if !iw44_reduction_is_legal(page.width() as usize, page.height() as usize, pm_w, pm_h) {
+            return Ok(None);
+        }
+        if pm_w > raw_tw || pm_h > raw_th {
+            let mut data = Vec::with_capacity(pm_w * pm_h * 3);
+            for px in pm.data.chunks_exact(4) {
+                data.extend_from_slice(&px[..3]);
+            }
+            let img = image(pm_w, pm_h, data)?;
+            return Ok(Some(ColorPlane::RgbExact(
+                img.resample_to_dimensions(raw_tw, raw_th),
+            )));
+        }
+        let x_lut = build_bilinear_lut(raw_tw, pm_w);
+        let y_lut = build_bilinear_lut(raw_th, pm_h);
+        return Ok(Some(ColorPlane::RgbaScaled { pm, x_lut, y_lut }));
+    }
+    if let Some(bytes) = page.raw_chunk(b"FGjp") {
+        let img = jpeg_layer(bytes)?;
+        if img.width() == raw_tw && img.height() == raw_th {
+            return Ok(Some(ColorPlane::RgbExact(img)));
+        }
+        if img.width() > raw_tw || img.height() > raw_th {
+            return Ok(Some(ColorPlane::RgbExact(
+                img.resample_to_dimensions(raw_tw, raw_th),
+            )));
+        }
+        let x_lut = build_bilinear_lut(raw_tw, img.width());
+        let y_lut = build_bilinear_lut(raw_th, img.height());
+        return Ok(Some(ColorPlane::RgbScaled { img, x_lut, y_lut }));
+    }
+    Ok(Some(ColorPlane::Uniform([0, 0, 0])))
+}
+
+/// Fast downscaled compound MRC composite directly at `(tw, th)` from the
+/// 1-bit JB2/MMR mask and subsampled BG/FG layers. Avoids allocating a full
+/// native RGBA pixmap or running a full-resolution software resample while
+/// preserving anti-aliased text coverage and exact crop alignment.
+#[allow(clippy::too_many_arguments)]
+fn downscale_compound_mrc(
+    page: &DjVuPage,
+    mask: &djvu_rs::Bitmap,
+    w: usize,
+    h: usize,
+    rotation: u16,
+    tw: usize,
+    th: usize,
+    rect: Rectangle,
+    format: PixelFormat,
+    stride: usize,
+) -> Result<Option<Raster>> {
+    let (raw_tw, raw_th) = if matches!(rotation, 90 | 270) {
+        (th, tw)
+    } else {
+        (tw, th)
+    };
+    let Some(bg) = decode_bg_plane(page, raw_tw, raw_th, true)? else {
+        return Ok(None);
+    };
+    let Some(fg) = decode_fg_plane(page, raw_tw, raw_th)? else {
+        return Ok(None);
+    };
+    let gamma_lut = build_gamma_lut(page);
+
+    let x_taps = AreaTaps::new(w, tw);
+    let y_taps = AreaTaps::new(h, th);
+    let area = w as u64 * h as u64;
+    let half_area = area / 2;
+    let min_sx = x_taps.get(rect.x).0;
+    let (last_first, last_weights) = x_taps.get(rect.x + rect.width - 1);
+    let max_sx = last_first + last_weights.len();
+    let row_bytes = (mask.width as usize).div_ceil(8);
+    let mut ink_cols = vec![0u32; w];
+    let mut bytes = vec![0u8; stride * rect.height];
+
+    for (row_idx, out_row) in bytes.chunks_exact_mut(stride).enumerate() {
+        let uy = rect.y + row_idx;
+        let (first_y, y_weights) = y_taps.get(uy);
+        let row_has_ink = accumulate_mask_row(
+            mask,
+            w,
+            h,
+            rotation,
+            row_bytes,
+            min_sx,
+            max_sx,
+            first_y,
+            y_weights,
+            &mut ink_cols,
+        );
+
+        for col in 0..rect.width {
+            let ux = rect.x + col;
+            let (rx, ry) = upright_to_raw(ux, uy, raw_tw, raw_th, rotation);
+            let ink_area = if row_has_ink {
+                let (first_x, x_weights) = x_taps.get(ux);
+                let mut sum = 0u64;
+                for (dx, &wx) in x_weights.iter().enumerate() {
+                    sum += wx * u64::from(ink_cols[first_x + dx]);
+                }
+                sum
+            } else {
+                0
+            };
+
+            let [mut r, mut g, mut b] = if ink_area == 0 {
+                bg.sample(rx, ry)
+            } else if ink_area >= area {
+                fg.sample(rx, ry)
+            } else {
+                let bg_c = bg.sample(rx, ry);
+                let fg_c = fg.sample(rx, ry);
+                let cov = (((ink_area << 8) + half_area) / area) as u32;
+                let icov = 256 - cov;
+                [
+                    ((icov * u32::from(bg_c[0]) + cov * u32::from(fg_c[0]) + 128) >> 8) as u8,
+                    ((icov * u32::from(bg_c[1]) + cov * u32::from(fg_c[1]) + 128) >> 8) as u8,
+                    ((icov * u32::from(bg_c[2]) + cov * u32::from(fg_c[2]) + 128) >> 8) as u8,
+                ]
+            };
+
+            if let Some(lut) = &gamma_lut {
+                r = lut[r as usize];
+                g = lut[g as usize];
+                b = lut[b as usize];
+            }
+            write_rgb_pixel(out_row, col, r, g, b, format);
+        }
+    }
+
+    Ok(Some(Raster {
+        width: rect.width,
+        height: rect.height,
+        bytes,
+    }))
+}
+
+/// Bounded reduced-resolution decode for color IW44 photographs: decodes at
+/// the coarsest power-of-two IW44 subsample still covering the target size,
+/// resamples to target dimensions, and expands only the output rectangle.
+#[allow(clippy::too_many_arguments)]
+fn downscale_color_iw44(
+    page: &DjVuPage,
+    rotation: u16,
+    tw: usize,
+    th: usize,
+    rect: Rectangle,
+    format: PixelFormat,
+    stride: usize,
+) -> Result<Option<Raster>> {
+    let (raw_tw, raw_th) = if matches!(rotation, 90 | 270) {
+        (th, tw)
+    } else {
+        (tw, th)
+    };
+    let Some(bg) = decode_bg_plane(page, raw_tw, raw_th, false)? else {
+        return Ok(None);
+    };
+    let gamma_lut = build_gamma_lut(page);
+    let mut bytes = vec![0u8; stride * rect.height];
+    for (row_idx, out_row) in bytes.chunks_exact_mut(stride).enumerate() {
+        let uy = rect.y + row_idx;
+        for col in 0..rect.width {
+            let ux = rect.x + col;
+            let (rx, ry) = upright_to_raw(ux, uy, raw_tw, raw_th, rotation);
+            let [mut r, mut g, mut b] = bg.sample(rx, ry);
+            if let Some(lut) = &gamma_lut {
+                r = lut[r as usize];
+                g = lut[g as usize];
+                b = lut[b as usize];
+            }
+            write_rgb_pixel(out_row, col, r, g, b, format);
+        }
+    }
+    Ok(Some(Raster {
+        width: rect.width,
+        height: rect.height,
+        bytes,
+    }))
 }
 
 /// Exact area-averaged downscale directly from the 1-bit JB2/MMR mask,
@@ -299,79 +843,24 @@ fn downscale_bitonal_mask(
     let mut bytes = vec![0u8; stride * rect.height];
 
     for (row_idx, out_row) in bytes.chunks_exact_mut(stride).enumerate() {
-        ink_cols[min_sx..max_sx].fill(0);
         let (first_y, y_weights) = y_taps.get(rect.y + row_idx);
-        for (dy, &wy_u64) in y_weights.iter().enumerate() {
-            let wy = wy_u64 as u32;
-            let sy = first_y + dy;
-            match rotation {
-                0 => {
-                    let src = &mask.data[sy * row_bytes..(sy + 1) * row_bytes];
-                    let b0 = min_sx / 8;
-                    let b1 = max_sx.div_ceil(8);
-                    for (bi, &raw_byte) in src[b0..b1].iter().enumerate() {
-                        let mut byte = raw_byte;
-                        if byte == 0 {
-                            continue;
-                        }
-                        let base = (b0 + bi) * 8;
-                        if byte == 0xFF && base + 8 <= w {
-                            for slot in &mut ink_cols[base..base + 8] {
-                                *slot += wy;
-                            }
-                            continue;
-                        }
-                        while byte != 0 {
-                            let bit = byte.leading_zeros() as usize;
-                            let sx = base + bit;
-                            if sx < w {
-                                ink_cols[sx] += wy;
-                            }
-                            byte &= !(0x80u8 >> bit);
-                        }
-                    }
-                }
-                180 => {
-                    let my = h - 1 - sy;
-                    let src = &mask.data[my * row_bytes..(my + 1) * row_bytes];
-                    let m_min = w - max_sx;
-                    let m_max = w - min_sx;
-                    let b0 = m_min / 8;
-                    let b1 = m_max.div_ceil(8);
-                    for (bi, &raw_byte) in src[b0..b1].iter().enumerate() {
-                        let mut byte = raw_byte;
-                        if byte == 0 {
-                            continue;
-                        }
-                        let base = (b0 + bi) * 8;
-                        while byte != 0 {
-                            let bit = byte.leading_zeros() as usize;
-                            let mx = base + bit;
-                            if mx < w {
-                                ink_cols[w - 1 - mx] += wy;
-                            }
-                            byte &= !(0x80u8 >> bit);
-                        }
-                    }
-                }
-                90 => {
-                    let mx = (h - 1 - sy) as u32;
-                    for (sx, slot) in ink_cols.iter_mut().enumerate().take(max_sx).skip(min_sx) {
-                        if mask.get(mx, sx as u32) {
-                            *slot += wy;
-                        }
-                    }
-                }
-                270 => {
-                    let mx = sy as u32;
-                    for (sx, slot) in ink_cols.iter_mut().enumerate().take(max_sx).skip(min_sx) {
-                        if mask.get(mx, (w - 1 - sx) as u32) {
-                            *slot += wy;
-                        }
-                    }
-                }
-                _ => {}
+        let row_has_ink = accumulate_mask_row(
+            mask,
+            w,
+            h,
+            rotation,
+            row_bytes,
+            min_sx,
+            max_sx,
+            first_y,
+            y_weights,
+            &mut ink_cols,
+        );
+        if !row_has_ink {
+            for col in 0..rect.width {
+                write_gray_pixel(out_row, col, 255, format);
             }
+            continue;
         }
         for col in 0..rect.width {
             let (first_x, x_weights) = x_taps.get(rect.x + col);
@@ -521,13 +1010,20 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                 && (options.mode == Mode::Black
                     || (options.mode == Mode::Color && !has_color_layers(page))));
         if bitonal_mask {
-            match page.extract_mask()? {
+            let mask_arc = page.decoded_mask();
+            let mask_owned = if mask_arc.is_none() {
+                page.extract_mask()?
+            } else {
+                None
+            };
+            let mask_ref = mask_arc.as_deref().or(mask_owned.as_ref());
+            match mask_ref {
                 Some(mask)
                     if (mask.width as usize, mask.height as usize)
                         == (page.width() as usize, page.height() as usize) =>
                 {
                     return Ok(Some(downscale_bitonal_mask(
-                        &mask,
+                        mask,
                         w,
                         h,
                         rotation,
@@ -540,6 +1036,39 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                 }
                 None if options.mode != Mode::Color => return Ok(None),
                 _ => {}
+            }
+        }
+        if has_mask
+            && options.mode == Mode::Color
+            && page.raw_chunk(b"FGbz").is_none()
+            && page.raw_chunk(b"BG2k").is_none()
+            && page.raw_chunk(b"FG2k").is_none()
+        {
+            let mask_arc = page.decoded_mask();
+            let mask_owned = if mask_arc.is_none() {
+                page.extract_mask()?
+            } else {
+                None
+            };
+            if let Some(mask) = mask_arc.as_deref().or(mask_owned.as_ref()) {
+                if (mask.width as usize, mask.height as usize)
+                    == (page.width() as usize, page.height() as usize)
+                {
+                    if let Some(raster) = downscale_compound_mrc(
+                        page,
+                        mask,
+                        w,
+                        h,
+                        rotation,
+                        tw,
+                        th,
+                        rect,
+                        options.pixel_format,
+                        stride,
+                    )? {
+                        return Ok(Some(raster));
+                    }
+                }
             }
         }
         if !has_mask
@@ -555,6 +1084,19 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                 options.pixel_format,
                 stride,
             )?));
+        }
+        if !has_mask
+            && w * h >= 2_000_000
+            && !matches!(options.mode, Mode::Mask | Mode::Foreground)
+            && page.raw_chunk(b"BG44").is_some()
+            && page.raw_chunk(b"BGjp").is_none()
+            && page.raw_chunk(b"BG2k").is_none()
+        {
+            if let Some(raster) =
+                downscale_color_iw44(page, rotation, tw, th, rect, options.pixel_format, stride)?
+            {
+                return Ok(Some(raster));
+            }
         }
     }
     let Some(mut raster) = native(page, options.mode)? else {

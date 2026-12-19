@@ -49,7 +49,9 @@ export function toOwnedArrayBuffer(bytes: Uint8Array) {
     return bytes.slice().buffer;
 }
 
-export async function encodeDjvuCanvasBlob(canvas: TDjvuCanvas, type: 'image/jpeg' | 'image/png', quality?: number): Promise<Blob> {
+export type TDjvuCanvasMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
+
+export async function encodeDjvuCanvasBlob(canvas: TDjvuCanvas, type: TDjvuCanvasMimeType, quality?: number): Promise<Blob> {
     if (typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) {
         const encodeOptions: ImageEncodeOptions = { type };
         if (quality !== undefined) {
@@ -79,7 +81,7 @@ export async function encodeDjvuCanvasBlob(canvas: TDjvuCanvas, type: 'image/jpe
     });
 }
 
-export async function encodeDjvuCanvas(canvas: TDjvuCanvas, type: 'image/jpeg' | 'image/png', quality?: number) {
+export async function encodeDjvuCanvas(canvas: TDjvuCanvas, type: TDjvuCanvasMimeType, quality?: number) {
     const blob = await encodeDjvuCanvasBlob(canvas, type, quality);
     return new Uint8Array(await blob.arrayBuffer());
 }

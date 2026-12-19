@@ -1,4 +1,5 @@
 import type { TBrowserHeavyWorkerPriority } from '@app/platform/browser-api/browserWorkerAdmission';
+import { resolveInteractiveWorkerPoolSize } from '@app/platform/browser-api/browserWorkerClient';
 import { rendererHeavyWorkClient } from '@app/platform/browser-api/rendererHeavyWork';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
@@ -950,7 +951,21 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
     let reopenWorkerPromise: Promise<TBrowserDjvuWorker> | null = null;
 
     let nextPreviewRequestId = 0;
-    let fallbackRenderQueue = Promise.resolve();
+    const maxRenderWorkers = isSharedBrowserWorker && typeof Worker === 'function' ? resolveInteractiveWorkerPoolSize(3) : 1;
+    const auxiliaryRenderWorkers: TBrowserDjvuWorker[] = [];
+    const auxiliaryWorkerOpens = new Set<Promise<TBrowserDjvuWorker | null>>();
+    const busyRenderWorkers = new Set<TBrowserDjvuWorker>();
+    let primaryRenderSlotBusy = false;
+    let nextRenderWaiterSequence = 0;
+    interface IQueuedRenderWaiter {
+        priority: number;
+        sequence: number;
+        signal: AbortSignal;
+        start: (worker: TBrowserDjvuWorker | null) => void;
+        reject: (error: Error) => void;
+        onAbort: () => void;
+    }
+    const pendingRenderWaiters: IQueuedRenderWaiter[] = [];
     const activePreviewRequestIds = new Set<TRequestId>();
     const activePreviewRequestIdsByPage = new Map<number, Set<TRequestId>>();
     const canceledPreviewRequestIds = new Set<TRequestId>();
@@ -963,6 +978,14 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
         }
         terminated = true;
         nativeTextSearch?.dispose();
+        while (pendingRenderWaiters.length > 0) {
+            const waiter = pendingRenderWaiters.pop();
+            if (!waiter) {
+                continue;
+            }
+            waiter.signal.removeEventListener('abort', waiter.onAbort);
+            waiter.reject(new Error('DjVu conversion canceled'));
+        }
         for (const controller of activePreviewControllers.values()) {
             controller.abort();
         }
@@ -976,6 +999,15 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
             }
         }
         fallbackWindowObjectUrls.clear();
+        for (const extraWorker of auxiliaryRenderWorkers) {
+            extraWorker.terminate();
+        }
+        auxiliaryRenderWorkers.length = 0;
+        busyRenderWorkers.clear();
+        for (const pendingOpen of auxiliaryWorkerOpens) {
+            void pendingOpen.then((opened) => opened?.terminate()).catch(() => undefined);
+        }
+        auxiliaryWorkerOpens.clear();
         if (isSharedBrowserWorker) {
             currentWorker = null;
             releaseBrowserDjvuViewingWorker(djvuPath);
@@ -1110,50 +1142,128 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
         return createRequestId(`browser-preview-${pageNumber}-${nextPreviewRequestId}`);
     };
 
-    const enqueueFallbackRender = async <T>(signal: AbortSignal, render: () => Promise<T>) => {
-        const previousRender = fallbackRenderQueue;
-        let releaseRender: () => void = () => undefined;
-        fallbackRenderQueue = new Promise<void>((resolve) => {
-            releaseRender = () => resolve();
-        });
-        try {
-            await new Promise<void>((resolve, reject) => {
-                if (signal.aborted) {
-                    reject(new Error('DjVu conversion canceled'));
+    const takeNextRenderWaiter = () => {
+        while (pendingRenderWaiters.length > 0) {
+            let bestIndex = 0;
+            for (let index = 1; index < pendingRenderWaiters.length; index += 1) {
+                const candidate = pendingRenderWaiters[index];
+                const best = pendingRenderWaiters[bestIndex];
+                if (
+                    candidate &&
+                    best &&
+                    (candidate.priority > best.priority || (candidate.priority === best.priority && candidate.sequence < best.sequence))
+                ) {
+                    bestIndex = index;
+                }
+            }
+            const [waiter] = pendingRenderWaiters.splice(bestIndex, 1);
+            if (!waiter) {
+                return null;
+            }
+            waiter.signal.removeEventListener('abort', waiter.onAbort);
+            if (terminated || waiter.signal.aborted) {
+                waiter.reject(new Error('DjVu conversion canceled'));
+                continue;
+            }
+            return waiter;
+        }
+        return null;
+    };
+
+    const maybeSpawnAuxiliaryRenderWorker = () => {
+        if (
+            terminated ||
+            !isSharedBrowserWorker ||
+            pendingRenderWaiters.length === 0 ||
+            1 + auxiliaryRenderWorkers.length + auxiliaryWorkerOpens.size >= maxRenderWorkers
+        ) {
+            return;
+        }
+        const openPromise = createDjvuWorkerFromPath(djvuPath, { priority: 'interactive' })
+            .then((opened) => {
+                if (terminated) {
+                    opened.terminate();
+                    return null;
+                }
+                auxiliaryRenderWorkers.push(opened);
+                return opened;
+            })
+            .catch(() => null)
+            .finally(() => {
+                auxiliaryWorkerOpens.delete(openPromise);
+                pumpRenderQueue();
+            });
+        auxiliaryWorkerOpens.add(openPromise);
+    };
+
+    const pumpRenderQueue = () => {
+        if (terminated) {
+            return;
+        }
+        while (pendingRenderWaiters.length > 0) {
+            if (!primaryRenderSlotBusy) {
+                const waiter = takeNextRenderWaiter();
+                if (!waiter) {
                     return;
                 }
-                let done = false;
-                const onAbort = () => {
-                    if (done) {
-                        return;
-                    }
-                    done = true;
-                    reject(new Error('DjVu conversion canceled'));
-                };
-                signal.addEventListener('abort', onAbort, { once: true });
-                void previousRender
-                    .catch(() => undefined)
-                    .then(() => {
-                        signal.removeEventListener('abort', onAbort);
-                        if (done) {
-                            return;
-                        }
-                        done = true;
-                        resolve();
-                    });
-            });
-        } catch (error) {
-            void previousRender.catch(() => undefined).finally(() => releaseRender());
-            throw error;
+                primaryRenderSlotBusy = true;
+                waiter.start(null);
+                continue;
+            }
+            const idleAuxiliary = auxiliaryRenderWorkers.find((candidate) => !busyRenderWorkers.has(candidate));
+            if (idleAuxiliary) {
+                const waiter = takeNextRenderWaiter();
+                if (!waiter) {
+                    return;
+                }
+                busyRenderWorkers.add(idleAuxiliary);
+                waiter.start(idleAuxiliary);
+                continue;
+            }
+            maybeSpawnAuxiliaryRenderWorker();
+            return;
         }
-        if (signal.aborted) {
-            releaseRender();
+    };
+
+    const enqueueFallbackRender = async <T>(
+        signal: AbortSignal,
+        priority: number,
+        render: (assignedWorker: TBrowserDjvuWorker | null) => Promise<T>,
+    ): Promise<T> => {
+        if (terminated || signal.aborted) {
             throw new Error('DjVu conversion canceled');
         }
+        const assignedWorker = await new Promise<TBrowserDjvuWorker | null>((resolve, reject) => {
+            const waiter: IQueuedRenderWaiter = {
+                priority,
+                sequence: ++nextRenderWaiterSequence,
+                signal,
+                start: (worker) => resolve(worker),
+                reject,
+                onAbort: () => {
+                    const index = pendingRenderWaiters.indexOf(waiter);
+                    if (index !== -1) {
+                        pendingRenderWaiters.splice(index, 1);
+                    }
+                    reject(new Error('DjVu conversion canceled'));
+                },
+            };
+            signal.addEventListener('abort', waiter.onAbort, { once: true });
+            pendingRenderWaiters.push(waiter);
+            pumpRenderQueue();
+        });
         try {
-            return await render();
+            if (terminated || signal.aborted) {
+                throw new Error('DjVu conversion canceled');
+            }
+            return await render(assignedWorker);
         } finally {
-            releaseRender();
+            if (assignedWorker === null) {
+                primaryRenderSlotBusy = false;
+            } else {
+                busyRenderWorkers.delete(assignedWorker);
+            }
+            pumpRenderQueue();
         }
     };
 
@@ -1311,9 +1421,11 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
             pageRequestIds.add(previewRequestId);
             activePreviewRequestIdsByPage.set(pageNumber, pageRequestIds);
             try {
-                const preview = await enqueueFallbackRender(requestController.signal, () =>
-                    runWithDesktopLease(requestController.signal, () =>
-                        runWithActiveWorker(requestController.signal, (activeWorker) => {
+                const previewPriority =
+                    typeof options?.previewPriority === 'number' && Number.isFinite(options.previewPriority) ? options.previewPriority : 0;
+                const preview = await enqueueFallbackRender(requestController.signal, previewPriority, (assignedWorker) =>
+                    runWithDesktopLease(requestController.signal, () => {
+                        const renderWithWorker = (activeWorker: TBrowserDjvuWorker) => {
                             throwIfFallbackRenderCanceled(pageNumber, previewRequestId);
                             return renderDjvuPagePreviewBlob(
                                 activeWorker,
@@ -1322,8 +1434,11 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
                                 requestController.signal,
                                 options?.targetHeightPx,
                             );
-                        }),
-                    ),
+                        };
+                        return assignedWorker !== null
+                            ? renderWithWorker(assignedWorker)
+                            : runWithActiveWorker(requestController.signal, renderWithWorker);
+                    }),
                 );
                 throwIfFallbackRenderCanceled(pageNumber, previewRequestId);
                 const objectUrl = URL.createObjectURL(preview.blob);

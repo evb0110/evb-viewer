@@ -11,6 +11,7 @@ import {
     encodeDjvuCanvasBlob,
     putDjvuImageDataOnCanvas,
     releaseDjvuCanvas as releaseCanvas,
+    toOwnedArrayBuffer,
 } from '@app/platform/browser-api/browserDjvuCanvas';
 import { resolveDjvuEffectivePreviewDimensions, resolveDjvuPreviewCaps } from '@app/utils/djvuPreviewResolution';
 
@@ -127,11 +128,14 @@ export async function renderDjvuPage(
     }
 }
 
+const DJVU_INTERACTIVE_PREVIEW_WEBP_QUALITY = 0.92;
+
 /**
  * Renders a page for display at `targetWidth` (and optional `targetHeight`),
  * never larger than the native page, decoding directly at the target dimensions
- * in DjVu WASM and releasing both the RGBA plane and 2D canvas before
- * returning the encoded PNG blob so callers never overlap raw and encoded copies.
+ * in DjVu WASM. Prefers worker-side encoding when OffscreenCanvas is available
+ * so main-thread scrolling never stalls on image compression, and releases raw
+ * buffers before returning the encoded blob.
  */
 export async function renderDjvuPagePreviewBlob(
     worker: IDjvuWorker,
@@ -139,6 +143,7 @@ export async function renderDjvuPagePreviewBlob(
     targetWidth: number,
     signal?: AbortSignal,
     targetHeight?: number,
+    mimeType: 'image/webp' | 'image/png' = 'image/webp',
 ) {
     const pageSize = await requireDjvuPageSize(worker, pageNumber, signal);
     const caps = resolveDjvuPreviewCaps();
@@ -154,6 +159,24 @@ export async function renderDjvuPagePreviewBlob(
             ? Math.min(effective.height, Math.floor(targetHeight))
             : effective.height;
     assertBrowserDjvuRasterDimensions(width, height, `DjVu page ${pageNumber} preview`);
+    const quality = mimeType === 'image/webp' ? DJVU_INTERACTIVE_PREVIEW_WEBP_QUALITY : undefined;
+    if (typeof worker.renderPagePreview === 'function') {
+        let encoded;
+        try {
+            encoded = await worker.renderPagePreview(pageNumber, width, height, mimeType, quality);
+        } catch (error) {
+            throw toBrowserDjvuDecodeError(error, width, height, `DjVu page ${pageNumber}`);
+        }
+        throwIfDjvuCanceled(signal);
+        if (encoded) {
+            assertBrowserDjvuRasterDimensions(encoded.width, encoded.height, `DjVu page ${pageNumber} preview`);
+            return {
+                blob: new Blob([toOwnedArrayBuffer(encoded.bytes)], { type: encoded.mimeType || mimeType }),
+                width: encoded.width,
+                height: encoded.height,
+            };
+        }
+    }
     let imageData: ImageData | null = await decodeDjvuPageImageData(worker, pageNumber, signal, {
         width,
         height,
@@ -164,7 +187,7 @@ export async function renderDjvuPagePreviewBlob(
     const canvas = putDjvuImageDataOnCanvas(imageData);
     imageData = null;
     try {
-        const blob = await encodeDjvuCanvasBlob(canvas, 'image/png');
+        const blob = await encodeDjvuCanvasBlob(canvas, mimeType, quality);
         throwIfDjvuCanceled(signal);
         return {
             blob,
@@ -188,7 +211,7 @@ export async function renderDjvuPagePreviewPng(
     signal?: AbortSignal,
     targetHeight?: number,
 ) {
-    const preview = await renderDjvuPagePreviewBlob(worker, pageNumber, targetWidth, signal, targetHeight);
+    const preview = await renderDjvuPagePreviewBlob(worker, pageNumber, targetWidth, signal, targetHeight, 'image/png');
     const bytes = new Uint8Array(await preview.blob.arrayBuffer());
     throwIfDjvuCanceled(signal);
     return {

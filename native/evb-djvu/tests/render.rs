@@ -290,3 +290,75 @@ fn reduced_previews_preserve_bitonal_coverage_and_bounded_grayscale_alignment() 
         }
     }
 }
+
+#[test]
+fn downscaled_compound_mrc_preserves_ink_rotation_and_crop_alignment() {
+    let info_offset = LAYERED.windows(4).position(|id| id == b"INFO").unwrap();
+    for raw_rotation in [1u8, 6, 2, 5] {
+        let mut input = LAYERED.to_vec();
+        input[info_offset + 8 + 9] = raw_rotation;
+        let mut doc = Document::open(&input).unwrap();
+        let page = doc.page(1, |_| unreachable!()).unwrap();
+        let full_w = if raw_rotation == 6 || raw_rotation == 5 {
+            page.height() as usize
+        } else {
+            page.width() as usize
+        };
+        let full_h = if raw_rotation == 6 || raw_rotation == 5 {
+            page.width() as usize
+        } else {
+            page.height() as usize
+        };
+        let tw = (full_w / 3).max(32);
+        let th = (full_h / 3).max(32);
+        let scaled = render(
+            page,
+            &RenderOptions {
+                pixel_format: PixelFormat::Rgba,
+                target_width: Some(tw),
+                target_height: Some(th),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((scaled.width, scaled.height), (tw, th));
+        assert_eq!(scaled.bytes.len(), tw * th * 4);
+        assert!(
+            scaled
+                .bytes
+                .chunks_exact(4)
+                .any(|px| px[0] < 120 && px[1] < 120 && px[2] < 120),
+            "expected dark foreground ink in downscaled compound page for rotation {raw_rotation}"
+        );
+        assert!(
+            scaled.bytes.chunks_exact(4).any(|px| px[0] > 180 || px[1] > 180 || px[2] > 180),
+            "expected light background pixels in downscaled compound page for rotation {raw_rotation}"
+        );
+
+        let crop_rect = Rectangle {
+            x: 3,
+            y: 5,
+            width: 17,
+            height: 13,
+        };
+        let crop = render(
+            page,
+            &RenderOptions {
+                pixel_format: PixelFormat::Rgb,
+                target_width: Some(tw),
+                target_height: Some(th),
+                rect: Some(crop_rect),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        for (index, rgb) in crop.bytes.chunks_exact(3).enumerate() {
+            let uy = crop_rect.y + index / crop_rect.width;
+            let ux = crop_rect.x + index % crop_rect.width;
+            let start = (uy * tw + ux) * 4;
+            assert_eq!(rgb, &scaled.bytes[start..start + 3]);
+        }
+    }
+}

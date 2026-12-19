@@ -555,4 +555,52 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             rendererHeavyWorkClient.reset();
         }
     });
+
+    it('uses worker-side renderPagePreview for interactive previews (webp) and PNG exports (png)', async () => {
+        vi.resetModules();
+        const { setDjvuWorkerPageSizes } = await import('@app/platform/browser-api/browserDjvuSource');
+        const { renderDjvuPagePreviewBlob, renderDjvuPagePreviewPng } = await import('@app/platform/browser-api/browserDjvuRasterizer');
+        const renderPage = vi.fn();
+        const renderPagePreview = vi.fn(
+            async (
+                _pageNumber: number,
+                targetWidth: number,
+                targetHeight: number,
+                mimeType: 'image/webp' | 'image/png',
+                _quality?: number,
+            ) => ({
+                bytes: new Uint8Array([1, 2, 3, 4]),
+                mimeType,
+                width: targetWidth,
+                height: targetHeight,
+            }),
+        );
+        const worker = {
+            open: vi.fn(),
+            getComponentDirectory: vi.fn(),
+            getDocInfo: vi.fn(),
+            getPageInfo: vi.fn(),
+            renderPage,
+            renderPageJpeg: vi.fn(),
+            renderPagePreview,
+            getOutline: vi.fn(),
+            getPageNumberByUrl: vi.fn(),
+            getPageText: vi.fn(),
+            pageHasText: vi.fn(),
+            getMetadata: vi.fn(),
+            clearCache: vi.fn(),
+            terminate: vi.fn(),
+        };
+        setDjvuWorkerPageSizes(worker, [{ width: 4406, height: 3146, dpi: 400 }]);
+
+        const webpPreview = await renderDjvuPagePreviewBlob(worker, 1, 1080);
+        expect(webpPreview.blob.type).toBe('image/webp');
+        expect(webpPreview.width).toBe(1080);
+        expect(renderPage).not.toHaveBeenCalled();
+        expect(renderPagePreview).toHaveBeenCalledWith(1, 1080, 771, 'image/webp', 0.92);
+
+        const pngPreview = await renderDjvuPagePreviewPng(worker, 1, 1080);
+        expect(Array.from(pngPreview.bytes)).toEqual([1, 2, 3, 4]);
+        expect(renderPagePreview).toHaveBeenCalledWith(1, 1080, 771, 'image/png', undefined);
+    });
 });

@@ -19,6 +19,7 @@ import { getErrorMessage } from '@app/utils/error';
 import {
     createDjvuImageData,
     encodeDjvuCanvas,
+    encodeDjvuCanvasBlob,
     putDjvuImageDataOnCanvas,
     releaseDjvuCanvas,
 } from '@app/platform/browser-api/browserDjvuCanvas';
@@ -61,6 +62,15 @@ export type TBrowserDjvuWorkerRequest =
           targetWidth: number;
           targetHeight: number;
           quality: number;
+      }
+    | {
+          id: number;
+          type: 'renderPagePreview';
+          pageNumber: number;
+          targetWidth: number;
+          targetHeight: number;
+          mimeType: 'image/webp' | 'image/png';
+          quality?: number;
       }
     | {
           id: number;
@@ -303,6 +313,34 @@ async function handleRequest(
                 const bytes = await encodeDjvuCanvas(canvas, 'image/jpeg', quality);
                 return {
                     data: { bytes, width: canvas.width, height: canvas.height },
+                    transfer: toTransferable(bytes),
+                };
+            } finally {
+                releaseDjvuCanvas(canvas);
+            }
+        }
+        case 'renderPagePreview': {
+            if (typeof OffscreenCanvas === 'undefined') {
+                return { data: null };
+            }
+            const doc = await ensureActiveDoc();
+            const { targetWidth, targetHeight, mimeType, quality } = request;
+            const canvas = await doc.renderPageScoped(
+                request.pageNumber,
+                { mode: 'color', pixelFormat: 'rgba', targetWidth, targetHeight },
+                ({ bytes, width, height }) => putDjvuImageDataOnCanvas(createDjvuImageData(bytes, width, height)),
+            );
+            try {
+                recycleEngineIfAboveHighWater();
+                const blob = await encodeDjvuCanvasBlob(canvas, mimeType, quality);
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                return {
+                    data: {
+                        bytes,
+                        mimeType: blob.type || mimeType,
+                        width: canvas.width,
+                        height: canvas.height,
+                    },
                     transfer: toTransferable(bytes),
                 };
             } finally {
