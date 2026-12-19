@@ -106,6 +106,11 @@ function debOptions() {
     const floor = linuxFloor(symbols, preview);
     return {
         packageName,
+        // electron-builder's defaults chmod chrome-sandbox and install a
+        // Chromium user-namespace policy. GPUI ships neither component.
+        afterInstall: path.join(desktop, 'scripts/deb/postinst.tpl'),
+        afterRemove: path.join(desktop, 'scripts/deb/postrm.tpl'),
+        fpm: ['--exclude', '*/resources/apparmor-profile'],
         depends: [
             'libc6 (>= ' + floor + ')',
             'libxcb1',
@@ -116,7 +121,7 @@ function debOptions() {
             'libfontconfig1',
             'libfreetype6',
         ],
-        recommends: ['mesa-vulkan-drivers'],
+        recommends: ['mesa-vulkan-drivers', 'xdg-desktop-portal', 'xdg-desktop-portal-backend'],
     };
 }
 
@@ -201,6 +206,13 @@ if (process.platform === 'linux') {
         if (execFileSync('dpkg-deb', ['--field', file, field], { encoding: 'utf8' }).trim() !== expected) {
             throw new Error('Unexpected Debian ' + field);
         }
+    }
+    const control = path.join(stage, 'control');
+    execFileSync('dpkg-deb', ['--control', file, control]);
+    const scripts = ['postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
+    const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
+    if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
+        throw new Error('Unexpected Chromium sandbox integration in native Debian package');
     }
 }
 const files = Object.fromEntries(plan.files.map(([, name]) => [name, sha256(path.join(payload, name))]));
