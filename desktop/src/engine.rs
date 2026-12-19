@@ -1,13 +1,17 @@
-//! The one engine client. It spawns `evb-engine run` from the directory of
-//! this executable, sends one request line and checks the reply once at the
-//! pipe. The UI process never parses document bytes (D09).
-use serde::Deserialize;
+//! The one engine client. It spawns `evb-engine` from the directory of this
+//! executable: `run` for one job, `view` for the long-lived process that
+//! serves one open document. Every reply is checked once, here at the pipe
+//! (W2). The UI process never parses document bytes or pixels (D09).
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     env, fmt, fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    process::{self, Child, Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{self, Child, ChildStdin, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// A reply line longer than this is a protocol fault, not a document.
@@ -36,7 +40,7 @@ pub struct Error {
 }
 
 impl Error {
-    fn new(code: &str, message: impl fmt::Display) -> Self {
+    pub(crate) fn new(code: &str, message: impl fmt::Display) -> Self {
         Self {
             code: code.into(),
             message: message.to_string(),
@@ -58,8 +62,6 @@ impl From<io::Error> for Error {
 
 /// Reads the page count and page sizes of one PDF through the real engine.
 pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
-    let engine =
-        env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX));
     let scratch = Scratch::create()?;
     let request = serde_json::json!({
         "inputs": [pdf],
@@ -69,7 +71,7 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
 
-    let mut engine = Engine::spawn(&engine)?;
+    let mut engine = Engine::spawn(&engine_path()?, "run")?;
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
     stdin.write_all(&line)?;
     drop(stdin);
@@ -124,30 +126,56 @@ fn parse_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
     Err(Error::new("protocol", "engine exited without a reply"))
 }
 
+fn engine_path() -> io::Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
+}
+
 /// The engine process. Dropping it kills the engine.
 struct Engine {
     child: Child,
     #[cfg(windows)]
-    _job: job::Control,
+    job: Option<job::Control>,
 }
 
 impl Engine {
     #[cfg(not(windows))]
-    fn spawn(engine: &Path) -> io::Result<Self> {
+    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
         let mut command = Command::new(engine);
-        command.arg("run");
+        command.arg(mode);
         Ok(Self {
             child: piped(command).spawn()?,
         })
     }
 
     #[cfg(windows)]
-    fn spawn(engine: &Path) -> io::Result<Self> {
-        let (command, control) = job::command(engine)?;
+    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
+        let (command, control) = job::command(engine, mode)?;
         Ok(Self {
             child: piped(command).spawn()?,
-            _job: control,
+            job: Some(control),
         })
+    }
+
+    /// Ends the engine and returns once it is gone. On Windows, closing the
+    /// control pipe makes the launcher end its job, and the launcher exits
+    /// only after the job has no process left.
+    fn kill(&mut self) -> io::Result<()> {
+        if self.child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        #[cfg(windows)]
+        {
+            self.job = None;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if self.child.try_wait()?.is_some() {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.child.kill()?;
+        self.child.wait().map(drop)
     }
 }
 
@@ -161,8 +189,235 @@ fn piped(mut command: Command) -> Command {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.kill();
+    }
+}
+
+/// The engine's own tile limits, checked again on every tile reply.
+const MAX_TILE_SIDE: u32 = 32_768;
+const MAX_TILE_PIXELS: u64 = 16_777_216;
+/// The largest viewer data or slice payload a view process sends.
+const MAX_DATA_BYTES: usize = 256 << 20;
+
+/// A request line to an `evb-engine view` process.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Request {
+    Open {
+        path: PathBuf,
+        revision: String,
+    },
+    Render {
+        generation: u64,
+        page: u32,
+        matrix: [f64; 6],
+        width: u32,
+        height: u32,
+        opaque: bool,
+        slice: Value,
+    },
+    Read {
+        generation: u64,
+        operation: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<u32>,
+        payload: Value,
+    },
+    Close,
+}
+
+/// A checked reply from a view process.
+#[derive(Debug)]
+pub enum Reply {
+    Opened,
+    Tile(Tile),
+    Data {
+        generation: u64,
+        data: Option<Value>,
+        payload: Vec<u8>,
+    },
+    Closed,
+    /// The engine refused or failed one request. The process stays usable.
+    Failed {
+        generation: Option<u64>,
+        error: Error,
+    },
+}
+
+/// Straight RGBA rows of one rendered tile.
+#[derive(Debug)]
+pub struct Tile {
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    /// The engine reused its prepared page instead of preparing one.
+    pub reused: bool,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    #[serde(flatten)]
+    reply: WireReply,
+    bytes: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+enum WireReply {
+    Opened,
+    Tile {
+        generation: u64,
+        width: u32,
+        height: u32,
+        reused: bool,
+    },
+    Data {
+        generation: u64,
+        data: Option<Value>,
+    },
+    Closed,
+    Error {
+        generation: Option<u64>,
+        code: String,
+        message: String,
+    },
+}
+
+/// The RGBA byte length of a tile the engine may send.
+fn tile_bytes(width: u32, height: u32) -> Option<usize> {
+    let pixels = u64::from(width) * u64::from(height);
+    let admitted = pixels > 0 && width.max(height) <= MAX_TILE_SIDE && pixels <= MAX_TILE_PIXELS;
+    admitted.then(|| pixels as usize * 4)
+}
+
+/// The trust boundary for view replies (W2): the header, the declared
+/// payload length against the tile size and limits, and the payload itself
+/// are checked here once. A failure leaves the stream unusable.
+fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
+    let protocol = |message: String| Error::new("protocol", message);
+    let mut line = Vec::new();
+    reader
+        .by_ref()
+        .take(MAX_REPLY_BYTES)
+        .read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Err(Error::new("exited", "the view process ended"));
+    }
+    if line.pop() != Some(b'\n') {
+        return Err(protocol("a reply header is truncated or too long".into()));
+    }
+    let Header { reply, bytes } =
+        serde_json::from_slice(&line).map_err(|error| protocol(error.to_string()))?;
+    let admitted = match &reply {
+        WireReply::Tile { width, height, .. } => tile_bytes(*width, *height) == Some(bytes),
+        WireReply::Data { .. } => bytes <= MAX_DATA_BYTES,
+        _ => bytes == 0,
+    };
+    if !admitted {
+        return Err(protocol(format!("a reply declares {bytes} payload bytes")));
+    }
+    let mut payload = vec![0; bytes];
+    reader
+        .read_exact(&mut payload)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::UnexpectedEof => protocol("a reply payload is truncated".into()),
+            _ => error.into(),
+        })?;
+    Ok(match reply {
+        WireReply::Opened => Reply::Opened,
+        WireReply::Tile {
+            generation,
+            width,
+            height,
+            reused,
+        } => Reply::Tile(Tile {
+            generation,
+            width,
+            height,
+            reused,
+            pixels: payload,
+        }),
+        WireReply::Data { generation, data } => Reply::Data {
+            generation,
+            data,
+            payload,
+        },
+        WireReply::Closed => Reply::Closed,
+        WireReply::Error {
+            generation,
+            code,
+            message,
+        } => Reply::Failed {
+            generation,
+            error: Error { code, message },
+        },
+    })
+}
+
+/// Replies of view processes, each tagged with the epoch of its process.
+pub type Replies = mpsc::Sender<(u64, Result<Reply, Error>)>;
+
+/// One `evb-engine view` process. A thread forwards its checked replies
+/// until the process ends or breaks the protocol.
+pub struct ViewProcess {
+    engine: Engine,
+    stdin: BufWriter<ChildStdin>,
+}
+
+impl ViewProcess {
+    pub fn spawn(replies: Replies, epoch: u64) -> Result<Self, Error> {
+        let mut engine = Engine::spawn(&engine_path()?, "view")?;
+        let stdin = engine.child.stdin.take().expect("piped stdin");
+        let stdout = engine.child.stdout.take().expect("piped stdout");
+        thread::Builder::new()
+            .name("evb-view-replies".into())
+            .spawn(move || {
+                let mut reader = BufReader::with_capacity(1 << 16, stdout);
+                loop {
+                    let reply = read_reply(&mut reader);
+                    let last = reply.is_err();
+                    if replies.send((epoch, reply)).is_err() || last {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            engine,
+            stdin: BufWriter::new(stdin),
+        })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.engine.child.id()
+    }
+
+    pub fn send(&mut self, request: &Request) -> Result<(), Error> {
+        serde_json::to_writer(&mut self.stdin, request)
+            .map_err(|error| Error::new("request", error))?;
+        self.stdin.write_all(b"\n")?;
+        Ok(self.stdin.flush()?)
+    }
+
+    /// Kills the process and returns once it is gone.
+    pub fn kill(mut self) -> Result<(), Error> {
+        Ok(self.engine.kill()?)
+    }
+
+    /// Gives the process `timeout` to exit after `close`, then kills it.
+    pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.engine.child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.kill()
     }
 }
 
@@ -218,7 +473,7 @@ mod job {
         _pipe: OwnedHandle,
     }
 
-    pub fn command(engine: &Path) -> io::Result<(Command, Control)> {
+    pub fn command(engine: &Path, mode: &str) -> io::Result<(Command, Control)> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             r"\\.\pipe\evb-viewer-next-{}-{}",
@@ -251,7 +506,7 @@ mod job {
             .arg("1")
             .arg("--")
             .arg(engine)
-            .arg("run")
+            .arg(mode)
             .creation_flags(CREATE_NO_WINDOW);
         Ok((command, control))
     }
@@ -284,6 +539,88 @@ mod tests {
     fn rejects_a_reply_whose_count_disagrees_with_its_pages() {
         let reply = NOLDEKE.replace(r#""data":{"pageCount":4"#, r#""data":{"pageCount":5"#);
         assert_eq!(parse_reply(reply.as_bytes()).unwrap_err().code, "protocol");
+    }
+
+    fn frame(header: &str, payload: &[u8]) -> Vec<u8> {
+        [header.as_bytes(), b"\n", payload].concat()
+    }
+
+    fn tile_frame(width: u32, height: u32, bytes: usize, payload: &[u8]) -> Vec<u8> {
+        let header = format!(
+            r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"bytes":{bytes}}}"#
+        );
+        frame(&header, payload)
+    }
+
+    #[test]
+    fn reads_framed_view_replies() {
+        let stream = [
+            tile_frame(2, 1, 8, &[7; 8]),
+            frame(
+                r#"{"type":"data","generation":4,"data":{"pageCount":4},"bytes":3}"#,
+                b"abc",
+            ),
+            frame(
+                r#"{"type":"error","generation":5,"code":"io","message":"gone","bytes":0}"#,
+                b"",
+            ),
+            frame(r#"{"type":"closed","bytes":0}"#, b""),
+        ]
+        .concat();
+        let mut reader = stream.as_slice();
+        let Reply::Tile(tile) = read_reply(&mut reader).unwrap() else {
+            panic!("a tile")
+        };
+        assert_eq!((tile.generation, tile.width, tile.height), (3, 2, 1));
+        assert_eq!((tile.reused, tile.pixels), (true, vec![7; 8]));
+        let Reply::Data {
+            generation,
+            data,
+            payload,
+        } = read_reply(&mut reader).unwrap()
+        else {
+            panic!("data")
+        };
+        assert_eq!((generation, payload.as_slice()), (4, &b"abc"[..]));
+        assert_eq!(data.unwrap()["pageCount"], 4);
+        let Reply::Failed { generation, error } = read_reply(&mut reader).unwrap() else {
+            panic!("an engine error")
+        };
+        assert_eq!((generation, error), (Some(5), Error::new("io", "gone")));
+        assert!(matches!(read_reply(&mut reader), Ok(Reply::Closed)));
+        assert_eq!(read_reply(&mut reader).unwrap_err().code, "exited");
+    }
+
+    #[test]
+    fn rejects_a_truncated_payload() {
+        let stream = tile_frame(2, 1, 8, &[7; 5]);
+        let error = read_reply(&mut stream.as_slice()).unwrap_err();
+        assert_eq!(
+            error,
+            Error::new("protocol", "a reply payload is truncated")
+        );
+    }
+
+    #[test]
+    fn rejects_a_declared_length_the_reply_cannot_have() {
+        // One byte more than the tile, a length near the address space, data
+        // over the limit and a payload on a reply that has none. No payload
+        // is read or allocated for any of them.
+        for stream in [
+            tile_frame(2, 1, 9, &[7; 9]),
+            tile_frame(2, 1, usize::MAX, b""),
+            tile_frame(40_000, 1, 160_000, b""),
+            tile_frame(4_096, 4_097, 4_096 * 4_097 * 4, b""),
+            frame(
+                r#"{"type":"data","generation":1,"data":null,"bytes":268435457}"#,
+                b"",
+            ),
+            frame(r#"{"type":"opened","bytes":1}"#, b"x"),
+        ] {
+            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            assert_eq!(error.code, "protocol", "{error}");
+            assert!(error.message.ends_with("payload bytes"), "{error}");
+        }
     }
 
     #[test]
