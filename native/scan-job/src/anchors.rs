@@ -993,7 +993,7 @@ fn resolve_horizontal(
                     .count()
                     >= RIVAL_NEARBY_SAMPLES
             };
-            (cands.len() == 1 && nearby(cands[0].0)).then_some(cands[0].1)
+            (cands.len() == 1 && nearby(cands[0].0)).then(|| cands[0].1)
         } else {
             match_print_frame(winner, &leaf)
         };
@@ -1290,5 +1290,48 @@ mod tests {
         let a1040 = resolve_sheet(&large, &spread_opts, 1040, &spread(1040), None);
         assert_eq!(a1040["left"]["x"]["landmark"], "body-left");
         assert_eq!(a1040["right"]["x"]["landmark"], "body-left");
+    }
+    #[test]
+    fn rival_frames_that_both_miss_a_leaf_leave_it_unanchored() {
+        let opts = json!({"layoutMode":"auto","matchPageSize":true,"crop":true,"pageAlignment":"ink","pageOverrides":{}});
+        let record = json!({
+            "pageNumber": 50, "classification": "two-page-spread",
+            "sourcePageMetadata": {"widthPoints": 800.0, "heightPoints": 600.0, "rotation": 0},
+            "pagePlanEvidence": {
+                "pageNumber": 50, "rotationDegrees": 0, "layoutClassification": "two-page-spread",
+                "automaticSplit": {"xNormalized": 0.5, "rotationDegrees": 0},
+                "outputs": {
+                    "left": {"contentBox": {"yNormalized": 0.09}, "printLandmarks": {"bodyRows": 14, "bodyLeft": {"xNormalized": 0.075, "yNormalized": 0.34}, "bodyRight": {"xNormalized": 0.435, "yNormalized": 0.34}, "estimatedFrame": {"leftXNormalized": 0.075, "rightXNormalized": 0.435}}}
+                }
+            }
+        });
+        // Two equally supported frames for the left leaf, both printed far
+        // from where this leaf's body starts and ends.
+        let rival = |offset: f64| PrintFrame {
+            half: PhysicalHalf::Left,
+            paper_width_points: 800.0,
+            paper_height_points: 600.0,
+            width_points: 288.0,
+            body_left: Some(FrameLandmark {
+                leaf_x_points: 200.0 + offset,
+                offset_points: 0.0,
+                support: 10,
+                spread_points: 0.0,
+            }),
+            body_right: None,
+            head_center: None,
+            page_numbers: (1..=10).collect(),
+        };
+        let summary = PlacementAnchorSummary {
+            schema_version: 2,
+            sample_count: 20,
+            reference_height_points: 600.0,
+            tolerance_normalized: 0.0,
+            top_edge_normalized: 0.0,
+            clusters: Vec::new(),
+            print_frames: vec![rival(0.0), rival(60.0)],
+        };
+        let anchors = resolve_sheet(&summary, &opts, 50, &record, None);
+        assert!(anchors.get("left").is_none_or(|a| a["x"].is_null()));
     }
 }
