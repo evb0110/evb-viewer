@@ -153,6 +153,13 @@ export function findFailedOcrLanguageCodes(languages: readonly IOcrLanguage[], e
     return new Set(languages.map((language) => language.code).filter((code) => normalizedError.includes(`"${code}"`)));
 }
 
+function displayState(language: IOcrLanguage, failedLanguageCodes: ReadonlySet<string>): TOcrLanguageModelDisplayState {
+    if (failedLanguageCodes.has(language.code)) {
+        return 'error';
+    }
+    return language.modelState === 'installed' ? 'ready' : (language.modelState ?? 'unavailable');
+}
+
 export function buildOcrLanguagePickerItems(
     languages: readonly IOcrLanguage[],
     groupingSelection: readonly string[],
@@ -193,15 +200,12 @@ export function buildOcrLanguagePickerItems(
                 isPrimary: selectedIndex === 0,
                 isDisabled: !isSelected && isLimitReached,
                 isLastSelected: isSelected && selectedOrder.size <= 1,
-                modelState: failedLanguageCodes.has(language.code)
-                    ? ('error' as const)
-                    : language.modelState === 'installed'
-                      ? ('ready' as const)
-                      : (language.modelState ?? 'unavailable'),
+                modelState: displayState(language, failedLanguageCodes),
             };
         })
         .filter(
             (item) =>
+                item.isSelected ||
                 normalizedQuery.length === 0 ||
                 matchesOcrLanguageQuery(
                     [
@@ -225,8 +229,4 @@ export function buildOcrLanguagePickerItems(
             }
             return left.label.localeCompare(right.label, locale) || left.value.localeCompare(right.value);
         });
-}
-
-export function shouldShowOcrLanguageSearch(languageCount: number) {
-    return languageCount > 12;
 }

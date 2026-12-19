@@ -18,7 +18,12 @@ import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
-import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import {
+    clickVisibleToolbarButton,
+    openPdfInApp,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
 import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const FIXTURE_DPI = 150;
@@ -96,7 +101,7 @@ async function openInScanCleanup(pages: ReadonlyArray<readonly number[]> | 'faci
             await clickAsUser(session.page, toast);
         }
     }
-    await clickAsUser(session.page, 'button[aria-label="Scan cleanup"]');
+    await clickVisibleToolbarButton(session.page, 'Clean up scan…');
     await session.page.waitForSelector('.scan-cleanup-surface', {
         visible: true,
         timeout: 20_000,

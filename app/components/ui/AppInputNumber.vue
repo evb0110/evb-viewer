@@ -129,7 +129,7 @@ const rootValueProps = computed(() => ({
         min-inline-size: var(--app-input-number-min-width, 0);
         min-block-size: var(--app-input-number-min-height, auto);
         border: 0;
-        border-radius: var(--app-radius-md);
+        border-radius: var(--app-control-radius);
         background-color: var(--app-bg);
         box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-border-accented);
         color: var(--app-text-highlighted);

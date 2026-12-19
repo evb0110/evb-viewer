@@ -135,8 +135,9 @@ describe('browser PDF region screenshot', () => {
                     })
                     .isEnabled(),
             ).toBe(true);
+            await page.getByRole('button', { name: 'View', exact: true }).click();
             await page
-                .getByRole('button', {
+                .getByRole('menuitemcheckbox', {
                     name: 'Screenshot',
                     exact: true,
                 })

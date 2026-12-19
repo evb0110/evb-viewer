@@ -5,6 +5,7 @@
         :aria-label="t('documentSourceSidebar.navLabel')"
         :model-value="activeTab ?? ''"
         :tabs="availableShellTabs"
+        :summary="activeTab === 'thumbnails' && source?.pageCount ? t('export.pageCount', source.pageCount) : undefined"
         @update:model-value="handleShellTabUpdate"
     >
         <DocumentSidebarPagesPanel
@@ -12,11 +13,13 @@
             v-show="activeTab === 'thumbnails'"
         >
             <DocumentThumbnailList
+                inline-labels
                 :source="source"
                 :current-page="currentPage"
                 :defer-slot-shape-sampling="documentOpening"
                 :is-active="isActive && isOpen && activeTab === 'thumbnails'"
                 :is-resizing="isResizing"
+                :section-title="sectionTitle"
                 @go-to-page="forwardThumbnailActivation"
             />
         </DocumentSidebarPagesPanel>
@@ -71,7 +74,7 @@
 import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
 import type { IDocumentSearchSession } from '@app/modules/document-viewer/public/search';
 import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
-import { useDocumentBookmarkSession } from '@app/modules/document-viewer/public/bookmarks';
+import { createDocumentSectionLookup, useDocumentBookmarkSession } from '@app/modules/document-viewer/public/bookmarks';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';
@@ -120,6 +123,14 @@ const {
     status: outlineStatus,
     toggleExpanded: toggleBookmarkExpanded,
 } = bookmarkSession;
+
+const sectionTitle = computed(() =>
+    createDocumentSectionLookup(
+        outlineItems.value,
+        (item) => item.pageNumber,
+        (item) => item.children,
+    ),
+);
 
 /** Display modes are meaningless until there is a settled outline to arrange. */
 const isBookmarkToolbarVisible = computed(() => outlineStatus.value === 'ready' || outlineStatus.value === 'empty');
@@ -176,6 +187,8 @@ function activateBookmark(id: string) {
 .document-source-sidebar__bookmarks {
     display: flex;
     flex-direction: column;
+    gap: var(--app-space-3xl);
+    padding: var(--app-sidebar-content-padding);
     min-height: 0;
     height: 100%;
 }

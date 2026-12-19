@@ -3,11 +3,11 @@
 //! serves one open document. Every reply is checked once, here at the pipe
 //! (W2). The UI process never parses document bytes or pixels (D09).
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     env, fmt, fs,
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{self, Child, ChildStdin, Command, Stdio},
     sync::mpsc,
     thread,
@@ -63,11 +63,20 @@ impl From<io::Error> for Error {
 /// Reads the page count and page sizes of one PDF through the real engine.
 pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     let scratch = Scratch::create()?;
-    let request = serde_json::json!({
-        "inputs": [pdf],
-        "scratch": scratch.0,
-        "job": { "kind": "pdf-operation", "options": { "operation": "readPageSizes" } },
-    });
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
+    page_sizes(run(&[pdf], &scratch, job)?.report)
+}
+
+/// A finished durable job: its report, and its output file, which lives in
+/// the caller's scratch until the caller drops it.
+pub struct Outcome {
+    pub output: Option<PathBuf>,
+    pub report: Value,
+}
+
+/// Runs one durable job through `evb-engine run`.
+pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
+    let request = json!({ "inputs": inputs, "scratch": scratch.0, "job": job });
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
 
@@ -76,7 +85,14 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     stdin.write_all(&line)?;
     drop(stdin);
     let stdout = engine.child.stdout.take().expect("piped stdout");
-    parse_reply(BufReader::new(stdout.take(MAX_REPLY_BYTES)))
+    let result = parse_reply(BufReader::new(stdout.take(MAX_REPLY_BYTES)))?;
+    // A `run` engine exits after its result. Letting it, rather than closing
+    // the job under it, also lets the Windows launcher exit cleanly.
+    engine.finish(Duration::from_secs(5))?;
+    Ok(Outcome {
+        output: result.output.map(|name| scratch.0.join(name)),
+        report: result.report,
+    })
 }
 
 #[derive(Deserialize)]
@@ -89,41 +105,56 @@ enum Event {
 
 #[derive(Deserialize)]
 struct JobResult {
-    report: Report,
+    output: Option<String>,
+    report: Value,
 }
 
-#[derive(Deserialize)]
-struct Report {
-    data: PageSizes,
-}
-
-/// The trust boundary for engine replies (W2): one check, here.
-fn parse_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
+/// The trust boundary for engine replies (W2): one check, here. An output
+/// is a relative path inside the job's scratch (`<job>/output`).
+fn parse_reply(reader: impl BufRead) -> Result<JobResult, Error> {
     for line in reader.split(b'\n') {
         let event =
             serde_json::from_slice(&line?).map_err(|error| Error::new("protocol", error))?;
-        let sizes = match event {
+        let result = match event {
             Event::Progress {} => continue,
             Event::Error { code, message } => return Err(Error { code, message }),
-            Event::Result { result } => result.report.data,
+            Event::Result { result } => result,
         };
-        let numbered = sizes
-            .pages
-            .iter()
-            .enumerate()
-            .all(|(index, page)| page.page_number as usize == index + 1);
-        let sized = sizes.pages.iter().all(|page| {
-            page.width_points.is_finite()
-                && page.height_points.is_finite()
-                && page.width_points > 0.0
-                && page.height_points > 0.0
-        });
-        if sizes.page_count as usize != sizes.pages.len() || !numbered || !sized {
-            return Err(Error::new("protocol", "inconsistent page-size reply"));
+        if let Some(name) = &result.output {
+            let mut parts = Path::new(name).components().peekable();
+            if parts.peek().is_none() || !parts.all(|part| matches!(part, Component::Normal(_))) {
+                return Err(Error::new("protocol", "an output outside the job scratch"));
+            }
         }
-        return Ok(sizes);
+        return Ok(result);
     }
     Err(Error::new("protocol", "engine exited without a reply"))
+}
+
+/// Checks a `readPageSizes` report once, where it is read.
+fn page_sizes(report: Value) -> Result<PageSizes, Error> {
+    #[derive(Deserialize)]
+    struct Report {
+        data: PageSizes,
+    }
+    let sizes = serde_json::from_value::<Report>(report)
+        .map_err(|error| Error::new("protocol", error))?
+        .data;
+    let numbered = sizes
+        .pages
+        .iter()
+        .enumerate()
+        .all(|(index, page)| page.page_number as usize == index + 1);
+    let sized = sizes.pages.iter().all(|page| {
+        page.width_points.is_finite()
+            && page.height_points.is_finite()
+            && page.width_points > 0.0
+            && page.height_points > 0.0
+    });
+    if sizes.page_count as usize != sizes.pages.len() || !numbered || !sized {
+        return Err(Error::new("protocol", "inconsistent page-size reply"));
+    }
+    Ok(sizes)
 }
 
 fn engine_path() -> io::Result<PathBuf> {
@@ -177,6 +208,18 @@ impl Engine {
         self.child.kill()?;
         self.child.wait().map(drop)
     }
+
+    /// Gives the process `timeout` to exit on its own, then kills it.
+    fn finish(&mut self, timeout: Duration) -> io::Result<()> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.kill()
+    }
 }
 
 fn piped(mut command: Command) -> Command {
@@ -199,6 +242,14 @@ const MAX_TILE_PIXELS: u64 = 16_777_216;
 /// The largest viewer data or slice payload a view process sends.
 const MAX_DATA_BYTES: usize = 256 << 20;
 
+/// A sibling file the UI authorized for an indirect DjVu document, by the
+/// component name its index uses.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ComponentGrant {
+    pub name: String,
+    pub path: PathBuf,
+}
+
 /// A request line to an `evb-engine view` process.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -206,6 +257,8 @@ pub enum Request {
     Open {
         path: PathBuf,
         revision: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        components: Vec<ComponentGrant>,
     },
     Render {
         generation: u64,
@@ -223,6 +276,23 @@ pub enum Request {
         page: Option<u32>,
         payload: Value,
     },
+    /// One rectangle of a DjVu page. `width` and `height` are the page's
+    /// device size after the clockwise `rotation`, and `rect` lies on it.
+    DjvuRender {
+        generation: u64,
+        page: u32,
+        width: u32,
+        height: u32,
+        rotation: u16,
+        rect: [u32; 4],
+        max_bytes: u64,
+    },
+    /// A `djvu-read` task answered from the open DjVu document.
+    DjvuRead {
+        generation: u64,
+        task: Value,
+    },
+    Release,
     Close,
 }
 
@@ -230,12 +300,16 @@ pub enum Request {
 #[derive(Debug)]
 pub enum Reply {
     Opened,
+    /// A DjVu document opened, with its page count and upright page sizes.
+    DjvuOpened(DjvuDocument),
     Tile(Tile),
+    DjvuTile(DjvuTile),
     Data {
         generation: u64,
         data: Option<Value>,
         payload: Vec<u8>,
     },
+    Released,
     Closed,
     /// The engine refused or failed one request. The process stays usable.
     Failed {
@@ -255,6 +329,46 @@ pub struct Tile {
     pub pixels: Vec<u8>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DjvuPageSize {
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DjvuDocument {
+    /// Counts the DjVu documents this process opened.
+    pub epoch: u64,
+    pub page_count: u32,
+    pub doc_type: String,
+    /// `None` for a page whose component the engine could not read.
+    pub pages: Vec<Option<DjvuPageSize>>,
+}
+
+/// Work a DjVu session did since it opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DjvuCounters {
+    pub epoch: u64,
+    pub component_reads: u64,
+    pub decodes: u64,
+    pub retained_bytes: u64,
+}
+
+/// Straight RGBA rows of one DjVu rectangle, `4 × width` bytes per row.
+#[derive(Debug)]
+pub struct DjvuTile {
+    pub generation: u64,
+    pub rect: [u32; 4],
+    /// False when the page has no layer for the mode; the tile is white.
+    pub present: bool,
+    pub counters: DjvuCounters,
+    pub pixels: Vec<u8>,
+}
+
 #[derive(Deserialize)]
 struct Header {
     #[serde(flatten)]
@@ -269,7 +383,9 @@ struct Header {
     rename_all_fields = "camelCase"
 )]
 enum WireReply {
-    Opened,
+    Opened {
+        djvu: Option<DjvuDocument>,
+    },
     Tile {
         generation: u64,
         width: u32,
@@ -280,6 +396,18 @@ enum WireReply {
         generation: u64,
         data: Option<Value>,
     },
+    DjvuTile {
+        generation: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+        format: String,
+        present: bool,
+        counters: DjvuCounters,
+    },
+    Released,
     Closed,
     Error {
         generation: Option<u64>,
@@ -315,6 +443,17 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
         serde_json::from_slice(&line).map_err(|error| protocol(error.to_string()))?;
     let admitted = match &reply {
         WireReply::Tile { width, height, .. } => tile_bytes(*width, *height) == Some(bytes),
+        WireReply::DjvuTile {
+            width,
+            height,
+            stride,
+            format,
+            ..
+        } => {
+            format == "rgba8"
+                && u64::from(*stride) == u64::from(*width) * 4
+                && tile_bytes(*width, *height) == Some(bytes)
+        }
         WireReply::Data { .. } => bytes <= MAX_DATA_BYTES,
         _ => bytes == 0,
     };
@@ -329,7 +468,20 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             _ => error.into(),
         })?;
     Ok(match reply {
-        WireReply::Opened => Reply::Opened,
+        WireReply::Opened { djvu: None } => Reply::Opened,
+        WireReply::Opened {
+            djvu: Some(document),
+        } => {
+            let sized = document
+                .pages
+                .iter()
+                .flatten()
+                .all(|page| page.width > 0 && page.height > 0);
+            if document.page_count as usize != document.pages.len() || !sized {
+                return Err(protocol("inconsistent DjVu page sizes".into()));
+            }
+            Reply::DjvuOpened(document)
+        }
         WireReply::Tile {
             generation,
             width,
@@ -347,6 +499,23 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             data,
             payload,
         },
+        WireReply::DjvuTile {
+            generation,
+            x,
+            y,
+            width,
+            height,
+            present,
+            counters,
+            ..
+        } => Reply::DjvuTile(DjvuTile {
+            generation,
+            rect: [x, y, width, height],
+            present,
+            counters,
+            pixels: payload,
+        }),
+        WireReply::Released => Reply::Released,
         WireReply::Closed => Reply::Closed,
         WireReply::Error {
             generation,
@@ -410,22 +579,15 @@ impl ViewProcess {
 
     /// Gives the process `timeout` to exit after `close`, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if self.engine.child.try_wait()?.is_some() {
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        self.kill()
+        Ok(self.engine.finish(timeout)?)
     }
 }
 
-/// Private scratch for one job, removed afterwards.
-struct Scratch(PathBuf);
+/// Private scratch for one job and its output, removed when dropped.
+pub struct Scratch(PathBuf);
 
 impl Scratch {
-    fn create() -> io::Result<Self> {
+    pub fn create() -> io::Result<Self> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
@@ -530,7 +692,7 @@ mod tests {
 
     #[test]
     fn reads_the_engine_page_size_reply() {
-        let sizes = parse_reply(NOLDEKE.as_bytes()).unwrap();
+        let sizes = page_sizes(parse_reply(NOLDEKE.as_bytes()).unwrap().report).unwrap();
         assert_eq!(sizes.page_count, 4);
         assert_eq!(sizes.pages[1].height_points, 1008.0);
     }
@@ -538,7 +700,34 @@ mod tests {
     #[test]
     fn rejects_a_reply_whose_count_disagrees_with_its_pages() {
         let reply = NOLDEKE.replace(r#""data":{"pageCount":4"#, r#""data":{"pageCount":5"#);
-        assert_eq!(parse_reply(reply.as_bytes()).unwrap_err().code, "protocol");
+        let report = parse_reply(reply.as_bytes()).unwrap().report;
+        assert_eq!(page_sizes(report).unwrap_err().code, "protocol");
+    }
+
+    #[test]
+    fn rejects_an_output_outside_the_scratch() {
+        for name in [
+            "../escape.pdf",
+            "/tmp/escape.pdf",
+            "job/../../escape.pdf",
+            "",
+        ] {
+            let reply = format!(
+                r#"{{"type":"result","result":{{"output":{},"kind":"pdf-operation","report":{{}}}}}}"#,
+                serde_json::to_string(name).unwrap()
+            );
+            assert_eq!(
+                parse_reply(reply.as_bytes()).err().map(|e| e.code),
+                Some("protocol".into()),
+                "{name}"
+            );
+        }
+        // Recorded shape: the engine writes each job's output to `<job>/output`.
+        let reply = br#"{"type":"result","result":{"output":"9f2c/output","kind":"image-export","report":{}}}"#;
+        assert_eq!(
+            parse_reply(&reply[..]).unwrap().output.as_deref(),
+            Some("9f2c/output")
+        );
     }
 
     fn frame(header: &str, payload: &[u8]) -> Vec<u8> {
@@ -623,10 +812,75 @@ mod tests {
         }
     }
 
+    fn djvu_tile_frame(stride: u32, format: &str, bytes: usize) -> Vec<u8> {
+        let header = format!(
+            r#"{{"type":"djvu-tile","generation":2,"x":4,"y":6,"width":2,"height":1,"stride":{stride},"format":"{format}","present":true,"counters":{{"epoch":1,"componentReads":3,"decodes":1,"retainedBytes":90}},"bytes":{bytes}}}"#
+        );
+        frame(&header, &[9; 8][..bytes.min(8)])
+    }
+
+    #[test]
+    fn reads_djvu_replies() {
+        let stream = [
+            frame(
+                r#"{"type":"opened","djvu":{"epoch":2,"pageCount":2,"docType":"indirect","pages":[{"width":640,"height":480,"dpi":100},null]},"bytes":0}"#,
+                b"",
+            ),
+            djvu_tile_frame(8, "rgba8", 8),
+            frame(r#"{"type":"released","bytes":0}"#, b""),
+            frame(r#"{"type":"opened","bytes":0}"#, b""),
+        ]
+        .concat();
+        let mut reader = stream.as_slice();
+        let Reply::DjvuOpened(document) = read_reply(&mut reader).unwrap() else {
+            panic!("a DjVu document")
+        };
+        assert_eq!((document.epoch, document.page_count), (2, 2));
+        assert_eq!(document.pages[0].as_ref().unwrap().dpi, 100);
+        assert!(document.pages[1].is_none());
+        let Reply::DjvuTile(tile) = read_reply(&mut reader).unwrap() else {
+            panic!("a DjVu tile")
+        };
+        assert_eq!(
+            (tile.generation, tile.rect, tile.present),
+            (2, [4, 6, 2, 1], true)
+        );
+        assert_eq!(tile.counters.decodes, 1);
+        assert_eq!(tile.pixels, vec![9; 8]);
+        assert!(matches!(read_reply(&mut reader), Ok(Reply::Released)));
+        assert!(matches!(read_reply(&mut reader), Ok(Reply::Opened)));
+    }
+
+    #[test]
+    fn rejects_a_djvu_reply_the_engine_cannot_send() {
+        for stream in [
+            djvu_tile_frame(12, "rgba8", 8),
+            djvu_tile_frame(8, "rgb8", 8),
+            djvu_tile_frame(8, "rgba8", 7),
+        ] {
+            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            assert!(error.message.ends_with("payload bytes"), "{error}");
+        }
+        for document in [
+            r#"{"epoch":1,"pageCount":2,"docType":"single","pages":[{"width":1,"height":1,"dpi":1}]}"#,
+            r#"{"epoch":1,"pageCount":1,"docType":"single","pages":[{"width":0,"height":1,"dpi":1}]}"#,
+        ] {
+            let stream = frame(
+                &format!(r#"{{"type":"opened","djvu":{document},"bytes":0}}"#),
+                b"",
+            );
+            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            assert_eq!(
+                error,
+                Error::new("protocol", "inconsistent DjVu page sizes")
+            );
+        }
+    }
+
     #[test]
     fn reports_an_engine_error() {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
-        let error = parse_reply(&reply[..]).unwrap_err();
+        let error = parse_reply(&reply[..]).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
     }
 }

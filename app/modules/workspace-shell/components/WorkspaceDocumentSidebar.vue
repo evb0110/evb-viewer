@@ -1,6 +1,7 @@
 <template>
     <PdfSidebar
         v-if="renderedSidebar === 'pdf'"
+        ref="pdfSidebar"
         :active-tab="sidebarTabs.effectiveTab.value"
         :available-tabs="sidebarTabs.availableTabs.value"
         v-model:search-query="search.searchQuery.value"
@@ -120,6 +121,8 @@ const { documentOpening, isOpen, isActive, isSourceResizing, pageLabels } = defi
 }>();
 
 const document = useDocumentContext();
+const pdfSidebar = useTemplateRef<InstanceType<typeof PdfSidebar>>('pdfSidebar');
+defineExpose({ openPageNumbering: () => pdfSidebar.value?.openPageNumbering() });
 const context = useDocumentViewContext();
 const {
     file,

@@ -39,9 +39,11 @@
                         v-for="group in advancedOptionGroups"
                         :key="group.id"
                         class="print-option-group"
+                        role="group"
+                        :aria-label="group.label"
                         :class="group.columnClass"
                     >
-                        <p class="print-caption">
+                        <p class="print-option-title">
                             {{ group.label }}
                         </p>
                         <div class="print-option-list">
@@ -56,7 +58,7 @@
                                 v-for="option in group.options"
                                 :key="option.value"
                                 color="neutral"
-                                variant="outline"
+                                variant="ghost"
                                 :aria-pressed="option.selected"
                                 :class="optionButtonClass"
                                 @click="option.select"
@@ -69,6 +71,7 @@
 
                 <p
                     :id="summaryId"
+                    aria-live="polite"
                     class="print-caption print-summary"
                     :class="{ 'is-error': rangeError }"
                 >
@@ -79,9 +82,12 @@
                     {{ t('print.systemDialogHint') }}
                 </p>
 
-                <p class="print-caption print-status">
-                    {{ status || '\u00A0' }}
-                </p>
+                <p
+                    v-if="status"
+                    role="status"
+                    class="print-caption print-status"
+                    >{{ status }}</p
+                >
             </div>
         </template>
 
@@ -89,7 +95,7 @@
             <AppButton
                 v-if="!isCompactViewport"
                 color="neutral"
-                variant="outline"
+                variant="ghost"
                 :label="t('common.cancel')"
                 @click="open = false"
             />
@@ -374,6 +380,8 @@ whenever(open, () => {
 .print-options {
     display: grid;
     gap: var(--app-space-12xl);
+    padding-block: var(--app-space-12xl);
+    border-block: var(--app-hairline-height) solid var(--app-border);
 }
 
 @media (width >= 40rem) {
@@ -393,9 +401,16 @@ whenever(open, () => {
     min-width: 0;
 }
 
+.print-option-title {
+    margin: 0;
+    color: var(--app-text-highlighted);
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-semibold);
+}
+
 .print-option-list {
     display: grid;
-    gap: var(--app-space-3xl);
+    gap: var(--app-space-3xs);
 }
 
 .print-option {
@@ -403,6 +418,17 @@ whenever(open, () => {
     min-width: 0;
     overflow-wrap: anywhere;
     text-align: start;
+    font-size: var(--app-text-size-body-sm);
+}
+
+@media not (forced-colors: active) {
+    .print-option.app-choice-toggle[aria-pressed='true']:enabled {
+        color: var(--app-primary);
+        background: var(--app-control-active-bg);
+        box-shadow: inset var(--app-drop-indicator-height) 0 var(--app-primary);
+        font-weight: var(--app-font-weight-semibold);
+        outline-color: var(--app-primary);
+    }
 }
 
 .print-option.is-compact {
@@ -416,6 +442,11 @@ whenever(open, () => {
     line-height: var(--app-line-height-xs);
 }
 
+.print-summary {
+    font-size: var(--app-text-size-body-sm);
+    color: var(--app-text);
+}
+
 .print-caption.is-error {
     color: var(--app-error);
 }
@@ -427,7 +458,7 @@ whenever(open, () => {
 }
 
 .print-status {
-    min-height: var(--app-control-icon-md);
+    color: var(--app-primary);
 }
 
 .print-submit {

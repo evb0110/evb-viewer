@@ -38,6 +38,9 @@ use std::collections::BTreeMap;
 
 mod analysis;
 mod cc;
+#[cfg(test)]
+pub(crate) mod coder;
+#[cfg(not(test))]
 mod coder;
 mod dict;
 mod direct;

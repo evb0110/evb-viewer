@@ -62,7 +62,7 @@
 
 <script setup lang="ts">
 import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
-import { COMPACT_ANNOTATION_TOOLS } from '@app/modules/workspace-shell/composables/compactAnnotationTools';
+import { ANNOTATION_MENU_TOOLS } from '@app/utils/annotationMenuTools';
 import type { TAnnotationTool } from '@app/types/annotations';
 import type { TCompactMode } from '@app/modules/workspace-shell/composables/useCompactModeState';
 const { tool } = defineProps<{
@@ -81,7 +81,7 @@ const emit = defineEmits<{
     'update:review-pane': [pane: 'page' | 'text'];
 }>();
 const { t } = useTypedI18n();
-const selectedTool = computed(() => COMPACT_ANNOTATION_TOOLS.find((entry) => entry.tool === tool));
+const selectedTool = computed(() => ANNOTATION_MENU_TOOLS.find((entry) => entry.tool === tool));
 const toolLabel = computed(() => t(selectedTool.value?.label ?? 'mobile.annotate'));
 const toolIcon = computed(() => selectedTool.value?.icon ?? 'i-ph-pen-nib');
 const reviewChoices = computed(() => [

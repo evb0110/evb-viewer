@@ -532,7 +532,7 @@ describe('browser Scan Cleanup workspace', () => {
                 });
                 await settleActiveOpen(page);
                 await page.getByRole('button', { name: 'More tools' }).tap();
-                await page.getByRole('menuitem', { name: 'Scan cleanup' }).tap();
+                await page.getByRole('menuitem', { name: 'Clean up scan…' }).tap();
                 const surface = page.locator('.scan-cleanup-surface');
                 await surface.waitFor();
                 await expect.poll(() => page.getByRole('main', { name: 'Scan cleanup', exact: true }).count()).toBe(1);
@@ -1473,7 +1473,7 @@ describe('browser Scan Cleanup workspace', () => {
                 expect(sourceRef).toBeTruthy();
 
                 await page.getByRole('button', { name: 'More tools' }).tap();
-                await page.getByRole('menuitem', { name: 'Scan cleanup', exact: true }).tap();
+                await page.getByRole('menuitem', { name: 'Clean up scan…', exact: true }).tap();
                 await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
                 await expect
                     .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 90_000 })

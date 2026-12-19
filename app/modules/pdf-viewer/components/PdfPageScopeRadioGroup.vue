@@ -70,10 +70,10 @@ const { isCompactViewport } = useCompactViewport();
 
 .page-scope-radio {
     --app-radio-fieldset-gap: var(--app-space-3xl);
-    --app-radio-legend-margin: 0 0 var(--app-space-3xs);
-    --app-radio-legend-color: var(--app-text-muted);
-    --app-radio-legend-size: var(--app-font-size-xs);
-    --app-radio-legend-weight: 400;
+    --app-radio-legend-margin: 0 0 var(--app-space-3xl);
+    --app-radio-legend-color: var(--app-text-highlighted);
+    --app-radio-legend-size: var(--app-text-size-body);
+    --app-radio-legend-weight: var(--app-font-weight-semibold);
     --app-radio-legend-line-height: var(--app-line-height-xs);
     --app-radio-item-align: center;
     --app-radio-label-weight: 400;

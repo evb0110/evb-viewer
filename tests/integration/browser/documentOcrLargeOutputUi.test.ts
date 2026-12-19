@@ -42,15 +42,12 @@ describe('browser OCR output admission', () => {
             });
             await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
             for (const repeat of [false, true]) {
-                await page
-                    .getByRole('button', {
-                        name: 'OCR',
-                        exact: true,
-                    })
-                    .click();
+                await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+                await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
                 const dialog = page.getByRole('dialog');
                 if (repeat) {
-                    await dialog.getByText('Recognize scanned text again', { exact: true }).click();
+                    await dialog.getByRole('combobox', { name: 'Existing text', exact: true }).click();
+                    await page.getByRole('option', { name: 'Replace existing OCR', exact: true }).click();
                 }
                 const priorCompleteToasts = await page.evaluate(
                     () =>
@@ -58,7 +55,7 @@ describe('browser OCR output admission', () => {
                             node.textContent?.includes('OCR complete - PDF is now searchable'),
                         ).length,
                 );
-                await dialog.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u }).click();
+                await dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
                 await dialog.waitFor({ state: 'hidden' });
                 await page.waitForFunction(
                     (minToasts: number) => {

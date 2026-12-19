@@ -145,25 +145,22 @@ export async function openWorkspace(page: Page, source: Parameters<typeof openPd
 
 export async function showWorkspace(page: Page) {
     await page.locator('.page_container[data-page="1"] canvas').first().waitFor();
-    expect(
-        await page
-            .getByRole('button', {
-                name: 'OCR',
-                exact: true,
-            })
-            .count(),
-        'OCR is unavailable in this context',
-    ).toBe(0);
-    await showScanCleanupSurface(page);
+    await showScanCleanupSurface(page, true);
 }
 
-export async function showScanCleanupSurface(page: Page) {
-    const trigger = page.locator('#editor-global-toolbar-host').getByRole('button', {
-        name: 'Scan cleanup',
-        exact: true,
-    });
+export async function showScanCleanupSurface(page: Page, expectOcrUnavailable = false) {
+    const trigger = page.locator('#editor-global-toolbar-host').getByRole('button', { name: 'Scan & OCR', exact: true });
     await trigger.waitFor({ timeout: 15_000 });
     await trigger.click();
+    const cleanup = page.getByRole('menuitem', { name: 'Clean up scan…', exact: true });
+    await cleanup.waitFor();
+    if (expectOcrUnavailable) {
+        expect(
+            await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).count(),
+            'OCR is unavailable in this context',
+        ).toBe(0);
+    }
+    await cleanup.click();
     await page.locator('.scan-cleanup-surface').waitFor();
 }
 

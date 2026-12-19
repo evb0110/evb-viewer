@@ -12,9 +12,10 @@ describe('readerCommandSurface', () => {
             ocr: true,
             scanCleanup: false,
         });
-        expect(isReaderCommandInline(browserSurface, 'ocr')).toBe(true);
+        expect(isReaderCommandInMenu(browserSurface, 'ocr')).toBe(true);
+        expect(isReaderCommandInline(browserSurface, 'ocr')).toBe(false);
         expect(isReaderCommandInline(browserSurface, 'scan-cleanup')).toBe(false);
         expect(isReaderCommandInMenu(browserSurface, 'scan-cleanup')).toBe(false);
-        expect(isReaderCommandInline(DESKTOP_EDITOR_READER_COMMAND_SURFACE, 'scan-cleanup')).toBe(true);
+        expect(isReaderCommandInMenu(DESKTOP_EDITOR_READER_COMMAND_SURFACE, 'scan-cleanup')).toBe(true);
     });
 });

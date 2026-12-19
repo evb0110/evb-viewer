@@ -23,12 +23,14 @@ import { getActiveWorkspaceWorkingCopyPath, readDocumentBytes } from '@tests/e2e
 import { createStickyNoteWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 import {
+    clickVisibleToolbarButton,
     openDocumentSidebarTab,
     openPdfInApp,
     saveViaVisibleToolbar,
     waitForViewerInteractive,
     waitForWorkspaceHistorySettled,
 } from '@tests/e2e/electron/helpers/viewerCore';
+import { setOcrLanguageSelected } from '@tests/e2e/electron/helpers/ocrLanguages';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
 import { callWorkspaceCommand, waitForWorkspaceToolbarIdle } from '@tests/e2e/electron/helpers/workspaceExpose';
@@ -148,19 +150,7 @@ async function startOcrAndWaitForComplete(page: Page, startLabels: string | stri
 }
 
 async function completeOcrFromMenu(page: Page) {
-    await clickVisibleButton(page, '.editor-global-toolbar-shell', 'More tools');
-    const ocrItem = await page.waitForFunction(
-        () =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-                (item) =>
-                    item.textContent?.trim() === 'OCR' &&
-                    !item.hasAttribute('data-disabled') &&
-                    item.getAttribute('aria-disabled') !== 'true' &&
-                    item.checkVisibility(),
-            ),
-        { timeout: 30_000 },
-    );
-    await clickAsUser(page, ocrItem.asElement() as ElementHandle<HTMLElement>);
+    await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
     await page.waitForSelector('[role="dialog"]', { visible: true });
     await startOcrAndWaitForComplete(page);
 }
@@ -263,40 +253,19 @@ async function createBlankScanUnderHiddenTextFixturePdf(filename: string) {
     return filePath;
 }
 
-/** Toggles one language chip in the OCR dialog and waits until its checkbox reflects `expectedChecked`. */
-async function toggleOcrLanguageChip(page: Page, code: string, expectedChecked: boolean) {
-    const toggle = await page.waitForFunction(
-        (languageCode: string) => {
-            const checkbox = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] [data-slot="item"]'))
-                .find((item) => item.querySelector('.chip-code')?.textContent?.trim() === languageCode && item.checkVisibility())
-                ?.querySelector<HTMLButtonElement>('[role="checkbox"]');
-            return checkbox && !checkbox.disabled ? checkbox : null;
-        },
-        { timeout: 30_000 },
-        code,
-    );
-    await clickAsUser(page, toggle.asElement() as ElementHandle<HTMLButtonElement>);
-    await waitForFunctionInPage(
-        page,
-        (languageCode: string, checked: string) =>
-            Array.from(document.querySelectorAll('[role="dialog"] [data-slot="item"]')).some(
-                (item) =>
-                    item.querySelector('.chip-code')?.textContent?.trim() === languageCode &&
-                    item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === checked,
-            ),
-        { timeout: 10_000 },
-        code,
-        expectedChecked ? 'true' : 'false',
-    );
+async function expectAllPagesSelected(page: Page, count: number) {
+    const pages = '[role="dialog"] [role="combobox"][aria-label="Pages"]';
+    await page.waitForSelector(pages, { visible: true, timeout: 30_000 });
+    expect(await page.$eval(pages, (control) => control.textContent?.trim())).toBe(`All ${count} pages`);
 }
 
-/** Promotes a secondary selected language chip to Primary via its one-click promote button. */
-async function promoteOcrLanguageChip(page: Page, code: string) {
+/** Promotes a secondary selected language to Primary via its one-click promote button. */
+async function promoteOcrLanguage(page: Page, code: string) {
     const promoteButton = await page.waitForFunction(
         (languageCode: string) =>
             document
                 .querySelector<HTMLElement>(`[role="dialog"] [data-language-code="${languageCode}"]`)
-                ?.querySelector<HTMLButtonElement>('.chip-promote-button'),
+                ?.querySelector<HTMLButtonElement>('.language-promote'),
         { timeout: 10_000 },
         code,
     );
@@ -310,48 +279,36 @@ async function promoteOcrLanguageChip(page: Page, code: string) {
     );
 }
 
-/** Asserts that `document.activeElement` is the checkbox toggle button of the given language chip. */
-async function expectFocusedOcrLanguageChip(page: Page, code: string) {
-    await expect
-        .poll(
-            () =>
-                page.evaluate((languageCode: string) => {
-                    const expected = document.querySelector<HTMLButtonElement>(
-                        `[role="dialog"] [data-language-code="${languageCode}"] .language-chip-toggle`,
-                    );
-                    return expected !== null && document.activeElement === expected;
-                }, code),
-            { timeout: 5_000 },
-        )
-        .toBe(true);
+async function expectLanguageSearchFocused(page: Page) {
+    await page.waitForSelector('[role="dialog"] .language-search input:focus', { visible: true, timeout: 5_000 });
 }
 
-/** Asserts that no language chip overflows horizontally and every visible promote button fits within its chip and dialog. */
-async function expectOcrLanguageChipsWithinBounds(page: Page) {
+/** Asserts that no language row overflows horizontally and every visible promote button fits within its row and dialog. */
+async function expectOcrLanguageRowsWithinBounds(page: Page) {
     const layoutReport = await page.$eval('[role="dialog"]', (dialog) => {
         const dialogRect = dialog.getBoundingClientRect();
-        const chips = Array.from(dialog.querySelectorAll<HTMLElement>('.language-chip')).filter((chip) => chip.checkVisibility());
-        const overflowingChips = chips
-            .filter((chip) => chip.scrollWidth > chip.clientWidth)
-            .map((chip) => ({
-                code: chip.getAttribute('data-language-code'),
-                scrollWidth: chip.scrollWidth,
-                clientWidth: chip.clientWidth,
+        const rows = Array.from(dialog.querySelectorAll<HTMLElement>('[data-language-code]')).filter((row) => row.checkVisibility());
+        const overflowingRows = rows
+            .filter((row) => row.scrollWidth > row.clientWidth)
+            .map((row) => ({
+                code: row.getAttribute('data-language-code'),
+                scrollWidth: row.scrollWidth,
+                clientWidth: row.clientWidth,
             }));
-        const promoteButtons = chips.flatMap((chip) => {
-            const button = chip.querySelector<HTMLButtonElement>('.chip-promote-button');
+        const promoteButtons = rows.flatMap((row) => {
+            const button = row.querySelector<HTMLButtonElement>('.language-promote');
             if (!button || !button.checkVisibility()) {
                 return [];
             }
-            const chipRect = chip.getBoundingClientRect();
+            const rowRect = row.getBoundingClientRect();
             const buttonRect = button.getBoundingClientRect();
-            const fitsChip =
+            const fitsRow =
                 buttonRect.width > 0 &&
                 buttonRect.height > 0 &&
-                buttonRect.left >= chipRect.left - 0.5 &&
-                buttonRect.right <= chipRect.right + 0.5 &&
-                buttonRect.top >= chipRect.top - 0.5 &&
-                buttonRect.bottom <= chipRect.bottom + 0.5;
+                buttonRect.left >= rowRect.left - 0.5 &&
+                buttonRect.right <= rowRect.right + 0.5 &&
+                buttonRect.top >= rowRect.top - 0.5 &&
+                buttonRect.bottom <= rowRect.bottom + 0.5;
             const fitsDialog =
                 buttonRect.left >= dialogRect.left - 0.5 &&
                 buttonRect.right <= dialogRect.right + 0.5 &&
@@ -359,25 +316,25 @@ async function expectOcrLanguageChipsWithinBounds(page: Page) {
                 buttonRect.bottom <= dialogRect.bottom + 0.5;
             return [
                 {
-                    code: chip.getAttribute('data-language-code'),
-                    fitsChip,
+                    code: row.getAttribute('data-language-code'),
+                    fitsRow,
                     fitsDialog,
                 },
             ];
         });
         return {
-            chipCount: chips.length,
-            overflowingChips,
+            rowCount: rows.length,
+            overflowingRows,
             promoteButtons,
         };
     });
-    expect(layoutReport.chipCount).toBeGreaterThan(0);
-    expect(layoutReport.overflowingChips).toEqual([]);
+    expect(layoutReport.rowCount).toBeGreaterThan(0);
+    expect(layoutReport.overflowingRows).toEqual([]);
     expect(layoutReport.promoteButtons.length).toBeGreaterThan(0);
     for (const button of layoutReport.promoteButtons) {
         expect(button).toEqual({
             code: button.code,
-            fitsChip: true,
+            fitsRow: true,
             fitsDialog: true,
         });
     }
@@ -498,15 +455,8 @@ describe('Electron E2E - OCR journey', () => {
         await writeFile(join(evidence, 'before-ocr.pdf'), await readDocumentBytes(session.page, workingPath));
 
         async function startAllPagesOcr(page: Page) {
-            await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-            const allPages = await page.waitForFunction(
-                () =>
-                    Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] label')).find(
-                        (label) => label.textContent?.trim() === 'All pages (6)' && label.checkVisibility(),
-                    ),
-                { timeout: 30_000 },
-            );
-            await clickAsUser(page, allPages.asElement() as ElementHandle<HTMLElement>);
+            await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
+            await expectAllPagesSelected(page, 6);
             await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
         }
 
@@ -721,15 +671,7 @@ describe('Electron E2E - OCR journey', () => {
         for (const title of ['Remote', 'Launch', 'Named']) {
             await waitForBookmarkRow(page, title);
         }
-        await clickVisibleButton(page, '.editor-global-toolbar-shell', 'More tools');
-        const item = await page.waitForFunction(() =>
-            Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
-                (item) => item.textContent?.trim() === 'OCR' && item.checkVisibility(),
-            ),
-        );
-        await clickAsUser(page, item.asElement() as ElementHandle<HTMLElement>);
-        await page.waitForSelector('[role="dialog"]', { visible: true });
-        await startOcrAndWaitForComplete(page);
+        await completeOcrFromMenu(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         expect(await readIntent()).toEqual(expected);
         const saved = await PDFDocument.load(await readFile(sourcePath));
@@ -879,23 +821,13 @@ describe('Electron E2E - OCR journey', () => {
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
 
-        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
         await page.waitForSelector('[role="dialog"]', { visible: true });
         // The user changes nothing: the whole document and a fresh recognition are the defaults.
-        // Each checked option by its accessible name: aria-label, the element
-        // aria-labelledby points to, or the option's <label for>.
-        const checkedOptions = await page.$$eval('[role="dialog"] [role="radio"][aria-checked="true"]', (radios) =>
-            radios.map((radio) => {
-                const labelledBy = radio.getAttribute('aria-labelledby');
-                return (
-                    radio.getAttribute('aria-label') ??
-                    (labelledBy ? document.getElementById(labelledBy)?.textContent?.trim() : undefined) ??
-                    document.querySelector(`label[for="${CSS.escape(radio.id)}"]`)?.textContent?.trim() ??
-                    ''
-                );
-            }),
-        );
-        expect(checkedOptions).toEqual(expect.arrayContaining(['All pages (3)', 'Recognize scanned text again']));
+        await expectAllPagesSelected(page, 3);
+        expect(
+            await page.$eval('[role="dialog"] [role="combobox"][aria-label="Existing text"]', (control) => control.textContent?.trim()),
+        ).toBe('Replace existing OCR');
         // Preserving a page's own text is the outcome asked for, not a failure.
         await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000);
@@ -927,7 +859,7 @@ describe('Electron E2E - OCR journey', () => {
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
 
-        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
         await page.waitForSelector('[role="dialog"]', { visible: true });
         await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
@@ -953,13 +885,12 @@ describe('Electron E2E - OCR journey', () => {
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
 
-        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
         await page.waitForSelector('[role="dialog"]', { visible: true });
         // The default replaces every hidden reading, another app's included.
-        const checkedOptions = await page.$$eval('[role="dialog"] [role="radio"][aria-checked="true"]', (radios) =>
-            radios.map((radio) => radio.getAttribute('aria-label') ?? ''),
-        );
-        expect(checkedOptions).toContain('Recognize scanned text again');
+        expect(
+            await page.$eval('[role="dialog"] [role="combobox"][aria-label="Existing text"]', (control) => control.textContent?.trim()),
+        ).toBe('Replace existing OCR');
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
         await page.waitForSelector('[role="dialog"]', { hidden: true });
         // A blank scan settles to a warning activity row; clicking Details opens the exact diagnostic.
@@ -991,16 +922,9 @@ describe('Electron E2E - OCR journey', () => {
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
 
-        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
         await page.waitForSelector('[role="dialog"]', { visible: true });
-        const allPagesOption = await page.waitForFunction(
-            () =>
-                Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] label')).find(
-                    (label) => label.textContent?.trim() === 'All pages (4)' && label.checkVisibility(),
-                ),
-            { timeout: 30_000 },
-        );
-        await clickAsUser(page, allPagesOption.asElement() as ElementHandle<HTMLElement>);
+        await expectAllPagesSelected(page, 4);
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
         await page.waitForSelector('[role="dialog"]', { hidden: true });
         await page.waitForSelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-cancel', {
@@ -1074,7 +998,7 @@ describe('Electron E2E - OCR journey', () => {
         expect(await page.$$eval('[role="dialog"]', (dialogs) => dialogs.some((dialog) => (dialog as HTMLElement).checkVisibility()))).toBe(
             false,
         );
-        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+        await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
         await page.waitForSelector('xpath///*[@role="dialog"]//button[normalize-space()="Start OCR" and not(@disabled)]', {
             visible: true,
         });
@@ -1097,33 +1021,34 @@ describe('Electron E2E - OCR journey', () => {
             await waitForViewerInteractive(page, 90_000);
             await session.command('windowResize', [1440, 900]);
 
-            await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
+            await clickVisibleToolbarButton(page, 'Recognize text (OCR)…');
             await page.waitForSelector('[role="dialog"]', { visible: true });
+            await clickAsUser(page, '[role="dialog"] .language-summary');
             await page.waitForSelector('[role="dialog"] [data-language-code="eng"]', { visible: true, timeout: 30_000 });
 
             // Initially 1 language (English) is selected as Primary and the multi-language note is hidden.
             expect(
-                await page.$eval('[role="dialog"] [data-language-code="eng"]', (chip) => ({
-                    primary: chip.getAttribute('data-primary'),
-                    badge: chip.querySelector('.chip-primary-badge')?.textContent?.trim() ?? null,
+                await page.$eval('[role="dialog"] [data-language-code="eng"]', (row) => ({
+                    primary: row.getAttribute('data-primary'),
+                    badge: row.querySelector('.language-primary')?.textContent?.trim() ?? null,
                 })),
             ).toEqual({ primary: 'true', badge: 'Primary' });
             expect(await page.$('[role="dialog"] .language-multilingual-note')).toBeNull();
 
-            // Select Hebrew, Ancient Greek, and Russian (4 languages total) and verify real DOM focus follows selection.
-            await toggleOcrLanguageChip(page, 'heb', true);
-            await expectFocusedOcrLanguageChip(page, 'heb');
-            await toggleOcrLanguageChip(page, 'grc', true);
-            await toggleOcrLanguageChip(page, 'rus', true);
-            await expectFocusedOcrLanguageChip(page, 'rus');
+            // Select Hebrew, Ancient Greek, and Russian (4 languages total) and verify focus returns to search for the next choice.
+            await setOcrLanguageSelected(page, 'heb', true);
+            await expectLanguageSearchFocused(page);
+            await setOcrLanguageSelected(page, 'grc', true);
+            await setOcrLanguageSelected(page, 'rus', true);
+            await expectLanguageSearchFocused(page);
 
-            // Non-blocking note appears, counter reads 4 of 4, and a 5th unselected chip is disabled.
+            // Non-blocking note appears, counter reads 4 of 4, and a 5th language is disabled.
             await page.waitForSelector('[role="dialog"] .language-multilingual-note[role="note"]', { visible: true });
             const pickerStateAtCap = await page.$eval('[role="dialog"]', (dialog) => ({
                 count: dialog.querySelector('.language-selection-count')?.textContent?.trim() ?? '',
                 note: dialog.querySelector('.language-multilingual-note')?.textContent?.trim() ?? '',
                 deuDisabled: dialog.querySelector<HTMLButtonElement>('[data-language-code="deu"] [role="checkbox"]')?.disabled ?? false,
-                selectedCodes: Array.from(dialog.querySelectorAll('[data-slot="item"].is-selected')).map((item) =>
+                selectedCodes: Array.from(dialog.querySelectorAll('.language-selected')).map((item) =>
                     item.getAttribute('data-language-code'),
                 ),
             }));
@@ -1132,13 +1057,13 @@ describe('Electron E2E - OCR journey', () => {
             expect(pickerStateAtCap.note).toContain('writing system');
             expect(pickerStateAtCap.deuDisabled).toBe(true);
             expect(pickerStateAtCap.selectedCodes).toEqual(['eng', 'heb', 'grc', 'rus']);
-            await expectOcrLanguageChipsWithinBounds(page);
+            await expectOcrLanguageRowsWithinBounds(page);
 
             // One-click promote Hebrew to Primary, then promote English back to Primary (preserving remaining order and focus).
-            await promoteOcrLanguageChip(page, 'heb');
-            await expectFocusedOcrLanguageChip(page, 'heb');
+            await promoteOcrLanguage(page, 'heb');
+            await expectLanguageSearchFocused(page);
             expect(
-                await page.$$eval('[role="dialog"] [data-slot="item"].is-selected', (items) =>
+                await page.$$eval('[role="dialog"] .language-selected', (items) =>
                     items.map((item) => ({
                         code: item.getAttribute('data-language-code'),
                         primary: item.getAttribute('data-primary') === 'true',
@@ -1150,16 +1075,19 @@ describe('Electron E2E - OCR journey', () => {
                 { code: 'grc', primary: false },
                 { code: 'rus', primary: false },
             ]);
-            await expectOcrLanguageChipsWithinBounds(page);
-            await promoteOcrLanguageChip(page, 'eng');
-            await expectFocusedOcrLanguageChip(page, 'eng');
+            await expectOcrLanguageRowsWithinBounds(page);
+            await promoteOcrLanguage(page, 'eng');
+            await expectLanguageSearchFocused(page);
             expect(
-                await page.$$eval('[role="dialog"] [data-slot="item"].is-selected', (items) =>
+                await page.$$eval('[role="dialog"] .language-selected', (items) =>
                     items.map((item) => item.getAttribute('data-language-code')),
                 ),
             ).toEqual(['eng', 'heb', 'grc', 'rus']);
 
-            await startOcrAndWaitForComplete(page, ['Start OCR', 'Download and start OCR']);
+            await clickVisibleButton(page, '[role="dialog"]', 'Done');
+            await page.waitForSelector('[role="dialog"] .language-summary:focus', { visible: true, timeout: 5_000 });
+            expect(await page.$eval('[role="dialog"] .language-summary', (summary) => summary.textContent)).toContain('English + 3');
+            await startOcrAndWaitForComplete(page, ['Start OCR', 'Download & start OCR']);
 
             // Verify rendered .text-layer contains recognized words across all 4 scripts.
             await waitForFunctionInPage(

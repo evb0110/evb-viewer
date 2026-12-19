@@ -186,17 +186,17 @@ describe('browser OCR preprocessing', () => {
                     buffer: pdf,
                 });
                 await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
-                await page
-                    .getByRole('button', {
-                        name: 'OCR',
-                        exact: true,
-                    })
-                    .click();
+                await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+                await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
                 const dialog = page.getByRole('dialog');
-                const preprocessing = dialog.getByRole('group', { name: /^Preprocessing/u });
-                await preprocessing.getByText(mode, { exact: true }).click();
-                await expect.poll(() => preprocessing.getByRole('radio', { name: mode }).isChecked()).toBe(true);
-                await dialog.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u }).click();
+                await dialog.locator('.recognition-toggle').click();
+                const preprocessing = dialog.getByRole('combobox', { name: 'Preprocessing', exact: true });
+                await preprocessing.click();
+                await page.getByRole('option', { name: mode, exact: true }).click();
+                await expect.poll(() => preprocessing.innerText()).toBe(mode);
+                await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+                expect((await dialog.locator('.recognition-toggle').innerText()).includes('Clean scan')).toBe(mode === 'Clean scan');
+                await dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
                 await dialog.waitFor({ state: 'hidden' });
                 await page.waitForFunction(
                     () => {

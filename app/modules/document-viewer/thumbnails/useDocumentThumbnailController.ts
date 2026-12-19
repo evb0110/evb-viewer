@@ -35,6 +35,9 @@ import {
 } from '@app/modules/document-viewer/thumbnails/documentThumbnailViewport';
 
 const MIN_CSS_WIDTH = 96;
+// Reader rows put the page next to its metadata. The same width drives the
+// visible frame, the virtual stride and the thumbnail provider's demand.
+const INLINE_FRAME_SHARE = 0.38;
 const CURRENT_NEIGHBOR_COUNT = 2;
 const MANUAL_SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 /**
@@ -92,6 +95,7 @@ export function placeDocumentThumbnailRailsWithin(container: HTMLElement) {
 
 interface IUseDocumentThumbnailControllerOptions {
     currentPage: Ref<number>;
+    inlineLabels: boolean;
     /** Defers distant first/middle/last slot-shape sampling on low-tier hosts until opening page paint settles. */
     deferSlotShapeSampling?: Ref<boolean> | undefined;
     isActive: Ref<boolean>;
@@ -180,10 +184,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         renderWidth: MIN_CSS_WIDTH,
     });
     interface ICachedRailStyleMetrics {
-        readonly rootPaddingTop: number;
+        readonly containerVerticalInset: number;
         readonly containerHorizontalInset: number;
         readonly thumbnailHorizontalInset: number;
         readonly itemChromeHeight: number;
+        readonly minimumRowHeight: number;
         readonly hasMeasuredItem: boolean;
         readonly itemMetricsKey: unknown;
         readonly uiScale: string;
@@ -193,6 +198,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         readonly scrollTop: number;
         readonly clientHeight: number;
         readonly segmentIndex: number;
+    }
+
+    interface IThumbnailContentBox {
+        readonly contentWidth: number;
+        readonly contentHeight: number;
     }
 
     let scheduledFrame: number | null = null;
@@ -573,24 +583,25 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             hasMeasuredRenderedItem = true;
             measuredItemMetricsKey = currentMetricsKey;
             const frame = item.querySelector<HTMLElement>('[data-document-thumbnail-frame]')?.getBoundingClientRect();
-            const row = item.getBoundingClientRect();
-            const inset =
-                frame && row
-                    ? {
-                          x: Math.round((frame.left - row.left) * outputScale.value) / outputScale.value,
-                          y: Math.round((frame.top - row.top) * outputScale.value) / outputScale.value,
-                      }
-                    : null;
-            if (inset && (inset.x !== slotFrameInset.value.x || inset.y !== slotFrameInset.value.y)) {
-                slotFrameInset.value = inset;
+            if (frame) {
+                const row = item.getBoundingClientRect();
+                const inlineStart =
+                    options.inlineLabels && itemStyle?.direction === 'rtl' ? row.right - frame.right : frame.left - row.left;
+                const scale = outputScale.value;
+                const x = Math.round(inlineStart * scale) / scale;
+                const y = Math.round((frame.top - row.top) * scale) / scale;
+                if (x !== slotFrameInset.value.x || y !== slotFrameInset.value.y) {
+                    slotFrameInset.value = { x, y };
+                }
             }
         }
         rootPaddingTop = nextRootPaddingTop;
         cachedStyleMetrics = {
-            rootPaddingTop: nextRootPaddingTop,
+            containerVerticalInset: nextRootPaddingTop + (Number.parseFloat(rootStyle.paddingBottom) || 0),
             containerHorizontalInset,
             thumbnailHorizontalInset,
             itemChromeHeight: nextChromeHeight,
+            minimumRowHeight: options.inlineLabels && itemStyle ? Number.parseFloat(itemStyle.minHeight) || 0 : 0,
             hasMeasuredItem: Boolean(item),
             itemMetricsKey: currentMetricsKey,
             uiScale,
@@ -598,15 +609,20 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         return cachedStyleMetrics;
     }
 
-    function measureCssWidth(root: HTMLElement, observedContentWidth?: number) {
-        const metrics = ensureStaticStyleMetrics(root);
-        if (observedContentWidth !== undefined && Number.isFinite(observedContentWidth) && observedContentWidth > 0) {
-            return Math.max(MIN_CSS_WIDTH, Math.floor(observedContentWidth - metrics.thumbnailHorizontalInset));
-        }
-        if (root.clientWidth <= 0) {
+    function measureCssWidth(root: HTMLElement, metrics: ICachedRailStyleMetrics, aspectRatio: number, observed?: IThumbnailContentBox) {
+        const width = observed?.contentWidth ?? root.clientWidth - metrics.containerHorizontalInset;
+        if (width <= 0) {
             return null;
         }
-        return Math.max(MIN_CSS_WIDTH, Math.floor(root.clientWidth - metrics.containerHorizontalInset - metrics.thumbnailHorizontalInset));
+        const available = width - metrics.thumbnailHorizontalInset;
+        if (!options.inlineLabels) {
+            return Math.max(MIN_CSS_WIDTH, Math.floor(available));
+        }
+        // A wide, short reader rail still needs to show a whole page row
+        // after the selection actions open. Size the slot and stride together.
+        const height = observed?.contentHeight ?? root.clientHeight - metrics.containerVerticalInset;
+        const widthForHeight = (Math.max(height, metrics.minimumRowHeight) - metrics.itemChromeHeight) / aspectRatio;
+        return Math.max(1, Math.floor(Math.min(available * INLINE_FRAME_SHARE, widthForHeight)));
     }
 
     function measureItemChromeHeight(item: HTMLElement) {
@@ -616,7 +632,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         }
 
         return resolveThumbnailItemChromeHeightFromStyles({
-            labelHeight: label.getBoundingClientRect().height,
+            labelHeight: options.inlineLabels ? 0 : label.getBoundingClientRect().height,
             thumbnailStyle: getComputedStyle(item),
         });
     }
@@ -637,6 +653,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         layout.reset({
             aspectRatio: nextAspectRatio,
             itemChromeHeight: nextItemChromeHeight,
+            minimumRowHeight: cachedStyleMetrics?.minimumRowHeight ?? 0,
             pageCount: options.source.value?.pageCount ?? 0,
             renderWidth: nextWidth,
         });
@@ -647,16 +664,10 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         return true;
     }
 
-    function measureViewport(observed?: { contentWidth?: number; contentHeight?: number }) {
+    function measureViewport(observed?: IThumbnailContentBox) {
         const root = options.scrollRoot.value;
-        const measuredClientWidth =
-            observed?.contentWidth !== undefined && Number.isFinite(observed.contentWidth)
-                ? observed.contentWidth
-                : (root?.clientWidth ?? 0);
-        const measuredClientHeight =
-            observed?.contentHeight !== undefined && Number.isFinite(observed.contentHeight)
-                ? observed.contentHeight
-                : (root?.clientHeight ?? 0);
+        const measuredClientWidth = observed?.contentWidth ?? root?.clientWidth ?? 0;
+        const measuredClientHeight = observed?.contentHeight ?? root?.clientHeight ?? 0;
         if (measuredClientHeight > 0) {
             cachedViewportHeight = measuredClientHeight;
         } else if (!root) {
@@ -675,7 +686,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         let geometryChanged = false;
         if (root && nextVisible) {
             const metrics = ensureStaticStyleMetrics(root);
-            const measuredWidth = measureCssWidth(root, observed?.contentWidth);
+            const measuredWidth = measureCssWidth(root, metrics, layout.slotAspectRatio, observed);
             if (measuredWidth !== null) {
                 geometryChanged = updateLayoutGeometry(
                     measuredWidth,
@@ -1033,7 +1044,10 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 viewport !== null &&
                 bounds.bottom > viewport.scrollTop &&
                 bounds.top < viewport.scrollTop + viewport.clientHeight;
-            updateLayoutGeometry(cssWidth.value, itemChromeHeight.value, aspectRatio, !followPage);
+            const width =
+                root && options.inlineLabels && isVisible.value ? measureCssWidth(root, ensureStaticStyleMetrics(root), aspectRatio) : null;
+            updateLayoutGeometry(width ?? cssWidth.value, itemChromeHeight.value, aspectRatio, !followPage);
+            scheduleRefresh();
             if (followPage) {
                 void revealPage(page, { force: true });
             }
@@ -1129,6 +1143,8 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             return null;
         }
         const stride = layout.stride;
+        const frameHeight = cssWidth.value * layout.slotAspectRatio;
+        const frameTop = options.inlineLabels ? (layout.getPageHeight(1) - frameHeight) / 2 : slotFrameInset.value.y;
         const clientHeight = cachedViewportHeight > 0 ? cachedViewportHeight : root.clientHeight;
         const cover = clientHeight + 3 * stride;
         const steps = Math.floor((getActiveScrollSegment().height - cover + stride) / stride);
@@ -1136,12 +1152,12 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             ? null
             : {
                   '--document-thumbnail-slot-cover': `${String(cover)}px`,
-                  '--document-thumbnail-slot-height': `${String(cssWidth.value * layout.slotAspectRatio)}px`,
+                  '--document-thumbnail-slot-height': `${String(frameHeight)}px`,
                   '--document-thumbnail-slot-steps': String(steps),
                   '--document-thumbnail-slot-stride': `${String(stride)}px`,
                   '--document-thumbnail-slot-width': `${String(cssWidth.value)}px`,
                   '--document-thumbnail-slot-x': `${String(slotFrameInset.value.x)}px`,
-                  '--document-thumbnail-slot-y': `${String(slotFrameInset.value.y)}px`,
+                  '--document-thumbnail-slot-y': `${String(frameTop)}px`,
               };
     });
 
@@ -1396,6 +1412,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
     return {
         activeScrollSegmentIndex,
         contentHeight,
+        cssWidth,
         handleKeyDown,
         handlePointerDown,
         handleScroll,

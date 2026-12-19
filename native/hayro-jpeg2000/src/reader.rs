@@ -154,11 +154,6 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline]
-    pub(crate) fn peak_bits_with_stuffing(&mut self, bit_size: u8) -> Option<u32> {
-        self.clone().read_bits_with_stuffing(bit_size)
-    }
-
-    #[inline]
     pub(crate) fn read_marker(&mut self) -> Result<u8> {
         if self.peek_byte().ok_or(MarkerError::Invalid)? != 0xFF {
             bail!(MarkerError::Invalid);

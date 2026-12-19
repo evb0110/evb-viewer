@@ -347,7 +347,7 @@ function mountSettingsRoot(retained = false) {
     for (const name of ['DevOnly', 'ClientOnly']) {
         app.component(name, passthrough);
     }
-    for (const name of ['AppIcon', 'AppButton', 'NuxtLink', 'AppAlert', 'AppBadge']) {
+    for (const name of ['AppIcon', 'AppButton', 'NuxtLink', 'AppAlert', 'AppBadge', 'AppSearchInput']) {
         app.component(name, { render: () => h('span') });
     }
     app.component('AppFormField', FormFieldStub);

@@ -7,7 +7,7 @@ use super::*;
 ///
 /// Emits a ZP bit at each "free" decision point (where neither `low >= cutoff`
 /// nor `high < cutoff`).  Forced decisions traverse the tree without emitting.
-pub(super) fn encode_num(zp: &mut ZpEncoder, ctx: &mut NumContext, low: i32, high: i32, val: i32) {
+pub(crate) fn encode_num(zp: &mut ZpEncoder, ctx: &mut NumContext, low: i32, high: i32, val: i32) {
     let mut low = low;
     let mut high = high;
     let mut val_inner = val;
@@ -32,7 +32,7 @@ pub(super) fn encode_num(zp: &mut ZpEncoder, ctx: &mut NumContext, low: i32, hig
             } else {
                 ctx.get_left(node)
             };
-            zp.encode_bit(&mut ctx.ctx[node], bit);
+            zp.encode_bit(&mut ctx.nodes[node].ctx, bit);
             node = child;
             bit
         } else {
@@ -97,7 +97,7 @@ pub(super) fn encode_num(zp: &mut ZpEncoder, ctx: &mut NumContext, low: i32, hig
 /// above the image and 4 zero columns to the right of each row.  This eliminates
 /// all per-pixel bounds checking and bit-manipulation in the inner loop.
 #[allow(unsafe_code)]
-pub(super) fn encode_bitmap_direct(zp: &mut ZpEncoder, ctx: &mut [u8], bm: &Bitmap) {
+pub(crate) fn encode_bitmap_direct(zp: &mut ZpEncoder, ctx: &mut [u8], bm: &Bitmap) {
     debug_assert_eq!(ctx.len(), 1024);
     let w = bm.width as usize;
     let h = bm.height as usize;
@@ -223,7 +223,7 @@ fn white_run(cur: &[u8], p1: &[u8], p2: &[u8], col: usize, w: usize) -> usize {
 /// Both `cbm` and `mbm` are [`Bitmap`]s in top-down storage; the closures
 /// below translate Jbm row indices back into top-down `get` calls.
 ///
-pub(super) fn encode_bitmap_ref(zp: &mut ZpEncoder, ctx: &mut [u8], cbm: &Bitmap, mbm: &Bitmap) {
+pub(crate) fn encode_bitmap_ref(zp: &mut ZpEncoder, ctx: &mut [u8], cbm: &Bitmap, mbm: &Bitmap) {
     debug_assert_eq!(ctx.len(), 2048);
     let cw = cbm.width as i32;
     let ch = cbm.height as i32;

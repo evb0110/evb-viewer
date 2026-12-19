@@ -760,7 +760,7 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 
 .annotation-property-number:hover {
-    border-color: var(--app-control-active-hover-border);
+    border-color: var(--app-primary);
 }
 
 .annotation-property-number:focus-visible {
@@ -793,8 +793,9 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 
 .annotation-style-editor-idle-label {
-    font-size: var(--app-text-size-meta);
-    line-height: 1.25;
+    font-size: var(--app-sidebar-row-font-size);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
 }
 
 .style-row {
@@ -869,7 +870,7 @@ function applyDrawStyle(style: TDrawStyle) {
 
 .swatch {
     border: 1px solid color-mix(in oklab, var(--app-pdf-color-swatch-border) 45%, transparent);
-    border-radius: var(--app-radius-xs);
+    border-radius: var(--app-control-radius);
     display: block;
     width: 100%;
     aspect-ratio: 1;
@@ -906,9 +907,9 @@ function applyDrawStyle(style: TDrawStyle) {
 
 .style-step-button {
     flex: 0 0 var(--app-annotation-action-size);
-    border: 1px solid var(--app-border);
+    border: var(--app-hairline-height) solid transparent;
     border-radius: var(--app-control-radius);
-    background: var(--app-bg);
+    background: var(--app-bg-muted);
     color: var(--app-text);
     width: var(--app-annotation-action-size);
     height: var(--app-annotation-action-size);
@@ -918,8 +919,8 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 
 .style-step-button:hover:not(:disabled) {
-    background: var(--app-sidebar-control-hover-bg);
-    border-color: var(--app-control-active-hover-border);
+    background: var(--app-control-active-hover-bg);
+    color: var(--app-primary);
 }
 
 .style-step-button:disabled {
@@ -950,6 +951,19 @@ function applyDrawStyle(style: TDrawStyle) {
     .swatch-row {
         grid-template-columns: repeat(auto-fill, var(--app-annotation-color-control-size));
         gap: var(--app-space-sm);
+    }
+}
+
+@media (pointer: coarse) {
+    .swatch-row {
+        grid-template-columns: repeat(auto-fit, minmax(var(--app-compact-touch-target), 1fr));
+        gap: var(--app-space-sm);
+    }
+
+    .swatch {
+        aspect-ratio: auto;
+        height: var(--app-compact-touch-target);
+        border: var(--app-space-lg) solid var(--app-sidebar-bg);
     }
 }
 

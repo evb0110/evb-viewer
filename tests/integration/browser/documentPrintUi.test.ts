@@ -130,7 +130,7 @@ describe('browser document lifecycle UI', () => {
             poster.drawRectangle({ x: 0, y: 0, width: 984, height: 48, color: rgb(0, 0, 1) });
             await openPdfFromChooser(page, { name: 'poster.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
             await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
-            await page.getByRole('button', { name: 'Menu', exact: true }).click();
+            await page.getByRole('button', { name: 'File', exact: true }).click();
             await page.getByRole('menuitem', { name: /^Print Current Page/u }).click();
             const red = [255, 0, 0, 255];
             const blue = [0, 0, 255, 255];
@@ -549,7 +549,7 @@ describe('browser document lifecycle UI', () => {
                 };
 
                 // 1. Menu Print Current Page -> original 360x240 geometry with RC ink
-                await page.getByRole('button', { name: 'Menu', exact: true }).click();
+                await page.getByRole('button', { name: 'File', exact: true }).click();
                 await page.getByRole('menuitem', { name: /^Print Current Page/u }).click();
                 const menuCurrent = await readSheets();
                 expect(menuCurrent).toHaveLength(1);

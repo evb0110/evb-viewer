@@ -32,7 +32,7 @@ describe('scan cleanup completion Save As', () => {
             const { page } = session;
             await waitForPdfLoaded(page, 90_000);
             await waitForViewerInteractive(page, 90_000);
-            await clickVisibleToolbarButton(page, 'Scan cleanup');
+            await clickVisibleToolbarButton(page, 'Clean up scan…');
             await page.waitForSelector('.scan-cleanup-surface', {
                 timeout: 10_000,
                 visible: true,

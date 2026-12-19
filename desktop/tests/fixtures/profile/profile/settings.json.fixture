@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "authorName": "Synthetic Author",
+  "theme": "light",
+  "locale": "en",
+  "defaultZoomPreset": "fit-width",
+  "defaultViewMode": "single",
+  "defaultContinuousScroll": true,
+  "rememberDocumentView": false,
+  "equalizePageWidths": false,
+  "defaultAnnotationColor": "#ffd400",
+  "uiScale": "auto",
+  "tabMemoryPolicy": "conservative",
+  "performanceMode": "auto",
+  "optimizePdfOnSaveAs": false,
+  "assistantPanelEnabled": false,
+  "agentMcpEnabled": false,
+  "clientDiagnosticsPreference": "unknown",
+  "usageCountEnabled": true
+}

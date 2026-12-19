@@ -15,6 +15,8 @@ Claude Code, Cursor, or any other MCP client can drive it too.
      cleaned and OCR'd right) once that image exists. -->
 ![The EVB Viewer workspace](docs/screenshot.png)
 
+[Workspace guide](docs/user/workspace.md) · [Formats and OCR languages](docs/user/formats-and-languages.md)
+
 ## Try it without installing
 
 [web.evb-viewer.com](https://web.evb-viewer.com) runs the same workspace in a

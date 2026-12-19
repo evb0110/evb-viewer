@@ -118,7 +118,7 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
 }
 
 .style-fill-well:hover {
-    border-color: var(--app-control-active-hover-border);
+    border-color: var(--app-primary);
 }
 
 .style-fill-well:has(.style-fill-input:focus-visible) {
@@ -183,7 +183,7 @@ function handleColorEvent(eventKind: 'input' | 'change', event: Event) {
 
 .style-action-button:hover {
     background: var(--app-sidebar-control-hover-bg);
-    border-color: var(--app-control-active-hover-border);
+    border-color: var(--app-primary);
     color: var(--app-text);
 }
 

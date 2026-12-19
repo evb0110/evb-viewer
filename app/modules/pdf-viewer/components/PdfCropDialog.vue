@@ -49,6 +49,8 @@
                                 :step="currentStep"
                                 :min="0"
                                 :format-options="displayNumberFormatOptions"
+                                :aria-invalid="!hasUsableMargins || undefined"
+                                :aria-describedby="hasUsableMargins ? undefined : marginsErrorId"
                                 :increment="false"
                                 :decrement="false"
                                 class="crop-margin-input"
@@ -57,6 +59,14 @@
                         </AppFormField>
                     </div>
                 </div>
+
+                <p
+                    v-if="!hasUsableMargins"
+                    :id="marginsErrorId"
+                    role="alert"
+                    class="crop-error"
+                    >{{ t('crop.invalidMargins') }}</p
+                >
 
                 <AppRadioGroup
                     :model-value="unit"
@@ -76,7 +86,18 @@
                     :items="scopeOptions"
                     :range-label="t('crop.scopeRange')"
                     :placeholder="t('crop.rangePlaceholder')"
+                    :invalid="rangeInvalid"
+                    :described-by="rangeInvalid ? rangeErrorId : undefined"
+                    @range-blur="rangeTouched = true"
                 />
+                <p
+                    v-if="rangeInvalid"
+                    :id="rangeErrorId"
+                    role="alert"
+                    class="crop-error"
+                >
+                    {{ t('crop.invalidRange', { total: totalPages }) }}
+                </p>
             </div>
         </template>
 
@@ -93,7 +114,7 @@
                 <AppButton
                     v-if="!isCompactViewport"
                     color="neutral"
-                    variant="outline"
+                    variant="ghost"
                     :label="t('common.cancel')"
                     @click="open = false"
                 />
@@ -241,13 +262,14 @@ function resolveRangeSelection() {
     return range ? createRangePageSelection(totalPages, range.startPage, range.endPage) : null;
 }
 
-const { scope, rangeInput, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection } = usePdfPageScopeSelection({
-    totalPages: () => totalPages,
-    currentPage: () => currentPage,
-    selectedPages: () => selectedPages,
-    selectedPageSelection: () => selectedPageSelection ?? null,
-    resolveRangeSelection,
-});
+const { scope, rangeInput, rangeTouched, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection } =
+    usePdfPageScopeSelection({
+        totalPages: () => totalPages,
+        currentPage: () => currentPage,
+        selectedPages: () => selectedPages,
+        selectedPageSelection: () => selectedPageSelection ?? null,
+        resolveRangeSelection,
+    });
 
 const scopeOptions = computed(() => {
     const options: Array<{
@@ -335,11 +357,15 @@ const previewPageStyle = computed(() => {
     return { aspectRatio: `${width} / ${height}` };
 });
 
-const isValid = computed(() => {
+const marginsErrorId = useId();
+const rangeErrorId = useId();
+const rangeInvalid = computed(() => scope.value === 'range' && rangeTouched.value && resolveRangeSelection() === null);
+const hasUsableMargins = computed(() => {
     const cropWidth = geometry.mediaBox.width - margins.left - margins.right;
     const cropHeight = geometry.mediaBox.height - margins.top - margins.bottom;
-    return cropWidth > 0 && cropHeight > 0 && pageSelectionCount(cropSelection.value) > 0;
+    return cropWidth > 0 && cropHeight > 0;
 });
+const isValid = computed(() => hasUsableMargins.value && pageSelectionCount(cropSelection.value) > 0);
 
 const cropSelection = computed<TPageSelection>(() => {
     return (
@@ -448,9 +474,21 @@ watch(
 
 .crop-margins-title {
     margin: 0 0 var(--app-space-3xs);
-    color: var(--app-text-muted);
-    font-size: var(--app-font-size-xs);
-    line-height: var(--app-line-height-xs);
+    color: var(--app-text-highlighted);
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-semibold);
+    line-height: var(--app-line-height-text);
+}
+
+.crop-error {
+    margin: 0;
+    color: var(--app-error);
+    font-size: var(--app-text-size-body-sm);
+}
+
+.crop-layout > .page-scope {
+    padding-block-start: var(--app-space-12xl);
+    border-block-start: var(--app-hairline-height) solid var(--app-border);
 }
 
 .crop-margin-field {
@@ -477,9 +515,9 @@ watch(
     --app-radio-fieldset-align: center;
     --app-radio-fieldset-gap: var(--app-space-sm) var(--app-space-9xl);
     --app-radio-legend-margin: 0;
-    --app-radio-legend-color: var(--app-text-muted);
-    --app-radio-legend-size: var(--app-font-size-xs);
-    --app-radio-legend-weight: 400;
+    --app-radio-legend-color: var(--app-text-highlighted);
+    --app-radio-legend-size: var(--app-text-size-body);
+    --app-radio-legend-weight: var(--app-font-weight-semibold);
     --app-radio-legend-line-height: var(--app-line-height-xs);
     --app-radio-item-align: center;
     --app-radio-wrapper-margin-start: var(--app-space-sm);
@@ -519,9 +557,8 @@ watch(
 
 .crop-preview-area {
     position: absolute;
-    background: var(--app-primary);
-    opacity: 0.15;
-    border: 1.5px solid var(--app-primary);
+    background: var(--app-accent-soft-bg);
+    border: var(--app-drop-indicator-height) solid var(--app-primary);
 }
 
 .crop-preview-current {

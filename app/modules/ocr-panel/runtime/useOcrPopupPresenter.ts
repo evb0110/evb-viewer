@@ -2,16 +2,12 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentCommitReceipt } from '@contracts/documentRevision';
 import type { IDebugLogEntry } from '@contracts/electronApiCommon';
 import type { TOcrProgressPhase } from '@contracts/electronApiOcr';
-import {
-    isLatinScriptOcrLanguage,
-    OCR_MAX_LANGUAGES_PER_PAGE,
-    validateOcrLanguageSelection,
-    type TOcrLanguageCode,
-} from '@contracts/ocrLanguages';
-import type { IOcrLanguage } from '@contracts/shared';
+import { isLatinScriptOcrLanguage, OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection } from '@contracts/ocrLanguages';
 import type { TTranslationKey } from '@i18n-app';
 import { useClipboard, useTimeoutFn } from '@vueuse/core';
 import type { MaybeRefOrGetter } from 'vue';
+import { useOcrPopupEditor } from '@app/modules/ocr-panel/runtime/useOcrPopupEditor';
+import { findOcrCustomRangeProblem } from '@app/utils/ocr/parsePageRange';
 import { useOcr } from '@app/composables/useOcr';
 import { useTypedI18n } from '@app/composables/useTypedI18n';
 import { parseAgentOcrRunOptions, type IAgentOcrRunOptions } from '@contracts/agentOcr';
@@ -28,7 +24,6 @@ import {
     OCR_LANGUAGE_NAME_KEYS,
     resolveOcrLanguageDisplayName,
     resolveOcrLanguageShortCode,
-    shouldShowOcrLanguageSearch,
     type TOcrLanguageModelDisplayState,
 } from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
 import {
@@ -36,10 +31,6 @@ import {
     findAgentOcrRunProblem,
     cloneOcrSettingsSnapshot,
     normalizeSelectedOcrLanguages,
-    promoteOcrPrimaryLanguage,
-    resolveOcrPageSegmentationModeFromSelectValue,
-    resolveOcrPageSegmentationSelectValue,
-    resolveQualityProfileSettings,
 } from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
 
 export {
@@ -48,12 +39,10 @@ export {
     OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES,
     resolveOcrLanguageDisplayName,
     resolveOcrLanguageShortCode,
-    shouldShowOcrLanguageSearch,
     type TOcrLanguageModelDisplayState,
 };
 
 type TOcrViewState = 'configure' | 'running' | 'applying' | 'results' | 'error';
-type TOcrSupersessionChoice = 'missing-only' | 'repeat';
 
 interface IOcrPopupCompletePayload extends IOcrSearchablePdfResult {
     sourceWorkingCopyPath: TDocumentRef;
@@ -167,7 +156,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     let isUiRunActive = false;
     let activeOcrCommitReceipt: TDocumentCommitReceipt | undefined;
     let activeAgentApplyCapture: ((promise: Promise<boolean>) => void) | undefined;
-    const languageSearchQueryModel = ref('');
 
     const { start: startCopyLogsStateReset, stop: stopCopyLogsStateReset } = useTimeoutFn(
         () => {
@@ -184,33 +172,7 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     /** The run holds the document from recognition through applying its searchable PDF. */
     const isActive = computed(() => progress.value.isRunning || pendingAppliedOcrRequestId.value !== null);
     const availableLanguageCodes = computed(() => new Set<string>(availableLanguages.value.map((language) => language.code)));
-    const selectedLanguagesModel = computed<TOcrLanguageCode[]>({
-        get: () => normalizeSelectedOcrLanguages(settings.value.selectedLanguages, availableLanguageCodes.value),
-        set: (selectedLanguages) => {
-            settings.value = {
-                ...settings.value,
-                selectedLanguages: normalizeSelectedOcrLanguages(selectedLanguages, availableLanguageCodes.value),
-            };
-        },
-    });
-    const maxLanguagesPerPage = OCR_MAX_LANGUAGES_PER_PAGE;
     const failedLanguageCodes = computed(() => findFailedOcrLanguageCodes(availableLanguages.value, error.value));
-    const languagePickerItems = computed(() =>
-        buildOcrLanguagePickerItems(
-            availableLanguages.value,
-            selectedLanguagesModel.value,
-            locale.value,
-            languageSearchQueryModel.value,
-            failedLanguageCodes.value,
-            (code) => t(OCR_LANGUAGE_NAME_KEYS[code], undefined),
-        ),
-    );
-    const languagePickerGroups = computed(() =>
-        (['selected', 'installed', 'missing', 'unavailable'] as const).map((group) => ({
-            key: group,
-            items: languagePickerItems.value.filter((item) => item.group === group),
-        })),
-    );
     const languageInventoryState = computed(() => {
         // A refresh keeps the already-loaded inventory on screen so reopening
         // the popup does not collapse the picker to a loading placeholder.
@@ -222,9 +184,8 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         }
         return 'loading' as const;
     });
-    const showLanguageSearch = computed(() => shouldShowOcrLanguageSearch(availableLanguages.value.length));
     const hasLanguageDownloadFailure = computed(() => failedLanguageCodes.value.size > 0);
-    function settingModel<K extends 'pageRange' | 'customRange' | 'preprocessingMode'>(key: K) {
+    function settingModel<K extends 'pageRange' | 'customRange' | 'supersessionPolicy'>(key: K) {
         return computed({
             get: () => settings.value[key],
             set: (value: IOcrSettings[K]) => {
@@ -234,55 +195,29 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     }
     const pageRangeModel = settingModel('pageRange');
     const customRangeModel = settingModel('customRange');
-    const preprocessingModeModel = settingModel('preprocessingMode');
-    const supersessionChoiceModel = computed<TOcrSupersessionChoice>({
-        get: () => (settings.value.supersessionPolicy === 'missing-only' ? 'missing-only' : 'repeat'),
-        set: (choice) => {
-            settings.value = {
-                ...settings.value,
-                supersessionPolicy: choice === 'missing-only' ? 'missing-only' : 'replace-all',
-            };
-        },
-    });
-    const replaceOnlyEvbModel = computed<boolean, boolean | 'indeterminate'>({
-        get: () => settings.value.supersessionPolicy === 'replace-evb',
-        set: (onlyEvb) => {
-            settings.value = {
-                ...settings.value,
-                supersessionPolicy: onlyEvb === true ? 'replace-evb' : 'replace-all',
-            };
-        },
-    });
-    const hasMultipleSelectedLanguages = computed(() => selectedLanguagesModel.value.length > 1);
+    const supersessionPolicyModel = settingModel('supersessionPolicy');
+    const customRangeInvalid = computed(
+        () => settings.value.pageRange === 'custom' && findOcrCustomRangeProblem(settings.value.customRange, totalPages.value) !== null,
+    );
     const hasSelectedAvailableLanguage = computed(
         () =>
             settings.value.selectedLanguages.length >= 1 &&
             settings.value.selectedLanguages.length <= OCR_MAX_LANGUAGES_PER_PAGE &&
             settings.value.selectedLanguages.every((code) => availableLanguageCodes.value.has(code)),
     );
-    const stateByCode = computed(
-        () => new Map<string, IOcrLanguage['modelState']>(availableLanguages.value.map((language) => [language.code, language.modelState])),
-    );
-    const earlyPrintStateByCode = computed(
-        () =>
-            new Map<string, IOcrLanguage['earlyPrintModelState']>(
-                availableLanguages.value.map((language) => [language.code, language.earlyPrintModelState]),
-            ),
-    );
-    // A run in Latin-script languages only also fetches the early-print models
-    // (`getEarlyPrintModelCodes`), so it downloads when any of those is missing.
-    const hasSelectedLanguageDownload = computed(() => {
+    // A language pack includes its early-print data for Latin-script-only runs.
+    const languageDownloadCount = computed(() => {
         const selected = settings.value.selectedLanguages;
-        const needsLanguageModel = selected.some((code) => {
-            const state = stateByCode.value.get(code);
-            return state === 'missing' || failedLanguageCodes.value.has(code);
-        });
-        const needsEarlyPrintModels =
-            selected.length > 0 &&
-            selected.every(isLatinScriptOcrLanguage) &&
-            selected.some((code) => earlyPrintStateByCode.value.get(code) === 'missing');
-        return needsLanguageModel || needsEarlyPrintModels;
+        const needsEarlyPrint = selected.every(isLatinScriptOcrLanguage);
+        return availableLanguages.value.filter(
+            (language) =>
+                selected.includes(language.code) &&
+                (language.modelState === 'missing' ||
+                    failedLanguageCodes.value.has(language.code) ||
+                    (needsEarlyPrint && language.earlyPrintModelState === 'missing')),
+        ).length;
     });
+    const hasSelectedLanguageDownload = computed(() => languageDownloadCount.value > 0);
     const canRunOcr = computed(
         () => !toValue(context.busy) && !progress.value.isRunning && hasSelectedAvailableLanguage.value && Boolean(workingCopyPath.value),
     );
@@ -339,35 +274,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         }
         return t('ocr.copyLogs');
     });
-    function toggleLanguageSelection(code: TOcrLanguageCode) {
-        if (isRunSettingsLocked.value) {
-            return;
-        }
-        const current = selectedLanguagesModel.value;
-        if (current.includes(code)) {
-            if (current.length <= 1) {
-                return;
-            }
-            selectedLanguagesModel.value = current.filter((entry) => entry !== code);
-            return;
-        }
-        if (current.length >= OCR_MAX_LANGUAGES_PER_PAGE || !availableLanguageCodes.value.has(code)) {
-            return;
-        }
-        selectedLanguagesModel.value = [...current, code];
-    }
-
-    function promotePrimaryLanguage(code: TOcrLanguageCode) {
-        if (isRunSettingsLocked.value) {
-            return;
-        }
-        const current = selectedLanguagesModel.value;
-        if (!current.includes(code) || current[0] === code) {
-            return;
-        }
-        selectedLanguagesModel.value = promoteOcrPrimaryLanguage(current, code);
-    }
-
     // Keep existing draft multi-language selections usable once inventory is known:
     // defer truncation until available codes arrive so unavailable earlier entries
     // do not drop a usable later entry, and fall back to a default if none remain.
@@ -391,33 +297,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     }
 
     watch([availableLanguages, () => settings.value.selectedLanguages], normalizeDraftSelectedLanguages, { immediate: true });
-    const pageSegmentationModeSelectValue = computed({
-        get: () => resolveOcrPageSegmentationSelectValue(settings.value.pageSegmentationMode),
-        set: (value: string) => {
-            settings.value = {
-                ...settings.value,
-                pageSegmentationMode: resolveOcrPageSegmentationModeFromSelectValue(value),
-            };
-        },
-    });
-
-    // A changed profile carries its preprocessing default along; a locked run keeps its settings.
-    function replaceSettings(nextSettings: IOcrSettings) {
-        const previousProfile = settings.value.qualityProfile;
-        settings.value =
-            isRunSettingsLocked.value || nextSettings.qualityProfile === previousProfile
-                ? nextSettings
-                : resolveQualityProfileSettings(nextSettings, nextSettings.qualityProfile, previousProfile);
-    }
-    const qualityProfileModel = computed({
-        get: () => settings.value.qualityProfile,
-        set: (qualityProfile: IOcrSettings['qualityProfile']) =>
-            replaceSettings({
-                ...settings.value,
-                qualityProfile,
-            }),
-    });
-
     function createAgentOcrSnapshot() {
         const activeSettingsSnapshot = cloneOcrSettingsSnapshot(activeRunSettings.value);
         const draftSettingsSnapshot = cloneOcrSettingsSnapshot(settings.value);
@@ -761,11 +640,16 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             },
             { immediate: true },
         );
+        const canStart = computed(
+            () => !toValue(view.disabled) && canRunOcr.value && !customRangeInvalid.value && languageInventoryState.value === 'ready',
+        );
         function handleStartOcrFromDialog() {
-            if (handleRunOcr()) {
+            if (canStart.value && handleRunOcr()) {
                 isOpen.value = false;
             }
         }
+        const editor = useOcrPopupEditor({ settings, availableLanguages, availableLanguageCodes, failedLanguageCodes, locked: isActive });
+        watch([isOpen, isActive, workingCopyPath], () => editor.closeEditor());
         const effectiveError = computed(() => error.value ?? toValue(view.externalError) ?? null);
         const hasResultWarning = computed(() => hasResults.value && effectiveError.value !== null);
         return {
@@ -776,25 +660,15 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             copyLogsTooltip,
             progressStatusText,
             applyingStatusText,
-            languageSearchQueryModel,
-            languagePickerItems,
-            languagePickerGroups,
+            ...editor,
             languageInventoryState,
-            hasMultipleSelectedLanguages,
-            maxLanguagesPerPage,
+            languageDownloadCount,
             hasSelectedLanguageDownload,
-            showLanguageSearch,
             hasLanguageDownloadFailure,
             pageRangeModel,
             customRangeModel,
-            preprocessingModeModel,
-            supersessionChoiceModel,
-            replaceOnlyEvbModel,
-            selectedLanguagesModel,
-            toggleLanguageSelection,
-            promotePrimaryLanguage,
-            pageSegmentationModeSelectValue,
-            qualityProfileModel,
+            customRangeInvalid,
+            supersessionPolicyModel,
             handleCopyLogs,
             handleRunOcr: handleStartOcrFromDialog,
             handleCancel,
@@ -803,7 +677,7 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             effectiveError,
             hasResultWarning,
             resultStatusText: computed(() => (hasResultWarning.value ? t('ocr.partialComplete') : t('ocr.complete'))),
-            canRunOcr: computed(() => !toValue(view.disabled) && canRunOcr.value),
+            canRunOcr: canStart,
             viewState: computed<TOcrViewState>(() => {
                 if (progress.value.isRunning) {
                     return 'running';
@@ -938,3 +812,4 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
 };
 
 export type TOcrPopupPresenter = ReturnType<typeof useOcrPopupPresenter>;
+export type TOcrPopupView = ReturnType<TOcrPopupPresenter['createViewState']>;

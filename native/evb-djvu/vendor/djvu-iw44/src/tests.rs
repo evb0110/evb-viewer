@@ -1711,3 +1711,409 @@ fn crcb_half_page_matches_ddjvu() {
         assert_eq!(banded.data, whole.data, "banded, keep {keep}");
     }
 }
+
+// ---- Self-contained SIMD kernel bit-identity tests --------------------------
+
+/// Exhaustively verify `y_row_to_gray8_with_avx2` against scalar across all
+/// 65,536 `i16` values and odd/edge/wide widths for both color and grayscale modes.
+#[test]
+fn simd_y_row_to_gray8_matches_scalar_all_i16_and_widths() {
+    let all_i16: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+    for is_color in [false, true] {
+        let mut want = vec![0u8; all_i16.len()];
+        super::y_row_to_gray8_scalar(&all_i16, &mut want, is_color);
+
+        let mut got = vec![0u8; all_i16.len()];
+        super::y_row_to_gray8_with_avx2(&all_i16, &mut got, is_color, false);
+        assert_eq!(
+            got, want,
+            "gray8 SIMD mismatch on exhaustive i16 (is_color={is_color}, avx2=false)"
+        );
+
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if std::is_x86_feature_detected!("avx2") {
+            let mut got_avx2 = vec![0u8; all_i16.len()];
+            super::y_row_to_gray8_with_avx2(&all_i16, &mut got_avx2, is_color, true);
+            assert_eq!(
+                got_avx2, want,
+                "gray8 AVX2 mismatch on exhaustive i16 (is_color={is_color})"
+            );
+        }
+
+        for &w in &[
+            0usize, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 100,
+        ] {
+            let slice = &all_i16[32700..32700 + w];
+            let mut w_out = vec![0u8; w];
+            let mut g_out = vec![0u8; w];
+            super::y_row_to_gray8_scalar(slice, &mut w_out, is_color);
+            super::y_row_to_gray8_with_avx2(slice, &mut g_out, is_color, false);
+            assert_eq!(
+                g_out, w_out,
+                "gray8 mismatch at width={w} is_color={is_color}"
+            );
+
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            if std::is_x86_feature_detected!("avx2") {
+                let mut g_avx2 = vec![0u8; w];
+                super::y_row_to_gray8_with_avx2(slice, &mut g_avx2, is_color, true);
+                assert_eq!(
+                    g_avx2, w_out,
+                    "gray8 AVX2 mismatch at width={w} is_color={is_color}"
+                );
+            }
+        }
+    }
+}
+
+/// Exhaustively verify `y_row_to_gray_rgba_with_avx2` against scalar across all
+/// 65,536 `i16` values and odd/edge/wide widths.
+#[test]
+fn simd_y_row_to_gray_rgba_matches_scalar_all_i16_and_widths() {
+    let all_i16: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+    let mut want = vec![0u8; all_i16.len() * 4];
+    super::y_row_to_gray_rgba_scalar(&all_i16, &mut want);
+
+    let mut got = vec![0u8; all_i16.len() * 4];
+    super::y_row_to_gray_rgba_with_avx2(&all_i16, &mut got, false);
+    assert_eq!(got, want, "gray_rgba SIMD mismatch on exhaustive i16");
+
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if std::is_x86_feature_detected!("avx2") {
+        let mut got_avx2 = vec![0u8; all_i16.len() * 4];
+        super::y_row_to_gray_rgba_with_avx2(&all_i16, &mut got_avx2, true);
+        assert_eq!(got_avx2, want, "gray_rgba AVX2 mismatch on exhaustive i16");
+    }
+
+    for &w in &[
+        0usize, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 63, 64, 65, 100,
+    ] {
+        let slice = &all_i16[32700..32700 + w];
+        let mut w_out = vec![0u8; w * 4];
+        let mut g_out = vec![0u8; w * 4];
+        super::y_row_to_gray_rgba_scalar(slice, &mut w_out);
+        super::y_row_to_gray_rgba_with_avx2(slice, &mut g_out, false);
+        assert_eq!(g_out, w_out, "gray_rgba mismatch at width={w}");
+
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if std::is_x86_feature_detected!("avx2") {
+            let mut g_avx2 = vec![0u8; w * 4];
+            super::y_row_to_gray_rgba_with_avx2(slice, &mut g_avx2, true);
+            assert_eq!(g_avx2, w_out, "gray_rgba AVX2 mismatch at width={w}");
+        }
+    }
+}
+
+/// Verify the allocation-free row-banded column pass matches scalar and
+/// DjVuLibre's `reference_filter_bv` across band boundaries (heights up to 520)
+/// and scales s=1,2,4,8,16.
+#[test]
+fn simd_col_pass_matches_scalar_and_reference_across_band_boundaries() {
+    let mut seed = 0x1357_9bdf_u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        ((seed % 4001) as i32 - 2000) as i16
+    };
+    let sizes: [(usize, usize); 14] = [
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (7, 5),
+        (8, 6),
+        (9, 7),
+        (17, 16),
+        (33, 33),
+        (65, 255),
+        (64, 256),
+        (65, 257),
+        (70, 258),
+        (71, 259),
+        (100, 520),
+    ];
+    for &(w, h) in &sizes {
+        let stride = w.div_ceil(32) * 32;
+        let rows = h.div_ceil(32) * 32;
+        let data: Vec<i16> = (0..stride * rows).map(|_| next()).collect();
+        for &(s, sd) in &[(1usize, 0usize), (2, 1), (4, 2), (8, 3), (16, 4)] {
+            let mut simd = data.clone();
+            let mut scalar = data.clone();
+            let mut reference = data.clone();
+            super::col_pass_wide(&mut simd, w, h, stride, s, sd, s <= 4);
+            super::col_pass_wide(&mut scalar, w, h, stride, s, sd, false);
+            reference_filter_bv(
+                &mut reference,
+                0,
+                w as isize,
+                h as isize,
+                stride as isize,
+                s as isize,
+            );
+            assert_eq!(
+                simd, scalar,
+                "col_pass simd vs scalar mismatch at {w}x{h} s={s}"
+            );
+            for r in (0..h).step_by(s) {
+                for c in (0..w).step_by(s) {
+                    let idx = r * stride + c;
+                    assert_eq!(
+                        simd[idx], reference[idx],
+                        "col_pass vs reference_filter_bv mismatch at {w}x{h} s={s} ({r},{c})"
+                    );
+                }
+            }
+        }
+
+        // Also test full multi-scale inverse transform (including AVX2 dispatch on x86_64).
+        let mut ours = FlatPlane {
+            data: data.clone(),
+            stride,
+        };
+        inverse_wavelet_transform(&mut ours, w, h, 1);
+        let mut reference = data;
+        reference_backward(&mut reference, w, h, stride, 1);
+        for r in 0..h {
+            for c in 0..w {
+                let idx = r * stride + c;
+                assert_eq!(
+                    ours.data[idx], reference[idx],
+                    "full IDWT mismatch at {w}x{h} ({r},{c})"
+                );
+            }
+        }
+    }
+}
+
+/// Verify horizontal s=1 row pass SIMD implementations against scalar across
+/// every width 1..=100 plus wide boundary widths.
+#[test]
+fn simd_row_pass_s1_matches_scalar_all_widths() {
+    let mut seed = 0x2468_ace0_u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        ((seed % 4001) as i32 - 2000) as i16
+    };
+    let mut widths: Vec<usize> = (1..=100).collect();
+    widths.extend_from_slice(&[127, 128, 129, 255, 256, 257, 500]);
+    for &w in &widths {
+        let h = 4usize;
+        let stride = w.div_ceil(32) * 32;
+        let data: Vec<i16> = (0..stride * h).map(|_| next()).collect();
+
+        let mut scalar = data.clone();
+        super::row_pass_inner(&mut scalar, w, h, stride, 1, 0, false);
+
+        let mut simd = data.clone();
+        super::row_pass_inner(&mut simd, w, h, stride, 1, 0, true);
+        assert_eq!(
+            simd, scalar,
+            "row_pass_inner s=1 SIMD mismatch at width={w}"
+        );
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut sse2 = data.clone();
+            for row in 0..h {
+                #[allow(unsafe_code)]
+                unsafe {
+                    super::row_pass_sse2_s1_row(&mut sse2, row * stride, w);
+                }
+            }
+            assert_eq!(sse2, scalar, "row_pass_sse2_s1_row mismatch at width={w}");
+
+            #[cfg(feature = "std")]
+            if std::is_x86_feature_detected!("avx2") {
+                let mut avx2 = data.clone();
+                for row in 0..h {
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        super::row_pass_avx2_s1_row(&mut avx2, row * stride, w);
+                    }
+                }
+                assert_eq!(avx2, scalar, "row_pass_avx2_s1_row mismatch at width={w}");
+            }
+        }
+    }
+}
+
+/// Verify AArch64 NEON direct s=1 load/store (`load8s_s1_neon` / `store8s_s1_neon`)
+/// matches scalar sign-extension and truncating `as i16` semantics.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn simd_load8s_store8s_s1_neon_matches_scalar() {
+    let raw_i16: [i16; 8] = [-32768, -8192, -64, -1, 0, 63, 8191, 32767];
+    let buf: Vec<i16> = (0..64).map(|i| raw_i16[i % 8]).collect();
+    for off in 0..56 {
+        #[allow(unsafe_code)]
+        let got = unsafe { super::load8s_s1_neon(&buf, off) }.to_array();
+        let want: [i32; 8] = core::array::from_fn(|j| buf[off + j] as i32);
+        assert_eq!(got, want, "load8s_s1_neon mismatch at off={off}");
+    }
+
+    let raw_i32: [i32; 8] = [i32::MIN, -100_000, -32768, -1, 0, 32767, 100_000, i32::MAX];
+    for shift in 0..8 {
+        let input: [i32; 8] = core::array::from_fn(|j| raw_i32[(j + shift) % 8]);
+        let mut got = vec![0x5A5Ai16; 32];
+        let mut want = vec![0x5A5Ai16; 32];
+        #[allow(unsafe_code)]
+        unsafe {
+            super::store8s_s1_neon(&mut got, 8, wide::i32x8::from(input));
+        }
+        for j in 0..8 {
+            want[8 + j] = input[j] as i16;
+        }
+        assert_eq!(got, want, "store8s_s1_neon mismatch at shift={shift}");
+    }
+}
+
+/// Verify x86_64 SSE2 fused `i16` YCbCr→RGBA kernels (`ycbcr_sse2_raw` and
+/// `ycbcr_sse2_raw_half`) match scalar on odd/edge/wide widths.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn simd_ycbcr_sse2_matches_scalar() {
+    let raw_vals: [i16; 8] = [-32768, -8192, -64, -1, 0, 63, 8191, 32767];
+    for &w in &[1usize, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 48, 65, 96] {
+        let make_seq = |seed: usize, len: usize| -> Vec<i16> {
+            (0..len)
+                .map(|i| raw_vals[(i + seed) % raw_vals.len()])
+                .collect()
+        };
+        let y = make_seq(0, w);
+        let cb = make_seq(3, w);
+        let cr = make_seq(5, w);
+
+        let mut got = vec![0u8; w * 4];
+        #[allow(unsafe_code)]
+        unsafe {
+            super::ycbcr_sse2_raw(y.as_ptr(), cb.as_ptr(), cr.as_ptr(), got.as_mut_ptr(), w);
+        }
+        let mut want = vec![0u8; w * 4];
+        for col in 0..w {
+            let yn = normalize(y[col]);
+            let bn = normalize(cb[col]);
+            let rn = normalize(cr[col]);
+            let t2 = rn + (rn >> 1);
+            let t3 = yn + 128 - (bn >> 2);
+            want[col * 4] = (yn + 128 + t2).clamp(0, 255) as u8;
+            want[col * 4 + 1] = (t3 - (t2 >> 1)).clamp(0, 255) as u8;
+            want[col * 4 + 2] = (t3 + (bn << 1)).clamp(0, 255) as u8;
+            want[col * 4 + 3] = 255;
+        }
+        assert_eq!(got, want, "ycbcr_sse2_raw mismatch at width={w}");
+
+        let half = w.div_ceil(2);
+        let cb_half = make_seq(2, half);
+        let cr_half = make_seq(6, half);
+        let mut got_h = vec![0u8; w * 4];
+        #[allow(unsafe_code)]
+        unsafe {
+            super::ycbcr_sse2_raw_half(
+                y.as_ptr(),
+                cb_half.as_ptr(),
+                cr_half.as_ptr(),
+                got_h.as_mut_ptr(),
+                w,
+            );
+        }
+        let mut want_h = vec![0u8; w * 4];
+        ycbcr_raw_half_scalar(&y, &cb_half, &cr_half, &mut want_h);
+        assert_eq!(got_h, want_h, "ycbcr_sse2_raw_half mismatch at width={w}");
+    }
+}
+
+/// Verify WASM `simd128` preliminary flag kernels against scalar.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[test]
+fn simd_prelim_flags_simd128_matches_scalar() {
+    let test_vectors: &[[i16; 16]] = &[
+        [0; 16],
+        [
+            1, 0, -1, 0, 100, 0, -200, 0, 0, 1234, 0, -1234, 0, 32767, -32768, 0,
+        ],
+        [1; 16],
+        [-1; 16],
+    ];
+    for &coefs in test_vectors {
+        let mut b_simd = [0u8; 16];
+        #[allow(unsafe_code)]
+        let s_simd = unsafe { super::prelim_flags_bucket_simd128(&coefs, &mut b_simd) };
+        let mut b_scalar = [0u8; 16];
+        let s_scalar = super::prelim_flags_bucket_scalar(&coefs, &mut b_scalar);
+        assert_eq!(b_simd, b_scalar);
+        assert_eq!(s_simd, s_scalar);
+
+        let mut f_simd = [
+            super::ZERO,
+            super::UNK,
+            super::ACTIVE,
+            super::ZERO,
+            super::UNK,
+            super::ACTIVE,
+            super::ZERO,
+            super::UNK,
+            super::ACTIVE,
+            super::ZERO,
+            super::UNK,
+            super::ACTIVE,
+            super::ZERO,
+            super::UNK,
+            super::ACTIVE,
+            super::ZERO,
+        ];
+        let mut f_scalar = f_simd;
+        #[allow(unsafe_code)]
+        let bs_simd = unsafe { super::prelim_flags_band0_simd128(&coefs, &mut f_simd) };
+        let bs_scalar = super::band0_dispatch_scalar(&coefs, &mut f_scalar);
+        assert_eq!(f_simd, f_scalar);
+        assert_eq!(bs_simd, bs_scalar);
+    }
+}
+
+/// Verify sparse-block (`hi.is_empty()`) scatter fast path matches full
+/// zigzag-table scatter for `reconstruct(1/2/4/8)` and `reconstruct_window(1/2)`.
+#[test]
+fn simd_sparse_block_scatter_matches_full_zigzag() {
+    let mut sparse = PlaneDecoder::new(77, 69);
+    let mut dense = PlaneDecoder::new(77, 69);
+    for (idx, (sb, db)) in sparse
+        .blocks
+        .iter_mut()
+        .zip(dense.blocks.iter_mut())
+        .enumerate()
+    {
+        for k in 0..16 {
+            let v = if idx % 3 == 0 {
+                0
+            } else {
+                ((idx as i16 * 17 + k as i16 * 31) % 500) - 250
+            };
+            sb.lo[k] = v;
+            db.lo[k] = v;
+        }
+        // Force `dense` to take the non-empty `hi` scatter path with identical zeros.
+        db.hi = vec![0i16; 16];
+    }
+
+    for sub in [1usize, 2, 4, 8] {
+        let p_sparse = sparse.reconstruct(sub);
+        let p_dense = dense.reconstruct(sub);
+        assert_eq!(p_sparse.stride, p_dense.stride);
+        assert_eq!(
+            p_sparse.data, p_dense.data,
+            "reconstruct({sub}) sparse vs dense mismatch"
+        );
+    }
+
+    for sub in [1usize, 2] {
+        let w_sparse = sparse.reconstruct_window((0, 3), (0, 3), sub);
+        let w_dense = dense.reconstruct_window((0, 3), (0, 3), sub);
+        assert_eq!(w_sparse.stride, w_dense.stride);
+        assert_eq!(
+            w_sparse.data, w_dense.data,
+            "reconstruct_window({sub}) sparse vs dense mismatch"
+        );
+    }
+}

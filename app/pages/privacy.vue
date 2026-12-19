@@ -121,12 +121,16 @@ useHead(() => ({
 
 .privacy-brand {
     margin: 0 0 var(--app-space-3xl);
-    font-weight: 700;
+    font-weight: var(--app-font-weight-semibold);
+    color: var(--app-primary);
 }
 
 .privacy-document h1 {
     margin: 0;
+    font-family: var(--app-font-display);
+    font-weight: normal;
     font-size: var(--app-privacy-title-size);
+    text-wrap: balance;
     line-height: 1.1;
 }
 
@@ -148,7 +152,10 @@ useHead(() => ({
 
 .privacy-document h2 {
     margin: 0 0 var(--app-space-lg);
-    font-size: var(--app-icon-size-lg);
+    font-family: var(--app-font-display);
+    font-weight: normal;
+    font-size: var(--app-text-size-title-lg);
+    line-height: var(--app-line-height-text);
 }
 
 .privacy-document p {

@@ -13,7 +13,10 @@
 
         <template #body>
             <div class="app-updates-body">
-                <p class="app-updates-text">
+                <p
+                    class="app-updates-text"
+                    role="status"
+                >
                     {{ description }}
                 </p>
                 <AppProgressBar
@@ -29,14 +32,14 @@
                 <AppButton
                     :label="t('updates.deferAction')"
                     color="neutral"
-                    variant="outline"
+                    variant="ghost"
                     @click="handleDefer"
                 />
                 <AppButton
                     v-if="!systemInstaller"
                     :label="t('updates.skipAction')"
                     color="neutral"
-                    variant="outline"
+                    variant="ghost"
                     @click="handleSkip"
                 />
                 <AppButton

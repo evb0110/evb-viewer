@@ -44,9 +44,9 @@ pub(super) fn decode_image_with_pool(
     let mut comment_length_ctx = NumContext::new();
     let mut comment_octet_ctx = NumContext::new();
 
-    let mut direct_bitmap_ctx = [0u8; 1024];
-    let mut refinement_bitmap_ctx = [0u8; 2048];
-    let mut refinement_bitmap_ctx_p = [0x8000u16; 2048];
+    let mut direct_bitmap_ctx = [INIT_CTX_ENTRY; 1024];
+    let mut refinement_bitmap_ctx = [INIT_CTX_ENTRY; 2048];
+    let mut scratch = RowScratch::new();
     let mut total_sym_pixels = 0usize;
     let mut total_blit_pixels = 0usize;
 
@@ -157,7 +157,14 @@ pub(super) fn decode_image_with_pool(
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 let (x, y) =
                     decode_symbol_coords(&mut zp, &mut coord_ctx, &mut layout, bm.width, bm.height);
                 check_blit_budget(&bm, &mut total_blit_pixels)?;
@@ -170,7 +177,14 @@ pub(super) fn decode_image_with_pool(
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 dict.push(bm.crop_and_recycle(pool));
             }
 
@@ -179,7 +193,14 @@ pub(super) fn decode_image_with_pool(
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 let (x, y) =
                     decode_symbol_coords(&mut zp, &mut coord_ctx, &mut layout, bm.width, bm.height);
                 check_blit_budget(&bm, &mut total_blit_pixels)?;
@@ -212,11 +233,11 @@ pub(super) fn decode_image_with_pool(
                 let cbm = decode_bitmap_ref(
                     &mut zp,
                     &mut refinement_bitmap_ctx,
-                    &mut refinement_bitmap_ctx_p,
                     cbm_w,
                     cbm_h,
                     &dict[index],
                     pool,
+                    &mut scratch,
                 )?;
                 let (x, y) = decode_symbol_coords(
                     &mut zp,
@@ -255,11 +276,11 @@ pub(super) fn decode_image_with_pool(
                 let cbm = decode_bitmap_ref(
                     &mut zp,
                     &mut refinement_bitmap_ctx,
-                    &mut refinement_bitmap_ctx_p,
                     cbm_w,
                     cbm_h,
                     &dict[index],
                     pool,
+                    &mut scratch,
                 )?;
                 dict.push(cbm.crop_and_recycle(pool));
             }
@@ -289,11 +310,11 @@ pub(super) fn decode_image_with_pool(
                 let cbm = decode_bitmap_ref(
                     &mut zp,
                     &mut refinement_bitmap_ctx,
-                    &mut refinement_bitmap_ctx_p,
                     cbm_w,
                     cbm_h,
                     &dict[index],
                     pool,
+                    &mut scratch,
                 )?;
                 let (x, y) = decode_symbol_coords(
                     &mut zp,
@@ -330,7 +351,14 @@ pub(super) fn decode_image_with_pool(
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 let left = decode_num(&mut zp, &mut horiz_abs_loc_ctx, 1, image_width);
                 let top = decode_num(&mut zp, &mut vert_abs_loc_ctx, 1, image_height);
                 let x = left - 1;
@@ -399,9 +427,9 @@ pub(super) fn decode_image_indexed_with_pool(
     let mut comment_length_ctx = NumContext::new();
     let mut comment_octet_ctx = NumContext::new();
 
-    let mut direct_bitmap_ctx = [0u8; 1024];
-    let mut refinement_bitmap_ctx = [0u8; 2048];
-    let mut refinement_bitmap_ctx_p = [0x8000u16; 2048];
+    let mut direct_bitmap_ctx = [INIT_CTX_ENTRY; 1024];
+    let mut refinement_bitmap_ctx = [INIT_CTX_ENTRY; 2048];
+    let mut scratch = RowScratch::new();
     let mut total_sym_pixels = 0usize;
     let mut total_blit_pixels = 0usize;
 
@@ -447,7 +475,7 @@ pub(super) fn decode_image_indexed_with_pool(
     if page_size > MAX_PIXELS {
         return Err(Jb2Error::ImageTooLarge);
     }
-    let mut page = vec![0u8; page_size];
+    let mut page_bm = Bitmap::new(image_width as u32, image_height as u32);
     let mut blit_map = vec![-1i32; page_size];
 
     let mut layout = LayoutState::new(image_height);
@@ -478,20 +506,18 @@ pub(super) fn decode_image_indexed_with_pool(
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 let (x, y) =
                     decode_symbol_coords(&mut zp, &mut coord_ctx, &mut layout, bm.width, bm.height);
                 check_blit_budget(&bm, &mut total_blit_pixels)?;
-                blit_indexed(
-                    &mut page,
-                    &mut blit_map,
-                    image_width,
-                    image_height,
-                    &bm,
-                    x,
-                    y,
-                    blit_count,
-                );
+                blit_indexed(&mut page_bm, &mut blit_map, &bm, x, y, blit_count);
                 blit_count += 1;
                 dict.push(bm.crop_and_recycle(pool));
             }
@@ -499,27 +525,32 @@ pub(super) fn decode_image_indexed_with_pool(
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 dict.push(bm.crop_and_recycle(pool));
             }
             3 => {
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 let (x, y) =
                     decode_symbol_coords(&mut zp, &mut coord_ctx, &mut layout, bm.width, bm.height);
                 check_blit_budget(&bm, &mut total_blit_pixels)?;
-                blit_indexed(
-                    &mut page,
-                    &mut blit_map,
-                    image_width,
-                    image_height,
-                    &bm,
-                    x,
-                    y,
-                    blit_count,
-                );
+                blit_indexed(&mut page_bm, &mut blit_map, &bm, x, y, blit_count);
                 blit_count += 1;
                 bm.recycle_into(pool);
             }
@@ -547,11 +578,11 @@ pub(super) fn decode_image_indexed_with_pool(
                 let cbm = decode_bitmap_ref(
                     &mut zp,
                     &mut refinement_bitmap_ctx,
-                    &mut refinement_bitmap_ctx_p,
                     cbm_w,
                     cbm_h,
                     &dict[index],
                     pool,
+                    &mut scratch,
                 )?;
                 let (x, y) = decode_symbol_coords(
                     &mut zp,
@@ -561,16 +592,7 @@ pub(super) fn decode_image_indexed_with_pool(
                     cbm.height,
                 );
                 check_blit_budget(&cbm, &mut total_blit_pixels)?;
-                blit_indexed(
-                    &mut page,
-                    &mut blit_map,
-                    image_width,
-                    image_height,
-                    &cbm,
-                    x,
-                    y,
-                    blit_count,
-                );
+                blit_indexed(&mut page_bm, &mut blit_map, &cbm, x, y, blit_count);
                 blit_count += 1;
                 dict.push(cbm.crop_and_recycle(pool));
             }
@@ -598,11 +620,11 @@ pub(super) fn decode_image_indexed_with_pool(
                 let cbm = decode_bitmap_ref(
                     &mut zp,
                     &mut refinement_bitmap_ctx,
-                    &mut refinement_bitmap_ctx_p,
                     cbm_w,
                     cbm_h,
                     &dict[index],
                     pool,
+                    &mut scratch,
                 )?;
                 dict.push(cbm.crop_and_recycle(pool));
             }
@@ -630,11 +652,11 @@ pub(super) fn decode_image_indexed_with_pool(
                 let cbm = decode_bitmap_ref(
                     &mut zp,
                     &mut refinement_bitmap_ctx,
-                    &mut refinement_bitmap_ctx_p,
                     cbm_w,
                     cbm_h,
                     &dict[index],
                     pool,
+                    &mut scratch,
                 )?;
                 let (x, y) = decode_symbol_coords(
                     &mut zp,
@@ -644,16 +666,7 @@ pub(super) fn decode_image_indexed_with_pool(
                     cbm.height,
                 );
                 check_blit_budget(&cbm, &mut total_blit_pixels)?;
-                blit_indexed(
-                    &mut page,
-                    &mut blit_map,
-                    image_width,
-                    image_height,
-                    &cbm,
-                    x,
-                    y,
-                    blit_count,
-                );
+                blit_indexed(&mut page_bm, &mut blit_map, &cbm, x, y, blit_count);
                 blit_count += 1;
                 cbm.recycle_into(pool);
             }
@@ -674,31 +687,27 @@ pub(super) fn decode_image_indexed_with_pool(
                     dict[index].height,
                 );
                 check_blit_budget(&dict[index], &mut total_blit_pixels)?;
-                blit_indexed(
-                    &mut page,
-                    &mut blit_map,
-                    image_width,
-                    image_height,
-                    &dict[index],
-                    x,
-                    y,
-                    blit_count,
-                );
+                blit_indexed(&mut page_bm, &mut blit_map, &dict[index], x, y, blit_count);
                 blit_count += 1;
             }
             8 => {
                 let w = decode_num(&mut zp, &mut symbol_width_ctx, 0, 262142);
                 let h = decode_num(&mut zp, &mut symbol_height_ctx, 0, 262142);
                 check_symbol_decode_budget(&zp, w, h, 1, &mut total_sym_pixels, max_sym_px)?;
-                let bm = decode_bitmap_direct(&mut zp, &mut direct_bitmap_ctx, w, h, pool)?;
+                let bm = decode_bitmap_direct(
+                    &mut zp,
+                    &mut direct_bitmap_ctx,
+                    w,
+                    h,
+                    pool,
+                    &mut scratch,
+                )?;
                 let left = decode_num(&mut zp, &mut horiz_abs_loc_ctx, 1, image_width);
                 let top = decode_num(&mut zp, &mut vert_abs_loc_ctx, 1, image_height);
                 check_blit_budget(&bm, &mut total_blit_pixels)?;
                 blit_indexed(
-                    &mut page,
+                    &mut page_bm,
                     &mut blit_map,
-                    image_width,
-                    image_height,
                     &bm,
                     left - 1,
                     top - h,
@@ -727,7 +736,5 @@ pub(super) fn decode_image_indexed_with_pool(
         }
     }
 
-    let bm = page_to_bitmap(&page, image_width, image_height);
-    flip_blit_map(&mut blit_map, image_width as usize, image_height as usize);
-    Ok((bm, blit_map))
+    Ok((page_bm, blit_map))
 }

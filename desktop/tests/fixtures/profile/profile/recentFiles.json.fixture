@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "originalPath": "{{EXTERNAL}}/dest-b.pdf",
+      "fileName": "dest-b.pdf",
+      "timestamp": 1797700000000,
+      "fileSize": 105,
+      "modifiedAt": 1797700000000
+    },
+    {
+      "originalPath": "{{EXTERNAL}}/dest-c.pdf",
+      "fileName": "dest-c.pdf",
+      "timestamp": 1797700001000,
+      "fileSize": 100
+    }
+  ]
+}

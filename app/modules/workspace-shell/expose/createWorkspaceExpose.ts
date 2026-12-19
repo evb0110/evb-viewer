@@ -26,11 +26,11 @@ export interface IWorkspaceExposeOwners extends Pick<
     | 'handleInsertImageFromFile'
     | 'handlePasteImageFromClipboard'
     | 'handleCrop'
+    | 'handleNumberPages'
     | 'waitForDocumentOpenSettled'
     | 'runAgentAction'
     | 'readAgentResource'
     | 'readerToolbar'
-    | 'focusCompactSearch'
     | 'openCompactAnnotationTools'
 > {
     handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | undefined;
@@ -156,7 +156,6 @@ export function createWorkspaceExpose(
             viewerCapabilities: viewerCapabilities(),
             isCapturingRegion: pdfViewer()?.isCapturingRegion ?? false,
             isCropSelecting: viewContext.crop.isCropSelecting.value,
-            isPlacingPageNote: viewContext.annotationTool.value === 'note',
             zoom,
             effectiveZoom: view.effectiveZoom.value,
             zoomMode: view.zoomMode.value,
@@ -349,6 +348,8 @@ export function createWorkspaceExpose(
         setCustomZoomFromDisplay: viewerDefaults.setCustomZoomFromDisplay,
         handleCaptureRegion: whenCapable('regionCapture', viewContext.handleCaptureRegion),
         handleCrop: whenCapable('crop', owners.handleCrop),
+        handleNumberPages: whenCapable('pdfMutationActions', owners.handleNumberPages),
+        handleOpenAnnotations: whenCapable('pdfMutationActions', search.openAnnotations),
         handleToggleTextReview: whenCapable(
             'pdfDocument',
             readerCommand(() => {
@@ -451,7 +452,6 @@ export function createWorkspaceExpose(
             viewContext.scanCleanup.openScanCleanup();
         },
         getToolbarSnapshot,
-        focusCompactSearch: owners.focusCompactSearch,
         ...(owners.openCompactAnnotationTools ? { openCompactAnnotationTools: owners.openCompactAnnotationTools } : {}),
         getOpenFailure: () => {
             const message = file.pdfError.value ?? file.djvuError.value;
