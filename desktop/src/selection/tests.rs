@@ -224,15 +224,18 @@ fn pointer(x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
 fn scroll_during_read_then_reverse_drag_and_unmount() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
-    assert_eq!(text.request(1, 1), Some(1));
+    assert_eq!(text.request(1, 1), Some(text_query(1)));
     text.place([placed(2)].into_iter());
-    assert!(text.receive(1, 2, Some(inventory("mixed"))).is_none());
+    assert!(
+        text.receive(1, 2, Some(layer::PageData::Text(inventory("mixed"))))
+            .is_none()
+    );
     assert_eq!(text.bytes(), 0);
-    assert_eq!(text.request(2, 2), Some(2));
-    text.receive(2, 2, Some(inventory("emoji")));
+    assert_eq!(text.request(2, 2), Some(text_query(2)));
+    text.receive(2, 2, Some(layer::PageData::Text(inventory("emoji"))));
     text.place([placed(2), placed(1)].into_iter());
-    assert_eq!(text.request(3, 2), Some(1));
-    text.receive(3, 3, Some(inventory("ligature")));
+    assert_eq!(text.request(3, 2), Some(text_query(1)));
+    text.receive(3, 3, Some(layer::PageData::Text(inventory("ligature"))));
     text.begin(pointer(130., 904.));
     assert!(text.extend(pointer(110., 92.)));
     assert_eq!(text.copy_text(), "ﬃce\nA😀");
@@ -255,7 +258,7 @@ fn selection_keeps_pdf_quads_after_view_rotation_and_escape_clears_it() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(inventory("mixed")));
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
     text.begin(pointer(203., 92.));
     text.extend(pointer(167., 92.));
     text.end();
@@ -278,19 +281,71 @@ fn selection_keeps_pdf_quads_after_view_rotation_and_escape_clears_it() {
 fn broken_and_oversized_text_reads_leave_other_pages_usable() {
     let mut text = layer::Layer::default();
     text.place([placed(1), placed(2), placed(3)].into_iter());
-    assert_eq!(text.request(1, 1), Some(1));
+    assert_eq!(text.request(1, 1), Some(text_query(1)));
     text.lost_in_flight();
     assert_eq!(text.status(1), "Text unavailable");
-    assert_eq!(text.request(1, 1), Some(2));
+    assert_eq!(text.request(1, 1), Some(text_query(2)));
     let mut too_large = inventory("emoji");
     too_large.text.reserve(8 << 20);
-    text.receive(1, 1, Some(too_large));
+    text.receive(1, 1, Some(layer::PageData::Text(too_large)));
     assert_eq!(text.status(2), "Text unavailable");
     assert_eq!(text.bytes(), 0);
-    assert_eq!(text.request(1, 1), Some(3));
-    text.receive(1, 1, Some(inventory("emoji")));
+    assert_eq!(text.request(1, 1), Some(text_query(3)));
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
     assert!(text.request(1, 1).is_none());
     text.begin(pointer(110., 1716.));
     text.extend(pointer(130., 1716.));
     assert_eq!(text.copy_text(), "😀");
+}
+
+#[test]
+fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    let text_bytes = text.bytes();
+    assert!(text.request(1, 1).is_none());
+    text.read_notes = true;
+    let first = json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":0});
+    assert_eq!(text.request(1, 1), Some(first.clone()));
+    assert!(text.request(1, 1).is_none());
+    let batch = || {
+        layer::PageData::decode(json!({
+            "kind":"annotations", "nextIndex":2,
+            "annotations":[{"subtype":"Highlight"}, {"subtype":"FreeText",
+                "id":"18R", "rect":[0,5,120,24], "contentsObj":{"str":"ܫܠܳܡܳܐ"}}]
+        }))
+    };
+    text.receive(1, 2, batch());
+    assert_eq!(text.bytes(), text_bytes);
+    assert_eq!(text.request(2, 1), Some(first));
+    text.receive(2, 2, batch());
+    assert!(text.bytes() > text_bytes);
+    assert_eq!(text.request(2, 1).unwrap()["startIndex"], 2);
+    text.receive(
+        2,
+        2,
+        layer::PageData::decode(json!({
+            "kind":"annotations", "nextIndex":2, "annotations":[]
+        })),
+    );
+    assert!(text.request(2, 1).is_none());
+    text.place(std::iter::empty());
+    assert_eq!(text.bytes(), 0);
+}
+
+#[test]
+fn a_refused_annotation_read_does_not_retire_valid_text() {
+    let mut text = layer::Layer::default();
+    text.read_notes = true;
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    let before = text.bytes();
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+    text.lost_in_flight();
+    assert!(text.request(1, 1).is_none());
+    assert_eq!(text.status(1), "");
+    assert_eq!(text.bytes(), before);
 }

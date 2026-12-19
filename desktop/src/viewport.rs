@@ -22,10 +22,7 @@ use crate::{
     },
     ledger::{Ledger, Policy},
     pilot_edit::PilotEdit,
-    selection::{
-        self, Inventory,
-        layer::{Layer, Placement},
-    },
+    selection::layer::{Layer, PageData, Placement},
     session::{Session, TileRequest},
     tiles::{self, Delivery, TileKey, Tiles},
     viewport_djvu::{self, Djvu},
@@ -557,9 +554,7 @@ impl Viewer {
                     // Build the inventory off the UI thread. The session still
                     // admits the envelope before the result can be installed.
                     let text = match &mut reply {
-                        Ok(Reply::Data { data, .. }) => {
-                            data.take().and_then(|data| Inventory::from_data(data).ok())
-                        }
+                        Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
                         _ => None,
                     };
                     if sender.unbounded_send((epoch, reply, text)).is_err() {
@@ -587,7 +582,7 @@ impl Viewer {
         id: u64,
         epoch: u64,
         reply: Result<Reply, Error>,
-        text: Option<Inventory>,
+        text: Option<PageData>,
         cx: &mut Context<Self>,
     ) {
         let Some(document) = self.document.as_mut().filter(|document| document.id == id) else {
@@ -1043,6 +1038,7 @@ impl Viewer {
         &mut self,
         bounds: Bounds<Pixels>,
         scale_factor: f32,
+        read_notes: bool,
         cx: &mut Context<Self>,
     ) -> Frame {
         let viewport = (
@@ -1078,6 +1074,7 @@ impl Viewer {
             && matches!(document.source, Source::Pdf(_))
         {
             let sf = f64::from(scale_factor);
+            document.text.read_notes = read_notes;
             document.text.place(placed.iter().map(|page| {
                 let source = document.pages[page.page - 1];
                 let (mut matrix, _, _) = page_transform(
@@ -1275,10 +1272,8 @@ impl Viewer {
             && document.tiles.in_flight_len() == 0
             && document.tiles.missing() == 0
             && self.zoom_settles.is_none()
-            && let Some(page) = document.text.request(generation, self.page)
-            && let Err(error) = document
-                .session
-                .read_viewer_data(generation, selection::text_query(page))
+            && let Some(query) = document.text.request(generation, self.page)
+            && let Err(error) = document.session.read_viewer_data(generation, query)
         {
             failed = Some(error.to_string());
         }
@@ -1754,7 +1749,7 @@ impl Render for Viewer {
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
         let accessible = Rc::new(Cell::new(
-            None::<(u64, f32, Layer, Option<crate::pilot_edit::Note>)>,
+            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
         ));
         let area = div()
             .id("pages")
@@ -1806,7 +1801,12 @@ impl Render for Viewer {
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
                             entity.update(cx, |viewer, cx| {
-                                let frame = viewer.prepare(bounds, scale_factor, cx);
+                                let frame = viewer.prepare(
+                                    bounds,
+                                    scale_factor,
+                                    window.is_a11y_active(),
+                                    cx,
+                                );
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
                                 {
@@ -1814,7 +1814,11 @@ impl Render for Viewer {
                                         document.id,
                                         scale_factor,
                                         document.text.clone(),
-                                        document.edits.as_ref().and_then(PilotEdit::note),
+                                        document
+                                            .edits
+                                            .as_ref()
+                                            .map(PilotEdit::note_edits)
+                                            .unwrap_or_default(),
                                     )));
                                 }
                                 frame

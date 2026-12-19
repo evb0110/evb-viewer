@@ -2,15 +2,66 @@
 //! time. A text reply has a generation but no page, so keep its slot until it
 //! arrives, even when the viewport has already moved on.
 use super::{Inventory, Selection, Stop, geometry::Run};
+use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
     A11ySubtreeBuilder, Bounds, ContentMask, PathBuilder, Pixels, Point, Role, Window, point, px,
     rgba,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Retained inventory storage, separate from the 48 MiB raster pool and
 /// the transient JSON reply bounded by the engine reader.
 const TEXT_BYTES: usize = 8 << 20;
+
+/// The view session uses the same response envelope for page text and
+/// annotations. Decode both on the reader thread, before touching the UI.
+pub(crate) enum PageData {
+    Text(Inventory),
+    Annotations(Annotations),
+}
+
+impl PageData {
+    pub fn decode(data: Value) -> Option<Self> {
+        match data.get("kind")?.as_str()? {
+            "text" => Inventory::from_data(data).ok().map(Self::Text),
+            "annotations" => serde_json::from_value(data).ok().map(Self::Annotations),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Annotations {
+    annotations: Vec<Annotation>,
+    next_index: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "subtype")]
+enum Annotation {
+    FreeText {
+        id: String,
+        rect: [f64; 4],
+        #[serde(rename = "contentsObj")]
+        contents: Option<Contents>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+struct Contents {
+    str: String,
+}
+
+#[derive(Clone, Copy)]
+enum Read {
+    Text,
+    Annotations(usize),
+}
 
 impl Inventory {
     fn retained_bytes(&self) -> usize {
@@ -41,6 +92,8 @@ enum State {
 struct Page {
     placement: Placement,
     state: State,
+    notes: Arc<Vec<Note>>,
+    next_index: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,7 +105,8 @@ struct End {
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
     pages: BTreeMap<usize, Page>,
-    pending: Option<(u64, usize)>,
+    pending: Option<(u64, usize, Read)>,
+    pub read_notes: bool,
     range: Option<(End, End)>,
     dragging: bool,
 }
@@ -62,10 +116,14 @@ impl Layer {
         let mut old = std::mem::take(&mut self.pages);
         for placement in placements {
             let number = placement.number;
-            let state = old
-                .remove(&number)
-                .map_or(State::Waiting, |page| page.state);
-            self.pages.insert(number, Page { placement, state });
+            let mut page = old.remove(&number).unwrap_or_else(|| Page {
+                placement,
+                state: State::Waiting,
+                notes: Arc::default(),
+                next_index: Some(0),
+            });
+            page.placement = placement;
+            self.pages.insert(number, page);
         }
         if let Some((a, b)) = self.range
             && (old.contains_key(&a.page) || old.contains_key(&b.page))
@@ -78,24 +136,48 @@ impl Layer {
         self.pending.is_some()
     }
 
-    pub fn request(&mut self, generation: u64, preferred: usize) -> Option<u32> {
-        let page = self
+    pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
+        if self.reading() {
+            return None;
+        }
+        let (&number, page) = self
             .pages
             .iter()
-            .filter(|(_, page)| matches!(page.state, State::Waiting))
-            .min_by_key(|(number, _)| number.abs_diff(preferred))?
-            .0;
-        self.pending = Some((generation, *page));
-        Some(*page as u32)
+            .filter(|(_, page)| {
+                matches!(page.state, State::Waiting)
+                    || (self.read_notes && page.next_index.is_some())
+            })
+            .min_by_key(|(number, page)| {
+                (
+                    !matches!(page.state, State::Waiting),
+                    number.abs_diff(preferred),
+                )
+            })?;
+        let (read, query) = if matches!(page.state, State::Waiting) {
+            (Read::Text, super::text_query(number as u32))
+        } else {
+            let index = page.next_index?;
+            (
+                Read::Annotations(index),
+                json!({
+                    "kind":"annotations", "pageNumber":number, "intent":"display", "startIndex":index
+                }),
+            )
+        };
+        self.pending = Some((generation, number, read));
+        Some(query)
     }
 
     pub fn lost_in_flight(&mut self) {
         // The same page could break the stream again (e.g. an oversized
         // text header). Don't restart the view process in a loop.
-        if let Some((_, number)) = self.pending.take()
+        if let Some((_, number, read)) = self.pending.take()
             && let Some(page) = self.pages.get_mut(&number)
         {
-            page.state = State::Unavailable;
+            match read {
+                Read::Text => page.state = State::Unavailable,
+                Read::Annotations(_) => page.next_index = None,
+            }
         }
     }
 
@@ -105,16 +187,49 @@ impl Layer {
         &mut self,
         generation: u64,
         current: u64,
-        inventory: Option<Inventory>,
+        data: Option<PageData>,
     ) -> Option<usize> {
-        let (sent, number) = self.pending.take()?;
+        let (sent, number, read) = self.pending.take()?;
         if sent != generation || sent != current {
             return None;
         }
-        let bytes_left = TEXT_BYTES - self.bytes();
+        let mut bytes_left = TEXT_BYTES - self.bytes();
         let page = self.pages.get_mut(&number)?;
-        page.state = match inventory {
-            Some(text) if text.retained_bytes() <= bytes_left => State::Ready(Arc::new(text)),
+        if let Read::Annotations(start) = read {
+            page.next_index = None;
+            let Some(PageData::Annotations(batch)) = data else {
+                return None;
+            };
+            let notes = Arc::make_mut(&mut page.notes);
+            for entry in batch.annotations {
+                let Annotation::FreeText {
+                    id,
+                    rect,
+                    contents: Some(contents),
+                } = entry
+                else {
+                    continue;
+                };
+                if contents.str.is_empty() || id.is_empty() {
+                    continue;
+                }
+                let note = Note {
+                    page: number,
+                    name: id,
+                    rect,
+                    text: contents.str,
+                };
+                bytes_left = bytes_left.checked_sub(note_bytes(&note))?;
+                notes.push(note);
+            }
+            // A repeated or backwards cursor must not spin the reader.
+            page.next_index = batch.next_index.filter(|&next| next > start);
+            return None;
+        }
+        page.state = match data {
+            Some(PageData::Text(text)) if text.retained_bytes() <= bytes_left => {
+                State::Ready(Arc::new(text))
+            }
             _ => State::Unavailable,
         };
         Some(number)
@@ -123,9 +238,12 @@ impl Layer {
     pub fn bytes(&self) -> usize {
         self.pages
             .values()
-            .map(|page| match &page.state {
-                State::Ready(text) => text.retained_bytes(),
-                _ => 0,
+            .map(|page| {
+                page.notes.iter().map(note_bytes).sum::<usize>()
+                    + match &page.state {
+                        State::Ready(text) => text.retained_bytes(),
+                        _ => 0,
+                    }
             })
             .sum()
     }
@@ -264,7 +382,7 @@ impl Layer {
         &self,
         document: u64,
         scale: f32,
-        note: Option<crate::pilot_edit::Note>,
+        edits: NoteEdits,
         builder: &mut A11ySubtreeBuilder,
     ) {
         for (&number, page) in &self.pages {
@@ -300,16 +418,27 @@ impl Layer {
             });
             builder.push_child(id, node);
         }
-        if let Some(note) = note
-            && let Some(page) = self.pages.get(&note.page)
-        {
-            let id = builder.synthetic_node_id((document, "note", note.name));
+        let saved = self
+            .pages
+            .values()
+            .flat_map(|page| page.notes.iter())
+            .filter(|note| {
+                !edits
+                    .removed
+                    .iter()
+                    .any(|(page, name)| *page == note.page && name == &note.name)
+            });
+        for note in saved.chain(edits.added.iter()) {
+            let Some(page) = self.pages.get(&note.page) else {
+                continue;
+            };
+            let id = builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
             let mut node = accesskit::Node::new(Role::Note);
             node.set_label("FreeText note");
             // AT-SPI exposes a Note as a comment without the Text interface.
             // Its description is readable independently of the page text.
             node.set_description(note.text.clone());
-            node.set_value(note.text);
+            node.set_value(note.text.clone());
             let [l, b, r, t] = note.rect;
             let [a, c, d, e, x, y] = page.placement.matrix;
             // View transforms are quarter-turns. Opposite corners bound the note.
@@ -330,4 +459,8 @@ impl Layer {
             builder.push_child(id, node);
         }
     }
+}
+
+fn note_bytes(note: &Note) -> usize {
+    size_of::<Note>() + note.name.capacity() + note.text.capacity()
 }

@@ -101,6 +101,12 @@ pub struct Note {
     pub text: String,
 }
 
+#[derive(Default)]
+pub(crate) struct NoteEdits {
+    pub added: Option<Note>,
+    pub removed: Vec<(usize, String)>,
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Target {
@@ -285,6 +291,25 @@ impl PilotEdit {
                 }),
                 _ => None,
             })
+    }
+
+    /// Saved notes are read back from the opened PDF. Only overlay the
+    /// difference between that revision and the current undo position.
+    pub fn note_edits(&self) -> NoteEdits {
+        let added = self
+            .note()
+            .filter(|note| !self.saved.iter().any(|saved| saved.id.name == note.name));
+        let removed = self
+            .saved
+            .iter()
+            .filter(|saved| {
+                !self.commands[..self.cursor]
+                    .iter()
+                    .any(|c| c.id == saved.id)
+            })
+            .map(|saved| (saved.id.page_index as usize + 1, saved.target.reference()))
+            .collect();
+        NoteEdits { added, removed }
     }
 
     /// Only the page that owns an annotation may receive its edit slice.
