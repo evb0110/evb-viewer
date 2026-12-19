@@ -55,6 +55,18 @@ export interface IDjvuWorker {
         width: number;
         height: number;
     } | null>;
+    renderPagePreview?(
+        pageNumber: number,
+        targetWidth: number,
+        targetHeight: number,
+        mimeType: 'image/webp' | 'image/png',
+        quality?: number,
+    ): Promise<{
+        bytes: Uint8Array;
+        mimeType: string;
+        width: number;
+        height: number;
+    } | null>;
     getOutline(): Promise<IDjvuOutlineRawItem[]>;
     getPageNumberByUrl(url: string): Promise<number | null>;
     getPageText(pageNumber: number, options?: { includeZones?: boolean }): Promise<IDjvuPageTextRaw>;
@@ -404,6 +416,21 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 targetWidth,
                 targetHeight,
                 quality,
+            }),
+        renderPagePreview: (
+            pageNumber: number,
+            targetWidth: number,
+            targetHeight: number,
+            mimeType: 'image/webp' | 'image/png',
+            quality?: number,
+        ) =>
+            call({
+                type: 'renderPagePreview',
+                pageNumber,
+                targetWidth,
+                targetHeight,
+                mimeType,
+                ...(quality === undefined ? {} : { quality }),
             }),
         getOutline: () => call<IDjvuOutlineRawItem[]>({ type: 'getOutline' }),
         getPageNumberByUrl: (url: string) =>

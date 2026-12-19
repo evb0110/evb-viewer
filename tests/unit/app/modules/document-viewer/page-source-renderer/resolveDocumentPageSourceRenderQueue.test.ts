@@ -57,4 +57,23 @@ describe('resolveDocumentPageSourceRenderQueue', () => {
             pagesToRender: [31, 32],
         });
     });
+
+    it('aborts in-flight pages outside the resident window even when scroll direction is neutral', () => {
+        expect(
+            resolveDocumentPageSourceRenderQueue({
+                bufferPages: [155, 158],
+                concurrency: 2,
+                currentPage: 157,
+                inFlightPages: [18, 49],
+                mountedPages: [155, 156, 157, 158],
+                needsRender: () => true,
+                preferredDirection: 0,
+                residentPages: [155, 156, 157, 158],
+                visiblePages: [156, 157, 158],
+            }),
+        ).toEqual({
+            pagesToAbort: [18, 49],
+            pagesToRender: [],
+        });
+    });
 });

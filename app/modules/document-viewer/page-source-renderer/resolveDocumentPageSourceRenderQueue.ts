@@ -56,10 +56,12 @@ export function resolveDocumentPageSourceRenderQueue(input: IDocumentPageSourceR
         .map(({ pageNumber }) => pageNumber)
         .filter((pageNumber) => !inFlightPageSet.has(pageNumber) && input.needsRender(pageNumber))
         .slice(0, availableRenderSlots);
-    const pagesToAbort =
-        input.preferredDirection === 0
-            ? []
-            : input.inFlightPages.filter((pageNumber) => (pageNumber - input.currentPage) * input.preferredDirection < 0);
+    const residentPageSet = new Set(input.residentPages);
+    const pagesToAbort = input.inFlightPages.filter(
+        (pageNumber) =>
+            !residentPageSet.has(pageNumber) ||
+            (input.preferredDirection !== 0 && (pageNumber - input.currentPage) * input.preferredDirection < 0),
+    );
     return {
         pagesToAbort,
         pagesToRender,
