@@ -1,0 +1,34 @@
+# EVB Viewer Next, the native desktop client (docs/gpui-migration.md).
+# Its own workspace: it shares no patches, profiles or toolchain with native/.
+# The two meet only at the evb-engine process protocol. Run cargo from this
+# directory so rustup and Cargo pick up the files next to this manifest.
+[workspace]
+
+[package]
+name = "evb-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+publish = false
+
+[[bin]]
+name = "evb-viewer-next"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+[lints.rust]
+warnings = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+overflow-checks = true
+panic = "unwind"
+strip = "symbols"
+
+[profile.release.package."*"]
+overflow-checks = false
