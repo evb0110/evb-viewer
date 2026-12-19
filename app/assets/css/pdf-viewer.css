@@ -88,7 +88,6 @@
     height: 100%;
     z-index: var(--app-z-pdf-canvas-layer);
     background: var(--app-pdf-page-bg);
-    box-shadow: var(--app-pdf-page-shadow);
     border-radius: var(--app-pdf-page-radius);
 
     .page_canvas__render-layer {

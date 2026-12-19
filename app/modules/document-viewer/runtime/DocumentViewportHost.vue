@@ -22,7 +22,7 @@
             <section
                 :id="openingPageShell.id"
                 :ref="setOpeningPageElement"
-                class="document-viewer-chassis__opening-page"
+                class="document-viewer-chassis__opening-page document-page-shadow"
                 :style="openingPageShell.style"
                 :data-page-number="openingPageShell.pageNumber"
                 :data-document-page-number="openingPageShell.pageNumber"
@@ -340,7 +340,6 @@ onBeforeUnmount(() => {
     pointer-events: none;
     background: var(--app-document-page-bg);
     border-radius: var(--app-document-page-radius);
-    box-shadow: var(--app-document-page-shadow);
 }
 
 .document-viewer-chassis__opening-layer {
