@@ -2,9 +2,14 @@
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
 //! page count and page sizes of the file named on the command line. M03:
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
-//! with its window at X,Y on the display attached last when given.
+//! with its window at X,Y on the display attached last when given. M09:
+//! `--print FILE [--printer NAME] [--save-to PDF]` prints through the
+//! platform path of D17, and `--inspect-profile DIR` lists what a profile
+//! holds without changing it (U1).
 mod engine;
+mod print;
 mod probe;
+mod profile_inspect;
 mod text_layout;
 
 use gpui::{
@@ -109,6 +114,12 @@ fn main() {
             Some((x.parse().ok()?, y.parse().ok()?))
         });
         return probe::run(log, origin);
+    }
+    if first.as_deref() == Some("--print".as_ref()) {
+        std::process::exit(print::main(args));
+    }
+    if first.as_deref() == Some("--inspect-profile".as_ref()) {
+        std::process::exit(profile_inspect::main(args));
     }
     let file = first.map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {

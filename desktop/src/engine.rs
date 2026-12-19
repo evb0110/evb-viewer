@@ -2,10 +2,11 @@
 //! this executable, sends one request line and checks the reply once at the
 //! pipe. The UI process never parses document bytes (D09).
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{
     env, fmt, fs,
     io::{self, BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{self, Child, Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -36,7 +37,7 @@ pub struct Error {
 }
 
 impl Error {
-    fn new(code: &str, message: impl fmt::Display) -> Self {
+    pub(crate) fn new(code: &str, message: impl fmt::Display) -> Self {
         Self {
             code: code.into(),
             message: message.to_string(),
@@ -58,14 +59,23 @@ impl From<io::Error> for Error {
 
 /// Reads the page count and page sizes of one PDF through the real engine.
 pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
+    page_sizes(run(&[pdf], &scratch, job)?.report)
+}
+
+/// A finished durable job: its report, and its output file, which lives in
+/// the caller's scratch until the caller drops it.
+pub struct Outcome {
+    pub output: Option<PathBuf>,
+    pub report: Value,
+}
+
+/// Runs one durable job through `evb-engine run`.
+pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
     let engine =
         env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX));
-    let scratch = Scratch::create()?;
-    let request = serde_json::json!({
-        "inputs": [pdf],
-        "scratch": scratch.0,
-        "job": { "kind": "pdf-operation", "options": { "operation": "readPageSizes" } },
-    });
+    let request = json!({ "inputs": inputs, "scratch": scratch.0, "job": job });
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
 
@@ -74,7 +84,11 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     stdin.write_all(&line)?;
     drop(stdin);
     let stdout = engine.child.stdout.take().expect("piped stdout");
-    parse_reply(BufReader::new(stdout.take(MAX_REPLY_BYTES)))
+    let result = parse_reply(BufReader::new(stdout.take(MAX_REPLY_BYTES)))?;
+    Ok(Outcome {
+        output: result.output.map(|name| scratch.0.join(name)),
+        report: result.report,
+    })
 }
 
 #[derive(Deserialize)]
@@ -87,41 +101,59 @@ enum Event {
 
 #[derive(Deserialize)]
 struct JobResult {
-    report: Report,
+    output: Option<String>,
+    report: Value,
 }
 
-#[derive(Deserialize)]
-struct Report {
-    data: PageSizes,
-}
-
-/// The trust boundary for engine replies (W2): one check, here.
-fn parse_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
+/// The trust boundary for engine replies (W2): one check, here. An output
+/// is a single file name inside the job's scratch.
+fn parse_reply(reader: impl BufRead) -> Result<JobResult, Error> {
     for line in reader.split(b'\n') {
         let event =
             serde_json::from_slice(&line?).map_err(|error| Error::new("protocol", error))?;
-        let sizes = match event {
+        let result = match event {
             Event::Progress {} => continue,
             Event::Error { code, message } => return Err(Error { code, message }),
-            Event::Result { result } => result.report.data,
+            Event::Result { result } => result,
         };
-        let numbered = sizes
-            .pages
-            .iter()
-            .enumerate()
-            .all(|(index, page)| page.page_number as usize == index + 1);
-        let sized = sizes.pages.iter().all(|page| {
-            page.width_points.is_finite()
-                && page.height_points.is_finite()
-                && page.width_points > 0.0
-                && page.height_points > 0.0
-        });
-        if sizes.page_count as usize != sizes.pages.len() || !numbered || !sized {
-            return Err(Error::new("protocol", "inconsistent page-size reply"));
+        if let Some(name) = &result.output {
+            let mut parts = Path::new(name).components();
+            if !matches!(
+                (parts.next(), parts.next()),
+                (Some(Component::Normal(_)), None)
+            ) {
+                return Err(Error::new("protocol", "an output outside the job scratch"));
+            }
         }
-        return Ok(sizes);
+        return Ok(result);
     }
     Err(Error::new("protocol", "engine exited without a reply"))
+}
+
+/// Checks a `readPageSizes` report once, where it is read.
+fn page_sizes(report: Value) -> Result<PageSizes, Error> {
+    #[derive(Deserialize)]
+    struct Report {
+        data: PageSizes,
+    }
+    let sizes = serde_json::from_value::<Report>(report)
+        .map_err(|error| Error::new("protocol", error))?
+        .data;
+    let numbered = sizes
+        .pages
+        .iter()
+        .enumerate()
+        .all(|(index, page)| page.page_number as usize == index + 1);
+    let sized = sizes.pages.iter().all(|page| {
+        page.width_points.is_finite()
+            && page.height_points.is_finite()
+            && page.width_points > 0.0
+            && page.height_points > 0.0
+    });
+    if sizes.page_count as usize != sizes.pages.len() || !numbered || !sized {
+        return Err(Error::new("protocol", "inconsistent page-size reply"));
+    }
+    Ok(sizes)
 }
 
 /// The engine process. Dropping it kills the engine.
@@ -166,11 +198,11 @@ impl Drop for Engine {
     }
 }
 
-/// Private scratch for one job, removed afterwards.
-struct Scratch(PathBuf);
+/// Private scratch for one job and its output, removed when dropped.
+pub struct Scratch(PathBuf);
 
 impl Scratch {
-    fn create() -> io::Result<Self> {
+    pub fn create() -> io::Result<Self> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
@@ -275,7 +307,7 @@ mod tests {
 
     #[test]
     fn reads_the_engine_page_size_reply() {
-        let sizes = parse_reply(NOLDEKE.as_bytes()).unwrap();
+        let sizes = page_sizes(parse_reply(NOLDEKE.as_bytes()).unwrap().report).unwrap();
         assert_eq!(sizes.page_count, 4);
         assert_eq!(sizes.pages[1].height_points, 1008.0);
     }
@@ -283,13 +315,31 @@ mod tests {
     #[test]
     fn rejects_a_reply_whose_count_disagrees_with_its_pages() {
         let reply = NOLDEKE.replace(r#""data":{"pageCount":4"#, r#""data":{"pageCount":5"#);
-        assert_eq!(parse_reply(reply.as_bytes()).unwrap_err().code, "protocol");
+        let report = parse_reply(reply.as_bytes()).unwrap().report;
+        assert_eq!(page_sizes(report).unwrap_err().code, "protocol");
+    }
+
+    #[test]
+    fn rejects_an_output_outside_the_scratch() {
+        for name in ["../escape.pdf", "/tmp/escape.pdf", "nested/output", ""] {
+            let reply = format!(
+                r#"{{"type":"result","result":{{"output":{},"kind":"pdf-operation","report":{{}}}}}}"#,
+                serde_json::to_string(name).unwrap()
+            );
+            assert_eq!(
+                parse_reply(reply.as_bytes()).err().map(|e| e.code),
+                Some("protocol".into()),
+                "{name}"
+            );
+        }
+        let reply = br#"{"type":"result","result":{"output":"output","kind":"image-export","report":{}}}"#;
+        assert_eq!(parse_reply(&reply[..]).unwrap().output.as_deref(), Some("output"));
     }
 
     #[test]
     fn reports_an_engine_error() {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
-        let error = parse_reply(&reply[..]).unwrap_err();
+        let error = parse_reply(&reply[..]).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
     }
 }
