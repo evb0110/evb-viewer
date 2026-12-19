@@ -40,8 +40,9 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     private var initialized = false
     private val resumeInstallCheck = Runnable {
         synchronized(this) {
-            if (operation == null && current.optString("phase") == "installing") {
-                updater.clearStaleSessions()
+            // An approved install keeps running after Android's prompt closes.
+            // Its result or the package replacement ends "installing".
+            if (operation == null && current.optString("phase") == "installing" && !updater.clearStaleSessions()) {
                 val next = if (candidate != null) status("downloaded", requestedHere = false) else status("idle", requestedHere = false)
                 publish(next)
             }

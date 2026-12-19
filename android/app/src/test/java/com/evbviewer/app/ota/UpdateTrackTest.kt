@@ -282,7 +282,7 @@ class UpdateTrackTest {
         // Fresh Activity load clears leftover tracked sessions from an earlier dismissed prompt.
         val relaunched = auditInstallSessions(
             sessions, pkg, trackedSessionId = 12, trackedInstallingCode = 106263,
-            installedVersionCode = 106262, allowTrackedPending = false,
+            installedVersionCode = 106262, allowAwaitingPrompt = false,
         )
         assertFalse(relaunched.pending)
         assertEquals(listOf(11, 12), relaunched.staleIds)
@@ -291,10 +291,21 @@ class UpdateTrackTest {
         // If the replacement already applied, stale sessions are abandoned without erasing the APPLIED marker before BroadcastReceiver consumes it.
         val upgraded = auditInstallSessions(
             sessions, pkg, trackedSessionId = 12, trackedInstallingCode = 106262,
-            installedVersionCode = 106262, allowTrackedPending = false,
+            installedVersionCode = 106262, allowAwaitingPrompt = false,
         )
         assertFalse(upgraded.pending)
         assertEquals(listOf(11, 12), upgraded.staleIds)
         assertFalse(upgraded.clearTracking)
+
+        // Once the user approves, Android reactivates the session while it verifies and installs.
+        // Returning from the closed prompt must not abandon it or forget that it was requested here.
+        val approved = auditInstallSessions(
+            sessions + InstallSession(sessionId = 13, appPackageName = pkg, committed = true, active = true),
+            pkg, trackedSessionId = 13, trackedInstallingCode = 106263,
+            installedVersionCode = 106262, allowAwaitingPrompt = false,
+        )
+        assertTrue(approved.pending)
+        assertEquals(listOf(11, 12), approved.staleIds)
+        assertFalse(approved.clearTracking)
     }
 }
