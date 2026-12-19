@@ -1448,6 +1448,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "futures",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
@@ -1456,10 +1457,12 @@ dependencies = [
  "objc2-metal 0.3.2",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
  "windows-sys 0.61.2",
+ "zbus 5.19.0",
 ]
 
 [[package]]

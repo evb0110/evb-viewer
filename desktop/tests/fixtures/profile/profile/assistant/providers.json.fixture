@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "instances": [
+    {
+      "id": "codex",
+      "driver": "codex",
+      "displayName": "Codex",
+      "enabled": true,
+      "launchArgsSecret": true,
+      "launchArgsEncrypted": "c3ludGhldGljLWNpcGhlcnRleHQtMQ==",
+      "environment": [
+        {
+          "name": "SYNTHETIC_API_KEY",
+          "secret": true,
+          "encrypted": "c3ludGhldGljLWNpcGhlcnRleHQtMg=="
+        },
+        {
+          "name": "SYNTHETIC_MODE",
+          "secret": false,
+          "value": "synthetic-plain-value"
+        }
+      ]
+    },
+    {
+      "id": "claude",
+      "driver": "claude",
+      "displayName": "Claude",
+      "enabled": false
+    }
+  ]
+}

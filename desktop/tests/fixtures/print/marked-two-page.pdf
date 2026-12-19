@@ -1,0 +1,68 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R /Resources << /Font << /F1 9 0 R >> >> /Annots [7 0 R] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R /Resources << /Font << /F1 9 0 R >> >> /Annots [8 0 R] >>
+endobj
+5 0 obj
+<< /Length 73 >>
+stream
+0 0.6 0 rg 50 592 200 200 re f
+BT /F1 48 Tf 0 g 200 420 Td (PAGE 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Length 73 >>
+stream
+0 0 0.8 rg 345 50 200 200 re f
+BT /F1 48 Tf 0 g 200 420 Td (PAGE 2) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Square /F 4 /Rect [345 642 545 792] /C [1 0 0] /IC [1 0 0] /BS << /W 0 >> /Contents (M09 mark) /AP << /N 10 0 R >> >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Square /F 4 /Rect [50 50 250 200] /C [1 0 0] /IC [1 0 0] /BS << /W 0 >> /Contents (M09 mark) /AP << /N 11 0 R >> >>
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+10 0 obj
+<< /Type /XObject /Subtype /Form /Resources << >> /BBox [0 0 200 150] /Length 25 >>
+stream
+1 0 0 rg 0 0 200 150 re f
+endstream
+endobj
+11 0 obj
+<< /Type /XObject /Subtype /Form /Resources << >> /BBox [0 0 200 150] /Length 25 >>
+stream
+1 0 0 rg 0 0 200 150 re f
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000269 00000 n 
+0000000411 00000 n 
+0000000534 00000 n 
+0000000657 00000 n 
+0000000816 00000 n 
+0000000973 00000 n 
+0000001043 00000 n 
+0000001186 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+1329
+%%EOF

@@ -1,0 +1,1 @@
+{"artifactId":"artifact-1","documentInstanceId":"instance-1","workingCopyRef":null,"workingByteRevision":"2","annotationMutationGeneration":3,"payload":{"annotations":[{"id":"image-1","image":{"kind":"raster","mimeType":"image/png","dataBase64":"iVBORw0KGgoBAgME","byteLength":12,"sha256":"4353a1de7e0dcc4e87350e22d5c9ee9f3e70e8ce9c31533ec991bee8870c4814","width":2,"height":2}}]}}
