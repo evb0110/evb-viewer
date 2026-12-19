@@ -4,6 +4,10 @@
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
 //! with its window at X,Y on the display attached last when given. M04:
 //! `--view-check FILE LOG` runs the view-session checks without a window.
+//! M06: a DjVu file is read through a view session, and
+//! `--djvu-check FIXTURES LOG` runs workloads P05 and P06 without a window.
+mod djvu;
+mod djvu_check;
 mod engine;
 mod probe;
 mod session;
@@ -14,12 +18,16 @@ use gpui::{
     App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
+
+/// How long the window waits for the engine to open a DjVu document.
+const DJVU_OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 
 enum State {
     Usage,
     Reading,
     Read(engine::PageSizes),
+    ReadDjvu(engine::DjvuDocument),
     Failed(engine::Error),
 }
 
@@ -39,13 +47,17 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { engine::read_page_sizes(&path) })
+                .spawn(async move {
+                    if !djvu::is_djvu(&path) {
+                        return engine::read_page_sizes(&path).map(State::Read);
+                    }
+                    let opened = djvu::open(path, "window".into(), DJVU_OPEN_TIMEOUT)?;
+                    opened.session.close()?;
+                    Ok(State::ReadDjvu(opened.document))
+                })
                 .await;
             let _ = this.update(cx, |viewer, cx| {
-                viewer.state = match result {
-                    Ok(sizes) => State::Read(sizes),
-                    Err(error) => State::Failed(error),
-                };
+                viewer.state = result.unwrap_or_else(State::Failed);
                 cx.notify();
             });
         })
@@ -79,6 +91,26 @@ impl Viewer {
                         )
                         .into(),
                     );
+                }
+            }
+            State::ReadDjvu(document) => {
+                lines.push(
+                    format!(
+                        "Pages: {} ({} DjVu)",
+                        document.page_count, document.doc_type
+                    )
+                    .into(),
+                );
+                for (index, page) in document.pages.iter().enumerate() {
+                    let number = index + 1;
+                    lines.push(match page {
+                        Some(page) => format!(
+                            "Page {number}: {} × {} px at {} dpi",
+                            page.width, page.height, page.dpi
+                        )
+                        .into(),
+                        None => format!("Page {number}: its component cannot be read").into(),
+                    });
                 }
             }
         }
@@ -120,6 +152,17 @@ fn main() {
         };
         if let Err(error) = view_check::run(file.into(), log.into()) {
             eprintln!("evb-viewer-next: view check failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if first.as_deref() == Some("--djvu-check".as_ref()) {
+        let (Some(fixtures), Some(log)) = (args.next(), args.next()) else {
+            eprintln!("Usage: evb-viewer-next --djvu-check FIXTURES LOG");
+            std::process::exit(2);
+        };
+        if let Err(error) = djvu_check::run(fixtures.into(), log.into()) {
+            eprintln!("evb-viewer-next: DjVu check failed: {error}");
             std::process::exit(1);
         }
         return;
