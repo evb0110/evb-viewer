@@ -728,7 +728,10 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let match_page_size = options.settings["matchPageSize"] == true;
     let mut records = vec![V::Null; count as usize];
     let mut pages = Vec::with_capacity(numbers.len());
-    let mut canvas_acc = CanvasAccumulator::new();
+    // Only a preview says detection is still running. A run always has
+    // every sheet's layout.
+    let detection_open = review["layoutDetectionComplete"] == false;
+    let mut canvas_acc = CanvasAccumulator::new(detection_open);
     for n in 1..=count {
         let keep = selected.contains(&n);
         if !keep && !match_page_size {
@@ -783,6 +786,13 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
     }
     let (mut canvas, matched_size_review) = canvas_acc.finish_with_review(review_settled);
+    if canvas.is_none() && detection_open {
+        // Open detection has classified no sheet yet. Pages keep their own
+        // size until one can say what the matched page size is.
+        for page in &mut pages {
+            page.options.match_page_size = false;
+        }
+    }
     let preview_matched_size_review = if options.preview.is_some() && !is_detail_preview {
         matched_size_review
     } else {
