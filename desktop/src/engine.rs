@@ -86,6 +86,9 @@ pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, E
     drop(stdin);
     let stdout = engine.child.stdout.take().expect("piped stdout");
     let result = parse_reply(BufReader::new(stdout.take(MAX_REPLY_BYTES)))?;
+    // A `run` engine exits after its result. Letting it, rather than closing
+    // the job under it, also lets the Windows launcher exit cleanly.
+    engine.finish(Duration::from_secs(5))?;
     Ok(Outcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
@@ -107,7 +110,7 @@ struct JobResult {
 }
 
 /// The trust boundary for engine replies (W2): one check, here. An output
-/// is a single file name inside the job's scratch.
+/// is a relative path inside the job's scratch (`<job>/output`).
 fn parse_reply(reader: impl BufRead) -> Result<JobResult, Error> {
     for line in reader.split(b'\n') {
         let event =
@@ -118,11 +121,8 @@ fn parse_reply(reader: impl BufRead) -> Result<JobResult, Error> {
             Event::Result { result } => result,
         };
         if let Some(name) = &result.output {
-            let mut parts = Path::new(name).components();
-            if !matches!(
-                (parts.next(), parts.next()),
-                (Some(Component::Normal(_)), None)
-            ) {
+            let mut parts = Path::new(name).components().peekable();
+            if parts.peek().is_none() || !parts.all(|part| matches!(part, Component::Normal(_))) {
                 return Err(Error::new("protocol", "an output outside the job scratch"));
             }
         }
@@ -207,6 +207,18 @@ impl Engine {
         }
         self.child.kill()?;
         self.child.wait().map(drop)
+    }
+
+    /// Gives the process `timeout` to exit on its own, then kills it.
+    fn finish(&mut self, timeout: Duration) -> io::Result<()> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.kill()
     }
 }
 
@@ -441,14 +453,7 @@ impl ViewProcess {
 
     /// Gives the process `timeout` to exit after `close`, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if self.engine.child.try_wait()?.is_some() {
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        self.kill()
+        Ok(self.engine.finish(timeout)?)
     }
 }
 
@@ -575,7 +580,12 @@ mod tests {
 
     #[test]
     fn rejects_an_output_outside_the_scratch() {
-        for name in ["../escape.pdf", "/tmp/escape.pdf", "nested/output", ""] {
+        for name in [
+            "../escape.pdf",
+            "/tmp/escape.pdf",
+            "job/../../escape.pdf",
+            "",
+        ] {
             let reply = format!(
                 r#"{{"type":"result","result":{{"output":{},"kind":"pdf-operation","report":{{}}}}}}"#,
                 serde_json::to_string(name).unwrap()
@@ -586,8 +596,12 @@ mod tests {
                 "{name}"
             );
         }
-        let reply = br#"{"type":"result","result":{"output":"output","kind":"image-export","report":{}}}"#;
-        assert_eq!(parse_reply(&reply[..]).unwrap().output.as_deref(), Some("output"));
+        // Recorded shape: the engine writes each job's output to `<job>/output`.
+        let reply = br#"{"type":"result","result":{"output":"9f2c/output","kind":"image-export","report":{}}}"#;
+        assert_eq!(
+            parse_reply(&reply[..]).unwrap().output.as_deref(),
+            Some("9f2c/output")
+        );
     }
 
     fn frame(header: &str, payload: &[u8]) -> Vec<u8> {

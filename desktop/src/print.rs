@@ -112,12 +112,13 @@ mod platform {
 mod platform {
     use super::Request;
     use crate::engine::{Error, Scratch};
-    use ashpd::desktop::{
-        ResponseError,
-        print::{PreparePrintOptions, PrintOptions, PrintProxy},
-    };
+    use futures_lite::{StreamExt, future::block_on};
     use serde_json::{Value, json};
-    use std::{fs::File, path::Path, process::Command};
+    use std::{collections::HashMap, fs::File, os::fd::AsFd, path::Path, process::Command};
+    use zbus::{
+        Connection, MatchRule, MessageStream, Proxy, message,
+        zvariant::{self, Fd, OwnedValue},
+    };
 
     /// The print portal shows the dialog and spools. Without a portal the
     /// job goes to the default CUPS queue. `--printer` names a CUPS queue
@@ -134,44 +135,120 @@ mod platform {
         if let Some(queue) = &request.printer {
             return cups(path, title, Some(queue));
         }
-        match futures_lite::future::block_on(portal(path, title)) {
-            Ok(()) => Ok(json!({ "route": "portal" })),
-            Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
-                Err(Error::new("cancelled", "the print dialog was dismissed"))
-            }
-            Err(ashpd::Error::PortalNotFound(_) | ashpd::Error::Zbus(_)) => {
-                let mut delivered = cups(path, title, None)?;
-                delivered["portal"] = "unavailable".into();
-                Ok(delivered)
-            }
-            Err(error) => Err(Error::new("portal", error)),
+        // Only a portal that cannot be reached falls back to CUPS. Once its
+        // dialog has been shown, every outcome is the user's or the portal's.
+        let Ok((connection, portal)) = block_on(reach()) else {
+            let mut delivered = cups(path, title, None)?;
+            delivered["portal"] = "unavailable".into();
+            return Ok(delivered);
+        };
+        let confirmed = block_on(print(&connection, &portal, path, title))?;
+        Ok(json!({ "route": "portal", "confirmed": confirmed }))
+    }
+
+    async fn reach() -> zbus::Result<(Connection, Proxy<'static>)> {
+        let connection = Connection::session().await?;
+        let portal = Proxy::new(
+            &connection,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Print",
+        )
+        .await?;
+        portal.get_property::<u32>("version").await?;
+        Ok((connection, portal))
+    }
+
+    /// PreparePrint shows the dialog and returns a token, and Print spools the
+    /// file with the settings behind it. Only the token is read: ashpd's typed
+    /// reply needs every optional setting to be present, which no backend sends.
+    /// Returns whether the portal confirmed the spool: the KDE backend answers
+    /// a successful `lpr` with "other" (its `PrintPortal::Print` inverts the
+    /// exit status), so that answer means handed over, outcome not reported.
+    async fn print(
+        connection: &Connection,
+        portal: &Proxy<'_>,
+        path: &Path,
+        title: &str,
+    ) -> Result<bool, Error> {
+        let file = File::open(path)?;
+        let empty = HashMap::<&str, zvariant::Value>::new();
+        let options = |handle: &'static str| {
+            HashMap::<&str, zvariant::Value>::from([
+                ("handle_token", handle.into()),
+                ("modal", true.into()),
+            ])
+        };
+        let (code, prepared) = call(
+            connection,
+            portal,
+            "PreparePrint",
+            "evb_prepare_print",
+            &("", title, &empty, &empty, options("evb_prepare_print")),
+        )
+        .await?;
+        match code {
+            0 => {}
+            1 => return Err(Error::new("cancelled", "the print dialog was dismissed")),
+            _ => return Err(Error::new("portal", "the print dialog failed")),
+        }
+        let token = prepared
+            .get("token")
+            .and_then(|token| u32::try_from(token).ok())
+            .ok_or_else(|| Error::new("portal", "the print dialog returned no token"))?;
+        let mut options = options("evb_print");
+        options.insert("token", token.into());
+        let fd = Fd::from(file.as_fd());
+        let (code, _) = call(
+            connection,
+            portal,
+            "Print",
+            "evb_print",
+            &("", title, fd, options),
+        )
+        .await?;
+        match code {
+            0 => Ok(true),
+            1 => Err(Error::new("cancelled", "the print job was cancelled")),
+            _ => Ok(false),
         }
     }
 
-    async fn portal(path: &Path, title: &str) -> ashpd::Result<()> {
-        let proxy = PrintProxy::new().await?;
-        let file = File::open(path)?;
-        let prepared = proxy
-            .prepare_print(
-                None,
-                title,
-                Default::default(),
-                Default::default(),
-                PreparePrintOptions::default().set_modal(true),
-            )
-            .await?
-            .response()?;
-        proxy
-            .print(
-                None,
-                title,
-                &file,
-                PrintOptions::default()
-                    .set_token(prepared.token)
-                    .set_modal(true),
-            )
-            .await?
-            .response()
+    /// One portal request and its response code (0 done, 1 cancelled, 2
+    /// other). The reply arrives as a Response signal on a request object
+    /// named after this connection and the handle token, so the subscription
+    /// comes first.
+    async fn call(
+        connection: &Connection,
+        portal: &Proxy<'_>,
+        method: &str,
+        handle: &str,
+        body: &(impl serde::Serialize + zvariant::DynamicType),
+    ) -> Result<(u32, HashMap<String, OwnedValue>), Error> {
+        let failed = |error: zbus::Error| Error::new("portal", error);
+        let sender = connection
+            .unique_name()
+            .ok_or_else(|| Error::new("portal", "no bus name"))?
+            .trim_start_matches(':')
+            .replace('.', "_");
+        let request = format!("/org/freedesktop/portal/desktop/request/{sender}/{handle}");
+        let rule = MatchRule::builder()
+            .msg_type(message::Type::Signal)
+            .interface("org.freedesktop.portal.Request")
+            .and_then(|rule| rule.member("Response"))
+            .and_then(|rule| rule.path(request))
+            .map_err(failed)?
+            .build();
+        let mut responses = MessageStream::for_match_rule(rule, connection, Some(1))
+            .await
+            .map_err(failed)?;
+        portal.call_method(method, body).await.map_err(failed)?;
+        let response = responses
+            .next()
+            .await
+            .ok_or_else(|| Error::new("portal", "the portal closed the request"))?
+            .map_err(failed)?;
+        response.body().deserialize().map_err(failed)
     }
 
     fn cups(path: &Path, title: &str, queue: Option<&str>) -> Result<Value, Error> {
@@ -209,9 +286,9 @@ mod platform {
         Foundation::GlobalFree,
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DIB_RGB_COLORS, DeleteDC,
-            GetDeviceCaps, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT,
-            PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, SRCCOPY, SetBrushOrgEx,
-            SetStretchBltMode, StretchDIBits, VERTRES,
+            GET_DEVICE_CAPS_INDEX, GetDeviceCaps, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY,
+            PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, SRCCOPY,
+            SetBrushOrgEx, SetStretchBltMode, StretchDIBits, VERTRES,
         },
         Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage},
         UI::Controls::Dialogs::{
@@ -276,7 +353,10 @@ mod platform {
         let printer = Printer::open(request.printer.as_deref())?;
         let device = printer.device();
         let name = wide(title);
-        let output = request.save_to.as_deref().map(|path| wide(path.as_os_str()));
+        let output = request
+            .save_to
+            .as_deref()
+            .map(|path| wide(path.as_os_str()));
         let info = DOCINFOW {
             cbSize: size_of::<DOCINFOW>() as i32,
             lpszDocName: name.as_ptr(),
@@ -318,9 +398,13 @@ mod platform {
             Ok(Self(dc))
         }
 
+        fn cap(&self, index: GET_DEVICE_CAPS_INDEX) -> i32 {
+            unsafe { GetDeviceCaps(self.0, index as i32) }
+        }
+
         /// Paper, printable area and resolution, for the delivery record.
         fn device(&self) -> Value {
-            let cap = |index| unsafe { GetDeviceCaps(self.0, index) };
+            let cap = |index| self.cap(index);
             json!({
                 "dpi": [cap(LOGPIXELSX), cap(LOGPIXELSY)],
                 "paperPx": [cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT)],
@@ -338,7 +422,7 @@ mod platform {
             for pixel in bgra.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }
-            let cap = |index| f64::from(unsafe { GetDeviceCaps(self.0, index) });
+            let cap = |index| f64::from(self.cap(index));
             let (area_w, area_h) = (cap(HORZRES), cap(VERTRES));
             let natural_w = size.width_pts / 72.0 * cap(LOGPIXELSX);
             let natural_h = size.height_pts / 72.0 * cap(LOGPIXELSY);

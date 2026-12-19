@@ -1447,7 +1447,6 @@ name = "evb-desktop"
 version = "0.1.0"
 dependencies = [
  "accesskit",
- "ashpd 0.13.13",
  "futures-lite",
  "gpui",
  "gpui_platform",
@@ -1462,6 +1461,7 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "windows-sys 0.61.2",
+ "zbus 5.19.0",
 ]
 
 [[package]]

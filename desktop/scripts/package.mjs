@@ -50,7 +50,15 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
 writeFileSync(
     path.join(stage, 'package.json'),
-    JSON.stringify({ name: executableName, productName, version, description: productName, author: 'Eugene Barsky' }),
+    JSON.stringify({
+        name: executableName,
+        productName,
+        version,
+        description: productName,
+        author: 'Eugene Barsky',
+        homepage: 'https://github.com/evb0110/evb-viewer',
+        license: 'MIT',
+    }),
 );
 for (const icon of ['icon.icns', 'icon.ico', 'icon.png']) {
     copyFileSync(path.join(root, 'resources', icon), path.join(stage, icon));
@@ -90,37 +98,82 @@ if (process.platform === 'darwin') {
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', prepackaged], { stdio: 'inherit' });
 } else {
     prepackaged = path.join(stage, 'app');
-    mkdirSync(prepackaged);
+    // The deb target always writes its AppArmor profile (/etc/apparmor.d/<executable>,
+    // scoped to this install path) into resources/, as in an Electron app directory.
+    mkdirSync(path.join(prepackaged, 'resources'), { recursive: true });
     for (const file of files) {
         cpSync(path.join(bin, file), path.join(prepackaged, file));
     }
 }
 
+/** The newest glibc symbol version the Linux binaries need, for the deb's libc6 floor. */
+function glibcFloor() {
+    const versions = execFileSync('objdump', ['-T', ...files.map((file) => path.join(bin, file))], { encoding: 'utf8' })
+        .match(/GLIBC_[0-9.]+/gu)
+        ?.map((tag) => tag.slice('GLIBC_'.length).split('.').map(Number));
+    const newest = versions?.sort((a, b) => a[0] - b[0] || (a[1] ?? 0) - (b[1] ?? 0)).at(-1);
+    if (!newest) {
+        throw new Error('No glibc symbol versions in the Linux binaries');
+    }
+    return newest.join('.');
+}
+
 const config = {
     appId: 'com.evb.viewer.next',
     productName,
-    executableName,
     copyright: 'Copyright © 2026 Eugene Barsky',
     // Required by electron-builder's configuration; --prepackaged never reads Electron.
     electronVersion: '44.9.1',
     directories: { output: path.join(out, 'installers') },
+    artifactName: 'EVB-Viewer-Next-${version}-${arch}.${ext}',
     publish: null,
     mac: { identity: null, icon: 'icon.icns', minimumSystemVersion: '14.0', target: ['dmg', 'zip'] },
     dmg: { format: 'ULFO', writeUpdateInfo: false },
     // The shipping per-user NSIS shape, without build/installer.nsh: its
     // Explorer Combine key belongs to the installed EVB Viewer (U0).
-    win: { icon: 'icon.ico', signAndEditExecutable: false, target: ['nsis'] },
-    nsis: { oneClick: false, allowToChangeInstallationDirectory: true, perMachine: false },
+    // Per platform: on macOS electron-builder names the bundle after it, and
+    // the bundle stays "EVB Viewer Next.app" with this executable inside.
+    win: {
+        artifactName: 'EVB-Viewer-Next-${version}-${arch}-setup.${ext}',
+        executableName,
+        icon: 'icon.ico',
+        signAndEditExecutable: false,
+        target: ['nsis'],
+    },
+    // No elevate.exe: it serves electron-updater's per-machine installs (M26).
+    nsis: { oneClick: false, allowToChangeInstallationDirectory: true, perMachine: false, packElevateHelper: false },
     linux: {
         icon: 'icon.png',
         category: 'Office',
+        executableName,
         maintainer: 'Eugene Barsky <34789976+evb0110@users.noreply.github.com>',
         vendor: 'Eugene Barsky',
         synopsis: 'PDF and DjVu document viewer (native preview)',
         target: ['deb'],
     },
+    // What the binaries load: libxcb and xkbcommon linked, Wayland, Vulkan and
+    // fonts opened at run time, the engine libc only. Not Electron's GTK set.
+    deb:
+        process.platform === 'linux'
+            ? {
+                  depends: [
+                      `libc6 (>= ${glibcFloor()})`,
+                      'libxcb1',
+                      'libxkbcommon0',
+                      'libxkbcommon-x11-0',
+                      'libwayland-client0',
+                      'libvulkan1',
+                      'libfontconfig1',
+                      'libfreetype6',
+                  ],
+                  recommends: ['mesa-vulkan-drivers'],
+              }
+            : undefined,
 };
 
+// As the shipping afterPack hook does: Nsis7z silently skips PE entries in
+// BCJ2 streams, so the NSIS payload uses BCJ.
+process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
 const platform = { darwin: Platform.MAC, linux: Platform.LINUX, win32: Platform.WINDOWS }[process.platform];
 const arch = { arm64: Arch.arm64, x64: Arch.x64 }[process.arch];
 const artifacts = await build({
