@@ -396,6 +396,7 @@ Recorded on 2026-12-18. [PR #2450](https://github.com/evb0110/evb-viewer/pull/24
 | F08.2 | Declined. DjVu conversion may need repeating after destination storage fills, with the source safe. |
 | F08.3 | Declined. A retained PDF blocks new jobs while storage is exhausted and frees up on recovery when space is available. |
 | F08.5 | Declined. Recents wording is inaccurate only after a service timeout. Paused work remains resumable. |
+| F09 | Declined. Retrying interrupted Web OCR or Scan Cleanup repeats completed pages. Two lock-free OPFS prototypes added 209 and 219 net lines, both above the 150-line target. |
 | F12.3 | Declined. Exceeds a soft search budget by 0.62% on the tested 13,000-page index, growing with page count (24 bytes per page record are not charged). |
 | F12.4 | Declined. On #2469's repeated 14-query batch (Apple silicon: 1,000-page and 2,500-page indexes), batch medians dropped from 78.2–79.0 to 9.6–10.0 ms and 179.1–185.5 to 13.7–15.5 ms; on F12's 1,600-page repetitive ASCII kernel (3,392,058 B serialized), cold rare/absent paid up-front cost while warm first common hit stayed in the baseline range. |
 | F13 | Declined. No demonstrated failure from the address-space ceiling or two desktop jobs sizing independently (separate from recognition thread count). |

@@ -643,7 +643,7 @@ function buildSparseProjectedRowHeightPrefix(
 
 /**
  * Snapped vertical row-height prefix for uniform scale mode when mounted pages
- * snap to a device-pixel CSS grid (`dimensionRoundStep >= 1`).
+ * snap to a device-pixel CSS grid (`dimensionRoundStep` CSS px per device pixel).
  */
 function buildSnappedUniformRowHeightPrefix(base: IPdfPageLayoutBase, scale: number, dimensionRoundStep: number): IPdfPerRowHeightPrefix {
     const rowCount = base.rowHeights.length;
@@ -831,8 +831,8 @@ export function buildPageLayoutMetrics(options: {
     });
     const safeScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
     const dimensionRoundStep =
-        typeof options.dimensionRoundStep === 'number' && Number.isFinite(options.dimensionRoundStep) && options.dimensionRoundStep >= 1
-            ? Math.floor(options.dimensionRoundStep)
+        typeof options.dimensionRoundStep === 'number' && Number.isFinite(options.dimensionRoundStep) && options.dimensionRoundStep > 0
+            ? options.dimensionRoundStep
             : undefined;
     if (!usePerRowFitHeight) {
         if (dimensionRoundStep === undefined) {

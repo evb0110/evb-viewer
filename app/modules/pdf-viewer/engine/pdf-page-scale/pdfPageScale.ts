@@ -17,8 +17,6 @@ export interface IPdfPageScale {
 }
 
 export interface IPdfPageScaleRounding {
-    readonly numerator: number;
-    readonly denominator: number;
     readonly scaleRoundX: number;
     readonly scaleRoundY: number;
 }
@@ -30,12 +28,7 @@ export interface IPdfPagePixelGrid {
     readonly pixelHeight: number;
     readonly scaleRoundX: number;
     readonly scaleRoundY: number;
-    readonly fractionNumerator: number;
-    readonly fractionDenominator: number;
 }
-
-const FAREY_APPROXIMATION_LIMIT = 8;
-const RATIONAL_SCALE_EPSILON = 1e-9;
 
 function normalizePositiveScale(value: number | null | undefined) {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 1;
@@ -49,63 +42,8 @@ function normalizeFiniteCssNumber(value: number) {
 }
 
 /**
- * Approximates a positive scale factor as a reduced natural-number fraction
- * using the Farey sequence up to order 8 (matching upstream PDF.js).
- */
-export function approximateFraction(value: number): readonly [number, number] {
-    if (!Number.isFinite(value) || value <= 0) {
-        return [1, 1];
-    }
-    if (Math.floor(value) === value) {
-        return [value, 1];
-    }
-    if (value > FAREY_APPROXIMATION_LIMIT) {
-        return [Math.round(value), 1];
-    }
-    for (let denominator = 2; denominator <= FAREY_APPROXIMATION_LIMIT; denominator += 1) {
-        const numerator = Math.round(value * denominator);
-        if (numerator >= 1 && Math.abs(value * denominator - numerator) <= RATIONAL_SCALE_EPSILON) {
-            return [numerator, denominator];
-        }
-    }
-    const inverse = 1 / value;
-    if (inverse > FAREY_APPROXIMATION_LIMIT) {
-        return [1, FAREY_APPROXIMATION_LIMIT];
-    }
-    if (Math.floor(inverse) === inverse) {
-        return [1, inverse];
-    }
-
-    const x = value > 1 ? inverse : value;
-    let a = 0;
-    let b = 1;
-    let c = 1;
-    let d = 1;
-    while (true) {
-        const p = a + c;
-        const q = b + d;
-        if (q > FAREY_APPROXIMATION_LIMIT) {
-            break;
-        }
-        if (x <= p / q) {
-            c = p;
-            d = q;
-        } else {
-            a = p;
-            b = q;
-        }
-    }
-    if (a > 0 && x - a / b < c / d - x) {
-        return x === value ? [a, b] : [b, a];
-    }
-    return x === value ? [c, d] : [d, c];
-}
-
-/**
  * Derives detail-region backing pixel dimensions from the snapped page pixel
- * grid. On all exact rational DPRs (1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3),
- * snapped region bounds produce exact integer device-pixel spans independent
- * of viewport/sidebar offset.
+ * grid. Region bounds snapped to that grid span whole device pixels.
  */
 export function resolvePdfRegionPixelDimensions(
     pageGrid: IPdfPagePixelGrid,
@@ -117,20 +55,15 @@ export function resolvePdfRegionPixelDimensions(
     };
 }
 
+/** Page boxes snap to one device pixel, so a zoom moves an edge by less than a pixel. */
 export function resolvePdfPageScaleRounding(outputScale: number | null | undefined = 1): IPdfPageScaleRounding {
-    const normalizedOutputScale = normalizePositiveScale(outputScale);
-    const [numerator, denominator] = approximateFraction(normalizedOutputScale);
-    return {
-        numerator,
-        denominator,
-        scaleRoundX: denominator,
-        scaleRoundY: denominator,
-    };
+    const step = 1 / normalizePositiveScale(outputScale);
+    return { scaleRoundX: step, scaleRoundY: step };
 }
 
 /**
  * Computes the single pixel-grid sizing decision shared by `.page_container`,
- * text and annotation layers (`--scale-round-x/y`), and canvas backing stores.
+ * text and annotation layers, layout rows, and canvas backing stores.
  */
 export function resolvePdfPagePixelGrid(
     rawWidth: number,
@@ -138,25 +71,16 @@ export function resolvePdfPagePixelGrid(
     outputScale: number | null | undefined = 1,
 ): IPdfPagePixelGrid {
     const normalizedOutputScale = normalizePositiveScale(outputScale);
-    const { numerator, denominator, scaleRoundX, scaleRoundY } = resolvePdfPageScaleRounding(normalizedOutputScale);
-    const cssWidth = snapLayoutDimension(rawWidth, denominator);
-    const cssHeight = snapLayoutDimension(rawHeight, denominator);
-    const isExactRational = Math.abs(normalizedOutputScale - numerator / denominator) <= RATIONAL_SCALE_EPSILON;
-    const pixelWidth = isExactRational
-        ? Math.round((cssWidth / denominator) * numerator)
-        : Math.max(1, Math.round(cssWidth * normalizedOutputScale));
-    const pixelHeight = isExactRational
-        ? Math.round((cssHeight / denominator) * numerator)
-        : Math.max(1, Math.round(cssHeight * normalizedOutputScale));
+    const { scaleRoundX, scaleRoundY } = resolvePdfPageScaleRounding(normalizedOutputScale);
+    const cssWidth = snapLayoutDimension(rawWidth, scaleRoundX);
+    const cssHeight = snapLayoutDimension(rawHeight, scaleRoundY);
     return {
         cssWidth,
         cssHeight,
-        pixelWidth,
-        pixelHeight,
+        pixelWidth: Math.max(1, Math.round(cssWidth * normalizedOutputScale)),
+        pixelHeight: Math.max(1, Math.round(cssHeight * normalizedOutputScale)),
         scaleRoundX,
         scaleRoundY,
-        fractionNumerator: numerator,
-        fractionDenominator: denominator,
     };
 }
 
