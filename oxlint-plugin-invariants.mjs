@@ -2328,10 +2328,7 @@ const noShellIdentityBranching = {
     },
 };
 
-const BODY_MUTATION_OBSERVER_ALLOWLIST = new Set([
-    // Dev-only <DevOnly> wrapper for agentation-vue3; excluded from production builds.
-    'app/components/AgentationWidget.vue',
-]);
+const BODY_MUTATION_OBSERVER_ALLOWLIST = new Set([]);
 
 function referencesDocumentBody(node) {
     if (!node) {

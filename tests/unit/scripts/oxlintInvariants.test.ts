@@ -850,7 +850,6 @@ tester.run('no-body-mutation-observer', rules['no-body-mutation-observer']!, {
     valid: [
         { code: 'useMutationObserver(containerRef, onChange, { childList: true });', filename: 'app/components/Foo.vue' },
         { code: 'observer.observe(document.documentElement, { attributes: true });', filename: 'app/composables/useTheme.ts' },
-        { code: 'useMutationObserver(document.body, onChange, { subtree: true });', filename: 'app/components/AgentationWidget.vue' },
     ],
     invalid: [
         { code: 'useMutationObserver(document.body, onChange, { subtree: true });', filename: 'app/components/Shell.vue' },

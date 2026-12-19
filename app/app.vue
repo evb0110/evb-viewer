@@ -17,26 +17,12 @@
                     @copy="handleCopyFatalRuntimeDetail"
                 >
                     <NuxtPage />
-                    <DevOnly>
-                        <component
-                            :is="AgentationWidget"
-                            v-if="AgentationWidget"
-                        />
-                    </DevOnly>
                 </AppFatalRuntimeDialog>
                 <AppToastDismissAll />
             </AppToaster>
         </TooltipProvider>
     </ConfigProvider>
 </template>
-
-<script lang="ts">
-import { defineAsyncComponent } from 'vue';
-
-// The <DevOnly> template block is stripped from production builds, but a static
-// import would still pull agentation-vue3 into the production entry chunk.
-const AgentationWidget = import.meta.dev ? defineAsyncComponent(() => import('@app/components/AgentationWidget.vue')) : null;
-</script>
 
 <script setup lang="ts">
 import { useClipboard, useEventListener } from '@vueuse/core';

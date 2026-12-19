@@ -676,7 +676,6 @@ export default defineNuxtConfig({
         optimizeDeps: {
             include: [
                 '@vueuse/core',
-                'agentation-vue3',
                 'entities',
                 'es-toolkit',
                 'es-toolkit/array',
