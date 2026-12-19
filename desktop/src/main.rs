@@ -1,22 +1,81 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! EVB Viewer Next (D12). M02: one window that names the file given on the
-//! command line.
+//! EVB Viewer Next (D12). M02: one window that asks the real engine for the
+//! page count and page sizes of the file named on the command line.
+mod engine;
+
 use gpui::{
     App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use std::path::PathBuf;
 
+enum State {
+    Usage,
+    Reading,
+    Read(engine::PageSizes),
+    Failed(engine::Error),
+}
+
 struct Viewer {
     file: Option<PathBuf>,
+    state: State,
 }
 
 impl Viewer {
-    fn lines(&self) -> Vec<SharedString> {
-        match &self.file {
-            Some(file) => vec![file.display().to_string().into()],
-            None => vec!["Usage: evb-viewer-next FILE".into()],
+    fn new(file: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let Some(path) = file.clone() else {
+            return Self {
+                file,
+                state: State::Usage,
+            };
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { engine::read_page_sizes(&path) })
+                .await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.state = match result {
+                    Ok(sizes) => State::Read(sizes),
+                    Err(error) => State::Failed(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        Self {
+            file,
+            state: State::Reading,
         }
+    }
+
+    fn lines(&self) -> Vec<SharedString> {
+        let mut lines: Vec<SharedString> = Vec::new();
+        if let Some(file) = &self.file {
+            lines.push(file.display().to_string().into());
+        }
+        match &self.state {
+            State::Usage => lines.push("Usage: evb-viewer-next FILE".into()),
+            State::Reading => lines.push("Reading page sizes…".into()),
+            State::Failed(error) => lines.push(format!("Engine error {error}").into()),
+            State::Read(sizes) => {
+                lines.push(format!("Pages: {}", sizes.page_count).into());
+                for page in &sizes.pages {
+                    let rotation = match page.rotation {
+                        0 => String::new(),
+                        degrees => format!(", rotated {degrees}°"),
+                    };
+                    lines.push(
+                        format!(
+                            "Page {}: {} × {} pt{rotation}",
+                            page.page_number, page.width_points, page.height_points
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+        lines
     }
 }
 
@@ -57,7 +116,7 @@ fn main() {
             }),
             ..Default::default()
         };
-        let window = cx.open_window(options, |_, cx| cx.new(|_| Viewer { file }));
+        let window = cx.open_window(options, |_, cx| cx.new(|cx| Viewer::new(file, cx)));
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
                 eprintln!("evb-viewer-next: cannot open a window: {error:#}");
