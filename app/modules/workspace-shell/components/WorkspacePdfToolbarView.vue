@@ -5,79 +5,47 @@
         :save-label="snapshot.localPdfSaveKey ? t(snapshot.localPdfSaveKey) : undefined"
         :can-save-as="snapshot.viewerCapabilities.saveAs"
         :can-print="snapshot.viewerCapabilities.print"
-        :can-toggle-continuous-scroll="snapshot.viewerCapabilities.continuousScroll"
         :can-undo="snapshot.canUndo"
         :can-redo="snapshot.canRedo"
         :can-navigate-back="snapshot.canNavigateBack === true"
         :can-navigate-forward="snapshot.canNavigateForward === true"
-        :can-export-docx="snapshot.canExportDocx"
         :is-saving="snapshot.isSaving"
         :is-saving-as="snapshot.isSavingAs"
         :is-any-saving="snapshot.isAnySaving"
         :is-history-busy="snapshot.isHistoryBusy"
-        :is-exporting-docx="snapshot.isExportingDocx"
         :is-opening-document="isOpeningDocument"
         :is-preparing-print="snapshot.isPreparingPrint"
         :is-fit-width-active="snapshot.isFitWidthActive"
         :is-fit-height-active="snapshot.isFitHeightActive"
         :show-sidebar="snapshot.showSidebar"
-        :show-text-review="snapshot.showTextReview === true"
-        :can-review-text="snapshot.viewerCapabilities.pdfDocument && !snapshot.isDjvuMode"
         :can-toggle-sidebar="toolbarCanToggleSidebar"
         :drag-mode="snapshot.dragMode"
-        :continuous-scroll="snapshot.continuousScroll"
         :is-djvu-mode="snapshot.viewerCapabilities.conversionBanner"
-        :is-capturing-region="snapshot.isCapturingRegion"
-        :is-crop-selecting="snapshot.isCropSelecting"
-        :is-placing-page-note="snapshot.isPlacingPageNote"
+        :annotation-tool="snapshot.annotationTool"
         :document-busy="toolbarDocumentBusy"
         :mutation-locked="snapshot.isMutationLocked"
         :surface="toolbarSurface"
         :is-fullscreen="isFullscreen"
         :fullscreen-supported="fullscreenSupported"
         @open-settings="emit('open-settings')"
+        @open-search="emit('open-search')"
         @save="emit('save')"
         @save-as="emit('save-as')"
         @print="emit('print')"
-        @export-docx="emit('export-docx')"
         @undo="emit('undo')"
         @redo="emit('redo')"
         @navigate-back="emit('navigate-back')"
         @navigate-forward="emit('navigate-forward')"
-        @toggle-text-review="emit('toggle-text-review')"
         @toggle-sidebar="emit('toggle-sidebar')"
         @fit-width="emit('fit-width')"
         @fit-height="emit('fit-height')"
-        @toggle-continuous-scroll="emit('toggle-continuous-scroll')"
         @enable-drag="emit('enable-drag')"
         @disable-drag="emit('disable-drag')"
-        @capture-region="emit('capture-region')"
-        @crop="emit('crop')"
         @quick-note="emit('quick-note')"
         @toggle-fullscreen="emit('toggle-fullscreen')"
     >
         <!-- Every slot is passed unconditionally: a conditional slot makes PdfToolbar
              re-render slotted components on each of its own updates. -->
-        <template #scan-cleanup>
-            <ToolbarButton
-                :tooltip="scanCleanupTrigger.label"
-                :active="scanCleanupTrigger.running"
-                :disabled="snapshot.scanCleanupDisabled"
-                @click="emit('open-scan-cleanup')"
-            >
-                <ScanCleanupScissorsIcon class="toolbar-scissors-icon" />
-            </ToolbarButton>
-        </template>
-        <template #ocr>
-            <!-- A hidden run stays reachable: the trigger reopens its dialog at the live progress. -->
-            <ToolbarButton
-                :icon="getReaderCommandToolbarIcon('ocr')"
-                :active="ocrPopupOpen"
-                :tooltip="t('ocr.button')"
-                :disabled="snapshot.ocrTriggerDisabled"
-                @click="emit('update:ocrPopupOpen', true)"
-            />
-        </template>
         <template #zoom-dropdown>
             <PdfZoomDropdown
                 v-model:zoom="zoom"
@@ -112,11 +80,12 @@
             />
         </template>
         <template #persistent-actions>
-            <!-- The dialog for the document's OCR run; the toolbar slot above is its trigger. -->
+            <!-- The dialog stays mounted while the Scan & OCR menu closes. -->
             <OcrPopup
-                v-if="toolbarSurface.inline.ocr && ocr"
+                v-if="toolbarSurface.menu.ocr && ocr"
                 :key="ocrPopupKey(ocr)"
                 :presenter="ocr"
+                :document-title="snapshot.documentTitle"
                 :current-page="snapshot.currentPage"
                 :total-pages="snapshot.totalPages"
                 :working-copy-path="ocrWorkingCopyPath"
@@ -143,14 +112,11 @@ import type { TFitMode, TPdfViewMode, TZoomMode } from '@contracts/shared';
 import { PdfPageDropdown } from '@app/modules/pdf-viewer/public/component-exports/pdfPageDropdown';
 import { PdfToolbar } from '@app/modules/pdf-viewer/public/component-exports/pdfToolbar';
 import { PdfZoomDropdown } from '@app/modules/pdf-viewer/public/component-exports/pdfZoomDropdown';
-import ToolbarButton from '@app/components/ToolbarButton.vue';
 import { useWorkspaceToolbarPageModel } from '@app/modules/workspace-shell/composables/useWorkspaceToolbarPageModel';
 import type { TOcrPopupPresenter } from '@app/modules/ocr-panel/public/runtime';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public/navigation';
 import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
-import { describeScanCleanupTrigger, ScanCleanupScissorsIcon } from '@app/modules/scan-cleanup/public/runtime';
-import { getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 import type { IReaderCommandSurface } from '@app/utils/readerCommandSurface';
 import { resolveWorkspaceViewerViewMode } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
 
@@ -229,6 +195,7 @@ const emit = defineEmits<{
     'update:viewMode': [mode: TPdfViewMode];
     'update:equalizePageWidths': [value: boolean];
     'open-settings': [];
+    'open-search': [];
     'open-scan-cleanup': [];
     save: [];
     'save-as': [];
@@ -263,7 +230,6 @@ const toolbarControlsDisabled = computed(
 const pageNavigationDisabled = computed(() => (toolbarDocumentBusy.value ? false : toolbarControlsDisabled.value));
 const pageDropdownTotalPages = computed(() => pageDropdownTotalPagesProp ?? snapshot.totalPages);
 const ocrIsExportingDocx = computed(() => ocrIsExportingDocxProp ?? snapshot.isExportingDocx);
-const scanCleanupTrigger = computed(() => describeScanCleanupTrigger(ocrWorkingCopyPath, snapshot.totalPages, t));
 
 const zoom = computed({
     get: () => snapshot.zoom,
@@ -290,10 +256,3 @@ const { currentPage, navigationPage, handleGoToPage } = useWorkspaceToolbarPageM
     goToPage: (page) => emit('go-to-page', page),
 });
 </script>
-
-<style scoped>
-.toolbar-scissors-icon {
-    width: 100%;
-    height: 100%;
-}
-</style>

@@ -57,10 +57,10 @@ const contentOptions = computed(() => ({ side: 'bottom' as const, sideOffset: 8,
     :global(.app-popover) {
         transform-origin: var(--reka-popover-content-transform-origin);
         border-radius: var(--app-radius-md);
-        background-color: var(--app-bg);
+        background-color: var(--app-surface-overlay);
         box-shadow:
             0 0 0 var(--app-hairline-height) var(--app-border),
-            var(--app-shadow-lg);
+            var(--app-shadow-popup);
         pointer-events: auto;
     }
 

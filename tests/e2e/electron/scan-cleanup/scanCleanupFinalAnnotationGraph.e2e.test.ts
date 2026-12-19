@@ -49,7 +49,7 @@ describe('public catalog cleanup proof', () => {
                 await clickAsUser(page, toast);
             }
         }
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await clickVisibleToolbarButton(page, 'Clean up scan…');
         await page.waitForFunction(
             (count) =>
                 document.querySelectorAll('.scan-thumbnail-exclude-toggle').length === count &&

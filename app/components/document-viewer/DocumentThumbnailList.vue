@@ -6,6 +6,7 @@
         :aria-multiselectable="selectedPages !== undefined ? true : undefined"
         :aria-rowcount="selectedPages !== undefined ? source?.pageCount : undefined"
         class="document-thumbnail-list"
+        :class="{ 'document-thumbnail-list--inline': inlineLabels }"
         data-testid="document-thumbnail-list"
         @scroll.passive="handleScroll"
         @wheel="handleWheel"
@@ -16,7 +17,11 @@
         <div
             class="document-thumbnail-list__content"
             :data-thumbnail-scroll-segment="activeScrollSegmentIndex"
-            :style="{ height: contentHeight, ...slotPatternStyle }"
+            :style="{
+                height: contentHeight,
+                '--document-thumbnail-preview-width': inlineLabels ? `${cssWidth}px` : undefined,
+                ...slotPatternStyle,
+            }"
         >
             <span
                 v-if="slotPatternStyle"
@@ -34,6 +39,7 @@
                 v-for="row in mountedRows"
                 :key="row.pageNumber"
                 class="document-thumbnail-list__item"
+                :class="{ 'is-inline': inlineLabels }"
                 :current="row.current"
                 :aria-disabled="disabled || undefined"
                 :selected="row.selected"
@@ -45,6 +51,7 @@
                 :aspect-ratio="row.aspectRatio"
                 :style="row.placementStyle"
                 :aria-label="row.ariaLabel"
+                :aria-description="row.description"
                 :data-thumbnail-page="row.pageNumber"
                 :data-thumbnail-render-error="row.renderErrorAttr"
                 :data-thumbnail-request-width="row.requestWidthAttr"
@@ -79,8 +86,27 @@
                     <slot
                         name="label"
                         :page-number="row.pageNumber"
-                        >{{ row.pageNumber }}</slot
                     >
+                        <template v-if="inlineLabels">
+                            <span class="document-thumbnail-list__number">
+                                <span class="document-thumbnail-list__page-prefix">{{ t('annotations.page') }}</span> {{ row.displayPage }}
+                            </span>
+                            <span
+                                v-if="row.label"
+                                class="document-thumbnail-list__detail"
+                                :title="row.label"
+                                >{{ row.label }}</span
+                            >
+                            <span
+                                v-if="row.section"
+                                class="document-thumbnail-list__detail"
+                                :title="row.section"
+                                dir="auto"
+                                >{{ row.section }}</span
+                            >
+                        </template>
+                        <template v-else>{{ row.pageNumber }}</template>
+                    </slot>
                     <span
                         v-if="row.showsRenderError"
                         class="document-thumbnail-list__error"
@@ -99,6 +125,7 @@
 import type { ComponentPublicInstance } from 'vue';
 import type { IDocumentThumbnailListEmits } from '@app/modules/document-viewer/public';
 import type { IDocumentPageSource } from '@app/modules/document-viewer/public/pageSource';
+import { getVisiblePageLabel, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public/pageLabels';
 import { useDocumentThumbnailController } from '@app/modules/document-viewer/public/thumbnails';
 import DocumentThumbnailItem from '@app/components/document-viewer/DocumentThumbnailItem.vue';
 import DocumentThumbnailRail from '@app/components/document-viewer/DocumentThumbnailRail.vue';
@@ -106,6 +133,9 @@ import DocumentThumbnailRail from '@app/components/document-viewer/DocumentThumb
 const {
     source,
     currentPage,
+    inlineLabels = false,
+    pageLabels = undefined,
+    sectionTitle = undefined,
     deferSlotShapeSampling,
     isActive,
     isResizing,
@@ -119,6 +149,10 @@ const {
 } = defineProps<{
     source: IDocumentPageSource | null;
     currentPage: number;
+    /** Reader rows display metadata beside a preview. Cleanup keeps a full-width preview. */
+    inlineLabels?: boolean;
+    pageLabels?: TDocumentPageLabelLookup | undefined;
+    sectionTitle?: ((page: number) => string | undefined) | undefined;
     deferSlotShapeSampling?: boolean;
     isActive?: boolean;
     isResizing?: boolean;
@@ -142,6 +176,7 @@ function setScrollRoot(element: HTMLElement | null) {
 const {
     activeScrollSegmentIndex = ref(0),
     contentHeight,
+    cssWidth,
     handleKeyDown = () => {},
     handlePointerDown,
     handleScroll,
@@ -158,6 +193,7 @@ const {
     virtualItems,
 } = useDocumentThumbnailController({
     currentPage: toRef(() => currentPage),
+    inlineLabels,
     deferSlotShapeSampling: computed(() => Boolean(deferSlotShapeSampling)),
     isActive: computed(() => isActive),
     isResizing: computed(() => isResizing),
@@ -202,6 +238,9 @@ const mountedRows = computed(() => {
         const showsRenderError = renderErrors.has(pageNumber) && !surface;
         const selected = hasSelection ? selectedPages!.has(pageNumber) : undefined;
         const displayPage = labelPage(pageNumber);
+        const logical = getVisiblePageLabel(displayPage, pageLabels ?? null);
+        const label = logical && logical !== String(displayPage) ? t('sidebar.pageLabel', { label: logical }) : undefined;
+        const section = sectionTitle?.(displayPage);
         let surfaceStyle: Record<string, string> | undefined;
         if (committedState && committedState.widthPx > 0 && committedState.heightPx > 0) {
             const slotRatio = Number(item.aspectRatio);
@@ -218,6 +257,10 @@ const mountedRows = computed(() => {
         }
         return {
             pageNumber,
+            displayPage,
+            label,
+            section,
+            description: label && section ? `${label}, ${section}` : (label ?? section),
             aspectRatio: item.aspectRatio,
             placementStyle: {
                 height: `${String(item.height)}px`,
@@ -264,6 +307,40 @@ function handleItemClick(pageNumber: number, event: MouseEvent) {
 </script>
 
 <style scoped>
+.document-thumbnail-list__page-prefix,
+.document-thumbnail-list__detail {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.document-thumbnail-list__number {
+    display: flex;
+    gap: var(--app-space-sm);
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-semibold);
+    color: var(--app-text);
+}
+
+/* A narrow split or a larger UI can leave room only for the digits. Keep
+   the physical page readable even when the localized prefix has to go. */
+@container (max-width: 4.5rem) {
+    .document-thumbnail-list__page-prefix {
+        display: none;
+    }
+}
+
+.document-thumbnail-list__item.is-current .document-thumbnail-list__number {
+    color: var(--app-primary);
+}
+
+.document-thumbnail-list__detail {
+    color: var(--app-text-muted);
+    font-size: var(--app-text-size-meta);
+    font-weight: var(--app-font-weight-medium);
+}
+
 .document-thumbnail-list__content {
     position: relative;
     width: 100%;
@@ -330,6 +407,10 @@ function handleItemClick(pageNumber: number, event: MouseEvent) {
     animation: document-thumbnail-slots both steps(var(--document-thumbnail-slot-steps), end);
     animation-range: 0 calc(var(--document-thumbnail-slot-steps) * var(--document-thumbnail-slot-stride));
     animation-timeline: scroll(nearest block);
+}
+
+.document-thumbnail-list--inline:dir(rtl) .document-thumbnail-list__slots {
+    background-position-x: right var(--document-thumbnail-slot-x);
 }
 
 @keyframes document-thumbnail-slots {

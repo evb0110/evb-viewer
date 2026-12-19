@@ -112,7 +112,7 @@ defineExpose({ inputRef });
         min-block-size: var(--app-input-min-height, auto);
         appearance: none;
         border: 0;
-        border-radius: var(--app-radius-md);
+        border-radius: var(--app-control-radius);
         background-color: var(--app-bg);
         box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-border-accented);
         color: var(--app-text-highlighted);

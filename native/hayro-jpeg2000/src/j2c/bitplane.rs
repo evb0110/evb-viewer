@@ -8,6 +8,13 @@ use super::decode::{DecompositionStorage, TileDecodeContext};
 use crate::error::{DecodingError, Result, bail};
 use crate::reader::BitReader;
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BitPlaneDecodeResult {
+    Skipped,
+    Fast,
+    Slow,
+}
+
 pub(crate) fn decode(
     code_block: &CodeBlock,
     sub_band_type: SubBandType,
@@ -18,9 +25,9 @@ pub(crate) fn decode(
     tile_ctx: &mut TileDecodeContext,
     storage: &DecompositionStorage<'_>,
     strict: bool,
-) -> Result<bool> {
+) -> Result<BitPlaneDecodeResult> {
     if code_block.number_of_coding_passes == 0 {
-        return Ok(false);
+        return Ok(BitPlaneDecodeResult::Skipped);
     }
 
     let is_normal_mode =
@@ -46,7 +53,7 @@ pub(crate) fn decode(
 
     let end = code_block.number_of_coding_passes.min(max_coding_passes);
     if end == 0 {
-        return Ok(false);
+        return Ok(BitPlaneDecodeResult::Skipped);
     }
 
     let use_fast_path =
@@ -70,7 +77,7 @@ pub(crate) fn decode(
             &mut decoder,
         )
         .ok_or(DecodingError::CodeBlockDecodeFailure)?;
-        return Ok(true);
+        return Ok(BitPlaneDecodeResult::Fast);
     }
 
     tile_ctx.bit_plane_decode_context.reset_slow(
@@ -91,7 +98,7 @@ pub(crate) fn decode(
     )
     .ok_or(DecodingError::CodeBlockDecodeFailure)?;
 
-    Ok(false)
+    Ok(BitPlaneDecodeResult::Slow)
 }
 
 #[inline]

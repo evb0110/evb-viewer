@@ -154,7 +154,6 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         }
         return 'clean';
     });
-    const statusSaveDotClass = computed(() => `is-${statusSaveDotState.value}`);
     const statusSaveDotCanSave = computed(
         () =>
             !!pdfSrc.value &&
@@ -249,7 +248,6 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         statusShowInFolderTooltip: statusShowInFolderLabel,
         statusShowInFolderAriaLabel: statusShowInFolderLabel,
         statusSaveDotState,
-        statusSaveDotClass,
         statusSaveDotCanSave,
         statusSaveDotTooltip,
         statusSaveDotAriaLabel,

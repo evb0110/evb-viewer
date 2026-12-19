@@ -396,8 +396,9 @@ const detectionCancelLabel = computed(() =>
     min-width: 0;
     flex-grow: 1;
     color: var(--app-text);
-    font-size: var(--app-text-size-body);
-    font-weight: var(--app-font-weight-semibold);
+    font-family: var(--app-font-display);
+    font-weight: normal;
+    font-size: var(--app-text-size-title-lg);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

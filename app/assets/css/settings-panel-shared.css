@@ -13,12 +13,16 @@
     max-inline-size: none;
 }
 
+.settings-section .settings-section-title {
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-title-lg);
+    font-weight: normal;
+}
+
 .settings-section-title {
     margin: 0;
     padding: 0;
     color: var(--app-text-highlighted);
-    font-size: var(--app-text-size-body);
-    font-weight: var(--app-font-weight-semibold);
     line-height: var(--app-line-height-snug);
     text-transform: none;
     letter-spacing: normal;

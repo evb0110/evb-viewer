@@ -496,7 +496,7 @@
                 <AppButton
                     :class="isCompactViewport ? 'app-compact-action' : undefined"
                     color="neutral"
-                    variant="outline"
+                    variant="ghost"
                     :label="isCancelling ? t('optimizePdf.cancelling') : t('common.cancel')"
                     :disabled="isCancelling"
                     data-testid="optimize-pdf-cancel"
@@ -514,7 +514,7 @@
             <template v-else>
                 <AppButton
                     color="neutral"
-                    variant="outline"
+                    variant="ghost"
                     :label="t('common.close')"
                     v-if="!isCompactViewport"
                     data-testid="optimize-pdf-close"

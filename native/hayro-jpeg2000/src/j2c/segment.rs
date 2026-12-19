@@ -182,30 +182,7 @@ fn resolve_segments(
 
         code_block.has_been_included |= is_included;
 
-        let added_coding_passes = if reader.peak_bits_with_stuffing(9) == Some(0x1ff) {
-            reader.read_bits_with_stuffing(9)?;
-            reader.read_bits_with_stuffing(7)? + 37
-        } else if reader.peak_bits_with_stuffing(4) == Some(0x0f) {
-            reader.read_bits_with_stuffing(4)?;
-            reader.read_bits_with_stuffing(5)? + 6
-        } else if reader.peak_bits_with_stuffing(4) == Some(0b1110) {
-            reader.read_bits_with_stuffing(4)?;
-            5
-        } else if reader.peak_bits_with_stuffing(4) == Some(0b1101) {
-            reader.read_bits_with_stuffing(4)?;
-            4
-        } else if reader.peak_bits_with_stuffing(4) == Some(0b1100) {
-            reader.read_bits_with_stuffing(4)?;
-            3
-        } else if reader.peak_bits_with_stuffing(2) == Some(0b10) {
-            reader.read_bits_with_stuffing(2)?;
-            2
-        } else if reader.peak_bits_with_stuffing(1) == Some(0) {
-            reader.read_bits_with_stuffing(1)?;
-            1
-        } else {
-            return None;
-        } as u8;
+        let added_coding_passes = read_coding_passes(reader)?;
 
         let mut k = 0;
 
@@ -283,10 +260,131 @@ fn resolve_segments(
     Some(())
 }
 
+/// Parse JPEG 2000 Table B.4 coding-pass count using a direct prefix bit tree.
+#[inline]
+pub(crate) fn read_coding_passes(reader: &mut BitReader<'_>) -> Option<u8> {
+    if reader.read_bits_with_stuffing(1)? == 0 {
+        return Some(1);
+    }
+    if reader.read_bits_with_stuffing(1)? == 0 {
+        return Some(2);
+    }
+    let b23 = reader.read_bits_with_stuffing(2)?;
+    if b23 != 0b11 {
+        return Some((b23 + 3) as u8);
+    }
+    let b5 = reader.read_bits_with_stuffing(5)?;
+    if b5 != 0b1_1111 {
+        return Some((b5 + 6) as u8);
+    }
+    Some((reader.read_bits_with_stuffing(7)? + 37) as u8)
+}
+
 fn segment_idx_for_bypass(pass_idx: u8) -> u8 {
     if pass_idx < 10 {
         0
     } else {
         1 + (2 * ((pass_idx - 10) / 3)) + (if ((pass_idx - 10) % 3) == 2 { 1 } else { 0 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    struct BitWriterStuffed {
+        bytes: Vec<u8>,
+        cur: u8,
+        bits_in_cur: u8,
+    }
+
+    impl BitWriterStuffed {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                cur: 0,
+                bits_in_cur: 0,
+            }
+        }
+
+        fn push_bit(&mut self, bit: u32) {
+            self.cur = (self.cur << 1) | ((bit & 1) as u8);
+            self.bits_in_cur += 1;
+            if self.bits_in_cur == 8 {
+                let emitted = self.cur;
+                self.bytes.push(emitted);
+                self.cur = 0;
+                self.bits_in_cur = 0;
+                if emitted == 0xFF {
+                    // Insert stuffed 0 bit as the MSB of the next byte.
+                    self.bits_in_cur = 1;
+                }
+            }
+        }
+
+        fn push_bits(&mut self, value: u32, count: u8) {
+            for shift in (0..count).rev() {
+                self.push_bit((value >> shift) & 1);
+            }
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            if self.bits_in_cur > 0 {
+                self.cur <<= 8 - self.bits_in_cur;
+                self.bytes.push(self.cur);
+            }
+            self.bytes
+        }
+    }
+
+    fn encode_coding_passes(w: &mut BitWriterStuffed, passes: u8) {
+        match passes {
+            1 => w.push_bits(0, 1),
+            2 => w.push_bits(0b10, 2),
+            3 => w.push_bits(0b1100, 4),
+            4 => w.push_bits(0b1101, 4),
+            5 => w.push_bits(0b1110, 4),
+            6..=36 => {
+                w.push_bits(0b1111, 4);
+                w.push_bits(u32::from(passes - 6), 5);
+            }
+            37..=164 => {
+                w.push_bits(0x1FF, 9);
+                w.push_bits(u32::from(passes - 37), 7);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn read_coding_passes_matches_table_b4_all_values() {
+        for leading_ones in 0..8_u8 {
+            let mut w = BitWriterStuffed::new();
+            // Leading 1 bits force byte-alignment shifts and 0xFF stuffing boundaries.
+            w.push_bits((1_u32 << leading_ones) - 1, leading_ones);
+            for passes in 1..=164_u8 {
+                encode_coding_passes(&mut w, passes);
+            }
+            let bytes = w.finish();
+            let mut reader = BitReader::new(&bytes);
+            assert_eq!(
+                reader.read_bits_with_stuffing(leading_ones),
+                Some((1_u32 << leading_ones) - 1)
+            );
+            for expected in 1..=164_u8 {
+                assert_eq!(
+                    read_coding_passes(&mut reader),
+                    Some(expected),
+                    "failed for passes={expected} with leading_ones={leading_ones}"
+                );
+            }
+        }
+
+        // Truncated stream returns None.
+        let mut empty = BitReader::new(&[]);
+        assert_eq!(read_coding_passes(&mut empty), None);
+        let mut trunc = BitReader::new(&[0xFF, 0x7F]);
+        assert_eq!(read_coding_passes(&mut trunc), None);
     }
 }

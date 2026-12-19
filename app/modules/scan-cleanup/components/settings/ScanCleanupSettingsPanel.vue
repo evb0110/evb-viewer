@@ -1818,7 +1818,7 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
     pointer-events: none;
 }
 
-/* A standalone toggle, raised like the toolbar's toggles. */
+/* The link uses the same selected state as the reading tools. */
 .scan-cleanup-margins-link {
     flex: none;
     justify-content: center;
@@ -1826,8 +1826,7 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
 
 .scan-cleanup-margins-link.is-linked {
     background: var(--app-control-active-bg);
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-control-active-border);
-    color: var(--app-text);
+    color: var(--app-primary);
 }
 
 .scan-cleanup-margins-grid {

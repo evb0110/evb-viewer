@@ -212,11 +212,8 @@ impl<'a> Image<'a> {
 
         if let Some(cdef) = &decoded_image.boxes.channel_definition {
             // Assumes each component is referenced only once.
-            // TODO: Move the components instead of cloning them.
-            let mut components = decoded_image
-                .decoded_components
-                .iter()
-                .cloned()
+            let mut components = core::mem::take(decoded_image.decoded_components)
+                .into_iter()
                 .zip(
                     cdef.channel_definitions
                         .iter()
@@ -257,7 +254,9 @@ impl<'a> Image<'a> {
                     .color_specification
                     .as_ref()
                     .map(|c| &c.color_space),
-                Some(jp2::colr::ColorSpace::Enumerated(EnumeratedColorspace::EsYcc))
+                Some(jp2::colr::ColorSpace::Enumerated(
+                    EnumeratedColorspace::EsYcc
+                ))
             )
             || (num_comps != components && num_comps != components + 1)
         {
@@ -333,19 +332,27 @@ impl<'a> Image<'a> {
                 *slot = true;
             }
         }
+        let can_fuse_mct = components == 3
+            && comp_order[0] == 0
+            && comp_order[1] == 1
+            && comp_order[2] == 2
+            && self.header.component_infos[0].size_info.precision == 8
+            && self.header.component_infos[1].size_info.precision == 8
+            && self.header.component_infos[2].size_info.precision == 8;
         let mut ctx = DecoderContext::default();
         let cancel = Cancel(self.settings.cancel.as_ref());
-        j2c::decode_raw(
+        let deferred_mct = j2c::decode_raw(
             self.codestream,
             &self.header,
             &mut ctx,
             cancel,
             false,
             Some(&needed),
+            can_fuse_mct,
         )?;
 
         let n = expected_width as usize * expected_height as usize;
-        let mut out = vec![0u8; n * components];
+        let mut out = vec![0_u8; n * components];
 
         #[inline(always)]
         fn to_poppler_byte(v: f32, prec: u8, sgnd: bool, irreversible: bool) -> u8 {
@@ -361,9 +368,9 @@ impl<'a> Image<'a> {
                 v as i32
             };
             let (min_c, max_c, dc) = if sgnd {
-                (-(1i32 << (prec - 1)), (1i32 << (prec - 1)) - 1, 0i32)
+                (-(1_i32 << (prec - 1)), (1_i32 << (prec - 1)) - 1, 0_i32)
             } else {
-                (0i32, ((1u32 << prec) - 1) as i32, 1i32 << (prec - 1))
+                (0_i32, ((1_u32 << prec) - 1) as i32, 1_i32 << (prec - 1))
             };
             val = val.saturating_add(dc).clamp(min_c, max_c);
             if sgnd {
@@ -384,16 +391,15 @@ impl<'a> Image<'a> {
             let sgnd = info.size_info.is_signed;
             let irrev = info.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
             let s0 = ctx.channel_data[c0].samples();
-            #[allow(unused_mut)]
-            let mut start = 0usize;
-            #[cfg(all(
-                not(feature = "simd"),
-                target_arch = "wasm32",
-                target_feature = "simd128"
-            ))]
-            if prec == 8 {
-                start = math::pack_poppler_8bit_gray_simd(s0, &mut out);
-            }
+            let start = if prec == 8 {
+                if irrev {
+                    math::pack_poppler_8bit_gray_simd::<true>(s0, &mut out)
+                } else {
+                    math::pack_poppler_8bit_gray_simd::<false>(s0, &mut out)
+                }
+            } else {
+                0
+            };
             for (dst, &v) in out[start..].iter_mut().zip(s0[start..].iter()) {
                 *dst = to_poppler_byte(v, prec, sgnd, irrev);
             }
@@ -416,25 +422,35 @@ impl<'a> Image<'a> {
             let s0 = ctx.channel_data[c0].samples();
             let s1 = ctx.channel_data[c1].samples();
             let s2 = ctx.channel_data[c2].samples();
-            #[allow(unused_mut)]
-            let mut start = 0usize;
-            #[cfg(all(
-                not(feature = "simd"),
-                target_arch = "wasm32",
-                target_feature = "simd128"
-            ))]
-            if p0 == 8 && p1 == 8 && p2 == 8 {
-                start = math::pack_poppler_8bit_rgb_simd(s0, s1, s2, &mut out);
-            }
-            for (((dst, &v0), &v1), &v2) in out[start * 3..]
-                .chunks_exact_mut(3)
-                .zip(s0[start..].iter())
-                .zip(s1[start..].iter())
-                .zip(s2[start..].iter())
-            {
-                dst[0] = to_poppler_byte(v0, p0, sg0, ir0);
-                dst[1] = to_poppler_byte(v1, p1, sg1, ir1);
-                dst[2] = to_poppler_byte(v2, p2, sg2, ir2);
+            if let Some(mct_transform) = deferred_mct {
+                match mct_transform {
+                    j2c::WaveletTransform::Irreversible97 => {
+                        math::pack_poppler_8bit_rgb_mct_simd::<true>(s0, s1, s2, &mut out);
+                    }
+                    j2c::WaveletTransform::Reversible53 => {
+                        math::pack_poppler_8bit_rgb_mct_simd::<false>(s0, s1, s2, &mut out);
+                    }
+                }
+            } else {
+                let start = if p0 == 8 && p1 == 8 && p2 == 8 && ir0 == ir1 && ir1 == ir2 {
+                    if ir0 {
+                        math::pack_poppler_8bit_rgb_simd::<true>(s0, s1, s2, &mut out)
+                    } else {
+                        math::pack_poppler_8bit_rgb_simd::<false>(s0, s1, s2, &mut out)
+                    }
+                } else {
+                    0
+                };
+                for (((dst, &v0), &v1), &v2) in out[start * 3..]
+                    .chunks_exact_mut(3)
+                    .zip(s0[start..].iter())
+                    .zip(s1[start..].iter())
+                    .zip(s2[start..].iter())
+                {
+                    dst[0] = to_poppler_byte(v0, p0, sg0, ir0);
+                    dst[1] = to_poppler_byte(v1, p1, sg1, ir1);
+                    dst[2] = to_poppler_byte(v2, p2, sg2, ir2);
+                }
             }
         }
 
@@ -610,22 +626,30 @@ fn interleave_and_convert(
     {
         let scale = to_u8_scale(bit_depth);
         let max_len = max_len.min(buf.len() / num_components);
-        let mut start = 0;
-        while start < max_len {
-            cancel.check()?;
+        dispatch!(Level::new(), simd => {
+            let mut start = 0;
+            while start < max_len {
+                cancel.check()?;
 
-            let end = (start + CHUNK).min(max_len);
-            let plane = |c: usize| &components[c].container[start..end];
-            let out = &mut buf[start * num_components..end * num_components];
-            match num_components {
-                1 => interleave_to_u8([plane(0)], scale, out),
-                2 => interleave_to_u8([plane(0), plane(1)], scale, out),
-                3 => interleave_to_u8([plane(0), plane(1), plane(2)], scale, out),
-                4 => interleave_to_u8([plane(0), plane(1), plane(2), plane(3)], scale, out),
-                _ => unreachable!(),
+                let end = (start + CHUNK).min(max_len);
+                let plane = |c: usize| &components[c].container[start..end];
+                let out = &mut buf[start * num_components..end * num_components];
+                match num_components {
+                    1 => interleave_to_u8_impl(simd, [plane(0)], scale, out),
+                    2 => interleave_to_u8_impl(simd, [plane(0), plane(1)], scale, out),
+                    3 => interleave_to_u8_impl(simd, [plane(0), plane(1), plane(2)], scale, out),
+                    4 => interleave_to_u8_impl(
+                        simd,
+                        [plane(0), plane(1), plane(2), plane(3)],
+                        scale,
+                        out,
+                    ),
+                    _ => unreachable!(),
+                }
+                start = end;
             }
-            start = end;
-        }
+            Ok::<(), Cancelled>(())
+        })?;
     } else {
         let scales = components
             .iter()
@@ -644,10 +668,6 @@ fn interleave_and_convert(
     }
 
     Ok(())
-}
-
-fn interleave_to_u8<const N: usize>(planes: [&[f32]; N], scale: f32, out: &mut [u8]) {
-    dispatch!(Level::new(), simd => interleave_to_u8_impl(simd, planes, scale, out));
 }
 
 #[inline(always)]
@@ -952,27 +972,21 @@ fn ycck_to_cmyk<S: Simd>(
     bit_depth: u8,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    sycc_to_rgb(simd, components, bit_depth, cancel)?;
-
-    let max_value = ((1_u32 << bit_depth) - 1) as f32;
-    let max_v = f32x8::splat(simd, max_value);
-
-    for component in components.iter_mut().take(3) {
-        cancel.check()?;
-
-        let (chunks, remainder) = component.container.as_chunks_mut::<SIMD_WIDTH>();
-        for chunk in chunks {
-            (max_v - f32x8::from_slice(simd, chunk)).store(chunk);
-        }
-        for value in remainder {
-            *value = max_value - *value;
-        }
-    }
-
-    Ok(())
+    sycc_to_rgb_inner::<S, true>(simd, components, bit_depth, cancel)
 }
 
+#[inline(always)]
 fn sycc_to_rgb<S: Simd>(
+    simd: S,
+    components: &mut [ComponentData],
+    bit_depth: u8,
+    cancel: Cancel<'_>,
+) -> Result<()> {
+    sycc_to_rgb_inner::<S, false>(simd, components, bit_depth, cancel)
+}
+
+#[inline(always)]
+fn sycc_to_rgb_inner<S: Simd, const INVERT: bool>(
     simd: S,
     components: &mut [ComponentData],
     bit_depth: u8,
@@ -1014,14 +1028,180 @@ fn sycc_to_rgb<S: Simd>(
         let cb_v = f32x8::from_slice(simd, cb_chunk) - offset_v;
         let cr_v = f32x8::from_slice(simd, cr_chunk) - offset_v;
 
-        let r = cr_v.mul_add(cr_to_r, y_v);
-        let g = cr_v.mul_add(cr_to_g, cb_v.mul_add(cb_to_g, y_v));
-        let b = cb_v.mul_add(cb_to_b, y_v);
+        let r = cr_v.mul_add(cr_to_r, y_v).min(max_v).max(zero_v);
+        let g = cr_v
+            .mul_add(cr_to_g, cb_v.mul_add(cb_to_g, y_v))
+            .min(max_v)
+            .max(zero_v);
+        let b = cb_v.mul_add(cb_to_b, y_v).min(max_v).max(zero_v);
 
-        r.min(max_v).max(zero_v).store(y_chunk);
-        g.min(max_v).max(zero_v).store(cb_chunk);
-        b.min(max_v).max(zero_v).store(cr_chunk);
+        if INVERT {
+            (max_v - r).store(y_chunk);
+            (max_v - g).store(cb_chunk);
+            (max_v - b).store(cr_chunk);
+        } else {
+            r.store(y_chunk);
+            g.store(cb_chunk);
+            b.store(cr_chunk);
+        }
     }
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn extract_jp2_from_pdf(pdf: &[u8]) -> &[u8] {
+        let start = pdf
+            .windows(JP2_MAGIC.len())
+            .position(|w| w == JP2_MAGIC)
+            .expect("JP2 magic in fixture PDF");
+        let marker = b"\nendstream";
+        let end = pdf[start..]
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .expect("endstream marker")
+            + start;
+        &pdf[start..end]
+    }
+
+    fn parse_ppm_p6(ppm: &[u8]) -> (u32, u32, &[u8]) {
+        let mut spaces = ppm
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_ascii_whitespace());
+        let p6_end = spaces.next().unwrap().0;
+        assert_eq!(&ppm[..p6_end], b"P6");
+        let w_end = spaces.next().unwrap().0;
+        let h_end = spaces.next().unwrap().0;
+        let max_end = spaces.next().unwrap().0;
+        let w: u32 = core::str::from_utf8(&ppm[p6_end + 1..w_end])
+            .unwrap()
+            .parse()
+            .unwrap();
+        let h: u32 = core::str::from_utf8(&ppm[w_end + 1..h_end])
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(&ppm[h_end + 1..max_end], b"255");
+        (w, h, &ppm[max_end + 1..])
+    }
+
+    #[test]
+    fn scan_raster_jpx_fixtures_fused_simd_and_reused_context_match_reference() {
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../pdf-page-ops/tests/fixtures/scan-raster-jpx");
+        if !fixture_dir.exists() {
+            return;
+        }
+
+        let cases: &[(&str, u8)] = &[
+            ("gray", 1),
+            ("gray1", 1),
+            ("gray16", 1),
+            ("gray-signed", 1),
+            ("gray-alpha", 1),
+            ("rgb", 3),
+            ("rgb16", 3),
+            ("rgb-alpha", 3),
+            ("sycc444", 3),
+        ];
+
+        let loaded: Vec<(&str, u8, Vec<u8>, Vec<u8>)> = cases
+            .iter()
+            .map(|&(name, expected_comps)| {
+                let pdf = std::fs::read(fixture_dir.join(format!("{name}.pdf"))).unwrap();
+                let ppm = std::fs::read(fixture_dir.join(format!("{name}-expected.ppm"))).unwrap();
+                (name, expected_comps, pdf, ppm)
+            })
+            .collect();
+
+        let images: Vec<Image<'_>> = loaded
+            .iter()
+            .map(|(_, _, pdf, _)| {
+                let jp2 = extract_jp2_from_pdf(pdf);
+                Image::new(jp2, &DecodeSettings::default()).unwrap()
+            })
+            .collect();
+
+        fn scalar_poppler_byte(v: f32, prec: u8, sgnd: bool, irreversible: bool) -> u8 {
+            let mut val: i32 = if irreversible {
+                if v > i32::MAX as f32 {
+                    i32::MAX
+                } else if v < i32::MIN as f32 {
+                    i32::MIN
+                } else {
+                    v.round_ties_even() as i32
+                }
+            } else {
+                v as i32
+            };
+            let (min_c, max_c, dc) = if sgnd {
+                (-(1_i32 << (prec - 1)), (1_i32 << (prec - 1)) - 1, 0_i32)
+            } else {
+                (0_i32, ((1_u32 << prec) - 1) as i32, 1_i32 << (prec - 1))
+            };
+            val = val.saturating_add(dc).clamp(min_c, max_c);
+            if sgnd {
+                val += 128;
+            }
+            if prec == 16 {
+                val = (val + 128) >> 8;
+            } else if prec == 1 {
+                val *= 128;
+            }
+            val.clamp(0, 255) as u8
+        }
+
+        let mut reused_ctx = DecoderContext::default();
+        for ((name, expected_comps, _, ppm), image) in loaded.iter().zip(&images) {
+            let (w, h, _) = parse_ppm_p6(ppm);
+            let decoded = image
+                .decode_poppler_8bit(w, h, *expected_comps)
+                .unwrap()
+                .expect("fixture should use decode_poppler_8bit fast path");
+
+            // Reference: unfused decode_raw (defer_mct = false) + scalar_poppler_byte.
+            let mut ref_ctx = DecoderContext::default();
+            j2c::decode_raw(
+                image.codestream,
+                &image.header,
+                &mut ref_ctx,
+                Cancel(None),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            let n = (w * h) as usize;
+            let comps = usize::from(*expected_comps);
+            let mut expected = vec![0_u8; n * comps];
+            for c in 0..comps {
+                let info = &image.header.component_infos[c];
+                let prec = info.size_info.precision;
+                let sgnd = info.size_info.is_signed;
+                let irrev = info.wavelet_transform() == j2c::WaveletTransform::Irreversible97;
+                let samples = ref_ctx.channel_data[c].samples();
+                for (i, &v) in samples[..n].iter().enumerate() {
+                    expected[i * comps + c] = scalar_poppler_byte(v, prec, sgnd, irrev);
+                }
+            }
+            assert_eq!(
+                decoded, expected,
+                "decode_poppler_8bit fused/SIMD mismatch vs unfused scalar for scan-raster-jpx/{name}"
+            );
+
+            // Also verify Image::decode with a reused DecoderContext matches a fresh DecoderContext.
+            let mut fresh_ctx = DecoderContext::default();
+            let via_reused = image.decode(&mut reused_ctx).unwrap().data_u8().unwrap();
+            let via_fresh = image.decode(&mut fresh_ctx).unwrap().data_u8().unwrap();
+            assert_eq!(
+                via_reused, via_fresh,
+                "reused DecoderContext mismatch for scan-raster-jpx/{name}"
+            );
+        }
+    }
 }

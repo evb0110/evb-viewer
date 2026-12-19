@@ -8,7 +8,7 @@
         <template #body>
             <div class="compact-tool-grid">
                 <button
-                    v-for="{ tool, label, icon } in COMPACT_ANNOTATION_TOOLS"
+                    v-for="{ tool, label, icon } in ANNOTATION_MENU_TOOLS"
                     :key="tool"
                     type="button"
                     :aria-label="t(label)"
@@ -24,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { COMPACT_ANNOTATION_TOOLS } from '@app/modules/workspace-shell/composables/compactAnnotationTools';
+import { ANNOTATION_MENU_TOOLS } from '@app/utils/annotationMenuTools';
 import type { TAnnotationTool } from '@app/types/annotations';
 
 const open = defineModel<boolean>('open', { required: true });

@@ -4,6 +4,7 @@ import type { LOCALE_MESSAGES, TLocale } from '@i18n-app';
 export const FIXTURES = {
     text: 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf',
     comments: 'tests/fixtures/electron/reader-highlight-replies.pdf',
+    book: 'landing/recorder/documents/noldeke-1880-raw-scan.pdf',
     scan: 'tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf',
     locked: 'tests/fixtures/electron/password-protected.pdf.b64',
 } as const satisfies Readonly<Record<string, string>>;
@@ -38,6 +39,7 @@ async function command({ page, messages }: IScene, name: string) {
         return;
     }
     await button(page, messages.toolbar.moreTools).click();
+    await page.getByRole('textbox', { name: messages.mobile.searchTools, exact: true }).fill(name);
     await page.getByRole('menuitem', { name, exact: true }).click();
     await page.getByRole('menu').waitFor({ state: 'hidden' });
 }
@@ -53,13 +55,27 @@ async function startSection({ page, messages, compact }: IScene, name: string, m
     await page.getByRole('menu').waitFor({ state: 'hidden' });
 }
 
+async function showSidebarTab(scene: IScene, name: string) {
+    const { page, messages, compact } = scene;
+    if (compact) {
+        await button(page, messages.toolbar.moreTools).click();
+        const menu = page.getByRole('menu', { name: messages.toolbar.moreTools, exact: true });
+        await menu.getByRole('menuitemcheckbox', { name: messages.mobile.pagesAndBookmarks, exact: true }).click();
+        await menu.waitFor({ state: 'hidden' });
+    } else {
+        await command(scene, messages.toolbar.toggleSidebar);
+    }
+    const sidebar = page.getByTestId('document-sidebar');
+    await sidebar.getByRole('tab', { name, exact: true }).click();
+    return sidebar;
+}
+
 async function showSearch(scene: IScene, query: string) {
     const { page, messages, compact } = scene;
     if (compact) {
         await button(page, messages.menu.find).click();
     } else {
-        await button(page, messages.toolbar.toggleSidebar).click();
-        await page.getByRole('tab', { name: messages.sidebar.search, exact: true }).click();
+        await showSidebarTab(scene, messages.sidebar.search);
     }
     const input = page.locator(compact ? '#editor-global-search-host input' : '.document-search-bar input:visible');
     await input.fill(query);
@@ -72,10 +88,17 @@ async function printDialog(scene: IScene) {
     return page.getByRole('dialog', { name: messages.print.title, exact: true });
 }
 
+async function scanCommand({ page, messages }: IScene, name: string, role: 'menuitem' | 'menuitemcheckbox' = 'menuitem') {
+    const scan = button(page, messages.toolbar.scanAndOcr);
+    await ((await scan.isVisible()) ? scan : button(page, messages.toolbar.moreTools)).click();
+    await page.getByRole(role, { name, exact: true }).click();
+    await page.getByRole('menu').waitFor({ state: 'hidden' });
+}
+
 async function ocrDialog(scene: IScene) {
-    await command(scene, scene.messages.ocr.button);
+    await scanCommand(scene, scene.messages.toolbar.recognizeText);
     const dialog = scene.page.getByRole('dialog', { name: scene.messages.ocr.runTitle });
-    await dialog.locator('.language-summary, .language-chip-toggle').first().waitFor();
+    await dialog.locator('.language-summary').waitFor();
     return dialog;
 }
 
@@ -132,27 +155,40 @@ export const STATES = [
         show: async ({ page }) => page.locator('.page_container--rendered[data-page="1"] canvas').first(),
     },
     {
+        id: 'book',
+        review: 'Check a scanned book at reading size and the current page marker without selecting pages for editing.',
+        fixture: 'book',
+        show: async (scene) => {
+            if (scene.compact) {
+                return scene.page.locator('.page_container--rendered[data-page="1"] canvas').first();
+            }
+            const sidebar = await showSidebarTab(scene, scene.messages.sidebar.pages);
+            return sidebar.locator('[data-thumbnail-page="2"] canvas');
+        },
+    },
+    {
         id: 'tools',
         review: 'Check menu bounds, disabled actions, section dividers and keyboard selection.',
         fixture: 'text',
-        show: async ({ page, messages, compact }) => {
-            const name = compact ? messages.toolbar.moreTools : messages.toolbar.appMenu;
+        show: async ({ page, messages }) => {
+            const name = messages.toolbar.moreTools;
             await button(page, name).click();
             const menu = page.getByRole('menu', { name, exact: true });
             await menu.waitFor();
-            await page.keyboard.press('Home');
-            return menu.locator('[role=menuitem]:focus');
+            const search = page.getByRole('textbox', { name: messages.mobile.searchTools, exact: true });
+            await search.press('ArrowDown');
+            return menu.locator('[role^=menuitem]:focus');
         },
     },
     {
         id: 'pages',
         review: 'Check thumbnail proportions, selected page and page action controls.',
         fixture: 'text',
-        show: async ({ page, messages }) => {
-            await button(page, messages.toolbar.toggleSidebar).click();
-            const thumbnail = page.locator('[data-thumbnail-page="1"]');
+        show: async (scene) => {
+            const sidebar = await showSidebarTab(scene, scene.messages.sidebar.pages);
+            const thumbnail = sidebar.locator('[data-thumbnail-page="1"]');
             await thumbnail.getByRole('button').click();
-            return page.locator('[data-thumbnail-page="1"][aria-selected=true] canvas');
+            return sidebar.locator('[data-thumbnail-page="1"][aria-selected=true] canvas');
         },
     },
     {
@@ -180,10 +216,9 @@ export const STATES = [
         id: 'annotations',
         review: 'Check replies, annotation styles and alignment with the yellow highlight.',
         fixture: 'comments',
-        show: async ({ page, messages }) => {
-            await button(page, messages.toolbar.toggleSidebar).click();
-            await page.getByRole('tab', { name: messages.sidebar.annotations, exact: true }).click();
-            return page.getByTestId('document-sidebar').getByText('Reader reply on highlight', { exact: true });
+        show: async (scene) => {
+            const sidebar = await showSidebarTab(scene, scene.messages.sidebar.annotations);
+            return sidebar.getByText('Reader reply on highlight', { exact: true });
         },
     },
     {
@@ -192,7 +227,7 @@ export const STATES = [
         review: 'Check the direction of OCR paragraphs, panel controls and the reading area.',
         fixture: 'text',
         show: async (scene) => {
-            await command(scene, scene.messages.textReview.title);
+            await scanCommand(scene, scene.messages.toolbar.reviewText, 'menuitemcheckbox');
             return scene.page.getByTestId('text-review').getByRole('textbox').first();
         },
     },
@@ -245,13 +280,20 @@ export const STATES = [
         fixture: 'scan',
         show: async (scene) => {
             const dialog = await ocrDialog(scene);
-            const summary = dialog.locator('.language-summary');
-            if (await summary.isVisible()) {
-                await summary.click();
-            }
+            await dialog.locator('.language-summary').click();
             const input = scene.page.getByRole('textbox', { name: scene.messages.ocr.languagePicker.searchPlaceholder, exact: true });
             await input.click();
             return input.and(scene.page.locator(':focus'));
+        },
+    },
+    {
+        id: 'ocr-options',
+        review: 'Check mode, preprocessing and text layout choices, their help text, and the defaults and Done buttons.',
+        fixture: 'scan',
+        show: async (scene) => {
+            const dialog = await ocrDialog(scene);
+            await dialog.locator('.recognition-toggle').click();
+            return scene.page.getByRole('dialog', { name: scene.messages.ocr.recognitionOptions, exact: true });
         },
     },
     {
@@ -260,7 +302,7 @@ export const STATES = [
         review: 'Check the cleaned preview, page indicators and inspector after detection.',
         fixture: 'scan',
         show: async (scene) => {
-            await command(scene, scene.messages.scanCleanup.button);
+            await scanCommand(scene, scene.messages.toolbar.cleanUpScan);
             const preview = scene.page
                 .locator(
                     '.scan-cleanup-surface[data-detection-status="completed"] .cleaned-outputs img.preview-pixel:not(.is-outgoing):not(.is-incoming)',

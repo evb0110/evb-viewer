@@ -77,6 +77,7 @@ function mountCommentsList(
         }),
     );
     app.component('AppButton', stubElement('button', 'data-ubutton-stub'));
+    app.component('AppInput', stubElement('input', 'data-input-stub'));
     app.component('AppIcon', stubElement('span', 'data-uicon-stub'));
     app.mount(host);
     const unmount = () => {

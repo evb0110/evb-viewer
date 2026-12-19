@@ -85,7 +85,6 @@ export interface IWorkspaceToolbarSnapshot {
     isDjvuMode: boolean;
     isCapturingRegion: boolean;
     isCropSelecting: boolean;
-    isPlacingPageNote: boolean;
     zoom: number;
     effectiveZoom: number;
     zoomMode: TZoomMode;
@@ -185,7 +184,6 @@ export function createDefaultWorkspaceToolbarSnapshot(): IWorkspaceToolbarSnapsh
         isDjvuMode: false,
         isCapturingRegion: false,
         isCropSelecting: false,
-        isPlacingPageNote: false,
         zoom: 1,
         effectiveZoom: 1,
         zoomMode: 'custom',
@@ -355,6 +353,8 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     handleDisableDragMode: () => void;
     handleCaptureRegion: () => void;
     handleCrop: () => void;
+    handleNumberPages: () => void;
+    handleOpenAnnotations: () => void;
     handleQuickNote: () => void;
     handleInsertImageFromFile: () => Promise<void>;
     handlePasteImageFromClipboard: () => Promise<void>;
@@ -388,7 +388,6 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     ) => Promise<TDocumentOpenOutcome>;
     closeAllDropdowns: () => void;
     getToolbarSnapshot: () => IWorkspaceToolbarSnapshot;
-    focusCompactSearch: () => void;
     openCompactAnnotationTools?: () => void;
     /** What this reader lends the window's one reader toolbar while it is the active view. */
     readerToolbar: IReaderToolbarBinding;

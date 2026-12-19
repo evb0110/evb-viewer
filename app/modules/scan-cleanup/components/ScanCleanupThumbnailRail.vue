@@ -4,10 +4,7 @@
         class="scan-thumbnail-rail"
         :aria-label="t('scanCleanup.pages.title')"
     >
-        <header
-            class="scan-thumbnail-rail-header"
-            :class="{ 'has-needs-review': flaggedCount > 0 || needsReviewOnly }"
-        >
+        <header class="scan-thumbnail-rail-header">
             <AppTooltip
                 :text="t('scanCleanup.pages.count', { count: railPageCount })"
                 usefulness="overflow"
@@ -16,7 +13,7 @@
                     <span
                         class="scan-thumbnail-rail-title"
                         aria-hidden="true"
-                        >{{ t('scanCleanup.pages.title') }}</span
+                        >{{ t('sidebar.pages') }}</span
                     >
                     <span
                         class="scan-thumbnail-rail-count"
@@ -737,8 +734,9 @@ function handleKeydown(event: KeyboardEvent) {
     height: var(--app-scan-header-height);
     min-height: var(--app-scan-header-height);
     flex: 0 0 var(--app-scan-header-height);
-    justify-content: space-between;
-    gap: var(--app-space-sm);
+    flex-wrap: wrap;
+    place-content: center space-between;
+    column-gap: var(--app-space-sm);
     padding-inline: var(--app-space-5xl);
     border-block-end: var(--app-hairline-height) solid var(--app-border);
 }
@@ -752,16 +750,16 @@ function handleKeydown(event: KeyboardEvent) {
 
 .scan-thumbnail-rail-title {
     min-width: 0;
-    color: var(--app-text-toned);
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-medium);
+    color: var(--app-text);
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-semibold);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* The Needs review label gives way first, so the header never spills into
-   the preview. */
+/* Move the filter and rescan control together to a second line before
+   truncating either label. Keep the same header height as the preview. */
 .scan-thumbnail-rail-actions {
     min-width: 0;
     flex: 0 1 auto;
@@ -795,8 +793,9 @@ function handleKeydown(event: KeyboardEvent) {
 
 /* Flat pressed state matching other neutral toggles without a floating border. */
 .scan-thumbnail-needs-review[aria-pressed='true'] {
-    background: var(--app-choice-selected-bg);
-    color: var(--app-text-highlighted);
+    background: var(--app-accent-soft-bg);
+    color: var(--app-primary);
+    font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-thumbnail-needs-review:focus-visible,
@@ -935,7 +934,7 @@ html[data-shell-layout='compact'] .scan-thumbnail-needs-review-text {
 .scan-thumbnail-label-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: center;
     gap: var(--app-space-sm);
 }
 
@@ -999,12 +998,6 @@ html[data-shell-layout='compact'] .scan-thumbnail-needs-review-text {
     }
 }
 
-@container (width <= 15rem) {
-    .scan-thumbnail-rail-header.has-needs-review .scan-thumbnail-rail-title {
-        display: none;
-    }
-}
-
 @container (width <= 10rem) {
     .scan-thumbnail-rail-header {
         gap: var(--app-space-xs);
@@ -1012,7 +1005,8 @@ html[data-shell-layout='compact'] .scan-thumbnail-needs-review-text {
     }
 
     .scan-thumbnail-rail-title {
-        display: none;
+        max-inline-size: 100%;
+        font-size: var(--app-text-size-kicker);
     }
 
     .scan-thumbnail-actions {
@@ -1036,7 +1030,6 @@ html[data-shell-layout='compact'] .scan-thumbnail-rail :deep(.scan-thumbnail-exc
 html[data-shell-layout='compact'] .scan-thumbnail-rail-header {
     height: auto;
     flex: 0 0 auto;
-    flex-wrap: wrap;
 }
 
 html[data-shell-layout='compact'] .scan-thumbnail-attention {

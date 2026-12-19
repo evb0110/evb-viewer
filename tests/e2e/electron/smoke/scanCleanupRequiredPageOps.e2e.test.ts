@@ -33,7 +33,7 @@ async function openCleanup(session: ReturnType<typeof sessionFixture.getSession>
             await clickAsUser(session.page, toast);
         }
     }
-    await clickAsUser(session.page, 'button[aria-label="Scan cleanup"]');
+    await clickVisibleToolbarButton(session.page, 'Clean up scan…');
     await session.page.waitForSelector('.scan-cleanup-surface', {
         timeout: 20_000,
         visible: true,

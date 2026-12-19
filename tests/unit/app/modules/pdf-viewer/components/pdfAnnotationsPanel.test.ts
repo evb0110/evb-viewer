@@ -144,6 +144,35 @@ afterEach(() => {
 });
 
 describe('PdfAnnotationsPanel inline inspector', () => {
+    it('offers all drawing tools and returns to the selected item when a creation tool is toggled off', async () => {
+        const { host, tools } = mountPanel();
+        const buttons = [...host.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="annotations.annotations"] button')];
+        expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+            'annotations.select',
+            'annotations.draw',
+            'annotations.text',
+            'annotations.createNotes',
+            'annotations.highlight',
+            'annotations.underline',
+            'annotations.strikethrough',
+            'annotations.squiggly',
+            'annotations.rectangle',
+            'annotations.circle',
+            'annotations.line',
+            'annotations.arrow',
+        ]);
+        const highlight = buttons.find((button) => button.getAttribute('aria-label') === 'annotations.highlight')!;
+        highlight.click();
+        await nextTick();
+        expect(highlight.getAttribute('aria-pressed')).toBe('true');
+        expect(inspector(host)?.dataset.target).toBe('defaults');
+        highlight.click();
+        await nextTick();
+        expect(highlight.getAttribute('aria-pressed')).toBe('false');
+        expect(tools).toEqual(['highlight', 'select']);
+        expect(inspector(host)?.dataset.target).toBe('selection');
+    });
+
     it('keeps the repeat control in place but disables it for one-shot notes', async () => {
         const { host, state } = mountPanel();
         expect(host.querySelector<HTMLInputElement>('.annotation-tool-options input')?.disabled).toBe(false);

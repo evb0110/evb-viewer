@@ -157,7 +157,7 @@ async function waitForCloseTabState(session: IElectronE2ESession): Promise<IClos
                 activeWorkspace?.querySelectorAll<HTMLElement>('.workspace-host__loading[role="alert"]') ?? [],
             ).some((element) => globalThis.__evbE2E.isElementVisible(element));
             const bodyHasCrash = /RangeError|requirePageNumber|pageCount.?0|Internal Server Error/iu.test(document.body.innerText);
-            if (!activeTabTitle.includes('New Tab') && !visibleWorkspaceFailure && !bodyHasCrash) {
+            if (activeTabTitle !== 'Start' && !visibleWorkspaceFailure && !bodyHasCrash) {
                 return false;
             }
             return {
@@ -370,7 +370,7 @@ describe('Electron E2E - Viewer Smoke', () => {
         try {
             await clickActiveTabCloseWithPointer(session);
             const closeState = await waitForCloseTabState(session);
-            expect(closeState.activeTabTitle).toContain('New Tab');
+            expect(closeState.activeTabTitle).toBe('Start');
             expect(closeState.bodyHasCrash).toBe(false);
             expect(closeState.visibleWorkspaceFailure).toBe(false);
             await session.page.waitForFunction(
@@ -418,7 +418,7 @@ describe('Electron E2E - Viewer Smoke', () => {
         await openPdfInApp(session.page, fixturePath, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
         await waitForPdfLoaded(session.page, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
 
-        await clickVisibleToolbarButton(session.page, 'Scan cleanup');
+        await clickVisibleToolbarButton(session.page, 'Clean up scan…');
         await session.page.waitForSelector('.scan-cleanup-surface', {
             timeout: 10_000,
             visible: true,
@@ -663,41 +663,12 @@ describe('Electron E2E - Viewer Smoke', () => {
             height: 900,
             width: 520,
         });
-        await waitForFunctionInPage(
-            session.page,
-            () =>
-                Array.from(document.querySelectorAll<HTMLElement>('.editor-global-toolbar-shell[data-collapse-tier]')).some(
-                    (toolbar) => toolbar.getBoundingClientRect().width > 0 && Number(toolbar.dataset.collapseTier ?? 0) >= 1,
-                ),
-            { timeout: 10_000 },
-        );
+        await session.page.waitForSelector('button[aria-label="Scan & OCR"]', { hidden: true, timeout: 10_000 });
         await clickVisibleToolbarButton(session.page, 'More tools');
-        await waitForFunctionInPage(
-            session.page,
-            () =>
-                Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).some((item) =>
-                    (item.textContent ?? '').includes('Scan cleanup'),
-                ),
-            { timeout: 10_000 },
-        );
-        expect(
-            await session.page.evaluate(
-                () =>
-                    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-                        .find((candidate) => (candidate.textContent ?? '').includes('Scan cleanup'))
-                        ?.querySelector('.overflow-menu-scan-cleanup-icon') != null,
-            ),
-            'the overflow entry shows the scissors icon',
-        ).toBe(true);
-        await clickFoundAsUser(
-            session.page,
-            () =>
-                Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((candidate) =>
-                    (candidate.textContent ?? '').includes('Scan cleanup'),
-                ),
-            null,
-            { description: 'Scan cleanup overflow entry' },
-        );
+        const entry = '.compact-task-menu-dialog [role="menuitem"]:has(.toolbar-menu-scan-cleanup-icon)';
+        await session.page.waitForSelector(entry, { visible: true, timeout: 10_000 });
+        expect(await session.page.$eval(entry, (item) => item.textContent?.trim())).toBe('Clean up scan…');
+        await clickAsUser(session.page, entry);
         await session.page.waitForSelector('.scan-cleanup-surface', {
             timeout: 10_000,
             visible: true,

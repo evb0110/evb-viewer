@@ -23,11 +23,11 @@
                     :aria-label="t('emptyState.searchRecentFiles')"
                 />
                 <AppButton
+                    v-if="recentFiles.length"
                     class="recent-clear"
                     color="neutral"
                     variant="ghost"
                     icon="i-ph-trash"
-                    :disabled="recentFiles.length === 0"
                     :aria-label="t('emptyState.clearRecentFiles')"
                     :label="t('emptyState.clearHistory')"
                     @click="requestClearRecent"
@@ -618,9 +618,6 @@ html.dark .start-recent {
 .start-recent {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--app-start-card-border);
-    border-radius: var(--app-start-panel-radius);
-    background: var(--app-start-card-bg);
     overflow: hidden;
     flex: 1 1 0;
     min-height: 0;
@@ -633,16 +630,19 @@ html.dark .start-recent {
     flex: 0 0 auto;
     flex-wrap: wrap;
     justify-content: space-between;
-    padding: var(--app-start-recent-header-padding);
+    padding-block: 0 var(--app-space-9xl);
 }
 
 .recent-title {
     margin: 0;
     flex: 0 0 auto;
     color: var(--app-text-highlighted);
-    font-size: var(--app-text-size-title-sm);
-    font-weight: var(--app-font-weight-heading);
-    white-space: nowrap;
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-display);
+    font-weight: normal;
+    line-height: var(--app-line-height-snug);
+    overflow-wrap: anywhere;
+    max-inline-size: 100%;
 }
 
 .recent-controls {
@@ -699,7 +699,7 @@ html.dark .start-recent {
     top: 0;
     z-index: var(--app-z-local-raised);
     padding-block: var(--app-space-2xl);
-    background: color-mix(in oklab, var(--app-bg) 92%, var(--app-bg-muted) 8%);
+    background: var(--app-bg-elevated);
 }
 
 .recent-row--head .recent-col {
@@ -1251,7 +1251,10 @@ html[data-shell-layout='compact'] .start-recent {
 @media (max-width: 640px), (pointer: coarse) {
     html[data-shell-runtime='browser'] .start-recent {
         --app-action-size-sm: var(--app-compact-touch-target);
-        --app-start-recent-header-padding: var(--app-space-9xl);
+
+        .recent-header {
+            padding-block: var(--app-space-9xl);
+        }
 
         .recent-title {
             max-inline-size: 100%;

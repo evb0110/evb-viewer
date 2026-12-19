@@ -25,6 +25,8 @@ export interface IDocumentThumbnailLayoutOptions {
     /** Slot height over width, shared by every page of the document. */
     aspectRatio?: number;
     itemChromeHeight?: number;
+    /** Space for the page number and metadata beside short landscape previews. */
+    minimumRowHeight?: number;
     itemGap?: number;
     pageCount: number;
     renderWidth: number;
@@ -40,6 +42,7 @@ export class DocumentThumbnailLayout {
     private aspectRatio = DEFAULT_DOCUMENT_THUMBNAIL_ASPECT_RATIO;
     private itemGap = 8;
     private itemChromeHeight = DEFAULT_DOCUMENT_THUMBNAIL_ITEM_CHROME_HEIGHT;
+    private minimumRowHeight = 1;
 
     constructor(options: IDocumentThumbnailLayoutOptions) {
         this.reset(options);
@@ -48,9 +51,10 @@ export class DocumentThumbnailLayout {
     reset(options: IDocumentThumbnailLayoutOptions) {
         this.pageCount = Math.max(0, Math.trunc(options.pageCount));
         this.itemChromeHeight = options.itemChromeHeight ?? this.itemChromeHeight;
+        this.minimumRowHeight = options.minimumRowHeight ?? this.minimumRowHeight;
         this.itemGap = options.itemGap ?? this.itemGap;
         this.aspectRatio = options.aspectRatio ?? this.aspectRatio;
-        this.rowHeight = Math.max(1, Math.ceil(options.renderWidth * this.aspectRatio + this.itemChromeHeight));
+        this.rowHeight = Math.ceil(Math.max(1, this.minimumRowHeight, options.renderWidth * this.aspectRatio + this.itemChromeHeight));
     }
 
     get slotAspectRatio() {

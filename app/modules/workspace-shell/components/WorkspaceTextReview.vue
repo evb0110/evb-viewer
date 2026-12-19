@@ -16,7 +16,7 @@
                                 :text="t('textReview.title')"
                                 usefulness="overflow"
                             >
-                                <strong class="review-title">{{ t('textReview.title') }}</strong>
+                                <h2 class="review-title">{{ t('textReview.title') }}</h2>
                             </AppTooltip>
                             <AppPopover>
                                 <AppButton
@@ -492,9 +492,12 @@ async function apply() {
 }
 
 .review-title {
+    margin: 0;
     overflow: hidden;
-    font-size: var(--app-font-size-sm);
-    line-height: var(--app-line-height-sm);
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-title-lg);
+    font-weight: normal;
+    line-height: var(--app-line-height-snug);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -541,7 +544,8 @@ async function apply() {
     flex: 0 1 auto;
     max-height: 100%;
     overflow: auto;
-    background: var(--app-sidebar-bg);
+    container-type: inline-size;
+    background: var(--app-surface-overlay);
     border-top: var(--app-hairline-height) solid var(--app-border);
 }
 
@@ -549,24 +553,55 @@ async function apply() {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xl);
-    padding: var(--app-space-3xl);
+    padding: var(--app-space-3xl) var(--app-space-9xl);
     border-bottom: var(--app-hairline-height) solid var(--app-border);
-    background: var(--app-bg);
+    background: var(--app-chrome);
 }
 
 .review-scroll {
     flex-grow: 1;
     min-height: 0;
     overflow: auto;
-    padding: var(--app-space-3xl) var(--app-space-9xl) var(--app-space-9xl);
+    padding: var(--app-space-12xl);
 }
 
 .review-page {
     min-height: 100%;
-    background: var(--app-bg);
-    padding: var(--app-space-9xl);
-    border: var(--app-hairline-height) solid var(--app-border);
-    border-radius: var(--app-radius-md);
+}
+
+@container (width < 40rem) {
+    .review-header-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        row-gap: var(--app-space-sm);
+    }
+
+    .review-header-main {
+        display: contents;
+    }
+
+    .review-tools {
+        grid-column: 1 / -1;
+        grid-row: 2;
+    }
+
+    .review-title-group {
+        justify-content: space-between;
+    }
+}
+
+@container (width < 28rem) {
+    .review-title {
+        font-size: var(--app-text-size-title-md);
+    }
+
+    .review-tool-group,
+    .review-actions {
+        flex: 1 1 100%;
+        justify-content: space-between;
+        margin-inline-start: 0;
+    }
 }
 
 .review-region {

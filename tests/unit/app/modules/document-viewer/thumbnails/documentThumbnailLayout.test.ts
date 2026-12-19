@@ -7,6 +7,22 @@ import {
 } from '@app/modules/document-viewer/thumbnails/documentThumbnailLayout';
 
 describe('DocumentThumbnailLayout', () => {
+    it('reserves a label column for landscape pages and follows the taller preview when widened', () => {
+        const layout = new DocumentThumbnailLayout({
+            pageCount: 50,
+            renderWidth: 70,
+            aspectRatio: 0.5,
+            minimumRowHeight: 84,
+            itemChromeHeight: 20,
+        });
+        expect(layout.getPageHeight(1)).toBe(84);
+        expect(layout.getPageTop(2)).toBe(92);
+        layout.reset({ pageCount: 50, renderWidth: 160 });
+        expect(layout.getPageHeight(1)).toBe(100);
+        expect(layout.getPageTop(2)).toBe(108);
+        expect(layout.resolvePageAtScrollOffsetInSegment(108, 0)).toBe(2);
+    });
+
     it('takes the shape most sampled pages share and keeps tall pages in the portrait slot', () => {
         const spread = {
             widthPoints: 793,

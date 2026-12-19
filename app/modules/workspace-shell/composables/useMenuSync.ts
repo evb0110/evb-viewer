@@ -62,6 +62,8 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
             canMutatePages: supportsPdfMutation && !isDocumentBusy && toolbar?.isPageOperationInProgress !== true,
             selectedPageCount: toolbar?.selectedPageCount ?? 0,
             totalPages: toolbar?.totalPages ?? 0,
+            canOpenOcr: toolbar?.ocrTriggerDisabled === false,
+            canOpenScanCleanup: toolbar?.scanCleanupDisabled === false,
             supportsTextReview: capabilities?.pdfDocument === true && !toolbar?.isDjvuMode,
             showTextReview: toolbar?.showTextReview === true,
             supportsContinuousScroll: capabilities?.continuousScroll === true,

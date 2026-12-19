@@ -171,7 +171,7 @@ describe('browser Recent Files availability', () => {
                     await recentRow(page, 'gone.pdf').locator('.recent-open').click();
                 } else {
                     // The menu opens it in a new tab, claimed before that tab's workspace mounts.
-                    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+                    await page.getByRole('button', { name: 'File', exact: true }).click();
                     await page.getByRole('menuitem', { name: 'Open Recent', exact: true }).click();
                     await page.getByRole('menuitem', { name: 'gone.pdf', exact: true }).click();
                 }

@@ -249,11 +249,6 @@ function getFileMenuSubmenu(template: IMenuItemLike[]) {
     return Array.isArray(fileMenu?.submenu) ? fileMenu.submenu : [];
 }
 
-function getExportMenuSubmenu(template: IMenuItemLike[]) {
-    const exportMenu = getFileMenuSubmenu(template).find((item) => item.label === 'menu.export');
-    return Array.isArray(exportMenu?.submenu) ? exportMenu.submenu : [];
-}
-
 function getEditMenuSubmenu(template: IMenuItemLike[]) {
     const editMenu = template.find((item) => item.label === 'menu.edit');
     return Array.isArray(editMenu?.submenu) ? editMenu.submenu : [];
@@ -405,17 +400,38 @@ describe('menu per-window document state', () => {
         expect(pagesItems.find((item) => item.label === 'menu.deleteSelectedPages')?.enabled).toBe(false);
     });
 
-    it('reflects the open text pane in View and sends its toggle to the document window', () => {
+    it('reflects the open text pane in Scan & OCR and sends its toggle to the document window', () => {
         const window = mocks.createWindow(1, 'Window');
         mocks.windows.push(window);
         mocks.focusWindow(window);
         setupMenu();
         setMenuDocumentState(1, { hasDocument: true, canSave: false, supportsTextReview: true, showTextReview: true });
-        const view = getLastMenuTemplate().find((item) => item.label === 'menu.view');
+        const view = getLastMenuTemplate().find((item) => item.label === 'toolbar.scanAndOcr');
         const review = Array.isArray(view?.submenu) ? view.submenu.find((item: IMenuItemLike) => item.id === 'text-review') : undefined;
         expect(review).toMatchObject({ type: 'checkbox', checked: true, enabled: true });
         review.click({}, window);
         expect(window.webContents.send).toHaveBeenCalledWith('menu:toggleTextReview');
+    });
+
+    it('routes the native scan and page commands to the selected window and keeps OCR progress reachable', () => {
+        const window = mocks.createWindow(1, 'Window');
+        mocks.windows.push(window);
+        mocks.focusWindow(window);
+        setupMenu();
+        setMenuDocumentState(1, { hasDocument: true, canSave: false, canOpenOcr: true, canOpenScanCleanup: true });
+        for (const [id, channel] of [
+            ['ocr', 'menu:openOcr'],
+            ['scan-cleanup', 'menu:openScanCleanup'],
+            ['crop', 'menu:crop'],
+            ['number-pages', 'menu:numberPages'],
+        ] as const) {
+            expect(activateApplicationMenuItem({ id })).toMatchObject({ activated: true });
+            expect(window.webContents.send).toHaveBeenLastCalledWith(channel);
+        }
+        setMenuDocumentState(1, { hasDocument: true, canSave: false, canOpenOcr: true, canOpenScanCleanup: false, canMutatePages: false });
+        expect(activateApplicationMenuItem({ id: 'ocr' })).toMatchObject({ activated: true });
+        expect(activateApplicationMenuItem({ id: 'scan-cleanup' })).toMatchObject({ activated: false, reason: 'disabled' });
+        expect(activateApplicationMenuItem({ id: 'crop' })).toMatchObject({ activated: false, reason: 'disabled' });
     });
 
     it('keeps native DOCX export enabled as Cancel while it is running', () => {
@@ -430,7 +446,7 @@ describe('menu per-window document state', () => {
             supportsExportDocx: true,
             canExportDocx: true,
         });
-        expect(getExportMenuSubmenu(getLastMenuTemplate()).find((item: IMenuItemLike) => item.label === 'menu.exportDocx')).toMatchObject({
+        expect(getFileMenuSubmenu(getLastMenuTemplate()).find((item: IMenuItemLike) => item.label === 'menu.exportDocx')).toMatchObject({
             enabled: true,
         });
 
@@ -442,7 +458,7 @@ describe('menu per-window document state', () => {
             isExportingDocx: true,
         });
         expect(
-            getExportMenuSubmenu(getLastMenuTemplate()).find((item: IMenuItemLike) => item.label === 'toolbar.cancelDocxExport'),
+            getFileMenuSubmenu(getLastMenuTemplate()).find((item: IMenuItemLike) => item.label === 'toolbar.cancelDocxExport'),
         ).toMatchObject({
             enabled: true,
         });

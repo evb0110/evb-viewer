@@ -946,7 +946,7 @@ onBeforeUnmount(() => {
 .pdf-bookmarks {
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-9xl);
+    gap: var(--app-space-3xl);
     height: 100%;
     min-height: 0;
     padding: var(--app-sidebar-content-padding);
@@ -965,7 +965,7 @@ onBeforeUnmount(() => {
 
 .pdf-bookmarks-persistence-refusal {
     color: var(--app-text-muted);
-    font-size: var(--app-sidebar-caption-font-size);
+    font-size: var(--app-sidebar-row-font-size);
     line-height: 1.3;
     padding: 0 var(--app-space-3xl);
 }
@@ -977,7 +977,7 @@ onBeforeUnmount(() => {
 }
 
 .pdf-bookmarks-drop-end.is-active {
-    background: color-mix(in srgb, var(--app-primary) 12%, transparent 88%);
-    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--app-primary) 72%, transparent 28%);
+    background: var(--app-control-active-bg);
+    box-shadow: inset 0 calc(-1 * var(--app-drop-indicator-height)) 0 var(--app-primary);
 }
 </style>

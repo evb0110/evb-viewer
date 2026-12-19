@@ -31,7 +31,7 @@ describe('the status bar zoom', () => {
                     canShowInFolder: true,
                     showInFolderTooltip: 'Show in folder',
                     showInFolderAriaLabel: 'Show in folder',
-                    saveDotClass: 'is-clean',
+                    saveState: 'clean',
                     saveDotTooltip: 'Saved',
                     saveDotAriaLabel: 'Saved',
                     canSave: false,
@@ -47,6 +47,7 @@ describe('the status bar zoom', () => {
         // The slot reserves the largest zoom (1000%) in the current locale, outside the item's text.
         expect(zoom().dataset.zoomWidest).toBe('status.zoomValue:{"zoom":1000}');
         expect(zoom().textContent!.trim()).toBe('Zoom: 75%');
+        expect(host.querySelector('.status-save-label')?.textContent?.trim()).toBe('status.saved');
 
         zoomLabel.value = 'Zoom: 125%';
         await nextTick();

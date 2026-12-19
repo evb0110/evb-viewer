@@ -145,8 +145,9 @@ function close() {
 .tool-page-title {
     margin: var(--app-space-xs) 0 0;
     color: var(--app-text-highlighted);
-    font-size: var(--app-text-size-title-lg);
-    font-weight: var(--app-font-weight-heading);
+    font-family: var(--app-font-display);
+    font-size: var(--app-text-size-display);
+    font-weight: normal;
     letter-spacing: 0;
     line-height: var(--app-line-height-snug);
 }
