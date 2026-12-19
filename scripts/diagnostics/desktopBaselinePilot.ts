@@ -57,11 +57,15 @@ interface IPair {
     readonly candidate: IRunRecord;
 }
 
-function invalidObservation(run: IRunRecord, target: TPilotLane) {
+export function invalidObservation(run: IRunRecord, target: TPilotLane) {
     if (run.failure) {
         return run.failure;
     }
     if (target.platform === 'linux' && run.app === 'evb-viewer-next') {
+        const elapsed = run.firstSignal?.msFromProcessStart;
+        if (elapsed == null || !Number.isFinite(elapsed) || elapsed < 0) {
+            return 'Missing or invalid native startup signal';
+        }
         const { displayServer, backend, adapter, software } = run.environment;
         if (displayServer !== target.display || !backend || !adapter) {
             return 'Unconfirmed display or graphics adapter';
