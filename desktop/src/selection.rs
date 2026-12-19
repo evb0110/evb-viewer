@@ -11,6 +11,7 @@
 //! matches full em cells uses that grid. These are selection bands, not ink
 //! bounds or a reconstruction of arbitrary PDF glyph positioning.
 mod geometry;
+pub(crate) mod layer;
 #[cfg(test)]
 mod tests;
 

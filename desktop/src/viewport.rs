@@ -2,12 +2,13 @@
 //! mode with fit, zoom, jump and rotation. The planner (`layout`) places
 //! pages, `tiles` decides what to request and keep, the ledger bounds the
 //! bytes, and this view paints the tiles as GPUI images kept across paints.
-//! The engine renders every pixel (D09, D10).
+//! The engine renders document pixels (D09, D10). The M08 selection layer
+//! paints translucent overlays and supplies the visible page text to AccessKit.
 //!
 //! `--log LOG` writes one JSON line per event for the lanes: input, each
-//! rest (every wanted tile painted, nothing in flight) with the page boxes
+//! raster rest (every wanted tile painted, no tile in flight) with page boxes
 //! in window device pixels and the matrix the engine rendered them at, and
-//! the ledger after a close. `--script STEPS` drives the viewer without
+//! text readiness separately, plus the ledger after a close. `--script STEPS` drives the viewer without
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
 use crate::{
@@ -18,21 +19,28 @@ use crate::{
         page_transform, pixel_grid, read_edge_hold, step_zoom,
     },
     ledger::{Ledger, Policy},
+    selection::{
+        self, Inventory,
+        layer::{Layer, Placement},
+    },
     session::{Session, TileRequest},
     tiles::{self, Delivery, TileKey, Tiles},
     viewport_djvu::{self, Djvu},
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
-    Bounds, BoxShadow, ClickEvent, Context, Corners, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, RenderImage, Role, ScrollEvent,
-    SharedString, Styled, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
+    Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, Corners, FocusHandle, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Render, RenderImage, Role, ScrollEvent, SharedString, Styled, Task, Window, canvas, div, fill,
+    hsla, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     fs::{self, File},
     io::Write,
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -98,6 +106,7 @@ struct Document {
     revision: Arc<str>,
     pages: Vec<PageBox>,
     session: Session,
+    text: Layer,
     tiles: Tiles<Arc<RenderImage>>,
     source: Source,
     appearance: u64,
@@ -485,6 +494,7 @@ impl Viewer {
             session,
             tiles: Tiles::default(),
             source,
+            text: Layer::default(),
             appearance,
             _pump: pump,
         });
@@ -515,7 +525,15 @@ impl Viewer {
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         _ => {}
                     }
-                    if sender.unbounded_send((epoch, reply)).is_err() {
+                    // Build the inventory off the UI thread. The session still
+                    // admits the envelope before the result can be installed.
+                    let text = match &mut reply {
+                        Ok(Reply::Data { data, .. }) => {
+                            data.take().and_then(|data| Inventory::from_data(data).ok())
+                        }
+                        _ => None,
+                    };
+                    if sender.unbounded_send((epoch, reply, text)).is_err() {
                         break;
                     }
                 }
@@ -524,9 +542,9 @@ impl Viewer {
             return Task::ready(());
         }
         cx.spawn(async move |this, cx| {
-            while let Some((epoch, reply)) = receiver.next().await {
+            while let Some((epoch, reply, text)) = receiver.next().await {
                 if this
-                    .update(cx, |viewer, cx| viewer.reply(id, epoch, reply, cx))
+                    .update(cx, |viewer, cx| viewer.reply(id, epoch, reply, text, cx))
                     .is_err()
                 {
                     break;
@@ -535,7 +553,14 @@ impl Viewer {
         })
     }
 
-    fn reply(&mut self, id: u64, epoch: u64, reply: Result<Reply, Error>, cx: &mut Context<Self>) {
+    fn reply(
+        &mut self,
+        id: u64,
+        epoch: u64,
+        reply: Result<Reply, Error>,
+        text: Option<Inventory>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(document) = self.document.as_mut().filter(|document| document.id == id) else {
             return;
         };
@@ -573,9 +598,21 @@ impl Viewer {
                 }
                 Ok(())
             }
+            Ok(Reply::Data { generation, .. }) => {
+                if let Some(page) = document.text.receive(generation, self.generation, text) {
+                    let status = document.text.status(page);
+                    let bytes = document.text.bytes();
+                    self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
+                }
+                Ok(())
+            }
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
-                if let Some(generation) = generation {
+                if let Some(generation) = generation
+                    && document.text.reading()
+                {
+                    document.text.receive(generation, self.generation, None);
+                } else if let Some(generation) = generation {
                     if let Source::Djvu(view) = &mut document.source
                         && let Some(key) = document.tiles.pending(generation)
                     {
@@ -628,6 +665,7 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        document.text.lost_in_flight();
         document.tiles.lost_in_flight(&mut self.ledger);
         // The fresh process answers on the same reply stream.
         let restarted = document.session.restart();
@@ -878,6 +916,15 @@ impl Viewer {
         cx.notify();
     }
 
+    fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &mut self.document {
+            if document.text.extend(event.position) {
+                cx.notify();
+            }
+            document.text.end();
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
@@ -893,6 +940,14 @@ impl Viewer {
         );
         let centre = self.centre();
         match (secondary, key) {
+            (true, "c") if !modifiers.alt && !modifiers.shift => {
+                if let Some(document) = &self.document {
+                    let text = document.text.copy_text();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+            }
             (true, "w") => self.close(cx),
             (true, "=" | "+") => {
                 let next = step_zoom(self.scale(self.viewport), 1);
@@ -913,7 +968,12 @@ impl Viewer {
             (false, "backspace") => {
                 self.entry.pop();
             }
-            (false, "escape") => self.entry.clear(),
+            (false, "escape") => {
+                self.entry.clear();
+                if let Some(document) = &mut self.document {
+                    document.text.clear();
+                }
+            }
             (false, "enter") => {
                 if let Ok(page) = self.entry.parse::<usize>() {
                     self.jump(page);
@@ -970,6 +1030,35 @@ impl Viewer {
         }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
+        if let Some(document) = &mut self.document
+            && matches!(document.source, Source::Pdf(_))
+        {
+            let sf = f64::from(scale_factor);
+            document.text.place(placed.iter().map(|page| {
+                let source = document.pages[page.page - 1];
+                let (mut matrix, _, _) = page_transform(
+                    source.view_box,
+                    source.user_unit,
+                    page.scale / sf,
+                    page.rotation,
+                );
+                let x = page.origin.0 as f64 / sf + f64::from(self.origin.0);
+                let y = page.origin.1 as f64 / sf + f64::from(self.origin.1);
+                matrix[4] += x;
+                matrix[5] += y;
+                Placement {
+                    number: page.page,
+                    matrix,
+                    bounds: Bounds::new(
+                        point(px(x as f32), px(y as f32)),
+                        size(
+                            px(page.raster.0 as f32 / scale_factor),
+                            px(page.raster.1 as f32 / scale_factor),
+                        ),
+                    ),
+                }
+            }));
+        }
         let settling = self
             .zoom_settles
             .is_some_and(|until| Instant::now() < until);
@@ -1075,6 +1164,11 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        // Do not advance the session generation past a read still owed.
+        // Its page is held by the document, and its reply retires the slot.
+        if document.text.reading() {
+            return;
+        }
         let mut failed = None;
         while let Some(key) = document.tiles.next_request(generation, &self.ledger) {
             let Source::Pdf(slice) = &document.source else {
@@ -1110,6 +1204,17 @@ impl Viewer {
                 failed = Some(error.to_string());
                 break;
             }
+        }
+        if failed.is_none()
+            && document.tiles.in_flight_len() == 0
+            && document.tiles.missing() == 0
+            && self.zoom_settles.is_none()
+            && let Some(page) = document.text.request(generation, self.page)
+            && let Err(error) = document
+                .session
+                .read_viewer_data(generation, selection::text_query(page))
+        {
+            failed = Some(error.to_string());
         }
         if let Some(error) = failed {
             self.fault(&error, cx);
@@ -1448,7 +1553,13 @@ impl Viewer {
                     {
                         format!("Page {} of {count} unavailable", self.page).into()
                     }
-                    true => format!("Page {} of {count}", self.page).into(),
+                    true => {
+                        let status = self
+                            .document
+                            .as_ref()
+                            .map_or("", |d| d.text.status(self.page));
+                        format!("Page {} of {count}  {status}", self.page).into()
+                    }
                     false => format!("Go to page {}▏ of {count}", self.entry).into(),
                 }
             }
@@ -1559,10 +1670,41 @@ impl Render for Viewer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let toolbar = self.header(cx);
+        // GPUI invokes the document's accessibility callback after the
+        // canvas has prepainted, so it sees exactly this frame's placements.
+        let accessible = Rc::new(Cell::new(None::<(u64, f32, Layer)>));
         let area = div()
             .id("pages")
             .role(Role::Document)
             .aria_label("Pages")
+            .a11y_synthetic_children({
+                let accessible = accessible.clone();
+                move |builder| {
+                    if let Some((id, scale, text)) = accessible.take() {
+                        text.accessible(id, scale, builder);
+                    }
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                    window.focus(&viewer.focus, cx);
+                    if let Some(document) = &mut viewer.document {
+                        document.text.begin(event.position);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if event.dragging()
+                    && let Some(document) = &mut viewer.document
+                    && document.text.extend(event.position)
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
             .flex_1()
             .w_full()
             .overflow_hidden()
@@ -1574,7 +1716,19 @@ impl Render for Viewer {
                         let entity = entity.clone();
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
-                            entity.update(cx, |viewer, cx| viewer.prepare(bounds, scale_factor, cx))
+                            entity.update(cx, |viewer, cx| {
+                                let frame = viewer.prepare(bounds, scale_factor, cx);
+                                if window.is_a11y_active()
+                                    && let Some(document) = &viewer.document
+                                {
+                                    accessible.set(Some((
+                                        document.id,
+                                        scale_factor,
+                                        document.text.clone(),
+                                    )));
+                                }
+                                frame
+                            })
                         }
                     },
                     move |_, frame: Frame, window, cx| {
@@ -1602,6 +1756,9 @@ impl Render for Viewer {
                                 false,
                             );
                             keys.extend(key);
+                        }
+                        if let Some(document) = &entity.read(cx).document {
+                            document.text.paint(window);
                         }
                         let dropped = entity.update(cx, |viewer, cx| viewer.painted(keys, cx));
                         for image in dropped {

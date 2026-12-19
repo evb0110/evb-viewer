@@ -68,6 +68,10 @@ impl Run {
         }
     }
 
+    pub fn cluster_bytes(&self) -> usize {
+        self.clusters.capacity() * size_of::<Cluster>()
+    }
+
     pub fn hit(&self, point: [f64; 2]) -> Option<(usize, bool)> {
         let [u, v] = inverse(self.matrix, point);
         if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {

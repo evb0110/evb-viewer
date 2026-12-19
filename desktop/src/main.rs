@@ -20,6 +20,7 @@ mod ledger;
 mod print;
 mod probe;
 mod profile_inspect;
+pub mod selection;
 mod session;
 mod text_layout;
 mod tiles;

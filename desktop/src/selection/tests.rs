@@ -201,3 +201,96 @@ fn empty_page_is_distinct_from_a_declined_or_wrong_reply() {
     assert!(Inventory::from_data(json!({"kind":"text","content":null})).is_err());
     assert!(Inventory::from_data(json!({"kind":"page"})).is_err());
 }
+
+// Exercise the same page placements, inventory handoff and input path used by
+// the viewport. Page 2 starts at y=812 in a 1:1 continuous layout.
+fn placed(number: usize) -> layer::Placement {
+    let y = (number - 1) as f64 * 812.;
+    layer::Placement {
+        number,
+        matrix: [1., 0., 0., -1., 0., 792. + y],
+        bounds: gpui::Bounds::new(
+            pointer(0., y as f32),
+            gpui::size(gpui::px(612.), gpui::px(792.)),
+        ),
+    }
+}
+
+fn pointer(x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    gpui::point(gpui::px(x), gpui::px(y))
+}
+
+#[test]
+fn scroll_during_read_then_reverse_drag_and_unmount() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    assert_eq!(text.request(1, 1), Some(1));
+    text.place([placed(2)].into_iter());
+    assert!(text.receive(1, 2, Some(inventory("mixed"))).is_none());
+    assert_eq!(text.bytes(), 0);
+    assert_eq!(text.request(2, 2), Some(2));
+    text.receive(2, 2, Some(inventory("emoji")));
+    text.place([placed(2), placed(1)].into_iter());
+    assert_eq!(text.request(3, 2), Some(1));
+    text.receive(3, 3, Some(inventory("ligature")));
+    text.begin(pointer(130., 904.));
+    assert!(text.extend(pointer(110., 92.)));
+    assert_eq!(text.copy_text(), "ﬃce\nA😀");
+    assert_eq!(
+        text.selected()
+            .iter()
+            .map(|(page, _)| *page)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    text.place([placed(1)].into_iter());
+    assert!(text.copy_text().is_empty());
+    assert!(!text.extend(pointer(140., 92.)));
+    text.place(std::iter::empty());
+    assert_eq!(text.bytes(), 0);
+}
+
+#[test]
+fn selection_keeps_pdf_quads_after_view_rotation_and_escape_clears_it() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(inventory("mixed")));
+    text.begin(pointer(203., 92.));
+    text.extend(pointer(167., 92.));
+    text.end();
+    let original = text.selected()[0].1.quads.clone();
+    text.place(
+        [layer::Placement {
+            matrix: TURNS[1],
+            ..placed(1)
+        }]
+        .into_iter(),
+    );
+    assert_eq!(text.copy_text(), "3 ע");
+    assert_eq!(text.selected()[0].1.quads, original);
+    assert!(text.request(2, 1).is_none());
+    text.clear();
+    assert!(text.copy_text().is_empty());
+}
+
+#[test]
+fn broken_and_oversized_text_reads_leave_other_pages_usable() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1), placed(2), placed(3)].into_iter());
+    assert_eq!(text.request(1, 1), Some(1));
+    text.lost_in_flight();
+    assert_eq!(text.status(1), "Text unavailable");
+    assert_eq!(text.request(1, 1), Some(2));
+    let mut too_large = inventory("emoji");
+    too_large.text.reserve(8 << 20);
+    text.receive(1, 1, Some(too_large));
+    assert_eq!(text.status(2), "Text unavailable");
+    assert_eq!(text.bytes(), 0);
+    assert_eq!(text.request(1, 1), Some(3));
+    text.receive(1, 1, Some(inventory("emoji")));
+    assert!(text.request(1, 1).is_none());
+    text.begin(pointer(110., 1716.));
+    text.extend(pointer(130., 1716.));
+    assert_eq!(text.copy_text(), "😀");
+}
