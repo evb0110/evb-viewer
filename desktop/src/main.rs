@@ -1,7 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
-//! page count and page sizes of the file named on the command line.
+//! page count and page sizes of the file named on the command line. M03:
+//! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
+//! with its window at X,Y on the display attached last when given.
 mod engine;
+mod probe;
+mod text_layout;
 
 use gpui::{
     App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -96,7 +100,17 @@ impl Render for Viewer {
 }
 
 fn main() {
-    let file = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some("--probe".as_ref()) {
+        let log = args.next().map(PathBuf::from);
+        let origin = args.next().and_then(|origin| {
+            let (x, y) = origin.to_str()?.split_once(',')?;
+            Some((x.parse().ok()?, y.parse().ok()?))
+        });
+        return probe::run(log, origin);
+    }
+    let file = first.map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

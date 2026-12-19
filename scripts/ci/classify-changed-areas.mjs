@@ -115,6 +115,8 @@ const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md']);
 // The native desktop client is its own Cargo workspace with its own toolchain.
 // Nothing else builds from it, so its changes select desktop_native alone.
 const DESKTOP_NATIVE_PATTERNS = Object.freeze(['desktop/**']);
+// Inputs desktop/ embeds from outside its tree: the FreeText faces.
+const DESKTOP_NATIVE_INPUT_PATTERNS = Object.freeze(['public/fonts/annotation/**']);
 
 const LANDING_PATTERNS = Object.freeze([
     'landing/**',
@@ -1271,6 +1273,9 @@ export function classifyChangedFiles(files, options = {}) {
         if (matchesAny(file, DESKTOP_NATIVE_PATTERNS)) {
             selected.add('desktop_native');
             continue;
+        }
+        if (matchesAny(file, DESKTOP_NATIVE_INPUT_PATTERNS)) {
+            selected.add('desktop_native');
         }
 
         // Checked before the generic `packages/**` product pattern so an

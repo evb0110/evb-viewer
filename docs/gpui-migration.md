@@ -120,6 +120,19 @@ D01–D07 are in section 1.3. The decisions below settle every item that draft 4
 - **Signing.** `release.yml` signs and notarizes from repository secrets: `CSC_LINK` and `CSC_KEY_PASSWORD` with `APPLE_API_KEY`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` for macOS, required for every public release, and `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` for Windows, required when the `EVB_WINDOWS_UPDATER_PUBLISHER` repository variable is set, which signed Nightlies also need. Native Nightly packages are signed inside that workflow. Wiring them into those steps is M26 work, not an owner request.
 - **Waiver and scope.** Section 18 items 1–5 are waived for Nightly publication. They still apply to M29. Stable, the Store, web, the extension and Android are untouched. Electron keeps shipping on Stable and nothing is deleted before M30.
 
+**D25. Windows test scope (owner, 19 December 2026).** Windows testing is limited to Windows-specific mechanisms and Windows-only blockers:
+- Direct3D presentation, device loss and RDP recovery;
+- Windows IME and UI Automation;
+- the Job Object and child-process lifecycle;
+- NTFS sharing, locking and atomic-replace semantics;
+- Unicode and Cyrillic profile paths;
+- Windows print and clipboard;
+- the installer, the updater, and U2 and U3 on Windows;
+- the AS8 floor;
+- any defect seen only on Windows.
+
+Everything else is proven on macOS and Linux. Windows coverage for those behaviours comes from the hosted `desktop_native` Windows builds plus one batched Windows run of the stage's final build at M07, M10, M25, M27 and M28. `bgk-win10` runs only at M03 (frames and floor), M10, M27, M28, and for packaging changes. Windows performance numbers are taken at M01, M07, M10 and M25 only. Iterate on fixes on macOS and Linux, and use Windows to confirm them. Where a stage's "Done when" says "each lane" or "every lane", the Windows lanes are held to this scope and these batched runs.
+
 ### 0.4 Assumptions the owner can veto
 
 These were not stated by the owner. They are the defaults unless the owner says otherwise.
@@ -169,7 +182,7 @@ No validation between Rust modules inside the UI process.
 
 **W12. Bounded verification.** A stage's "Done when" list is the binding acceptance. Sections 1–13 and 15 describe behaviour and catalogue checks. A check there binds when a stage names it by section or ID. Use the rest as design guidance for the feature at hand, and skip checks with no reachable trigger in the native design. When a reference section says something is unmeasured or open, that is a limit of the text, not a task.
 
-**W13. Each platform in the same stage.** A stage closes when its checks pass on Windows, macOS and Linux. A gain on one system does not offset a failure on another. Windows gets the extra performance attention because most users are there.
+**W13. Each platform in the same stage.** A stage closes when its checks pass on macOS and Linux, and on Windows within the scope of D25. A gain on one system does not offset a failure on another. Windows gets the extra performance attention at the measurement points of D25, because most users are there.
 
 **W14. Missing hardware.** When a check needs a host the fleet lacks, do the nearest check the fleet can run, add the gap to section 18 and continue (AS4).
 
@@ -576,7 +589,7 @@ The upstream [toolchain](https://github.com/zed-industries/gpui/blob/0ca31732c30
 | macOS | Apple Silicon on 14 and current supported release, standard and Retina scale, external display | Does Metal, text fallback, AppKit input, VoiceOver, system menu, Print, Open With and signed update work? |
 | Linux | Ubuntu 22.04 or equivalent glibc 2.35 and newer supported environment, x64 and ARM64, X11 and Wayland | Do graphics, portal or native dialogs, fonts, IME, AT-SPI and print work on packaged deb without new undeclared dependencies? |
 
-**Pilot coverage.** M02 builds the same revision and dependency set for every supported architecture. M03–M09 exercise the common workflow on a representative host for each OS, including both Windows 10 and 11. Use the same PDF, DjVu, edit and recovery fixtures. Record actual backend, input method, scaling, accessibility and output per system. Platform-specific mechanisms may differ. The user must reach the same result. Run X11 and Wayland where behaviour depends on the display server. Extend the checks to the full release matrix in M24–M27, including native ARM64 hardware, supported OS floors and each distribution channel.
+**Pilot coverage.** M02 builds the same revision and dependency set for every supported architecture. M03–M09 exercise the common workflow on macOS and Linux, and on Windows 11 and Windows 10 within the scope and batched runs of D25. Use the same PDF, DjVu, edit and recovery fixtures. Record actual backend, input method, scaling, accessibility and output per system. Platform-specific mechanisms may differ. The user must reach the same result. Run X11 and Wayland where behaviour depends on the display server. Extend the checks to the full release matrix in M24–M27, including native ARM64 hardware, supported OS floors and each distribution channel.
 
 **Available Windows environments on BGK.** Host configuration checked 19 December 2026. Use `bgk-win11` (Windows 11 Pro x64, 4 vCPUs, 8 GiB) for development, native builds and repeatable functional checks. Use `bgk-win10` (clean Windows 10 22H2 x64, 2 vCPUs, 6 GiB) for packaged launch, missing-runtime detection, file handling and non-ASCII profile paths. Bring a self-contained package to the clean guest. Keep development tools on the development host. Both guests have virtual VGA. Record the actual selected rendering backend at runtime. Keep physical HDD, low-RAM, integrated-GPU and Windows ARM64 claims separate. The VM inventory verifies capacity only. No viewer ran as part of this check.
 
@@ -1485,6 +1498,7 @@ Fill this in as stages close. One line per check, with numbers. Raw evidence sta
 | [#2507](https://github.com/evb0110/evb-viewer/pull/2507) In-flight renders of pages outside the resident set are aborted after a jump or settle, also with no scroll direction | Page-source render queue | M06 |
 | [#2509](https://github.com/evb0110/evb-viewer/pull/2509) PDF page dividers scale with zoom, and the pointer anchor stays steady during resize and pinch preview | Viewport geometry | M05 |
 | [#2511](https://github.com/evb0110/evb-viewer/pull/2511) The scaled divider stays above a start-aligned page at opening and in single-page navigation | Viewport geometry | M05 |
+| [#2516](https://github.com/evb0110/evb-viewer/pull/2516) The page shadow's offset and blur scale with the committed page scale, after pinch release and at first paint, as the gap does. Merged after the working base, routed in M03 under section 14.4. It changes no file this ledger cites. | Page presentation | M05 |
 | [#2510](https://github.com/evb0110/evb-viewer/pull/2510) Command-wheel zoom steps faster | Zoom input | M05 |
 | [#2510](https://github.com/evb0110/evb-viewer/pull/2510) Zoom to a dragged rectangle, from a gesture and a zoom-menu entry, with new strings in the nine locales | Viewing command | M15, and a new row for the appendix A reconciliation at M27 |
 | [#2506](https://github.com/evb0110/evb-viewer/pull/2506) Scan cleanup keeps the provisional page size portrait for spreads and no longer panics on a rival frame | `scan-job` engine, shared | M21. Arrives with the engine. The scan-cleanup oracles cover it. |

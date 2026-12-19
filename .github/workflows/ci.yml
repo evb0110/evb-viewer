@@ -946,6 +946,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             desktop
+            public/fonts/annotation
 
       - name: Install Linux build libraries
         if: ${{ runner.os == 'Linux' }}
@@ -981,6 +982,16 @@ jobs:
 
       - name: Build report
         run: node scripts/build-report.mjs --target "$TARGET"
+
+      # Windows runs use this build instead of compiling on the guest (D25).
+      - name: Keep the Windows x64 executable
+        if: ${{ matrix.target == 'x86_64-pc-windows-msvc' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: evb-viewer-next-x86_64-pc-windows-msvc
+          path: desktop/target/x86_64-pc-windows-msvc/release/evb-viewer-next.exe
+          if-no-files-found: error
+          retention-days: 14
 
   # The one desktop production build of a run: the strict build, held to the
   # warning allowlist, of the renderer the packaged app loads, the Nitro server

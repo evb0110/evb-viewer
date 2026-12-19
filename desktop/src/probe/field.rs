@@ -1,0 +1,1269 @@
+//! A multiline text field on GPUI's input handler (section 8.2). Layout and
+//! caret geometry come from `text_layout`; GPUI shapes each directional run.
+use crate::text_layout::{self, Affinity, BaseDirection, Layout, Shaped};
+use gpui::{
+    A11ySubtreeBuilder, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
+};
+use std::{ops::Range, rc::Rc};
+use unicode_segmentation::UnicodeSegmentation;
+
+actions!(
+    probe_field,
+    [
+        Backspace,
+        Delete,
+        Left,
+        Right,
+        Up,
+        Down,
+        SelectLeft,
+        SelectRight,
+        SelectUp,
+        SelectDown,
+        Home,
+        End,
+        SelectHome,
+        SelectEnd,
+        SelectAll,
+        Newline,
+        Copy,
+        Cut,
+        Paste,
+        Undo,
+        Redo,
+    ]
+);
+
+pub const CONTEXT: &str = "ProbeField";
+pub const FONT_SIZE: f32 = 20.0;
+pub const LINE_HEIGHT: f32 = 30.0;
+pub const VISIBLE_LINES: usize = 5;
+
+/// The FreeText faces of `native/pdf-page-ops` `text_box_font.rs`: script
+/// faces claim their own ranges, DejaVu Sans the rest, and the platform
+/// falls back for anything none of them covers.
+fn family_for(character: char) -> &'static str {
+    match character {
+        '\u{0590}'..='\u{05ff}' | '\u{fb1d}'..='\u{fb4f}' => "Noto Sans Hebrew",
+        '\u{0700}'..='\u{074f}' | '\u{0860}'..='\u{086f}' => "Noto Sans Syriac",
+        _ => "DejaVu Sans",
+    }
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    text: String,
+    anchor: usize,
+    head: usize,
+}
+
+pub struct Field {
+    focus_handle: FocusHandle,
+    text: String,
+    anchor: usize,
+    head: usize,
+    affinity: Affinity,
+    goal_x: Option<f32>,
+    marked: Option<Range<usize>>,
+    /// The state before the composition in progress, so that a whole
+    /// composition is one undo step and a cancel restores it.
+    composing_from: Option<Snapshot>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    typing: bool,
+    pub width: f32,
+    pub direction: BaseDirection,
+    layout: Option<Rc<Layout<Piece>>>,
+    /// The text the layout was made from.
+    laid_out: String,
+    bounds: Option<Bounds<Pixels>>,
+    selecting: bool,
+    logged: Option<String>,
+    logged_layout: Option<String>,
+}
+
+impl Field {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle().tab_stop(true),
+            text: String::new(),
+            anchor: 0,
+            head: 0,
+            affinity: Affinity::Downstream,
+            goal_x: None,
+            marked: None,
+            composing_from: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
+            width: 200.0,
+            direction: BaseDirection::Auto,
+            layout: None,
+            laid_out: String::new(),
+            bounds: None,
+            selecting: false,
+            logged: None,
+            logged_layout: None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    /// Replaces the whole text as one undoable edit, as loading a sample does.
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.head = self.text.len();
+        self.typing = false;
+        self.edit(0..self.text.len(), text, window, cx);
+        self.set_caret(0, Affinity::Downstream, false, window, cx);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            anchor: self.anchor,
+            head: self.head,
+        }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        self.text = snapshot.text;
+        self.anchor = snapshot.anchor;
+        self.head = snapshot.head;
+        self.affinity = Affinity::Downstream;
+        self.marked = None;
+        self.composing_from = None;
+        self.goal_x = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    /// Replaces `range` with `new_text` and records one undo step, merging
+    /// consecutive typed characters.
+    fn edit(
+        &mut self,
+        range: Range<usize>,
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = range.is_empty() && !new_text.is_empty() && !new_text.contains('\n');
+        if !(typed && self.typing) && self.composing_from.is_none() {
+            self.undo.push(self.snapshot());
+        }
+        self.typing = typed;
+        self.redo.clear();
+        self.text.replace_range(range.clone(), new_text);
+        let caret = range.start + new_text.len();
+        self.anchor = caret;
+        self.head = caret;
+        self.affinity = Affinity::Downstream;
+        self.goal_x = None;
+        log::info!(target: "probe", "field edit range={range:?} inserted={new_text:?} len={}", self.text.len());
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    fn set_caret(
+        &mut self,
+        offset: usize,
+        affinity: Affinity,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.head = offset;
+        if !extend {
+            self.anchor = offset;
+        }
+        self.affinity = affinity;
+        self.typing = false;
+        window.notify_text_selection_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    fn previous_boundary(&self, offset: usize) -> usize {
+        self.text
+            .grapheme_indices(true)
+            .rev()
+            .find_map(|(index, _)| (index < offset).then_some(index))
+            .unwrap_or(0)
+    }
+
+    fn next_boundary(&self, offset: usize) -> usize {
+        self.text
+            .grapheme_indices(true)
+            .find_map(|(index, _)| (index > offset).then_some(index))
+            .unwrap_or(self.text.len())
+    }
+
+    fn horizontal(
+        &mut self,
+        right: bool,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.goal_x = None;
+        let selection = self.selection();
+        if !extend && !selection.is_empty() {
+            // Collapse to the side of the selection the arrow points to.
+            let Some(layout) = self.layout.clone() else {
+                return;
+            };
+            let start = layout.caret(selection.start, Affinity::Downstream);
+            let end = layout.caret(selection.end, Affinity::Upstream);
+            let start_is_right = (start.0, start.1) > (end.0, end.1);
+            let offset = if right == start_is_right {
+                selection.start
+            } else {
+                selection.end
+            };
+            return self.set_caret(offset, Affinity::Downstream, false, window, cx);
+        }
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let (offset, affinity) = layout.move_visually(self.head, self.affinity, right);
+        self.set_caret(offset, affinity, extend, window, cx);
+    }
+
+    fn vertical(&mut self, down: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let goal = self
+            .goal_x
+            .unwrap_or_else(|| layout.caret(self.head, self.affinity).1);
+        if let Some((offset, affinity)) =
+            layout.move_vertically(self.head, self.affinity, goal, down)
+        {
+            self.set_caret(offset, affinity, extend, window, cx);
+        }
+        self.goal_x = Some(goal);
+    }
+
+    fn line_edge(&mut self, end: bool, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(layout) = self.layout.clone() else {
+            return;
+        };
+        let line = &layout.lines[layout.line_for(self.head, self.affinity)];
+        let (offset, affinity) = if end {
+            (line.range.end, Affinity::Upstream)
+        } else {
+            (line.range.start, Affinity::Downstream)
+        };
+        self.goal_x = None;
+        self.set_caret(offset, affinity, extend, window, cx);
+    }
+
+    fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+        self.horizontal(false, false, window, cx);
+    }
+    fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        self.horizontal(true, false, window, cx);
+    }
+    fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.horizontal(false, true, window, cx);
+    }
+    fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.horizontal(true, true, window, cx);
+    }
+    fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        self.vertical(false, false, window, cx);
+    }
+    fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        self.vertical(true, false, window, cx);
+    }
+    fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.vertical(false, true, window, cx);
+    }
+    fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.vertical(true, true, window, cx);
+    }
+    fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
+        self.line_edge(false, false, window, cx);
+    }
+    fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
+        self.line_edge(true, false, window, cx);
+    }
+    fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.line_edge(false, true, window, cx);
+    }
+    fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.line_edge(true, true, window, cx);
+    }
+
+    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.anchor = 0;
+        self.set_caret(self.text.len(), Affinity::Upstream, true, window, cx);
+    }
+
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        let mut range = self.selection();
+        if range.is_empty() {
+            range.start = self.previous_boundary(range.start);
+        }
+        if !range.is_empty() {
+            self.typing = false;
+            self.edit(range, "", window, cx);
+        }
+    }
+
+    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        let mut range = self.selection();
+        if range.is_empty() {
+            range.end = self.next_boundary(range.end);
+        }
+        if !range.is_empty() {
+            self.typing = false;
+            self.edit(range, "", window, cx);
+        }
+    }
+
+    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(self.selection(), "\n", window, cx);
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection();
+        if !range.is_empty() {
+            log::info!(target: "probe", "field copy range={range:?} text={:?}", &self.text[range.clone()]);
+            cx.write_to_clipboard(ClipboardItem::new_string(self.text[range].to_string()));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection();
+        if !range.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                self.text[range.clone()].to_string(),
+            ));
+            self.edit(range, "", window, cx);
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            self.typing = false;
+            self.edit(self.selection(), &text, window, cx);
+            self.typing = false;
+        }
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(snapshot) = self.undo.pop() {
+            self.redo.push(self.snapshot());
+            self.typing = false;
+            log::info!(target: "probe", "field undo");
+            self.restore(snapshot, window, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(snapshot) = self.redo.pop() {
+            self.undo.push(self.snapshot());
+            self.typing = false;
+            log::info!(target: "probe", "field redo");
+            self.restore(snapshot, window, cx);
+        }
+    }
+
+    fn line_at(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>, y: Pixels) -> usize {
+        let line = (f32::from(y - bounds.top()) / LINE_HEIGHT).floor();
+        (line.max(0.0) as usize).min(layout.lines.len() - 1)
+    }
+
+    fn hit(&self, position: Point<Pixels>) -> Option<(usize, Affinity)> {
+        let (layout, bounds) = (self.layout.as_ref()?, self.bounds?);
+        let line = self.line_at(layout, bounds, position.y);
+        Some(layout.hit(line, f32::from(position.x - bounds.left())))
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        if let Some((offset, affinity)) = self.hit(event.position) {
+            self.selecting = true;
+            self.goal_x = None;
+            log::info!(target: "probe", "field pointer down x={:.1} y={:.1} offset={offset}", f32::from(event.position.x), f32::from(event.position.y));
+            self.set_caret(offset, affinity, event.modifiers.shift, window, cx);
+        }
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selecting
+            && let Some((offset, affinity)) = self.hit(event.position)
+            && offset != self.head
+        {
+            self.set_caret(offset, affinity, true, window, cx);
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.selecting = false;
+    }
+
+    fn utf16(&self, offset: usize) -> usize {
+        self.text[..offset].encode_utf16().count()
+    }
+
+    fn offset_from_utf16(&self, offset: usize) -> usize {
+        let mut units = 0;
+        for (index, character) in self.text.char_indices() {
+            if units >= offset {
+                return index;
+            }
+            units += character.len_utf16();
+        }
+        self.text.len()
+    }
+
+    fn range_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.utf16(range.start)..self.utf16(range.end)
+    }
+
+    fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
+    }
+
+    fn layout(&self, window: &mut Window) -> Layout<Piece> {
+        lay_out(
+            window.text_system(),
+            &self.text,
+            self.width,
+            self.direction,
+            self.marked.as_ref(),
+        )
+    }
+
+    /// The layout of the current text. An input method asks for bounds right
+    /// after a preedit change, before the next frame lays it out.
+    fn current_layout(&mut self, window: &mut Window) -> Option<Rc<Layout<Piece>>> {
+        if self.laid_out != self.text {
+            self.layout = Some(Rc::new(self.layout(window)));
+            self.laid_out = self.text.clone();
+        }
+        self.layout.clone()
+    }
+
+    /// One log line per painted state: offsets in UTF-8 and UTF-16, caret
+    /// and selection geometry, the marked range and the line breaks.
+    /// Cluster edges per line, the field's bounds in the window, and how far
+    /// any glyph the platform shaper placed lies outside the clusters it
+    /// belongs to. That distance checks the visual order this layout assumes
+    /// against the shaper's own output.
+    fn log_layout(&mut self, layout: &Layout<Piece>, bounds: Bounds<Pixels>) {
+        let (outside, worst) = glyph_outside(layout);
+        let lines: Vec<String> = layout
+            .lines
+            .iter()
+            .map(|line| {
+                let clusters: Vec<String> = line
+                    .clusters
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{}-{}:{:.1}-{:.1}",
+                            c.range.start, c.range.end, c.left, c.right
+                        )
+                    })
+                    .collect();
+                format!("[{}]", clusters.join(" "))
+            })
+            .collect();
+        let entry = format!(
+            "field layout bounds={:.1},{:.1},{:.1}x{:.1} line_height={LINE_HEIGHT} glyph_outside_cluster_max={outside:.2} lines={}",
+            f32::from(bounds.left()),
+            f32::from(bounds.top()),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+            lines.join(" "),
+        );
+        if self.logged_layout.as_deref() != Some(&entry) {
+            if outside > 0.5 {
+                log::warn!(target: "probe", "field glyph outside its cluster: {worst}");
+            }
+            log::info!(target: "probe", "{entry}");
+            self.logged_layout = Some(entry);
+        }
+    }
+
+    fn log_state(&mut self, layout: &Layout<Piece>) {
+        let selection = self.selection();
+        let (line, x) = layout.caret(self.head, self.affinity);
+        let rects: Vec<String> = layout
+            .selection_rects(&selection)
+            .iter()
+            .map(|(line, left, right)| format!("{line}:{left:.1}-{right:.1}"))
+            .collect();
+        let lines: Vec<String> = layout
+            .lines
+            .iter()
+            .map(|line| format!("{:?}", &self.text[line.range.clone()]))
+            .collect();
+        let state = format!(
+            "field state sel={selection:?} utf16={:?} head={} affinity={:?} caret={line}:{x:.1} rects=[{}] marked={:?} width={} direction={:?} lines=[{}]",
+            self.range_utf16(&selection),
+            self.head,
+            self.affinity,
+            rects.join(" "),
+            self.marked.as_ref().map(|m| self.range_utf16(m)),
+            self.width,
+            self.direction,
+            lines.join(", "),
+        );
+        if self.logged.as_deref() != Some(&state) {
+            log::info!(target: "probe", "{state}");
+            self.logged = Some(state);
+        }
+    }
+}
+
+impl EntityInputHandler for Field {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.range_from_utf16(&range_utf16);
+        actual.replace(self.range_utf16(&range));
+        Some(self.text[range].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.range_utf16(&self.selection()),
+            reversed: self.head < self.anchor,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.range_from_utf16(&range_utf16);
+        log::info!(target: "probe", "ime set_selected_range utf16={range_utf16:?}");
+        self.anchor = range.start;
+        self.set_caret(range.end, Affinity::Downstream, true, window, cx);
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.utf16(self.text.len()))
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|range| self.range_utf16(range))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!(target: "probe", "ime unmark marked={:?}", self.marked.as_ref().map(|m| self.range_utf16(m)));
+        self.marked = None;
+        self.finish_composition(window, cx);
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range_utf16
+            .as_ref()
+            .map(|range| self.range_from_utf16(range))
+            .or(self.marked.clone())
+            .unwrap_or(self.selection());
+        log::info!(target: "probe", "ime commit range_utf16={range_utf16:?} replaced={range:?} text={text:?} composing={}", self.marked.is_some());
+        self.marked = None;
+        self.edit(range, text, window, cx);
+        self.finish_composition(window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range_utf16
+            .as_ref()
+            .map(|range| self.range_from_utf16(range))
+            .or(self.marked.clone())
+            .unwrap_or(self.selection());
+        log::info!(target: "probe", "ime mark range_utf16={range_utf16:?} replaced={range:?} text={new_text:?} selected_utf16={new_selected:?}");
+        if self.composing_from.is_none() {
+            self.undo.push(self.snapshot());
+            self.composing_from = Some(self.snapshot());
+        }
+        self.redo.clear();
+        self.typing = false;
+        self.text.replace_range(range.clone(), new_text);
+        self.marked = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        let start_utf16 = self.utf16(range.start);
+        let inserted = new_text.encode_utf16().count();
+        let selected = new_selected
+            .map(|s| start_utf16 + s.start.min(inserted)..start_utf16 + s.end.min(inserted))
+            .map(|s| self.range_from_utf16(&s))
+            .unwrap_or(range.start + new_text.len()..range.start + new_text.len());
+        self.anchor = selected.start;
+        self.head = selected.end;
+        self.affinity = Affinity::Downstream;
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
+        if self.marked.is_none() {
+            self.finish_composition(window, cx);
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let layout = self.current_layout(window)?;
+        let range = self.range_from_utf16(&range_utf16);
+        let (line, start) = layout.caret(range.start, Affinity::Downstream);
+        let (end_line, end) = layout.caret(range.end, Affinity::Upstream);
+        let end = if end_line == line { end } else { start };
+        let top = bounds.top() + px(LINE_HEIGHT * line as f32);
+        let result = Bounds::from_corners(
+            point(bounds.left() + px(start.min(end)), top),
+            point(bounds.left() + px(start.max(end)), top + px(LINE_HEIGHT)),
+        );
+        log::info!(target: "probe", "ime bounds utf16={range_utf16:?} -> x={:.1} y={:.1} w={:.1} h={:.1}", f32::from(result.left()), f32::from(result.top()), f32::from(result.size.width), f32::from(result.size.height));
+        Some(result)
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        let Some(layout) = self.current_layout(window) else {
+            return Vec::new();
+        };
+        let range = self.range_from_utf16(&range_utf16);
+        layout
+            .selection_rects(&range)
+            .into_iter()
+            .map(|(line, left, right)| {
+                let top = bounds.top() + px(LINE_HEIGHT * line as f32);
+                Bounds::from_corners(
+                    point(bounds.left() + px(left), top),
+                    point(bounds.left() + px(right), top + px(LINE_HEIGHT)),
+                )
+            })
+            .collect()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        position: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (offset, _) = self.hit(position)?;
+        Some(self.utf16(offset))
+    }
+}
+
+impl Field {
+    /// Ends a composition: a cancel leaves the text as it was before it, and
+    /// a commit leaves one undo step.
+    fn finish_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
+        if let Some(before) = self.composing_from.take() {
+            if before.text == self.text {
+                self.undo.pop();
+                log::info!(target: "probe", "ime cancelled text_unchanged=true");
+            } else {
+                log::info!(target: "probe", "ime finished inserted={}", self.text.len() as isize - before.text.len() as isize);
+            }
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+}
+
+impl Focusable for Field {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for Field {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("probe-field")
+            .role(Role::MultilineTextInput)
+            .aria_label("Probe text")
+            .aria_value(SharedString::from(self.text.clone()))
+            .key_context(CONTEXT)
+            .track_focus(&self.focus_handle)
+            .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::home))
+            .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .w(px(self.width + 2.0 * 6.0))
+            .p(px(6.0))
+            .border_1()
+            .border_color(rgb(0x8a8a8a))
+            .bg(rgb(0xffffff))
+            .child(FieldElement {
+                field: cx.entity(),
+                text: None,
+                scale: 1.0,
+            })
+    }
+}
+
+/// Text runs for a range of `text`: a face per grapheme, and the marked range
+/// underlined.
+fn text_runs(
+    text: &str,
+    range: Range<usize>,
+    marked: Option<&Range<usize>>,
+    color: Hsla,
+) -> Vec<TextRun> {
+    let mut runs: Vec<TextRun> = Vec::new();
+    for (offset, grapheme) in text[range.clone()].grapheme_indices(true) {
+        let start = range.start + offset;
+        let marked = marked.is_some_and(|marked| marked.contains(&start));
+        let family = family_for(grapheme.chars().next().unwrap_or(' '));
+        match runs.last_mut() {
+            Some(run) if run.font.family == family && run.underline.is_some() == marked => {
+                run.len += grapheme.len();
+            }
+            _ => runs.push(TextRun {
+                len: grapheme.len(),
+                font: font(family),
+                color,
+                background_color: None,
+                underline: marked.then_some(UnderlineStyle {
+                    thickness: px(2.0),
+                    color: Some(color),
+                    wavy: false,
+                }),
+                strikethrough: None,
+            }),
+        }
+    }
+    runs
+}
+
+/// Lays out `text` with GPUI shaping each directional run one face at a time.
+fn lay_out(
+    text_system: &WindowTextSystem,
+    text: &str,
+    width: f32,
+    direction: BaseDirection,
+    marked: Option<&Range<usize>>,
+) -> Layout<Piece> {
+    let color: Hsla = rgb(0x1f1f1f).into();
+    text_layout::layout(text, width, direction, &mut |text, range, rtl| {
+        // One shape per face, ordered here: GPUI's Linux shaper puts the faces
+        // of one right-to-left word in logical order.
+        let mut faces: Vec<Range<usize>> = Vec::new();
+        for (offset, grapheme) in text[range.clone()].grapheme_indices(true) {
+            let start = range.start + offset;
+            let family = family_for(grapheme.chars().next().unwrap_or(' '));
+            match faces.last_mut() {
+                Some(face)
+                    if family_for(text[face.start..].chars().next().unwrap_or(' ')) == family =>
+                {
+                    face.end = start + grapheme.len();
+                }
+                _ => faces.push(start..start + grapheme.len()),
+            }
+        }
+        let mut advances = Vec::new();
+        let mut shaped: Vec<(usize, f32, ShapedLine)> = Vec::new();
+        for face in faces {
+            let mut runs = text_runs(text, face.clone(), marked, color);
+            let piece = &text[face.clone()];
+            // Platform shapers run their own bidi pass. Marks on both sides
+            // keep a right-to-left piece right-to-left there, which a piece of
+            // only spaces and brackets would not be.
+            let shaped_text = if rtl {
+                let mark = TextRun {
+                    len: RLM.len_utf8(),
+                    underline: None,
+                    ..runs[0].clone()
+                };
+                runs.insert(0, mark.clone());
+                runs.push(mark);
+                format!("{RLM}{piece}{RLM}")
+            } else {
+                piece.to_string()
+            };
+            let line = text_system.shape_line(shaped_text.into(), px(FONT_SIZE), &runs, None);
+            // CoreText hangs the trailing spaces of a right-to-left line left
+            // of x = 0; its width includes them.
+            let glyphs = piece_glyphs(&line);
+            let shift = -glyphs.iter().map(|glyph| glyph.1).fold(0.0, f32::min);
+            let glyphs: Vec<(usize, f32)> =
+                glyphs.into_iter().map(|(i, x)| (i, x + shift)).collect();
+            advances.extend(text_layout::grapheme_advances(
+                piece,
+                &glyphs,
+                f32::from(line.width),
+            ));
+            shaped.push((face.start, shift, line));
+        }
+        if rtl {
+            shaped.reverse();
+        }
+        let mut parts = Vec::new();
+        let mut x = 0.0;
+        for (start, shift, line) in shaped {
+            let width = f32::from(line.width);
+            parts.push(Part {
+                x: x + shift,
+                start,
+                line,
+            });
+            x += width;
+        }
+        Shaped {
+            advances,
+            width: x,
+            payload: Piece { parts },
+        }
+    })
+}
+
+/// How far any glyph the platform shaper placed lies outside the clusters it
+/// belongs to, and which one. This checks the visual order the layout assumes
+/// against the shaper's own output.
+fn glyph_outside(layout: &Layout<Piece>) -> (f32, String) {
+    let mut outside = 0.0f32;
+    let mut worst = String::new();
+    for line in &layout.lines {
+        for (run, part) in line
+            .runs
+            .iter()
+            .flat_map(|run| run.payload.parts.iter().map(move |part| (run, part)))
+        {
+            let glyphs = piece_glyphs(&part.line);
+            let mark = if part.line.text.starts_with(RLM) {
+                RLM.len_utf8()
+            } else {
+                0
+            };
+            let len = part.line.text.len() - 2 * mark;
+            for (index, x) in &glyphs {
+                let end = glyphs
+                    .iter()
+                    .map(|(i, _)| *i)
+                    .filter(|i| i > index)
+                    .min()
+                    .unwrap_or(len);
+                let bytes = part.start + index..part.start + end;
+                let covering = line
+                    .clusters
+                    .iter()
+                    .filter(|c| c.range.start < bytes.end && bytes.start < c.range.end);
+                let (left, right) = covering.fold((f32::MAX, f32::MIN), |(l, r), c| {
+                    (l.min(c.left), r.max(c.right))
+                });
+                let x = run.x + part.x + x;
+                if left <= right {
+                    let distance = (left - x).max(x - right).max(0.0);
+                    if distance > outside {
+                        let raw: Vec<String> = part
+                            .line
+                            .runs
+                            .iter()
+                            .flat_map(|r| r.glyphs.iter())
+                            .map(|g| format!("{}@{:.1}", g.index, f32::from(g.position.x)))
+                            .collect();
+                        worst = format!(
+                            "part {:?} at {:.1}, glyph byte {} at {x:.1} outside {left:.1}-{right:.1}; shaped width {:.1}, glyphs {}",
+                            part.line.text,
+                            run.x + part.x,
+                            bytes.start,
+                            f32::from(part.line.width),
+                            raw.join(" ")
+                        );
+                    }
+                    outside = outside.max(distance);
+                }
+            }
+        }
+    }
+    (outside, worst)
+}
+
+const RLM: char = '\u{200f}';
+
+/// A directional piece of a line, shaped one face at a time.
+pub struct Piece {
+    parts: Vec<Part>,
+}
+
+struct Part {
+    /// Origin of the shaped line within the piece.
+    x: f32,
+    /// First byte in the text.
+    start: usize,
+    line: ShapedLine,
+}
+
+/// Byte indices and x positions of a shaped piece's glyphs, without the marks
+/// around a right-to-left piece.
+fn piece_glyphs(line: &ShapedLine) -> Vec<(usize, f32)> {
+    let mark = if line.text.starts_with(RLM) {
+        RLM.len_utf8()
+    } else {
+        0
+    };
+    let len = line.text.len() - 2 * mark;
+    line.runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .filter(|glyph| (mark..mark + len).contains(&glyph.index))
+        .map(|glyph| (glyph.index - mark, f32::from(glyph.position.x)))
+        .collect()
+}
+
+struct FieldElement {
+    field: Entity<Field>,
+    text: Option<String>,
+    scale: f32,
+}
+
+impl Element for FieldElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Rc<Layout<Piece>>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("probe-field-text".into())
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        Some(Role::GenericContainer)
+    }
+
+    /// One text run per laid-out line, so platform text interfaces (AT-SPI
+    /// Text in particular) can read the field. The focused node is the
+    /// field's div, which GPUI 0.3.0 gives no way to carry a text selection.
+    fn a11y_synthetic_children(
+        &mut self,
+        layout: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        let Some(text) = self.text.take() else { return };
+        let origin = builder.parent_node().bounds();
+        let scale = self.scale;
+        for (index, line) in layout.lines.iter().enumerate() {
+            let next = layout.lines.get(index + 1).map(|next| next.range.start);
+            let end = match next {
+                Some(start) if start > line.range.end => line.range.end + 1,
+                _ => line.range.end,
+            };
+            let value = &text[line.range.start..end];
+            let mut node = accesskit::Node::new(Role::TextRun);
+            node.set_value(value);
+            node.set_character_lengths(
+                value
+                    .graphemes(true)
+                    .map(|g| g.len() as u8)
+                    .collect::<Vec<u8>>(),
+            );
+            node.set_text_direction(if line.rtl {
+                accesskit::TextDirection::RightToLeft
+            } else {
+                accesskit::TextDirection::LeftToRight
+            });
+            if let Some(origin) = origin {
+                let top = origin.y0 + f64::from(LINE_HEIGHT * index as f32 * scale);
+                node.set_bounds(accesskit::Rect {
+                    x0: origin.x0,
+                    y0: top,
+                    x1: origin.x1,
+                    y1: top + f64::from(LINE_HEIGHT * scale),
+                });
+            }
+            builder.push_child(builder.synthetic_node_id(index), node);
+        }
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let width = self.field.read(cx).width;
+        let mut style = Style::default();
+        style.size.width = px(width).into();
+        style.size.height = px(LINE_HEIGHT * VISIBLE_LINES as f32).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let field = self.field.read(cx);
+        self.text = Some(field.text.clone());
+        self.scale = window.scale_factor();
+        Rc::new(field.layout(window))
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        layout: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let field = self.field.read(cx);
+        let focus_handle = field.focus_handle.clone();
+        let selection = field.selection();
+        let caret = layout.caret(field.head, field.affinity);
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.field.clone()),
+            cx,
+        );
+        let line_top = |line: usize| bounds.top() + px(LINE_HEIGHT * line as f32);
+        for (line, left, right) in layout.selection_rects(&selection) {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.left() + px(left), line_top(line)),
+                    size(px(right - left), px(LINE_HEIGHT)),
+                ),
+                rgba(0x3a7bd555),
+            ));
+        }
+        for (index, line) in layout.lines.iter().enumerate() {
+            for run in &line.runs {
+                for part in &run.payload.parts {
+                    let origin = point(bounds.left() + px(run.x + part.x), line_top(index));
+                    part.line
+                        .paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
+                        .ok();
+                }
+            }
+        }
+        if focus_handle.is_focused(window) && selection.is_empty() {
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(bounds.left() + px(caret.1 - 1.0), line_top(caret.0)),
+                    size(px(2.0), px(LINE_HEIGHT)),
+                ),
+                rgb(0xd0021b),
+            ));
+        }
+        let layout = layout.clone();
+        self.field.update(cx, |field, _| {
+            field.log_layout(&layout, bounds);
+            field.log_state(&layout);
+            field.layout = Some(layout);
+            field.laid_out = field.text.clone();
+            field.bounds = Some(bounds);
+        });
+    }
+}
+
+/// The GPUI test harness stands in for a platform input method where a lane
+/// cannot drive one with real input (section 18): it makes the calls GPUI's
+/// platform adapters make for a Japanese composition.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn compose(field: &Entity<Field>, cx: &mut VisualTestContext, steps: &[(&str, usize)]) {
+        for (text, caret) in steps {
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    field.replace_and_mark_text_in_range(
+                        None,
+                        text,
+                        Some(*caret..*caret),
+                        window,
+                        cx,
+                    )
+                })
+            });
+        }
+    }
+
+    fn text(field: &Entity<Field>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| field.read(cx).text().to_string())
+    }
+
+    /// This platform's GPUI text system (CoreText, DirectWrite or
+    /// cosmic-text) shapes the section 8.2 vectors. Every glyph must land in
+    /// the cluster the layout gave it, and right-to-left text must wrap in
+    /// logical order. CI runs this on every desktop target.
+    #[test]
+    fn platform_shaping_agrees_with_the_layout() {
+        // The macOS platform must be created on the main thread; its text
+        // system need not be.
+        #[cfg(target_os = "macos")]
+        let platform_text = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        // A headless Windows platform has no real text system.
+        #[cfg(target_os = "windows")]
+        let platform_text = gpui_platform::current_platform(false).text_system();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let platform_text = gpui_platform::current_platform(true).text_system();
+        let text_system = std::sync::Arc::new(gpui::TextSystem::new(platform_text));
+        text_system
+            .add_fonts(crate::probe::freetext_fonts())
+            .expect("the FreeText faces load");
+        let text_system = WindowTextSystem::new(text_system);
+        for (name, sample) in crate::probe::SAMPLES {
+            for width in [200.0, 240.0, 360.0] {
+                for direction in [BaseDirection::Auto, BaseDirection::Ltr, BaseDirection::Rtl] {
+                    let layout = lay_out(&text_system, sample, width, direction, None);
+                    let (outside, worst) = glyph_outside(&layout);
+                    assert!(outside < 0.5, "{name}, {width} px, {direction:?}: {worst}");
+                }
+            }
+        }
+        let arabic = crate::probe::SAMPLES[0].1;
+        let layout = lay_out(&text_system, arabic, 200.0, BaseDirection::Auto, None);
+        let first_line = &layout.lines[0];
+        let rightmost = first_line
+            .clusters
+            .iter()
+            .max_by(|a, b| a.right.total_cmp(&b.right))
+            .expect("a first line");
+        assert!(layout.lines.len() >= 3);
+        assert!(arabic[first_line.range.clone()].starts_with("هذا نص"));
+        assert_eq!(rightmost.range.start, 0);
+        assert!((rightmost.right - 200.0).abs() < 0.01);
+    }
+
+    #[gpui::test]
+    fn japanese_composition_commits_once_and_cancels_once(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::new(cx));
+        cx.update(|window, cx| field.update(cx, |field, cx| field.set_text("ab", window, cx)));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.anchor = 1;
+                field.head = 1;
+                window.focus(&field.focus_handle, cx);
+            })
+        });
+
+        // に → 日本 → 日本語, then the input method commits.
+        compose(&field, cx, &[("に", 1), ("日本", 2), ("日本語", 3)]);
+        let marked = cx
+            .update(|window, cx| field.update(cx, |field, cx| field.marked_text_range(window, cx)));
+        assert_eq!(marked, Some(1..4));
+        assert_eq!(text(&field, cx), "a日本語b");
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "日本語", window, cx)
+            })
+        });
+        assert_eq!(text(&field, cx), "a日本語b");
+        let state = cx.update(|_, cx| {
+            let field = field.read(cx);
+            (field.marked.clone(), field.selection(), field.undo.len())
+        });
+        assert_eq!(
+            state,
+            (None, 10..10, 2),
+            "one undo step for the whole composition"
+        );
+
+        // A second composition that the user cancels leaves no trace.
+        compose(&field, cx, &[("に", 1)]);
+        assert_eq!(text(&field, cx), "a日本語にb");
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "", None, window, cx)
+            })
+        });
+        assert_eq!(text(&field, cx), "a日本語b");
+        let undo_steps = cx.update(|_, cx| field.read(cx).undo.len());
+        assert_eq!(undo_steps, 2);
+
+        // Undo removes the committed composition in one step.
+        cx.update(|window, cx| field.update(cx, |field, cx| field.undo(&Undo, window, cx)));
+        assert_eq!(text(&field, cx), "ab");
+    }
+}
