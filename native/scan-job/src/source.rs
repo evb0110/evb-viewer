@@ -256,7 +256,6 @@ type Cell = (i32, i32);
 
 const COHORT_STEP: f64 = 1.01;
 const MAX_COHORTS: usize = 64;
-const RETAINED_CROPPED_OUTPUTS: usize = 128;
 const MATCHED_SIZE_REFERENCE_QUANTILE: f64 = 0.9;
 const MATCHED_SIZE_MATERIAL_RATIO: f64 = 1.2;
 const MATCHED_SIZE_REVIEW_MAX_ENTRIES: usize = 64;
@@ -278,54 +277,58 @@ fn is_larger_rect(candidate: Size, current: Size) -> bool {
         || (cand_area == cur_area && candidate.0 > current.0)
         || (cand_area == cur_area && candidate.0 == current.0 && candidate.1 > current.1)
 }
-fn dominant_paper(votes: &[(Cell, Size, usize)]) -> Option<(Cell, Size)> {
-    let mut total = 0usize;
-    let mut cohorts: std::collections::BTreeMap<Cell, (usize, Size)> =
-        std::collections::BTreeMap::new();
-    for &(key, size, weight) in votes {
-        total += weight;
-        if let Some((n, largest)) = cohorts.get_mut(&key) {
+#[derive(Default)]
+struct PaperTally {
+    total: usize,
+    cohorts: std::collections::BTreeMap<Cell, (usize, Size)>,
+}
+impl PaperTally {
+    fn add(&mut self, key: Cell, size: Size, weight: usize) {
+        self.total += weight;
+        if let Some((n, largest)) = self.cohorts.get_mut(&key) {
             *n += weight;
             if is_larger_rect(size, *largest) {
                 *largest = size;
             }
-            continue;
+            return;
         }
-        cohorts.insert(key, (weight, size));
-        if cohorts.len() > MAX_COHORTS {
-            let mut counts: Vec<usize> = cohorts.values().map(|(c, _)| *c).collect();
+        self.cohorts.insert(key, (weight, size));
+        if self.cohorts.len() > MAX_COHORTS {
+            let mut counts: Vec<usize> = self.cohorts.values().map(|(c, _)| *c).collect();
             counts.sort_unstable_by(|a, b| b.cmp(a));
             let cut = counts[MAX_COHORTS];
-            cohorts.retain(|_, (c, _)| {
+            self.cohorts.retain(|_, (c, _)| {
                 *c = c.saturating_sub(cut);
                 *c > 0
             });
         }
     }
-    if total == 0 {
-        return None;
-    }
-    let mut best: Option<(usize, Cell, Size)> = None;
-    for &key in cohorts.keys() {
-        let mut n = 0usize;
-        let mut size = (0., 0.);
-        for (&other, &(count, rect)) in &cohorts {
-            if near(key, other) {
-                n += count;
-                if is_larger_rect(rect, size) {
-                    size = rect;
+    fn dominant(&self) -> Option<(Cell, Size)> {
+        if self.total == 0 {
+            return None;
+        }
+        let mut best: Option<(usize, Cell, Size)> = None;
+        for &key in self.cohorts.keys() {
+            let mut n = 0usize;
+            let mut size = (0., 0.);
+            for (&other, &(count, rect)) in &self.cohorts {
+                if near(key, other) {
+                    n += count;
+                    if is_larger_rect(rect, size) {
+                        size = rect;
+                    }
                 }
             }
+            if n * 4 >= self.total * 3
+                && best.is_none_or(|(count, _, best_size)| {
+                    n > count || (n == count && is_larger_rect(size, best_size))
+                })
+            {
+                best = Some((n, key, size));
+            }
         }
-        if n * 4 >= total * 3
-            && best.is_none_or(|(count, _, best_size)| {
-                n > count || (n == count && is_larger_rect(size, best_size))
-            })
-        {
-            best = Some((n, key, size));
-        }
+        best.map(|(_, k, s)| (k, s))
     }
-    best.map(|(_, k, s)| (k, s))
 }
 fn placement_scale(long: f64, dpi: f64) -> f64 {
     if (dpi - 72.).abs() > 0.5 || long * 25.4 / 72. <= 500. {
@@ -404,12 +407,9 @@ struct CroppedOutput {
 
 #[derive(Clone, Copy, Debug)]
 struct ReviewEntry {
-    page_number: u32,
-    half: CanvasHalf,
+    output: CroppedOutput,
     axes: ReviewAxes,
     role: ReviewRole,
-    width_points: f64,
-    height_points: f64,
 }
 
 #[derive(Default)]
@@ -418,8 +418,6 @@ struct CroppedCohort {
     height_points: f64,
     widths: std::collections::BTreeMap<i32, (usize, f64)>,
     heights: std::collections::BTreeMap<i32, (usize, f64)>,
-    widest: Vec<CroppedOutput>,
-    tallest: Vec<CroppedOutput>,
 }
 
 impl CroppedCohort {
@@ -432,45 +430,129 @@ impl CroppedCohort {
             })
             .or_insert((1, value));
     }
-    fn retain(list: &mut Vec<CroppedOutput>, output: CroppedOutput, by_width: bool) {
-        let cmp = |a: &CroppedOutput, b: &CroppedOutput| {
-            let (av, bv) = if by_width {
-                (a.width_points, b.width_points)
-            } else {
-                (a.height_points, b.height_points)
-            };
-            bv.total_cmp(&av)
-                .then_with(|| a.page_number.cmp(&b.page_number))
-                .then_with(|| a.half.cmp(&b.half))
+    fn push(&mut self, width_points: f64, height_points: f64) {
+        self.width_points = self.width_points.max(width_points);
+        self.height_points = self.height_points.max(height_points);
+        Self::add_hist(&mut self.widths, width_points);
+        Self::add_hist(&mut self.heights, height_points);
+    }
+}
+
+struct ClassifiedPage {
+    key: Cell,
+    size: Size,
+    produced_count: usize,
+    crop_vote_weight: usize,
+    outputs: Vec<CroppedOutput>,
+}
+
+// Pass two visits every output in page order. Only names can be truncated.
+// Keep early review entries and the first ties at each growing canvas edge.
+#[derive(Default)]
+struct ReviewTracker {
+    dominant: Option<Cell>,
+    dominant_target: Size,
+    ref_size: Size,
+    canvas: Size,
+    width_setters: Vec<ReviewEntry>,
+    height_setters: Vec<ReviewEntry>,
+    first_entries: Vec<ReviewEntry>,
+    last_page: Option<u32>,
+    total_count: usize,
+}
+
+impl ReviewTracker {
+    fn push(&mut self, cohort: Option<Cell>, output: CroppedOutput) {
+        let size = (output.width_points, output.height_points);
+        let outside = self
+            .dominant
+            .is_some_and(|key| !cohort.is_some_and(|k| near(k, key)));
+        let fitted = if outside {
+            material_axes(size, self.dominant_target)
+        } else {
+            None
         };
-        if list.len() >= RETAINED_CROPPED_OUTPUTS
-            && cmp(&output, list.last().unwrap()) != std::cmp::Ordering::Less
-        {
+        let (axes, role) = if let Some(axes) = fitted {
+            (axes, ReviewRole::FittedToCanvas)
+        } else {
+            // A moderately larger minority crop can enlarge the canvas, but
+            // the threshold for fitting its peers stays fixed for the book.
+            if size.0 > self.canvas.0 {
+                self.canvas.0 = size.0;
+                self.width_setters.clear();
+            }
+            if size.1 > self.canvas.1 {
+                self.canvas.1 = size.1;
+                self.height_setters.clear();
+            }
+            let Some(axes) = material_axes(size, self.ref_size) else {
+                return;
+            };
+            (axes, ReviewRole::OversizedPeer)
+        };
+        if self.last_page != Some(output.page_number) {
+            self.last_page = Some(output.page_number);
+            self.total_count += 1;
+        }
+        let entry = ReviewEntry { output, axes, role };
+        if self.first_entries.len() < MATCHED_SIZE_REVIEW_MAX_ENTRIES {
+            self.first_entries.push(entry);
+        }
+        if role == ReviewRole::FittedToCanvas {
             return;
         }
-        let pos = list
-            .iter()
-            .position(|existing| cmp(&output, existing) == std::cmp::Ordering::Less)
-            .unwrap_or(list.len());
-        list.insert(pos, output);
-        if list.len() > RETAINED_CROPPED_OUTPUTS {
-            list.pop();
+        if axes != ReviewAxes::Height
+            && size.0 == self.canvas.0
+            && self.width_setters.len() < MATCHED_SIZE_REVIEW_MAX_ENTRIES
+        {
+            self.width_setters.push(entry);
+        }
+        if axes != ReviewAxes::Width
+            && size.1 == self.canvas.1
+            && self.height_setters.len() < MATCHED_SIZE_REVIEW_MAX_ENTRIES
+        {
+            self.height_setters.push(entry);
         }
     }
-    fn push(&mut self, output: CroppedOutput) {
-        self.width_points = self.width_points.max(output.width_points);
-        self.height_points = self.height_points.max(output.height_points);
-        Self::add_hist(&mut self.widths, output.width_points);
-        Self::add_hist(&mut self.heights, output.height_points);
-        Self::retain(&mut self.widest, output, true);
-        Self::retain(&mut self.tallest, output, false);
-    }
-    fn retained_outputs(&self) -> Vec<CroppedOutput> {
-        let mut by_key = std::collections::BTreeMap::new();
-        for &output in self.widest.iter().chain(self.tallest.iter()) {
-            by_key.insert((output.page_number, output.half), output);
+
+    fn finish(self) -> (Size, Vec<ReviewEntry>, usize) {
+        // Reserve the first setter of each axis, then any other setters,
+        // then remaining slots in reading order. A half can set both axes.
+        let key = |e: &ReviewEntry| (e.output.page_number, e.output.half);
+        let reserved = [
+            self.width_setters.first().map(key),
+            self.height_setters.first().map(key),
+        ];
+        let mut entries = self.first_entries;
+        entries.extend(self.width_setters);
+        entries.extend(self.height_setters);
+        entries.sort_unstable_by_key(key);
+        entries.dedup_by_key(|e| key(e));
+        for entry in &mut entries {
+            if entry.role == ReviewRole::FittedToCanvas {
+                continue;
+            }
+            let width =
+                entry.axes != ReviewAxes::Height && entry.output.width_points == self.canvas.0;
+            let height =
+                entry.axes != ReviewAxes::Width && entry.output.height_points == self.canvas.1;
+            entry.axes = match (width, height) {
+                (true, true) => ReviewAxes::Both,
+                (true, false) => ReviewAxes::Width,
+                (false, true) => ReviewAxes::Height,
+                (false, false) => continue,
+            };
+            entry.role = ReviewRole::SetsSize;
         }
-        by_key.into_values().collect()
+        entries.sort_by_key(|e| {
+            (
+                !reserved.contains(&Some(key(e))),
+                e.role != ReviewRole::SetsSize,
+            )
+        });
+        entries.truncate(MATCHED_SIZE_REVIEW_MAX_ENTRIES);
+        entries.sort_unstable_by_key(key);
+        (self.canvas, entries, self.total_count)
     }
 }
 
@@ -600,12 +682,78 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     })
 }
 
+fn classify_page(p: &Page, record: &V) -> Option<ClassifiedPage> {
+    if !p.options.match_page_size || p.options.excluded {
+        return None;
+    }
+    let g = p.geometry;
+    let unit = g.user_unit.unwrap_or(1.);
+    let (mut x, mut y) = (g.width_points * unit, g.height_points * unit);
+    let rotation = i64::from(p.options.rotation.degrees());
+    if (g.rotation + rotation) % 180 != 0 {
+        std::mem::swap(&mut x, &mut y);
+    }
+    let evidence = &record["pagePlanEvidence"];
+    let evidence_compatible = evidence.is_object()
+        && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
+        && evidence["rotationDegrees"].as_i64() == Some(rotation);
+    let compatible_evidence = evidence_compatible.then_some(evidence);
+    let (split_paper, halves) = produced_shares_and_halves(p, record, compatible_evidence);
+    let sheet_width = x;
+    if split_paper {
+        x /= 2.;
+    }
+    if !(x.is_finite() && y.is_finite() && x > 0. && y > 0.) {
+        return None;
+    }
+    let key = cell((x, y));
+    let produced_count = halves.len().max(1);
+    let mut crop_vote_weight = 0;
+    let mut outputs = Vec::new();
+    if p.options.crop_content {
+        let margins = p.options.margins_mm.unwrap_or_default();
+        let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
+        let dy = (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
+        let scale = placement_scale(sheet_width.max(y), g.source_dpi);
+        let measured = p.options.skip_blank_pages
+            && evidence_compatible
+            && !p.options.experimental.auto_dewarp;
+        let mut skipped_blank = 0usize;
+        outputs.reserve(halves.len());
+        for half in halves {
+            if let Some((bw, bh)) = content_box_for_half(p, half, compatible_evidence) {
+                let cw = sheet_width * bw + dx * scale;
+                let ch = y * bh + dy * scale;
+                if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
+                    outputs.push(CroppedOutput {
+                        page_number: (p.index + 1) as u32,
+                        half,
+                        width_points: cw,
+                        height_points: ch,
+                    });
+                }
+            } else if measured {
+                skipped_blank += 1;
+            }
+        }
+        crop_vote_weight = produced_count.saturating_sub(skipped_blank);
+    }
+    Some(ClassifiedPage {
+        key,
+        size: (x, y),
+        produced_count,
+        crop_vote_weight,
+        outputs,
+    })
+}
+
 pub struct CanvasAccumulator {
     w: f64,
     h: f64,
-    votes: Vec<(Cell, Size, usize)>,
-    cropped_votes: Vec<(Cell, Size, usize)>,
+    votes: PaperTally,
+    cropped_votes: PaperTally,
     cropped_cohorts: std::collections::BTreeMap<Option<Cell>, CroppedCohort>,
+    review: Option<ReviewTracker>,
     dpi: f64,
 }
 impl CanvasAccumulator {
@@ -613,190 +761,113 @@ impl CanvasAccumulator {
         Self {
             w: 0.,
             h: 0.,
-            votes: Vec::new(),
-            cropped_votes: Vec::new(),
+            votes: PaperTally::default(),
+            cropped_votes: PaperTally::default(),
             cropped_cohorts: std::collections::BTreeMap::new(),
+            review: None,
             dpi: 1.,
         }
     }
     pub fn add(&mut self, p: &Page, record: &V) {
-        if !p.options.match_page_size || p.options.excluded {
+        let Some(page) = classify_page(p, record) else {
             return;
+        };
+        self.votes.add(page.key, page.size, page.produced_count);
+        if page.crop_vote_weight > 0 {
+            self.cropped_votes
+                .add(page.key, page.size, page.crop_vote_weight);
         }
-        let g = p.geometry;
-        let unit = g.user_unit.unwrap_or(1.);
-        let (mut x, mut y) = (g.width_points * unit, g.height_points * unit);
-        let rotation = i64::from(p.options.rotation.degrees());
-        if (g.rotation + rotation) % 180 != 0 {
-            std::mem::swap(&mut x, &mut y)
+        for output in page.outputs {
+            let cohort_key = if self.cropped_cohorts.contains_key(&Some(page.key))
+                || self.cropped_cohorts.len() < MAX_COHORTS
+            {
+                Some(page.key)
+            } else {
+                None
+            };
+            self.cropped_cohorts
+                .entry(cohort_key)
+                .or_default()
+                .push(output.width_points, output.height_points);
         }
-        let evidence = &record["pagePlanEvidence"];
-        let evidence_compatible = evidence.is_object()
-            && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
-            && evidence["rotationDegrees"].as_i64() == Some(rotation);
-        let compatible_evidence = evidence_compatible.then_some(evidence);
-        let (split_paper, halves) = produced_shares_and_halves(p, record, compatible_evidence);
-        let sheet_width = x;
-        if split_paper {
-            x /= 2.;
-        }
-        if !(x.is_finite() && y.is_finite() && x > 0. && y > 0.) {
-            return;
-        }
-        let key = cell((x, y));
-        let produced_count = halves.len().max(1);
-        self.votes.push((key, (x, y), produced_count));
-        if p.options.crop_content {
-            let margins = p.options.margins_mm.unwrap_or_default();
-            let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
-            let dy = (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-            let scale = placement_scale(sheet_width.max(y), g.source_dpi);
-            let measured = p.options.skip_blank_pages
-                && evidence_compatible
-                && !p.options.experimental.auto_dewarp;
-            let mut skipped_blank = 0usize;
-            let mut entries = Vec::with_capacity(halves.len());
-            for half in halves {
-                if let Some((bw, bh)) = content_box_for_half(p, half, compatible_evidence) {
-                    let cw = sheet_width * bw + dx * scale;
-                    let ch = y * bh + dy * scale;
-                    if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
-                        entries.push(CroppedOutput {
-                            page_number: (p.index + 1) as u32,
-                            half,
-                            width_points: cw,
-                            height_points: ch,
-                        });
-                    }
-                } else if measured {
-                    skipped_blank += 1;
-                }
-            }
-            let crop_vote_weight = produced_count.saturating_sub(skipped_blank);
-            if crop_vote_weight > 0 {
-                self.cropped_votes.push((key, (x, y), crop_vote_weight));
-            }
-            for output in entries {
-                let cohort_key = if self.cropped_cohorts.contains_key(&Some(key))
-                    || self.cropped_cohorts.len() < MAX_COHORTS
-                {
-                    Some(key)
-                } else {
-                    None
-                };
-                self.cropped_cohorts
-                    .entry(cohort_key)
-                    .or_default()
-                    .push(output);
-            }
-        }
-        if is_larger_rect((x, y), (self.w, self.h)) {
-            (self.w, self.h) = (x, y);
+        if is_larger_rect(page.size, (self.w, self.h)) {
+            (self.w, self.h) = page.size;
         }
         self.dpi = self.dpi.max(p.options.dpi);
     }
+    /// Prepares pass-2 streaming review state when cropped cohorts exist.
+    /// Returns `true` only when the caller must replay pages in ascending
+    /// order through `add_review`.
+    pub fn begin_review(&mut self) -> bool {
+        if self.cropped_cohorts.is_empty() {
+            return false;
+        }
+        let dom_key = self.cropped_votes.dominant().map(|(k, _)| k);
+        let is_dominant =
+            |k: &Option<Cell>| dom_key.is_some_and(|dk| k.is_some_and(|ck| near(ck, dk)));
+        let has_dominant = self.cropped_cohorts.keys().any(is_dominant);
+        let sizing: Vec<&CroppedCohort> = self
+            .cropped_cohorts
+            .iter()
+            .filter(|(k, _)| !has_dominant || is_dominant(k))
+            .map(|(_, c)| c)
+            .collect();
+        let ref_size = (
+            extent_quantile(
+                sizing.iter().map(|c| &c.widths),
+                MATCHED_SIZE_REFERENCE_QUANTILE,
+            ),
+            extent_quantile(
+                sizing.iter().map(|c| &c.heights),
+                MATCHED_SIZE_REFERENCE_QUANTILE,
+            ),
+        );
+        let dominant_target = (
+            sizing.iter().map(|c| c.width_points).fold(0_f64, f64::max),
+            sizing.iter().map(|c| c.height_points).fold(0_f64, f64::max),
+        );
+        self.review = Some(ReviewTracker {
+            dominant: dom_key.filter(|_| has_dominant),
+            dominant_target,
+            canvas: dominant_target,
+            ref_size,
+            ..Default::default()
+        });
+        true
+    }
+    pub fn add_review(&mut self, p: &Page, record: &V) {
+        let Some(tracker) = self.review.as_mut() else {
+            return;
+        };
+        let Some(page) = classify_page(p, record) else {
+            return;
+        };
+        let cohort_key = self
+            .cropped_cohorts
+            .contains_key(&Some(page.key))
+            .then_some(page.key);
+        for output in page.outputs {
+            tracker.push(cohort_key, output);
+        }
+    }
+    /// Finalizes the matched canvas using exact pass-1 cohort aggregates and
+    /// pass-2 streaming review state prepared by `begin_review` / `add_review`.
     pub fn finish_with_review(mut self, settled: bool) -> (Option<DocumentCanvas>, Option<V>) {
-        if self.votes.is_empty() {
+        if self.votes.total == 0 {
             return (None, None);
         }
-        let mut applied_policy = "paper-matched";
-        let mut reference: Option<Size> = None;
-        let mut review_entries: Vec<ReviewEntry> = Vec::new();
-        if !self.cropped_cohorts.is_empty() {
-            applied_policy = "cropped-matched";
-            let dominant = dominant_paper(&self.cropped_votes);
-            let is_dominant = |k: &Option<Cell>| {
-                dominant
-                    .is_some_and(|(dom_key, _)| k.is_some_and(|cell_key| near(cell_key, dom_key)))
-            };
-            let has_dominant = self.cropped_cohorts.keys().any(is_dominant);
-            let sizing: Vec<&CroppedCohort> = self
-                .cropped_cohorts
-                .iter()
-                .filter(|(k, _)| !has_dominant || is_dominant(k))
-                .map(|(_, c)| c)
-                .collect();
-            let ref_size = (
-                extent_quantile(
-                    sizing.iter().map(|c| &c.widths),
-                    MATCHED_SIZE_REFERENCE_QUANTILE,
-                ),
-                extent_quantile(
-                    sizing.iter().map(|c| &c.heights),
-                    MATCHED_SIZE_REFERENCE_QUANTILE,
-                ),
-            );
-            reference = Some(ref_size);
-            let mut canvas = (
-                sizing.iter().map(|c| c.width_points).fold(0_f64, f64::max),
-                sizing.iter().map(|c| c.height_points).fold(0_f64, f64::max),
-            );
-            let mut admitted: Vec<CroppedOutput> =
-                sizing.iter().flat_map(|c| c.retained_outputs()).collect();
-            let mut fitted: Vec<ReviewEntry> = Vec::new();
-            if has_dominant {
-                let dominant_target = canvas;
-                for (k, cohort) in &self.cropped_cohorts {
-                    if is_dominant(k) {
-                        continue;
-                    }
-                    if material_axes((cohort.width_points, cohort.height_points), dominant_target)
-                        .is_none()
-                    {
-                        canvas.0 = canvas.0.max(cohort.width_points);
-                        canvas.1 = canvas.1.max(cohort.height_points);
-                        admitted.extend(cohort.retained_outputs());
-                        continue;
-                    }
-                    for output in cohort.retained_outputs() {
-                        if let Some(axes) = material_axes(
-                            (output.width_points, output.height_points),
-                            dominant_target,
-                        ) {
-                            fitted.push(ReviewEntry {
-                                page_number: output.page_number,
-                                half: output.half,
-                                axes,
-                                role: ReviewRole::FittedToCanvas,
-                                width_points: output.width_points,
-                                height_points: output.height_points,
-                            });
-                        } else {
-                            canvas.0 = canvas.0.max(output.width_points);
-                            canvas.1 = canvas.1.max(output.height_points);
-                            admitted.push(output);
-                        }
-                    }
-                }
+        debug_assert!(self.cropped_cohorts.is_empty() || self.review.is_some());
+        let (applied_policy, reference, named, total_count) = if let Some(tracker) = self.review {
+            let ref_size = tracker.ref_size;
+            let (canvas_size, entries, count) = tracker.finish();
+            (self.w, self.h) = canvas_size;
+            ("cropped-matched", Some(ref_size), entries, count)
+        } else {
+            if let Some((_, size)) = self.votes.dominant() {
+                (self.w, self.h) = size;
             }
-            for output in admitted {
-                let Some(axes) =
-                    material_axes((output.width_points, output.height_points), ref_size)
-                else {
-                    continue;
-                };
-                let sets_w = axes != ReviewAxes::Height && output.width_points >= canvas.0;
-                let sets_h = axes != ReviewAxes::Width && output.height_points >= canvas.1;
-                let (entry_axes, role) = match (sets_w, sets_h) {
-                    (true, true) => (ReviewAxes::Both, ReviewRole::SetsSize),
-                    (true, false) => (ReviewAxes::Width, ReviewRole::SetsSize),
-                    (false, true) => (ReviewAxes::Height, ReviewRole::SetsSize),
-                    (false, false) => (axes, ReviewRole::OversizedPeer),
-                };
-                review_entries.push(ReviewEntry {
-                    page_number: output.page_number,
-                    half: output.half,
-                    axes: entry_axes,
-                    role,
-                    width_points: output.width_points,
-                    height_points: output.height_points,
-                });
-            }
-            review_entries.extend(fitted);
-            (self.w, self.h) = canvas;
-        } else if let Some((_, size)) = dominant_paper(&self.votes) {
-            (self.w, self.h) = size;
-        }
+            ("paper-matched", None, Vec::new(), 0)
+        };
         if self.w <= 0. || self.h <= 0. {
             return (None, None);
         }
@@ -808,64 +879,18 @@ impl CanvasAccumulator {
             width_px: width as usize,
             height_px: height as usize,
         };
-        let total_count = review_entries
-            .iter()
-            .map(|e| e.page_number)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len();
-        let entry_order = |a: &ReviewEntry, b: &ReviewEntry| {
-            a.page_number
-                .cmp(&b.page_number)
-                .then_with(|| a.half.cmp(&b.half))
-        };
-        let mut setters: Vec<ReviewEntry> = review_entries
-            .iter()
-            .copied()
-            .filter(|e| e.role == ReviewRole::SetsSize)
-            .collect();
-        setters.sort_by(entry_order);
-        let mut others: Vec<ReviewEntry> = review_entries
-            .iter()
-            .copied()
-            .filter(|e| e.role != ReviewRole::SetsSize)
-            .collect();
-        others.sort_by(entry_order);
-        let first_w = setters
-            .iter()
-            .position(|e| matches!(e.axes, ReviewAxes::Width | ReviewAxes::Both));
-        let first_h = setters
-            .iter()
-            .position(|e| matches!(e.axes, ReviewAxes::Height | ReviewAxes::Both));
-        let mut reserved_indices = Vec::new();
-        if let Some(i) = first_w {
-            reserved_indices.push(i);
-        }
-        if let Some(i) = first_h {
-            if !reserved_indices.contains(&i) {
-                reserved_indices.push(i);
-            }
-        }
-        let mut named: Vec<ReviewEntry> = reserved_indices.iter().map(|&i| setters[i]).collect();
-        for (i, &entry) in setters.iter().enumerate() {
-            if !reserved_indices.contains(&i) {
-                named.push(entry);
-            }
-        }
-        named.extend(others);
-        named.truncate(MATCHED_SIZE_REVIEW_MAX_ENTRIES);
-        named.sort_by(entry_order);
         let mut review = json!({
             "appliedPolicy": applied_policy,
             "settled": settled,
             "targetWidthPoints": canvas.width_points,
             "targetHeightPoints": canvas.height_points,
             "entries": named.into_iter().map(|e| json!({
-                "pageNumber": e.page_number,
-                "half": e.half.review_label(),
+                "pageNumber": e.output.page_number,
+                "half": e.output.half.review_label(),
                 "axes": e.axes.as_str(),
                 "role": e.role.as_str(),
-                "widthPoints": e.width_points,
-                "heightPoints": e.height_points,
+                "widthPoints": e.output.width_points,
+                "heightPoints": e.output.height_points,
             })).collect::<Vec<_>>(),
             "totalCount": total_count,
         });

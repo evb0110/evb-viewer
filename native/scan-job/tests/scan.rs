@@ -1191,6 +1191,150 @@ fn make_lined_pgm(w_px: usize, h_px: usize) -> Vec<u8> {
 }
 
 #[test]
+fn matched_page_size_is_independent_of_narrow_minority_crop_position(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let dir = std::env::temp_dir().join(format!("scan-matched-size-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let ordinary_pgm = make_lined_pgm(24, 36);
+    let wide_pgm = make_lined_pgm(33, 36);
+    let batch = |count: usize, w: f64, file_name, data| -> Result<Vec<u8>> {
+        let specs: Vec<_> = (0..count)
+            .map(|_| PageSpec::Image {
+                page_size: Some(PdfPageSize {
+                    width_points: w,
+                    height_points: 36.0,
+                }),
+                placement: None,
+                rotation_degrees: 0,
+                image: ImageSpec {
+                    source: InputSource::Bytes { file_name, data },
+                    compression: ImageCompression::Auto,
+                    processing: ImageProcessing::None,
+                    size_guardrail: None,
+                },
+                frames: FramePolicy::ExactlyOne,
+            })
+            .collect();
+        write_pdf(Vec::new(), specs, &PdfBuildOptions::default(), |_| {})
+    };
+    let join_batches = |ord: usize, wide: usize| -> Result<Vec<u8>> {
+        evb_pdf_page_ops::ScanSource::join(&[
+            batch(ord, 24.0, "ordinary.pgm", &ordinary_pgm)?,
+            batch(wide, 33.0, "wide.pgm", &wide_pgm)?,
+        ])
+    };
+    let run_case = |pdf: &[u8], total: u32, narrow: u32| -> Result<(f64, f64, serde_json::Value)> {
+        let case_dir = dir.join(format!("{total}-{narrow}"));
+        fs::create_dir_all(&case_dir)?;
+        let src = case_dir.join("input.pdf");
+        fs::write(&src, pdf)?;
+        let host = Files { dir: case_dir, src };
+        let page_overrides: serde_json::Map<_, _> = (1..=total)
+            .map(|n| {
+                let w = if n == narrow { 0.76 } else { 0.9 };
+                (
+                    n.to_string(),
+                    serde_json::json!({
+                        "rotationDegrees": 0,
+                        "skewDegrees": 0,
+                        "manualContentBoxes": {
+                            "full": {
+                                "xNormalized": 0.05,
+                                "yNormalized": 0.1,
+                                "widthNormalized": w,
+                                "heightNormalized": 0.8,
+                                "rotationDegrees": 0
+                            }
+                        }
+                    }),
+                )
+            })
+            .collect();
+        let settings = serde_json::json!({
+            "layoutMode": "force-single",
+            "outputMode": "color",
+            "crop": true,
+            "matchPageSize": true,
+            "illuminationNormalization": false,
+            "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+            "pageOverrides": page_overrides
+        });
+        let det = detect(
+            &host,
+            &DetectOptions {
+                settings: settings.clone(),
+            },
+        )?;
+        host.rename("output", "records")?;
+        let review = det.matched_size_review.ok_or("missing matchedSizeReview")?;
+        let conv = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                detection: Some(true),
+                pages: Some(vec![1]),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(conv.summary.ok_or("missing summary")?.output_pages, 1);
+        let out_pdf = host.scratch("output")?.ok_or("missing output PDF")?;
+        let mut out_src = evb_pdf_page_ops::ScanSource::open(&out_pdf)?;
+        assert_eq!(out_src.page_count(), 1);
+        let info: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 1)?)?;
+        let page = &info["pages"][0];
+        Ok((
+            page["widthPoints"].as_f64().ok_or("missing widthPoints")?,
+            page["heightPoints"]
+                .as_f64()
+                .ok_or("missing heightPoints")?,
+            review,
+        ))
+    };
+    let assert_dims = |label: &str, w: f64, h: f64, review: &serde_json::Value| {
+        assert!(
+            (w - 25.08).abs() < 0.05 && (h - 28.80).abs() < 0.05,
+            "{label}: expected 25.08x28.80 pt, got {w:.2}x{h:.2} pt (totalCount={})",
+            review["totalCount"]
+        );
+    };
+
+    // Small-document controls: 12 ordinary (24x36 pt) + 3 wide (33x36 pt).
+    let small_pdf = join_batches(12, 3)?;
+    for narrow in [13, 15] {
+        let (w, h, review) = run_case(&small_pdf, 15, narrow)?;
+        assert_dims(&format!("control ({narrow})"), w, h, &review);
+        assert_eq!(review["totalCount"], 2);
+        assert_eq!(review["entries"].as_array().unwrap().len(), 2);
+    }
+
+    // More than 128 equally tall minority sheets used to hide a late narrow crop.
+    let large_pdf = join_batches(400, 130)?;
+    let (wa, ha, rev_a) = run_case(&large_pdf, 530, 401)?;
+    let (wb, hb, rev_b) = run_case(&large_pdf, 530, 530)?;
+    assert_dims("narrow crop on sheet 401", wa, ha, &rev_a);
+    assert_dims("narrow crop on sheet 530", wb, hb, &rev_b);
+    assert!((wa - wb).abs() < 0.01 && (ha - hb).abs() < 0.01);
+    assert_eq!(rev_a["totalCount"], 129);
+    assert_eq!(rev_b["totalCount"], 129);
+    let entries_a = rev_a["entries"].as_array().unwrap();
+    let entries_b = rev_b["entries"].as_array().unwrap();
+    assert_eq!(entries_a.len(), 64);
+    assert_eq!(entries_b.len(), 64);
+    for (i, (ea, eb)) in entries_a.iter().zip(entries_b.iter()).enumerate() {
+        assert_eq!(ea["pageNumber"], 402 + i);
+        assert_eq!(eb["pageNumber"], 401 + i);
+        for e in [ea, eb] {
+            assert_eq!(e["role"], "fitted-to-canvas");
+            assert_eq!(e["axes"], "width");
+        }
+    }
+
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[test]
 fn b4_matched_size_review_emitted_for_detection_and_base_preview(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use evb_pdf_image_combine::*;
