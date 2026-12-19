@@ -4,7 +4,7 @@
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
 //! with its window at X,Y on the display attached last when given. M04:
 //! `--view-check FILE LOG` runs the view-session checks without a window.
-//! M05: `[--log LOG] [--tile N] [--size WxH] [--at X,Y] [--edits SLICE]
+//! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads the PDF in the
 //! viewport.
 mod engine;
@@ -17,10 +17,7 @@ mod tiles;
 mod view_check;
 mod viewport;
 
-use gpui::{
-    ActivationPolicy, App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
-};
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use std::path::PathBuf;
 
 fn main() {
@@ -54,7 +51,6 @@ fn main() {
         pause: std::time::Duration::ZERO,
         edits: None,
     };
-    let mut at = None;
     let mut window_size = (1000.0, 800.0);
     let mut next = first;
     while let Some(arg) = next {
@@ -83,12 +79,6 @@ fn main() {
                 let millis = value().and_then(|v| v.parse().ok()).unwrap_or(0);
                 options.pause = std::time::Duration::from_millis(millis);
             }
-            Some("--at") => {
-                at = value().and_then(|v| {
-                    let (x, y) = v.split_once(',')?;
-                    Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))
-                });
-            }
             Some("--size") => {
                 if let Some((w, h)) = value().as_deref().and_then(|v| v.split_once('x')) {
                     window_size = (w.parse().unwrap_or(1000.0), h.parse().unwrap_or(800.0));
@@ -112,48 +102,23 @@ fn main() {
             }
         })
         .detach();
-        let window_size = size(px(window_size.0), px(window_size.1));
-        // GPUI gives display-local bounds, so `--at` places the window on the
-        // display attached last: an agent's virtual display, never the
-        // user's screen.
-        let placed = at.and_then(|(x, y)| {
-            let display = cx.displays().into_iter().last()?;
-            Some((
-                display.id(),
-                Bounds::new(gpui::point(px(x), px(y)), window_size),
-            ))
-        });
         let options_window = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(match placed {
-                Some((_, bounds)) => bounds,
-                None => Bounds::centered(None, window_size, cx),
-            })),
-            display_id: placed.map(|(id, _)| id),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(window_size.0), px(window_size.1)),
+                cx,
+            ))),
             titlebar: Some(TitlebarOptions {
                 title: Some("EVB Viewer Next".into()),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        // An agent's window on its own display never joins the Dock or
-        // takes focus: an accessory app that shows a window, never key.
-        let hidden = placed.is_some();
-        let options_window = WindowOptions {
-            focus: !hidden,
-            ..options_window
-        };
-        if hidden {
-            cx.set_activation_policy(ActivationPolicy::Accessory);
-        }
         let window = cx.open_window(options_window, |window, cx| {
             cx.new(|cx| viewport::Viewer::new(options, window, cx))
         });
-        cx.spawn(async move |cx| match window.await {
-            Ok(_) if hidden => {
-                cx.update(|cx| cx.set_activation_policy(ActivationPolicy::Accessory))
-            }
-            Ok(_) => {}
-            Err(error) => {
+        cx.spawn(async move |cx| {
+            if let Err(error) = window.await {
                 eprintln!("evb-viewer-next: cannot open a window: {error:#}");
                 cx.update(|cx| cx.quit());
             }
