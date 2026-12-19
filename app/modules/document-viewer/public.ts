@@ -93,6 +93,7 @@ export {
 } from '@app/modules/document-viewer/runtime/documentViewportScrollActivity';
 export {
     createPdfViewportGeometryFromLayout,
+    getPageStartInset,
     resolvePageIndicatorFromScroll,
     resolveAnchorFromScroll,
     resolveRetainedAnchorFromScroll,

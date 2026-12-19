@@ -9,6 +9,7 @@ import type { IPdfDocument } from '@app/types/pdfDocument';
 import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
 import {
     createPdfViewportGeometryFromLayout,
+    getPageStartInset,
     readArrivedViewportClientSize,
     readDocumentNavigationTopInset,
     resolveAnchorFromScroll,
@@ -290,7 +291,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     function resolveNavigationScrollForViewport(snapshot: IPdfViewportGeometry, anchor: IPdfSemanticAnchor) {
         const container = options.viewerContainer.value;
         if (container && hasMeasurableMountedPage(container, requirePageNumber(anchor.page))) {
-            return resolvePagedScrollForAnchor(container, readViewportSize(container), anchor, options.scaledMargin.value);
+            return resolvePagedScrollForAnchor(container, readViewportSize(container), anchor, getPageStartInset(snapshot, anchor.page));
         }
         return resolveScrollForViewport(snapshot, anchor);
     }

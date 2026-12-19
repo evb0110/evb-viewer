@@ -293,6 +293,11 @@ export function resolveVisibleHorizontalScrollBounds(geometry: IPdfViewportGeome
     };
 }
 
+/** A page jump may expose its divider, but never the preceding row. */
+export function getPageStartInset(geometry: IPdfViewportGeometry, page: number) {
+    return page <= (geometry.rows[0]?.endPage ?? 1) ? geometry.insetTop : Math.min(geometry.insetTop, geometry.rowGap ?? geometry.insetTop);
+}
+
 /** The scroll that shows `anchor`, keeping its page on the edges `edgeHold` names. */
 export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: IPdfSemanticAnchor, edgeHold?: IPageEdgeHold | null) {
     const rect = geometry.pageRects[clamp(anchor.page, 1, geometry.pageRects.length) - 1];
@@ -318,7 +323,7 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
             width: geometry.contentWidth,
             height: contentHeight,
         },
-        geometry.insetTop,
+        getPageStartInset(geometry, anchor.page),
         geometry.navigationTopInset ?? 0,
     );
     const top = edgeHold
