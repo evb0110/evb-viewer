@@ -11,7 +11,7 @@ on:
         options:
           - cli
           - gpui-probe
-          - gpui-m07
+          - gpui-m10
       source_branch:
         description: Native candidate branch (leave both source fields blank for the workflow revision)
         type: string
@@ -80,9 +80,9 @@ jobs:
 
   gpui-macos:
     name: Hosted macOS native acceptance (${{ inputs.acceptance }})
-    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m07' }}
+    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' }}
     runs-on: macos-15
-    timeout-minutes: 150
+    timeout-minutes: 180
     defaults:
       run:
         shell: /bin/bash --noprofile --norc -eo pipefail {0}
@@ -141,8 +141,8 @@ jobs:
       - name: Check console, Accessibility, capture, input and Metal
         timeout-minutes: 3
         run: |
-          xcrun swiftc -swift-version 5 -target arm64-apple-macosx15.0 \
-            .devkit/driver/desktop/scripts/hosted-macos/probe.swift -o "$RUNNER_TEMP/probe"
+          xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx15.0 \
+            .devkit/driver/desktop/scripts/hosted-macos/*.swift -o "$RUNNER_TEMP/probe"
           "$RUNNER_TEMP/probe" --preflight | tee "$PILOT_OUT/permissions.txt"
 
       - name: Install the desktop toolchain
@@ -169,7 +169,7 @@ jobs:
           test -s "$PILOT_OUT/probe.png"
 
       - name: Prepare Electron and WASM for the paired comparison
-        if: ${{ inputs.acceptance == 'gpui-m07' }}
+        if: ${{ inputs.acceptance == 'gpui-m10' }}
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -179,23 +179,45 @@ jobs:
           wasm: 'true'
 
       - name: Stage one engine for both applications
-        if: ${{ inputs.acceptance == 'gpui-m07' }}
+        if: ${{ inputs.acceptance == 'gpui-m10' }}
         run: |
           bash scripts/build-macos-pdf-print-dialog.sh
           EVB_BUILD_ARTIFACTS_PREPARED=1 pnpm run build:strict
           mkdir "$RUNNER_TEMP/bin"
           cp "$PILOT_BIN" "$RUNNER_TEMP/bin/"
+          cp .tmp/pdf-print-dialog/darwin-arm64/bin/pdf-print-dialog "$RUNNER_TEMP/bin/"
           engine=.tmp/evb-engine/darwin-arm64/bin/evb-engine
           cp "$engine" "$RUNNER_TEMP/bin/"
           cmp "$RUNNER_TEMP/bin/evb-engine" "$engine"
           shasum -a 256 "$RUNNER_TEMP"/bin/* "$engine" > "$PILOT_OUT/engines.txt"
 
+          printf 'PILOT_BIN=%s/bin/evb-viewer-next\nEVB_ENGINE_PATH=%s/bin/evb-engine\nPILOT_INPUTS=%s/fixtures\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Exercise first paint, zoom, edit, save, accessibility and print
+        if: ${{ inputs.acceptance == 'gpui-m10' }}
+        id: reader
+        timeout-minutes: 15
+        run: |
+          driver=.devkit/driver/desktop/scripts/hosted-macos
+          mkdir -m 700 "$PILOT_INPUTS"
+          cp desktop/tests/fixtures/print/marked-two-page.pdf "$PILOT_INPUTS/"
+          node "$driver/fixtures.mjs" "$PILOT_INPUTS"
+          shasum -a 256 "$PILOT_INPUTS"/* > "$PILOT_OUT/inputs.txt"
+          result=0
+          "$RUNNER_TEMP/probe" --reader 2>&1 | tee "$PILOT_OUT/reader.log" || result=1
+          for lane in zoom control-pdf; do
+            node "$driver/compare.mjs" "$PILOT_INPUTS" "$PILOT_OUT" "$lane" 2>&1 | tee "$PILOT_OUT/$lane.log" || result=1
+          done
+          "$RUNNER_TEMP/probe" --edit 2>&1 | tee "$PILOT_OUT/edit.log" || result=1
+          "$RUNNER_TEMP/probe" --print 2>&1 | tee "$PILOT_OUT/print.log" || result=1
+          exit "$result"
+
       - name: Measure the paired cases and both memory checks
-        if: ${{ inputs.acceptance == 'gpui-m07' }}
+        if: ${{ !cancelled() && inputs.acceptance == 'gpui-m10' && steps.reader.outcome != 'skipped' }}
         timeout-minutes: 95
         run: |
-          export EVB_ENGINE_PATH="$RUNNER_TEMP/bin/evb-engine"
-          pilot=(pnpm diag:desktop-baseline --app evb-viewer-next --binary "$RUNNER_TEMP/bin/evb-viewer-next")
+          pilot=(pnpm diag:desktop-baseline --app evb-viewer-next --binary "$PILOT_BIN")
           result=0
           "${pilot[@]}" --paired --out "$PILOT_OUT/paired" 2>&1 | tee "$PILOT_OUT/paired.log" || result=1
           "${pilot[@]}" --cycles --out "$PILOT_OUT/checks" 2>&1 | tee "$PILOT_OUT/g09.log" || result=1
