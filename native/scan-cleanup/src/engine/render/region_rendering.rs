@@ -1267,16 +1267,23 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         despeckle_fallback,
         mixed_layers,
     ) = if fail_closed_blank {
+        let emit_bilevel_blank = matches!(
+            resolved_output_mode,
+            ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed
+        ) || options.output_mode == OutputMode::Auto;
+        if emit_bilevel_blank && options.output_mode == OutputMode::Auto {
+            emitted_output_mode = OutputMode::Bw;
+        }
         (
-            if matches!(
-                resolved_output_mode,
-                ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed
-            ) {
+            if emit_bilevel_blank {
                 CleanupRaster::Bilevel(BinaryImage::new(output_width, output_height))
             } else {
                 CleanupRaster::Gray(GrayImage::new(output_width, output_height, 255))
             },
-            if resolved_output_mode == ResolvedOutputMode::Color && rendered_color.is_some() {
+            if !emit_bilevel_blank
+                && resolved_output_mode == ResolvedOutputMode::Color
+                && rendered_color.is_some()
+            {
                 Some(RgbImage::new(output_width, output_height, [255; 3]))
             } else {
                 None
@@ -2767,6 +2774,129 @@ fn render_auxiliary_gray_field(
     output
 }
 
+#[inline(always)]
+fn round_mask_coord(value: f64) -> isize {
+    #[cfg(target_arch = "aarch64")]
+    {
+        value.round() as isize
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        if value >= 0.0 {
+            let fl = value.floor();
+            (if value - fl >= 0.5 { fl + 1.0 } else { fl }) as isize
+        } else {
+            value.round() as isize
+        }
+    }
+}
+
+#[inline(always)]
+fn row_has_any_bit(src_row: &[u32], left: usize, right: usize) -> bool {
+    let w0 = left >> 5;
+    let w1 = (right - 1) >> 5;
+    let m0 = u32::MAX >> (left & 31);
+    let rem_end = right & 31;
+    let m1 = if rem_end == 0 {
+        u32::MAX
+    } else {
+        u32::MAX << (32 - rem_end)
+    };
+    if w0 == w1 {
+        (src_row[w0] & (m0 & m1)) != 0
+    } else {
+        if (src_row[w0] & m0) != 0 || (src_row[w1] & m1) != 0 {
+            return true;
+        }
+        for &w in &src_row[w0 + 1..w1] {
+            if w != 0 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Copies `[src_x..src_x+copy_w, src_y..src_y+copy_h)` from `mask` into
+/// `[dst_x..dst_x+copy_w, dst_y..dst_y+copy_h)` of a freshly allocated
+/// `rendered_width x rendered_height` `BinaryImage` using word-shifted copies.
+#[allow(clippy::too_many_arguments)]
+fn blit_mask_rect_parallel(
+    mask: &BinaryImage,
+    src_x: usize,
+    src_y: usize,
+    dst_x: usize,
+    dst_y: usize,
+    copy_w: usize,
+    copy_h: usize,
+    rendered_width: usize,
+    rendered_height: usize,
+) -> BinaryImage {
+    let mut output = BinaryImage::new(rendered_width, rendered_height);
+    if copy_w == 0 || copy_h == 0 {
+        return output;
+    }
+    let src_wpl = mask.words_per_line();
+    let dst_wpl = output.words_per_line();
+    let src_words = mask.words();
+    let dst_x1 = dst_x + copy_w;
+    let first_word = dst_x >> 5;
+    let last_word = dst_x1.div_ceil(32);
+    let fill_row = |row_offset: usize, dst_row: &mut [u32]| {
+        let sy = src_y + row_offset;
+        let src_row = &src_words[sy * src_wpl..(sy + 1) * src_wpl];
+        if src_x == dst_x && (dst_x & 31) == 0 && (dst_x1 & 31) == 0 {
+            dst_row[first_word..last_word].copy_from_slice(&src_row[first_word..last_word]);
+            return;
+        }
+        for (local_w, target) in dst_row[first_word..last_word].iter_mut().enumerate() {
+            let dst_wi = first_word + local_w;
+            let first_x = dst_wi << 5;
+            let bit_start = dst_x.saturating_sub(first_x);
+            let bit_end = dst_x1.saturating_sub(first_x).min(32);
+            if bit_start == 0 && bit_end == 32 {
+                let sx = src_x + (first_x - dst_x);
+                let sw = sx >> 5;
+                let sh = sx & 31;
+                *target = if sh == 0 {
+                    src_row[sw]
+                } else {
+                    (src_row[sw] << sh) | (src_row[sw + 1] >> (32 - sh))
+                };
+            } else {
+                let count = bit_end - bit_start;
+                let sx0 = src_x + (first_x + bit_start - dst_x);
+                let sw = sx0 >> 5;
+                let sh = sx0 & 31;
+                let aligned = if sh == 0 {
+                    src_row[sw]
+                } else if sw + 1 < src_wpl {
+                    (src_row[sw] << sh) | (src_row[sw + 1] >> (32 - sh))
+                } else {
+                    src_row[sw] << sh
+                };
+                let top_mask = u32::MAX << (32 - count);
+                *target = (aligned & top_mask) >> bit_start;
+            }
+        }
+    };
+    const PARALLEL_COPY_PIXELS: usize = 262_144;
+    let dst_slice = &mut output.words_mut()[dst_y * dst_wpl..(dst_y + copy_h) * dst_wpl];
+    if scan_primitives::parallel::current_num_threads() > 1
+        && copy_w.saturating_mul(copy_h) >= PARALLEL_COPY_PIXELS
+    {
+        dst_slice
+            .par_chunks_mut(dst_wpl)
+            .enumerate()
+            .for_each(|(row_offset, dst_row)| fill_row(row_offset, dst_row));
+    } else {
+        for (row_offset, dst_row) in dst_slice.chunks_mut(dst_wpl).enumerate() {
+            fill_row(row_offset, dst_row);
+        }
+    }
+    output
+}
+
 fn render_auxiliary_mask(
     mask: &BinaryImage,
     normalized: &GrayImage,
@@ -2797,6 +2927,73 @@ fn render_auxiliary_mask(
     if leaf_right <= leaf_x || leaf_bottom <= leaf_y {
         return BinaryImage::new(rendered_width, rendered_height);
     }
+    let m00 = deskew_inverse.matrix[0][0];
+    let m01 = deskew_inverse.matrix[0][1];
+    let m02 = deskew_inverse.matrix[0][2];
+    let m10 = deskew_inverse.matrix[1][0];
+    let m11 = deskew_inverse.matrix[1][1];
+    let m12 = deskew_inverse.matrix[1][2];
+    let out_rx = output_rect.x;
+    let out_ry = output_rect.y;
+    let reg_x = region.x;
+    let reg_y = region.y;
+
+    // Exact 1:1 integer-translation fast path: avoids per-pixel floating-point math
+    // and copies 32 pixels per word-shifted operation.
+    if lattice.is_none()
+        && m00 == 1.0
+        && m01 == 0.0
+        && m10 == 0.0
+        && m11 == 1.0
+        && mask_scale_x == 1.0
+        && mask_scale_y == 1.0
+        && out_rx.fract() == 0.0
+        && m02.fract() == 0.0
+        && reg_x.fract() == 0.0
+        && out_ry.fract() == 0.0
+        && m12.fract() == 0.0
+        && reg_y.fract() == 0.0
+        && leaf_x.fract() == 0.0
+        && leaf_right.fract() == 0.0
+        && leaf_y.fract() == 0.0
+        && leaf_bottom.fract() == 0.0
+        && out_rx.abs() < 1e9
+        && m02.abs() < 1e9
+        && reg_x.abs() < 1e9
+        && out_ry.abs() < 1e9
+        && m12.abs() < 1e9
+        && reg_y.abs() < 1e9
+    {
+        let dx = (out_rx as isize) + (m02 as isize) + (reg_x as isize);
+        let dy = (out_ry as isize) + (m12 as isize) + (reg_y as isize);
+        let src_left = (leaf_x as isize).clamp(min_mx as isize, (max_mx + 1) as isize);
+        let src_right = (leaf_right as isize).clamp(src_left, (max_mx + 1) as isize);
+        let src_top = (leaf_y as isize).clamp(min_my as isize, (max_my + 1) as isize);
+        let src_bottom = (leaf_bottom as isize).clamp(src_top, (max_my + 1) as isize);
+        let dst_x0 = (src_left - dx).clamp(0, rendered_width as isize) as usize;
+        let dst_x1 = (src_right - dx).clamp(dst_x0 as isize, rendered_width as isize) as usize;
+        let dst_y0 = (src_top - dy).clamp(0, rendered_height as isize) as usize;
+        let dst_y1 = (src_bottom - dy).clamp(dst_y0 as isize, rendered_height as isize) as usize;
+        let copy_w = dst_x1 - dst_x0;
+        let copy_h = dst_y1 - dst_y0;
+        if copy_w == 0 || copy_h == 0 {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        let src_x0 = (dst_x0 as isize + dx) as usize;
+        let src_y0 = (dst_y0 as isize + dy) as usize;
+        return blit_mask_rect_parallel(
+            mask,
+            src_x0,
+            src_y0,
+            dst_x0,
+            dst_y0,
+            copy_w,
+            copy_h,
+            rendered_width,
+            rendered_height,
+        );
+    }
+
     let max_clamped_x = (leaf_right - 1.0).max(leaf_x);
     let max_clamped_y = (leaf_bottom - 1.0).max(leaf_y);
     let (edge_x0, edge_x1) = if mask_scale_x == 0.0 {
@@ -2880,32 +3077,10 @@ fn render_auxiliary_mask(
     let max_my_i = max_my as isize;
     let first_word = out_x0 / 32;
     let last_word = out_x1.div_ceil(32);
-    let active_words = last_word - first_word;
     let active_rows = out_y1 - out_y0;
 
     let mask_words = mask.words();
     let mask_wpl = mask.words_per_line();
-    let m00 = deskew_inverse.matrix[0][0];
-    let m01 = deskew_inverse.matrix[0][1];
-    let m02 = deskew_inverse.matrix[0][2];
-    let m10 = deskew_inverse.matrix[1][0];
-    let m11 = deskew_inverse.matrix[1][1];
-    let m12 = deskew_inverse.matrix[1][2];
-    let out_rx = output_rect.x;
-    let out_ry = output_rect.y;
-    let reg_x = region.x;
-    let reg_y = region.y;
-
-    #[inline(always)]
-    fn round_mask_coord(value: f64) -> isize {
-        if value >= 0.0 {
-            let fl = value.floor();
-            (if value - fl >= 0.5 { fl + 1.0 } else { fl }) as isize
-        } else {
-            value.round() as isize
-        }
-    }
-
     let row_has_black: Option<Vec<bool>> = (m10 == 0.0).then(|| {
         (0..mask.height())
             .map(|y| {
@@ -2968,11 +3143,12 @@ fn render_auxiliary_mask(
                 }
                 let wx_lo = (mx_lo as usize) >> 5;
                 let wx_hi = (mx_hi as usize) >> 5;
-                let mut any_black = false;
-                let mut all_black = ex_min >= leaf_x
+                let strictly_in = ex_min >= leaf_x
                     && ex_max < leaf_right
                     && mx_lo_raw >= min_mx_i
                     && mx_hi_raw <= max_mx_i;
+                let mut any_black = false;
+                let mut all_black = strictly_in;
                 for &w in &src_row[wx_lo..=wx_hi] {
                     any_black |= w != 0;
                     all_black &= w == u32::MAX;
@@ -2987,6 +3163,23 @@ fn render_auxiliary_mask(
                     } else {
                         ((1u32 << count) - 1) << (32 - bit_end)
                     };
+                    continue;
+                }
+                if lattice.is_none()
+                    && bit_start == 0
+                    && bit_end == 32
+                    && strictly_in
+                    && ex_max <= max_clamped_x
+                {
+                    let mut word = 0u32;
+                    for bit in 0..32 {
+                        let canvas_x = (first_x + bit) as f64 + out_rx;
+                        let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                        let mxu = round_mask_coord(edge_x * mask_scale_x) as usize;
+                        let b = (src_row[mxu >> 5] >> (31 - (mxu & 31))) & 1;
+                        word = (word << 1) | b;
+                    }
+                    *target = word;
                     continue;
                 }
                 let mut word = 0u32;
@@ -3004,9 +3197,8 @@ fn render_auxiliary_mask(
                     let mx = round_mask_coord(src_x * mask_scale_x);
                     if mx >= min_mx_i && mx <= max_mx_i {
                         let mxu = mx as usize;
-                        if (src_row[mxu >> 5] & (1u32 << (31 - (mxu & 31)))) != 0 {
-                            word |= 1u32 << (31 - bit);
-                        }
+                        let b = (src_row[mxu >> 5] >> (31 - (mxu & 31))) & 1;
+                        word |= b << (31 - bit);
                     }
                 }
                 *target = word;
@@ -3060,6 +3252,467 @@ fn render_auxiliary_mask(
             }
             let wx_lo = (mx_lo as usize) >> 5;
             let wx_hi = (mx_hi as usize) >> 5;
+            let strictly_in = ex_min >= leaf_x
+                && ex_max < leaf_right
+                && ey_min >= leaf_y
+                && ey_max < leaf_bottom
+                && mx_lo_raw >= min_mx_i
+                && mx_hi_raw <= max_mx_i
+                && my_lo_raw >= min_my_i
+                && my_hi_raw <= max_my_i;
+            let mut any_source_black = false;
+            let mut all_source_black = strictly_in;
+            'probe: for myu in my_lo as usize..=my_hi as usize {
+                let row_off = myu * mask_wpl;
+                for wx in wx_lo..=wx_hi {
+                    let w = mask_words[row_off + wx];
+                    any_source_black |= w != 0;
+                    all_source_black &= w == u32::MAX;
+                    if any_source_black && !all_source_black {
+                        break 'probe;
+                    }
+                }
+            }
+            if !any_source_black {
+                continue;
+            }
+            if all_source_black {
+                let count = bit_end - bit_start;
+                *target = if count == 32 {
+                    u32::MAX
+                } else {
+                    ((1u32 << count) - 1) << (32 - bit_end)
+                };
+                continue;
+            }
+
+            if lattice.is_none()
+                && bit_start == 0
+                && bit_end == 32
+                && strictly_in
+                && ex_max <= max_clamped_x
+                && ey_max <= max_clamped_y
+            {
+                let mut word = 0u32;
+                for bit in 0..32 {
+                    let canvas_x = (first_x + bit) as f64 + out_rx;
+                    let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                    let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                    let mxu = round_mask_coord(edge_x * mask_scale_x) as usize;
+                    let myu = round_mask_coord(edge_y * mask_scale_y) as usize;
+                    let b = (mask_words[myu * mask_wpl + (mxu >> 5)] >> (31 - (mxu & 31))) & 1;
+                    word = (word << 1) | b;
+                }
+                *target = word;
+                continue;
+            }
+
+            let mut word = 0u32;
+            for bit in bit_start..bit_end {
+                let px = (first_x + bit) as f64;
+                let canvas_x = match lattice {
+                    None => px + out_rx,
+                    Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                };
+                let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                let edge_y = ((m10 * canvas_x + row_y_y) + m12) + reg_y;
+                if edge_x < leaf_x
+                    || edge_x >= leaf_right
+                    || edge_y < leaf_y
+                    || edge_y >= leaf_bottom
+                {
+                    continue;
+                }
+                let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
+                let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
+                let mx = round_mask_coord(src_x * mask_scale_x);
+                let my = round_mask_coord(src_y * mask_scale_y);
+                if mx >= min_mx_i && mx <= max_mx_i && my >= min_my_i && my <= max_my_i {
+                    let mxu = mx as usize;
+                    let myu = my as usize;
+                    let b = (mask_words[myu * mask_wpl + (mxu >> 5)] >> (31 - (mxu & 31))) & 1;
+                    word |= b << (31 - bit);
+                }
+            }
+            *target = word;
+        }
+    };
+
+    let mut output = BinaryImage::new(rendered_width, rendered_height);
+    let out_wpl = output.words_per_line();
+    let dst_slice = &mut output.words_mut()[out_y0 * out_wpl..out_y1 * out_wpl];
+    const PARALLEL_ACTIVE_PIXELS: usize = 65_536;
+    if scan_primitives::parallel::current_num_threads() > 1
+        && active_rows.saturating_mul(out_x1 - out_x0) >= PARALLEL_ACTIVE_PIXELS
+    {
+        dst_slice
+            .par_chunks_mut(out_wpl)
+            .enumerate()
+            .for_each(|(row_offset, row_words)| {
+                fill_row(out_y0 + row_offset, &mut row_words[first_word..last_word]);
+            });
+    } else {
+        for (row_offset, row_words) in dst_slice.chunks_mut(out_wpl).enumerate() {
+            fill_row(out_y0 + row_offset, &mut row_words[first_word..last_word]);
+        }
+    }
+    output
+}
+
+fn render_auxiliary_mask_preserve_ink(
+    mask: &BinaryImage,
+    normalized: &GrayImage,
+    render_plan: &ComposedRenderPlan,
+    rendered_width: usize,
+    rendered_height: usize,
+) -> BinaryImage {
+    if rendered_width == 0 || rendered_height == 0 {
+        return BinaryImage::new(rendered_width, rendered_height);
+    }
+    let (mask_scale_x, mask_scale_y) =
+        auxiliary_mask_scales(mask.width(), mask.height(), normalized);
+    // When both footprints are <= 1.0, `binary_coverage_bounds` samples only
+    // `(mapped.x.round(), mapped.y.round())`, which is bit-identical to
+    // `render_auxiliary_mask`.
+    if mask_scale_x <= 1.0
+        && mask_scale_y <= 1.0
+        && mask_scale_x.is_finite()
+        && mask_scale_y.is_finite()
+    {
+        return render_auxiliary_mask(
+            mask,
+            normalized,
+            render_plan,
+            rendered_width,
+            rendered_height,
+        );
+    }
+    let Some((min_mx, min_my, max_mx, max_my)) = mask.black_bounds() else {
+        return BinaryImage::new(rendered_width, rendered_height);
+    };
+    let Some((deskew_inverse, output_rect, region, lattice)) =
+        render_plan.affine_output_to_source_parts()
+    else {
+        return render_binary_mask_preserve_ink(
+            mask,
+            rendered_width,
+            rendered_height,
+            mask_scale_x,
+            mask_scale_y,
+            |point| map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point),
+        );
+    };
+    let leaf = render_plan.region();
+    let leaf_x = leaf.x;
+    let leaf_y = leaf.y;
+    let leaf_right = leaf.right();
+    let leaf_bottom = leaf.bottom();
+    if leaf_right <= leaf_x || leaf_bottom <= leaf_y {
+        return BinaryImage::new(rendered_width, rendered_height);
+    }
+    let m00 = deskew_inverse.matrix[0][0];
+    let m01 = deskew_inverse.matrix[0][1];
+    let m02 = deskew_inverse.matrix[0][2];
+    let m10 = deskew_inverse.matrix[1][0];
+    let m11 = deskew_inverse.matrix[1][1];
+    let m12 = deskew_inverse.matrix[1][2];
+    let out_rx = output_rect.x;
+    let out_ry = output_rect.y;
+    let reg_x = region.x;
+    let reg_y = region.y;
+    if !mask_scale_x.is_finite()
+        || !mask_scale_y.is_finite()
+        || !m00.is_finite()
+        || !m01.is_finite()
+        || !m02.is_finite()
+        || !m10.is_finite()
+        || !m11.is_finite()
+        || !m12.is_finite()
+    {
+        return render_binary_mask_preserve_ink(
+            mask,
+            rendered_width,
+            rendered_height,
+            mask_scale_x,
+            mask_scale_y,
+            |point| map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point),
+        );
+    }
+
+    let fp_x_gt_1 = mask_scale_x > 1.0;
+    let fp_y_gt_1 = mask_scale_y > 1.0;
+    let half_fx = mask_scale_x * 0.5;
+    let half_fy = mask_scale_y * 0.5;
+    let pad_x = if fp_x_gt_1 { half_fx + 1.0 } else { 0.5 };
+    let pad_y = if fp_y_gt_1 { half_fy + 1.0 } else { 0.5 };
+    let pad_x_i = pad_x.ceil() as isize + 1;
+    let pad_y_i = pad_y.ceil() as isize + 1;
+
+    let max_clamped_x = (leaf_right - 1.0).max(leaf_x);
+    let max_clamped_y = (leaf_bottom - 1.0).max(leaf_y);
+    let (edge_x0, edge_x1) = if mask_scale_x == 0.0 {
+        if min_mx > 0 {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        (leaf_x, leaf_right)
+    } else {
+        let raw_x0 = (min_mx as f64 - pad_x - 1e-6) / mask_scale_x;
+        let raw_x1 = (max_mx as f64 + pad_x + 1e-6) / mask_scale_x;
+        if raw_x1 < leaf_x || raw_x0 > max_clamped_x {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        let src_x0 = raw_x0.max(leaf_x);
+        let src_x1 = raw_x1.min(max_clamped_x);
+        ((src_x0 - 1.0).max(leaf_x), (src_x1 + 2.0).min(leaf_right))
+    };
+    let (edge_y0, edge_y1) = if mask_scale_y == 0.0 {
+        if min_my > 0 {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        (leaf_y, leaf_bottom)
+    } else {
+        let raw_y0 = (min_my as f64 - pad_y - 1e-6) / mask_scale_y;
+        let raw_y1 = (max_my as f64 + pad_y + 1e-6) / mask_scale_y;
+        if raw_y1 < leaf_y || raw_y0 > max_clamped_y {
+            return BinaryImage::new(rendered_width, rendered_height);
+        }
+        let src_y0 = raw_y0.max(leaf_y);
+        let src_y1 = raw_y1.min(max_clamped_y);
+        ((src_y0 - 1.0).max(leaf_y), (src_y1 + 2.0).min(leaf_bottom))
+    };
+
+    let center_shift = if lattice.is_some() { 0.5 } else { 0.0 };
+    let corners = [
+        Point::new(edge_x0, edge_y0),
+        Point::new(edge_x1, edge_y0),
+        Point::new(edge_x0, edge_y1),
+        Point::new(edge_x1, edge_y1),
+    ];
+    let (out_x0, out_y0, out_x1, out_y1) = {
+        let mut min_ox = f64::INFINITY;
+        let mut min_oy = f64::INFINITY;
+        let mut max_ox = f64::NEG_INFINITY;
+        let mut max_oy = f64::NEG_INFINITY;
+        let mut all_valid = true;
+        for corner in corners {
+            if let Some(mapped) = render_plan.source_to_output(corner) {
+                if mapped.x.is_finite() && mapped.y.is_finite() {
+                    let ox = mapped.x - center_shift;
+                    let oy = mapped.y - center_shift;
+                    min_ox = min_ox.min(ox);
+                    min_oy = min_oy.min(oy);
+                    max_ox = max_ox.max(ox);
+                    max_oy = max_oy.max(oy);
+                } else {
+                    all_valid = false;
+                    break;
+                }
+            } else {
+                all_valid = false;
+                break;
+            }
+        }
+        if all_valid {
+            let x0 = ((min_ox.floor() - 2.0).max(0.0) as usize).min(rendered_width);
+            let y0 = ((min_oy.floor() - 2.0).max(0.0) as usize).min(rendered_height);
+            let x1 = ((max_ox.ceil() + 2.0).max(0.0) as usize).min(rendered_width);
+            let y1 = ((max_oy.ceil() + 2.0).max(0.0) as usize).min(rendered_height);
+            (x0, y0, x1, y1)
+        } else {
+            (0, 0, rendered_width, rendered_height)
+        }
+    };
+    if out_x0 >= out_x1 || out_y0 >= out_y1 {
+        return BinaryImage::new(rendered_width, rendered_height);
+    }
+
+    let min_mx_i = min_mx as isize;
+    let max_mx_i = max_mx as isize;
+    let min_my_i = min_my as isize;
+    let max_my_i = max_my as isize;
+    let mask_w_i = mask.width() as isize;
+    let mask_h_i = mask.height() as isize;
+    let first_word = out_x0 / 32;
+    let last_word = out_x1.div_ceil(32);
+    let active_rows = out_y1 - out_y0;
+    let mask_words = mask.words();
+    let mask_wpl = mask.words_per_line();
+
+    #[inline(always)]
+    fn coverage_bounds_fast(
+        coord: f64,
+        fp_gt_1: bool,
+        half_fp: f64,
+        limit: isize,
+    ) -> Option<(usize, usize)> {
+        let (start, end) = if fp_gt_1 {
+            (
+                (coord - half_fp).ceil() as isize,
+                (coord + half_fp).ceil() as isize,
+            )
+        } else {
+            let idx = round_mask_coord(coord);
+            (idx, idx.saturating_add(1))
+        };
+        let s = start.clamp(0, limit) as usize;
+        let e = end.clamp(0, limit) as usize;
+        (s < e).then_some((s, e))
+    }
+
+    let fill_row = |merged_scratch: &mut Vec<u32>, y: usize, row_words: &mut [u32]| {
+        let py = y as f64;
+        let canvas_y = match lattice {
+            None => py + out_ry,
+            Some((_, wy, _, sy)) => (py + 0.5 + wy) / sy + out_ry,
+        };
+        let row_y_x = m01 * canvas_y;
+        let row_y_y = m11 * canvas_y;
+
+        if m10 == 0.0 {
+            let edge_y = (row_y_y + m12) + reg_y;
+            if edge_y < leaf_y || edge_y >= leaf_bottom {
+                return;
+            }
+            let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
+            let Some((top, bottom)) =
+                coverage_bounds_fast(src_y * mask_scale_y, fp_y_gt_1, half_fy, mask_h_i)
+            else {
+                return;
+            };
+            if top > max_my || bottom <= min_my {
+                return;
+            }
+            let src_row: &[u32] = if bottom - top == 1 {
+                &mask_words[top * mask_wpl..(top + 1) * mask_wpl]
+            } else {
+                merged_scratch.resize(mask_wpl, 0);
+                merged_scratch.copy_from_slice(&mask_words[top * mask_wpl..(top + 1) * mask_wpl]);
+                for sy in (top + 1)..bottom {
+                    let srow = &mask_words[sy * mask_wpl..(sy + 1) * mask_wpl];
+                    for (dst, &src) in merged_scratch.iter_mut().zip(srow) {
+                        *dst |= src;
+                    }
+                }
+                merged_scratch.as_slice()
+            };
+            let map_x_end = |px: f64| -> f64 {
+                let canvas_x = match lattice {
+                    None => px + out_rx,
+                    Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                };
+                ((m00 * canvas_x + row_y_x) + m02) + reg_x
+            };
+            for (local_word, target) in row_words.iter_mut().enumerate() {
+                let first_x = (first_word + local_word) * 32;
+                let bit_start = out_x0.saturating_sub(first_x);
+                let bit_end = out_x1.saturating_sub(first_x).min(32);
+                if bit_start >= bit_end {
+                    continue;
+                }
+                let ex0 = map_x_end((first_x + bit_start) as f64);
+                let ex1 = map_x_end((first_x + bit_end - 1) as f64);
+                let (ex_min, ex_max) = if ex0 <= ex1 { (ex0, ex1) } else { (ex1, ex0) };
+                if ex_max < leaf_x || ex_min >= leaf_right {
+                    continue;
+                }
+                let sx_lo = (ex_min - center_shift).clamp(leaf_x, max_clamped_x);
+                let sx_hi = (ex_max - center_shift).clamp(leaf_x, max_clamped_x);
+                let mx_lo_raw = round_mask_coord(sx_lo * mask_scale_x) - pad_x_i;
+                let mx_hi_raw = round_mask_coord(sx_hi * mask_scale_x) + pad_x_i;
+                let mx_lo = mx_lo_raw.max(min_mx_i);
+                let mx_hi = mx_hi_raw.min(max_mx_i);
+                if mx_lo > mx_hi {
+                    continue;
+                }
+                let wx_lo = (mx_lo as usize) >> 5;
+                let wx_hi = (mx_hi as usize) >> 5;
+                let mut any_black = false;
+                let mut all_black = ex_min >= leaf_x
+                    && ex_max < leaf_right
+                    && mx_lo_raw >= min_mx_i
+                    && mx_hi_raw <= max_mx_i;
+                for &w in &src_row[wx_lo..=wx_hi] {
+                    any_black |= w != 0;
+                    all_black &= w == u32::MAX;
+                }
+                if !any_black {
+                    continue;
+                }
+                if all_black {
+                    let count = bit_end - bit_start;
+                    *target = if count == 32 {
+                        u32::MAX
+                    } else {
+                        ((1u32 << count) - 1) << (32 - bit_end)
+                    };
+                    continue;
+                }
+                let mut word = 0u32;
+                for bit in bit_start..bit_end {
+                    let px = (first_x + bit) as f64;
+                    let canvas_x = match lattice {
+                        None => px + out_rx,
+                        Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+                    };
+                    let edge_x = ((m00 * canvas_x + row_y_x) + m02) + reg_x;
+                    if edge_x < leaf_x || edge_x >= leaf_right {
+                        continue;
+                    }
+                    let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
+                    if let Some((left, right)) =
+                        coverage_bounds_fast(src_x * mask_scale_x, fp_x_gt_1, half_fx, mask_w_i)
+                    {
+                        if row_has_any_bit(src_row, left, right) {
+                            word |= 1u32 << (31 - bit);
+                        }
+                    }
+                }
+                *target = word;
+            }
+            return;
+        }
+
+        let map_word_end = |px: f64| -> (f64, f64) {
+            let canvas_x = match lattice {
+                None => px + out_rx,
+                Some((wx, _, sx, _)) => (px + 0.5 + wx) / sx + out_rx,
+            };
+            (
+                ((m00 * canvas_x + row_y_x) + m02) + reg_x,
+                ((m10 * canvas_x + row_y_y) + m12) + reg_y,
+            )
+        };
+        for (local_word, target) in row_words.iter_mut().enumerate() {
+            let first_x = (first_word + local_word) * 32;
+            let bit_start = out_x0.saturating_sub(first_x);
+            let bit_end = out_x1.saturating_sub(first_x).min(32);
+            if bit_start >= bit_end {
+                continue;
+            }
+            let (ex0, ey0) = map_word_end((first_x + bit_start) as f64);
+            let (ex1, ey1) = map_word_end((first_x + bit_end - 1) as f64);
+            let (ex_min, ex_max) = if ex0 <= ex1 { (ex0, ex1) } else { (ex1, ex0) };
+            let (ey_min, ey_max) = if ey0 <= ey1 { (ey0, ey1) } else { (ey1, ey0) };
+            if ex_max < leaf_x || ex_min >= leaf_right || ey_max < leaf_y || ey_min >= leaf_bottom {
+                continue;
+            }
+            let sx_lo = (ex_min - center_shift).clamp(leaf_x, max_clamped_x);
+            let sx_hi = (ex_max - center_shift).clamp(leaf_x, max_clamped_x);
+            let sy_lo = (ey_min - center_shift).clamp(leaf_y, max_clamped_y);
+            let sy_hi = (ey_max - center_shift).clamp(leaf_y, max_clamped_y);
+            let mx_lo_raw = round_mask_coord(sx_lo * mask_scale_x) - pad_x_i;
+            let mx_hi_raw = round_mask_coord(sx_hi * mask_scale_x) + pad_x_i;
+            let my_lo_raw = round_mask_coord(sy_lo * mask_scale_y) - pad_y_i;
+            let my_hi_raw = round_mask_coord(sy_hi * mask_scale_y) + pad_y_i;
+            let mx_lo = mx_lo_raw.max(min_mx_i);
+            let mx_hi = mx_hi_raw.min(max_mx_i);
+            let my_lo = my_lo_raw.max(min_my_i);
+            let my_hi = my_hi_raw.min(max_my_i);
+            if mx_lo > mx_hi || my_lo > my_hi {
+                continue;
+            }
+            let wx_lo = (mx_lo as usize) >> 5;
+            let wx_hi = (mx_hi as usize) >> 5;
             let mut any_source_black = false;
             let mut all_source_black = ex_min >= leaf_x
                 && ex_max < leaf_right
@@ -3092,7 +3745,6 @@ fn render_auxiliary_mask(
                 };
                 continue;
             }
-
             let mut word = 0u32;
             for bit in bit_start..bit_end {
                 let px = (first_x + bit) as f64;
@@ -3111,45 +3763,54 @@ fn render_auxiliary_mask(
                 }
                 let src_x = (edge_x - center_shift).clamp(leaf_x, max_clamped_x);
                 let src_y = (edge_y - center_shift).clamp(leaf_y, max_clamped_y);
-                let mx = round_mask_coord(src_x * mask_scale_x);
-                let my = round_mask_coord(src_y * mask_scale_y);
-                if mx >= min_mx_i && mx <= max_mx_i && my >= min_my_i && my <= max_my_i {
-                    let mxu = mx as usize;
-                    let myu = my as usize;
-                    if (mask_words[myu * mask_wpl + (mxu >> 5)] & (1u32 << (31 - (mxu & 31)))) != 0
-                    {
-                        word |= 1u32 << (31 - bit);
-                    }
+                let Some((left, right)) =
+                    coverage_bounds_fast(src_x * mask_scale_x, fp_x_gt_1, half_fx, mask_w_i)
+                else {
+                    continue;
+                };
+                let Some((top, bottom)) =
+                    coverage_bounds_fast(src_y * mask_scale_y, fp_y_gt_1, half_fy, mask_h_i)
+                else {
+                    continue;
+                };
+                if (top..bottom).any(|sy| {
+                    row_has_any_bit(&mask_words[sy * mask_wpl..(sy + 1) * mask_wpl], left, right)
+                }) {
+                    word |= 1u32 << (31 - bit);
                 }
             }
             *target = word;
         }
     };
 
+    let mut output = BinaryImage::new(rendered_width, rendered_height);
+    let out_wpl = output.words_per_line();
+    let dst_slice = &mut output.words_mut()[out_y0 * out_wpl..out_y1 * out_wpl];
     const PARALLEL_ACTIVE_PIXELS: usize = 65_536;
     if scan_primitives::parallel::current_num_threads() > 1
         && active_rows.saturating_mul(out_x1 - out_x0) >= PARALLEL_ACTIVE_PIXELS
     {
-        let mut active = vec![0u32; active_rows * active_words];
-        active
-            .par_chunks_mut(active_words)
-            .enumerate()
-            .for_each(|(row_offset, row_words)| {
-                fill_row(out_y0 + row_offset, row_words);
-            });
-        BinaryImage::from_row_words(rendered_width, rendered_height, |y, row| {
-            if y >= out_y0 && y < out_y1 {
-                let start = (y - out_y0) * active_words;
-                row[first_word..last_word].copy_from_slice(&active[start..start + active_words]);
-            }
-        })
+        dst_slice.par_chunks_mut(out_wpl).enumerate().for_each_init(
+            Vec::new,
+            |scratch, (row_offset, row_words)| {
+                fill_row(
+                    scratch,
+                    out_y0 + row_offset,
+                    &mut row_words[first_word..last_word],
+                );
+            },
+        );
     } else {
-        BinaryImage::from_row_words(rendered_width, rendered_height, |y, row| {
-            if y >= out_y0 && y < out_y1 {
-                fill_row(y, &mut row[first_word..last_word]);
-            }
-        })
+        let mut scratch = Vec::new();
+        for (row_offset, row_words) in dst_slice.chunks_mut(out_wpl).enumerate() {
+            fill_row(
+                &mut scratch,
+                out_y0 + row_offset,
+                &mut row_words[first_word..last_word],
+            );
+        }
     }
+    output
 }
 
 fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutput {
@@ -3222,15 +3883,12 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
         )
     });
     let rendered_trusted_foreground_mask = trusted_foreground_mask.map(|mask| {
-        let (mask_scale_x, mask_scale_y) =
-            auxiliary_mask_scales(mask.width(), mask.height(), normalized);
-        render_binary_mask_preserve_ink(
+        render_auxiliary_mask_preserve_ink(
             mask,
+            normalized,
+            render_plan,
             rendered_width,
             rendered_height,
-            mask_scale_x,
-            mask_scale_y,
-            |point| map_auxiliary_mask_point(render_plan, mask_scale_x, mask_scale_y, point),
         )
     });
     let rendered_acquisition_edge_mask = (!options.ocr_mode
@@ -5161,6 +5819,89 @@ mod auxiliary_mask_tests {
         assert_eq!(
             render_auxiliary_mask(&sibling_only, &normalized, &rotated_plan, 157, 149),
             render_auxiliary_mask_reference(&sibling_only, &normalized, &rotated_plan, 157, 149),
+        );
+
+        // 6. Unaligned integer translation + cropped leaf (exercises word-shifted blit)
+        let translated_plan = ComposedRenderPlan::new(
+            Rect::new(19.0, 13.0, 173.0, 151.0),
+            Affine::IDENTITY,
+            Affine::IDENTITY,
+            None,
+            173,
+            151,
+            Rect::new(-7.0, 5.0, 185.0, 141.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask(&full_mask, &normalized, &translated_plan, 185, 141),
+            render_auxiliary_mask_reference(&full_mask, &normalized, &translated_plan, 185, 141),
+        );
+    }
+
+    #[test]
+    fn render_auxiliary_mask_preserve_ink_is_bit_identical_to_reference() {
+        let normalized = GrayImage::new(160, 120, 255);
+        let hires_mask = patterned_mask(320, 240, 23, 19, 271, 211);
+        let same_res_mask = patterned_mask(160, 120, 17, 13, 139, 107);
+        let reference = |mask: &BinaryImage, plan: &ComposedRenderPlan, w: usize, h: usize| {
+            let (sx, sy) = auxiliary_mask_scales(mask.width(), mask.height(), &normalized);
+            render_binary_mask_preserve_ink(mask, w, h, sx, sy, |point| {
+                map_auxiliary_mask_point(plan, sx, sy, point)
+            })
+        };
+
+        let identity = ComposedRenderPlan::new(
+            Rect::new(0.0, 0.0, 160.0, 120.0),
+            Affine::IDENTITY,
+            Affine::IDENTITY,
+            None,
+            160,
+            120,
+            Rect::new(0.0, 0.0, 160.0, 120.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask_preserve_ink(&same_res_mask, &normalized, &identity, 160, 120),
+            reference(&same_res_mask, &identity, 160, 120),
+        );
+        assert_eq!(
+            render_auxiliary_mask_preserve_ink(&hires_mask, &normalized, &identity, 160, 120),
+            reference(&hires_mask, &identity, 160, 120),
+        );
+
+        let translated = ComposedRenderPlan::new(
+            Rect::new(13.0, 9.0, 131.0, 97.0),
+            Affine::IDENTITY,
+            Affine::IDENTITY,
+            None,
+            131,
+            97,
+            Rect::new(-5.0, 3.0, 140.0, 91.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask_preserve_ink(&hires_mask, &normalized, &translated, 140, 91),
+            reference(&hires_mask, &translated, 140, 91),
+        );
+
+        let leaf = Rect::new(17.0, 11.0, 126.0, 98.0);
+        let deskew_fwd = Affine::translation(-63.0, -49.0)
+            .then(Affine::rotation_radians(0.052))
+            .then(Affine::translation(63.0, 49.0));
+        let deskew_inv = deskew_fwd.inverse().unwrap();
+        let rotated = ComposedRenderPlan::new(
+            leaf,
+            deskew_fwd,
+            deskew_inv,
+            None,
+            126,
+            98,
+            Rect::new(5.0, 4.0, 117.0, 89.0),
+        );
+        assert_eq!(
+            render_auxiliary_mask_preserve_ink(&hires_mask, &normalized, &rotated, 117, 89),
+            reference(&hires_mask, &rotated, 117, 89),
+        );
+        assert_eq!(
+            render_auxiliary_mask_preserve_ink(&same_res_mask, &normalized, &rotated, 117, 89),
+            reference(&same_res_mask, &rotated, 117, 89),
         );
     }
 }

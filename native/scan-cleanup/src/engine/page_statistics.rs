@@ -20,7 +20,9 @@ pub(crate) fn ink_sample_eligible(
     source_has_bilevel_layer: bool,
     thickness: i8,
 ) -> bool {
-    output_mode == OutputMode::Bw && source_has_bilevel_layer && thickness == 0
+    matches!(output_mode, OutputMode::Auto | OutputMode::Bw)
+        && source_has_bilevel_layer
+        && thickness == 0
 }
 
 /// One page's ink sample from its trusted foreground selection, unless the

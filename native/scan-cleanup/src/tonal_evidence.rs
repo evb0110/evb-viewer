@@ -195,6 +195,44 @@ pub fn low_gradient_midtone_fraction_in_band(gray: &GrayImage, mid_low: u8, mid_
 /// the local gradient is high. On a photographic or parchment plate, midtone
 /// pixels fill 2D interiors with low local gradient even when dense handwriting
 /// or palimpsest script crosses the plate.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+/// # Safety
+/// Caller must verify AVX2 support at runtime; `base_x >= 1` and
+/// `base_x + 32 <= curr.len().min(prev.len())`.
+unsafe fn low_gradient_midtone_word_avx2(
+    curr: &[u8],
+    prev: &[u8],
+    base_x: usize,
+    mid_low: u8,
+    mid_high: u8,
+) -> u32 {
+    use core::arch::x86_64::{
+        _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_cmpgt_epi8, _mm256_loadu_si256,
+        _mm256_max_epu8, _mm256_min_epu8, _mm256_movemask_epi8, _mm256_or_si256, _mm256_set1_epi8,
+        _mm256_subs_epu8, _mm256_xor_si256,
+    };
+    let cp = curr.as_ptr();
+    let pp = prev.as_ptr();
+    let v = _mm256_loadu_si256(cp.add(base_x).cast());
+    let v_left = _mm256_loadu_si256(cp.add(base_x - 1).cast());
+    let v_up = _mm256_loadu_si256(pp.add(base_x).cast());
+    let v_lo = _mm256_set1_epi8(mid_low as i8);
+    let v_hi = _mm256_set1_epi8(mid_high as i8);
+    let sign = _mm256_set1_epi8(0x80u8 as i8);
+    let v_max_diff_s = _mm256_set1_epi8((LOW_GRADIENT_MIDTONE_MAX_DIFF ^ 0x80) as i8);
+
+    let in_band = _mm256_and_si256(
+        _mm256_cmpeq_epi8(_mm256_max_epu8(v, v_lo), v),
+        _mm256_cmpeq_epi8(_mm256_min_epu8(v, v_hi), v),
+    );
+    let dx = _mm256_or_si256(_mm256_subs_epu8(v, v_left), _mm256_subs_epu8(v_left, v));
+    let dy = _mm256_or_si256(_mm256_subs_epu8(v, v_up), _mm256_subs_epu8(v_up, v));
+    let grad = _mm256_max_epu8(dx, dy);
+    let grad_ok = _mm256_cmpgt_epi8(v_max_diff_s, _mm256_xor_si256(grad, sign));
+    (_mm256_movemask_epi8(_mm256_and_si256(in_band, grad_ok)) as u32).reverse_bits()
+}
+
 pub(crate) fn low_gradient_midtone_mask(gray: &GrayImage) -> BinaryImage {
     let width = gray.width();
     let height = gray.height();
@@ -212,6 +250,8 @@ pub(crate) fn low_gradient_midtone_mask(gray: &GrayImage) -> BinaryImage {
     if inset_x >= x_end || inset_y >= y_end {
         return BinaryImage::new(width, height);
     }
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
     BinaryImage::from_row_words(width, height, |y, row_words| {
         if y < inset_y || y >= y_end {
             return;
@@ -272,6 +312,56 @@ pub(crate) fn low_gradient_midtone_mask(gray: &GrayImage) -> BinaryImage {
                     *dst_word = word;
                     continue;
                 }
+            }
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            if bit_start == 0 && bit_end == 32 {
+                use core::arch::aarch64::{
+                    vabdq_u8, vandq_u8, vcgeq_u8, vcleq_u8, vcltq_u8, vdupq_n_u8, vgetq_lane_u32,
+                    vld1q_u8, vmaxq_u8, vpaddq_u8, vreinterpretq_u32_u8,
+                };
+                const BIT_WEIGHTS: [u8; 16] =
+                    [128, 64, 32, 16, 8, 4, 2, 1, 128, 64, 32, 16, 8, 4, 2, 1];
+                let cp = curr.as_ptr();
+                let pp = prev.as_ptr();
+                // SAFETY: `bit_start == 0` implies `base_x >= inset_x >= 1`, and
+                // `bit_end == 32` implies `base_x + 32 <= x_end <= width`.
+                *dst_word = unsafe {
+                    let v_lo = vdupq_n_u8(mid_low);
+                    let v_hi = vdupq_n_u8(mid_high);
+                    let v_max_diff = vdupq_n_u8(LOW_GRADIENT_MIDTONE_MAX_DIFF);
+                    let weights = vld1q_u8(BIT_WEIGHTS.as_ptr());
+
+                    let v0 = vld1q_u8(cp.add(base_x));
+                    let v0_l = vld1q_u8(cp.add(base_x - 1));
+                    let v0_u = vld1q_u8(pp.add(base_x));
+                    let ok0 = vandq_u8(
+                        vandq_u8(vcgeq_u8(v0, v_lo), vcleq_u8(v0, v_hi)),
+                        vcltq_u8(vmaxq_u8(vabdq_u8(v0, v0_l), vabdq_u8(v0, v0_u)), v_max_diff),
+                    );
+
+                    let v1 = vld1q_u8(cp.add(base_x + 16));
+                    let v1_l = vld1q_u8(cp.add(base_x + 15));
+                    let v1_u = vld1q_u8(pp.add(base_x + 16));
+                    let ok1 = vandq_u8(
+                        vandq_u8(vcgeq_u8(v1, v_lo), vcleq_u8(v1, v_hi)),
+                        vcltq_u8(vmaxq_u8(vabdq_u8(v1, v1_l), vabdq_u8(v1, v1_u)), v_max_diff),
+                    );
+
+                    let p1 = vpaddq_u8(vandq_u8(ok0, weights), vandq_u8(ok1, weights));
+                    let p2 = vpaddq_u8(p1, p1);
+                    let p3 = vpaddq_u8(p2, p2);
+                    u32::from_be(vgetq_lane_u32::<0>(vreinterpretq_u32_u8(p3)))
+                };
+                continue;
+            }
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2 && bit_start == 0 && bit_end == 32 {
+                // SAFETY: `has_avx2` verified AVX2 support, `base_x >= inset_x >= 1`,
+                // and `base_x + 32 <= x_end <= width`.
+                *dst_word = unsafe {
+                    low_gradient_midtone_word_avx2(curr, prev, base_x, mid_low, mid_high)
+                };
+                continue;
             }
             let mut word = 0u32;
             for bit in bit_start..bit_end {

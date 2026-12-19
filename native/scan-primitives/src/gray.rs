@@ -4,6 +4,53 @@ use std::{borrow::Cow, ops::Range};
 const HISTOGRAM_PARALLEL_PIXELS: usize = 65_536;
 
 fn histogram_strip(strip: &[u8], width: usize, stride: usize) -> [u64; 256] {
+    if strip.len() <= u32::MAX as usize {
+        let mut h0 = [0u32; 256];
+        let mut h1 = [0u32; 256];
+        let mut h2 = [0u32; 256];
+        let mut h3 = [0u32; 256];
+        let mut accum_slice = |slice: &[u8]| {
+            let mut chunks = slice.chunks_exact(8);
+            for chunk in &mut chunks {
+                let i0 = usize::from(chunk[0]);
+                let i1 = usize::from(chunk[1]);
+                let i2 = usize::from(chunk[2]);
+                let i3 = usize::from(chunk[3]);
+                h0[i0] = h0[i0].wrapping_add(1);
+                h1[i1] = h1[i1].wrapping_add(1);
+                h2[i2] = h2[i2].wrapping_add(1);
+                h3[i3] = h3[i3].wrapping_add(1);
+                let i4 = usize::from(chunk[4]);
+                let i5 = usize::from(chunk[5]);
+                let i6 = usize::from(chunk[6]);
+                let i7 = usize::from(chunk[7]);
+                h0[i4] = h0[i4].wrapping_add(1);
+                h1[i5] = h1[i5].wrapping_add(1);
+                h2[i6] = h2[i6].wrapping_add(1);
+                h3[i7] = h3[i7].wrapping_add(1);
+            }
+            for &value in chunks.remainder() {
+                let idx = usize::from(value);
+                h0[idx] = h0[idx].wrapping_add(1);
+            }
+        };
+        if stride == width {
+            let usable = (strip.len() / stride).wrapping_mul(stride);
+            accum_slice(&strip[..usable]);
+        } else {
+            for row_with_pad in strip.chunks_exact(stride) {
+                accum_slice(&row_with_pad[..width]);
+            }
+        }
+        let mut out = [0u64; 256];
+        for i in 0..256 {
+            out[i] = u64::from(h0[i])
+                .wrapping_add(u64::from(h1[i]))
+                .wrapping_add(u64::from(h2[i]))
+                .wrapping_add(u64::from(h3[i]));
+        }
+        return out;
+    }
     let mut h0 = [0u64; 256];
     let mut h1 = [0u64; 256];
     let mut h2 = [0u64; 256];
@@ -358,6 +405,8 @@ pub(crate) fn accumulate_rows<'a>(
 #[inline]
 fn downscale_2x2_row(r0: &[u8], r1: &[u8], out: &mut [u8]) {
     let out_w = out.len();
+    debug_assert!(r0.len() >= out_w * 2);
+    debug_assert!(r1.len() >= out_w * 2);
     let mut ox = 0usize;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     {
@@ -395,8 +444,40 @@ fn downscale_2x2_row(r0: &[u8], r1: &[u8], out: &mut [u8]) {
             ox = ox.wrapping_add(16);
         }
     }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use core::arch::aarch64::{
+            vaddq_u16, vcombine_u8, vld1q_u8, vpaddlq_u8, vshrn_n_u16, vst1q_u8,
+        };
+        let p0 = r0.as_ptr();
+        let p1 = r1.as_ptr();
+        let op = out.as_mut_ptr();
+        while ox + 16 <= out_w {
+            let ix = ox.wrapping_mul(2);
+            // SAFETY: `ix + 32 <= out_w * 2 <= r0.len(), r1.len()` and `ox + 16 <= out_w`.
+            unsafe {
+                let a0 = vld1q_u8(p0.add(ix));
+                let b0 = vld1q_u8(p0.add(ix + 16));
+                let a1 = vld1q_u8(p1.add(ix));
+                let b1 = vld1q_u8(p1.add(ix + 16));
+                let lo = vshrn_n_u16::<2>(vaddq_u16(vpaddlq_u8(a0), vpaddlq_u8(a1)));
+                let hi = vshrn_n_u16::<2>(vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1)));
+                vst1q_u8(op.add(ox), vcombine_u8(lo, hi));
+            }
+            ox = ox.wrapping_add(16);
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was just checked.
+            unsafe {
+                ox = downscale_2x2_row_avx2(r0, r1, out);
+            }
+        }
+    }
     while ox < out_w {
-        let ix = ox * 2;
+        let ix = ox.wrapping_mul(2);
         let sum = u16::from(r0[ix])
             .wrapping_add(u16::from(r0[ix + 1]))
             .wrapping_add(u16::from(r1[ix]))
@@ -406,6 +487,46 @@ fn downscale_2x2_row(r0: &[u8], r1: &[u8], out: &mut [u8]) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn downscale_2x2_row_avx2(r0: &[u8], r1: &[u8], out: &mut [u8]) -> usize {
+    use core::arch::x86_64::{
+        __m256i, _mm256_add_epi16, _mm256_loadu_si256, _mm256_maddubs_epi16, _mm256_packus_epi16,
+        _mm256_permute4x64_epi64, _mm256_set1_epi8, _mm256_srli_epi16, _mm256_storeu_si256,
+    };
+    let out_w = out.len();
+    let p0 = r0.as_ptr();
+    let p1 = r1.as_ptr();
+    let op = out.as_mut_ptr();
+    let ones = _mm256_set1_epi8(1);
+    let mut ox = 0usize;
+    while ox + 32 <= out_w {
+        let ix = ox.wrapping_mul(2);
+        let a0 = _mm256_loadu_si256(p0.add(ix).cast::<__m256i>());
+        let b0 = _mm256_loadu_si256(p0.add(ix + 32).cast::<__m256i>());
+        let a1 = _mm256_loadu_si256(p1.add(ix).cast::<__m256i>());
+        let b1 = _mm256_loadu_si256(p1.add(ix + 32).cast::<__m256i>());
+        let lo = _mm256_srli_epi16(
+            _mm256_add_epi16(
+                _mm256_maddubs_epi16(a0, ones),
+                _mm256_maddubs_epi16(a1, ones),
+            ),
+            2,
+        );
+        let hi = _mm256_srli_epi16(
+            _mm256_add_epi16(
+                _mm256_maddubs_epi16(b0, ones),
+                _mm256_maddubs_epi16(b1, ones),
+            ),
+            2,
+        );
+        let packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(lo, hi), 0xD8);
+        _mm256_storeu_si256(op.add(ox).cast::<__m256i>(), packed);
+        ox = ox.wrapping_add(32);
+    }
+    ox
+}
+
 /// Adds each covered row, scaled by its vertical weight, into `u32` `columns`.
 #[inline]
 fn accumulate_rows_u32<'a>(
@@ -413,6 +534,8 @@ fn accumulate_rows_u32<'a>(
     (first, weights): (usize, &[u64]),
     row: impl Fn(usize) -> &'a [u8],
 ) {
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
     for (offset, &weight_u64) in weights.iter().enumerate() {
         let weight = weight_u64 as u32;
         let src = row(first + offset);
@@ -450,11 +573,79 @@ fn accumulate_rows_u32<'a>(
                 x = x.wrapping_add(16);
             }
         }
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            use core::arch::aarch64::{
+                vdupq_n_u32, vget_low_u16, vget_low_u8, vld1q_u32, vld1q_u8, vmlaq_u32,
+                vmovl_high_u16, vmovl_high_u8, vmovl_u16, vmovl_u8, vst1q_u32,
+            };
+            let sp = src.as_ptr();
+            let cp = columns.as_mut_ptr();
+            // SAFETY: `x + 16 <= len <= src.len(), columns.len()`.
+            unsafe {
+                let vw = vdupq_n_u32(weight);
+                while x + 16 <= len {
+                    let bytes = vld1q_u8(sp.add(x));
+                    let lo16 = vmovl_u8(vget_low_u8(bytes));
+                    let hi16 = vmovl_high_u8(bytes);
+                    let c0 = vmlaq_u32(vld1q_u32(cp.add(x)), vmovl_u16(vget_low_u16(lo16)), vw);
+                    let c1 = vmlaq_u32(vld1q_u32(cp.add(x + 4)), vmovl_high_u16(lo16), vw);
+                    let c2 = vmlaq_u32(vld1q_u32(cp.add(x + 8)), vmovl_u16(vget_low_u16(hi16)), vw);
+                    let c3 = vmlaq_u32(vld1q_u32(cp.add(x + 12)), vmovl_high_u16(hi16), vw);
+                    vst1q_u32(cp.add(x), c0);
+                    vst1q_u32(cp.add(x + 4), c1);
+                    vst1q_u32(cp.add(x + 8), c2);
+                    vst1q_u32(cp.add(x + 12), c3);
+                    x = x.wrapping_add(16);
+                }
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            // SAFETY: AVX2 availability was checked above.
+            unsafe {
+                x = accumulate_row_u32_avx2(columns, src, weight, len);
+            }
+        }
         while x < len {
             columns[x] = columns[x].wrapping_add(weight.wrapping_mul(u32::from(src[x])));
             x = x.wrapping_add(1);
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn accumulate_row_u32_avx2(
+    columns: &mut [u32],
+    src: &[u8],
+    weight: u32,
+    len: usize,
+) -> usize {
+    use core::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi32, _mm256_cvtepu8_epi32, _mm256_loadu_si256,
+        _mm256_mullo_epi32, _mm256_set1_epi32, _mm256_storeu_si256, _mm_loadl_epi64,
+    };
+    let vw = _mm256_set1_epi32(weight as i32);
+    let sp = src.as_ptr();
+    let cp = columns.as_mut_ptr();
+    let mut x = 0usize;
+    while x + 16 <= len {
+        let v0 = _mm256_cvtepu8_epi32(_mm_loadl_epi64(sp.add(x).cast::<__m128i>()));
+        let v1 = _mm256_cvtepu8_epi32(_mm_loadl_epi64(sp.add(x + 8).cast::<__m128i>()));
+        let c0 = _mm256_add_epi32(
+            _mm256_loadu_si256(cp.add(x).cast::<__m256i>()),
+            _mm256_mullo_epi32(v0, vw),
+        );
+        let c1 = _mm256_add_epi32(
+            _mm256_loadu_si256(cp.add(x + 8).cast::<__m256i>()),
+            _mm256_mullo_epi32(v1, vw),
+        );
+        _mm256_storeu_si256(cp.add(x).cast::<__m256i>(), c0);
+        _mm256_storeu_si256(cp.add(x + 8).cast::<__m256i>(), c1);
+        x = x.wrapping_add(16);
+    }
+    x
 }
 
 /// Weighted horizontal sum of one channel of interleaved column sums.

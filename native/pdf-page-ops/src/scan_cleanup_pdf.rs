@@ -3458,6 +3458,23 @@ impl MrcBackgroundFormat {
     }
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum MrcSelectionMaskFormat {
+    #[default]
+    Png,
+    Pbm,
+}
+
+impl MrcSelectionMaskFormat {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Pbm => "pbm",
+        }
+    }
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExtractMrcDecodedRequest {
@@ -3465,6 +3482,8 @@ pub(crate) struct ExtractMrcDecodedRequest {
     pub(crate) layer: MrcLayerRole,
     #[serde(default)]
     pub(crate) background_format: MrcBackgroundFormat,
+    #[serde(default)]
+    pub(crate) selection_mask_format: MrcSelectionMaskFormat,
     #[serde(default)]
     pub(crate) max_pixels: Option<u64>,
     #[serde(default)]
@@ -3872,6 +3891,7 @@ fn estimate_i3_memory_bytes(
     transport_count: usize,
     codec: Option<&[u8]>,
     background_format: MrcBackgroundFormat,
+    selection_mask_format: MrcSelectionMaskFormat,
 ) -> Option<u64> {
     let w = u64::from(width);
     let h = u64::from(height);
@@ -3891,7 +3911,12 @@ fn estimate_i3_memory_bytes(
             };
             let codec_workspace = packed_plane.checked_mul(2)?.checked_add(256 * 1024)?;
             // One expanded gray8 row plus PNG deflate buffer.
-            let encoder_buf = w.checked_mul(2)?.checked_add(PNG_ENCODER_OVERHEAD_BYTES)?;
+            let encoder_buf = match selection_mask_format {
+                MrcSelectionMaskFormat::Png => {
+                    w.checked_mul(2)?.checked_add(PNG_ENCODER_OVERHEAD_BYTES)?
+                }
+                MrcSelectionMaskFormat::Pbm => stride.checked_add(128 * 1024)?,
+            };
             compressed_len
                 .checked_add(transport_buf)?
                 .checked_add(packed_plane)?
@@ -4007,6 +4032,7 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
 
     let mut candidate_index: Option<usize> = None;
     let mut best_area: i128 = -1;
+    let mut is_stencil = false;
     for (idx, row) in eligible.iter().enumerate() {
         if row.kind != "smask" || row.bits_per_component != 1 {
             continue;
@@ -4017,26 +4043,49 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
             candidate_index = Some(idx);
         }
     }
+    if candidate_index.is_none() {
+        for (idx, row) in eligible.iter().enumerate() {
+            if row.kind != "stencil" || row.bits_per_component != 1 {
+                continue;
+            }
+            let area = i128::from(row.width_px) * i128::from(row.height_px);
+            if area > best_area {
+                best_area = area;
+                candidate_index = Some(idx);
+                is_stencil = true;
+            }
+        }
+    }
     let Some(mask_idx) = candidate_index else {
         return Ok(ExtractMrcDecodedOutcome::Unsupported {
             reason: "no-mrc-selection-mask",
         });
     };
     let selection = eligible[mask_idx];
-    let Some(foreground) = mask_idx
-        .checked_sub(1)
-        .and_then(|prev| eligible.get(prev).copied())
-        .filter(|fg| {
-            fg.kind == "image"
-                && fg.width_px == selection.width_px
-                && fg.height_px == selection.height_px
-                && fg.object_number == selection.object_number
-                && fg.generation_number == selection.generation_number
-        })
-    else {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "no-mrc-foreground",
-        });
+    let foreground = if is_stencil {
+        if request.layer == MrcLayerRole::Foreground {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "no-mrc-foreground",
+            });
+        }
+        None
+    } else {
+        let Some(fg) = mask_idx
+            .checked_sub(1)
+            .and_then(|prev| eligible.get(prev).copied())
+            .filter(|fg| {
+                fg.kind == "image"
+                    && fg.width_px == selection.width_px
+                    && fg.height_px == selection.height_px
+                    && fg.object_number == selection.object_number
+                    && fg.generation_number == selection.generation_number
+            })
+        else {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "no-mrc-foreground",
+            });
+        };
+        Some(fg)
     };
     let selection_dpi = selection.x_ppi.min(selection.y_ppi);
     let selection_aspect = selection.width_px as f64 / selection.height_px as f64;
@@ -4044,7 +4093,8 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
         .iter()
         .copied()
         .filter(|row| {
-            row.image_ordinal != foreground.image_ordinal
+            row.image_ordinal != selection.image_ordinal
+                && foreground.is_none_or(|fg| row.image_ordinal != fg.image_ordinal)
                 && row.kind == "image"
                 && row.bits_per_component > 1
                 && row.x_ppi.min(row.y_ppi) <= selection_dpi
@@ -4064,7 +4114,7 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
     };
 
     if background.actual_object_number == 0
-        || foreground.actual_object_number == 0
+        || foreground.is_some_and(|fg| fg.actual_object_number == 0)
         || selection.actual_object_number == 0
     {
         return Ok(ExtractMrcDecodedOutcome::Unsupported {
@@ -4075,26 +4125,21 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
         background.actual_object_number,
         background.actual_generation_number,
     );
-    let fg_id: ObjectId = (
-        foreground.actual_object_number,
-        foreground.actual_generation_number,
-    );
+    let fg_id: Option<ObjectId> =
+        foreground.map(|fg| (fg.actual_object_number, fg.actual_generation_number));
     let mask_id: ObjectId = (
         selection.actual_object_number,
         selection.actual_generation_number,
     );
-    if bg_id == fg_id || bg_id == mask_id || fg_id == mask_id {
+    if bg_id == mask_id || fg_id.is_some_and(|id| bg_id == id || id == mask_id) {
         return Ok(ExtractMrcDecodedOutcome::Unsupported {
             reason: "ambiguous-mrc-rows",
         });
     }
-    let (Some(&bg_scope), Some(&fg_scope), Some(&mask_scope)) = (
+    let (Some(&bg_scope), Some(&mask_scope)) = (
         inventory
             .color_space_scopes
             .get(background.image_ordinal as usize),
-        inventory
-            .color_space_scopes
-            .get(foreground.image_ordinal as usize),
         inventory
             .color_space_scopes
             .get(selection.image_ordinal as usize),
@@ -4103,14 +4148,21 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
             reason: "unsupported-color-space",
         });
     };
-    let (Some(bg_stream), Some(fg_stream), Some(mask_stream)) = (
+    let fg_scope = match foreground {
+        Some(fg) => match inventory.color_space_scopes.get(fg.image_ordinal as usize) {
+            Some(&scope) => Some(scope),
+            None => {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "unsupported-color-space",
+                });
+            }
+        },
+        None => None,
+    };
+    let (Some(bg_stream), Some(mask_stream)) = (
         document
             .objects
             .get(&bg_id)
-            .and_then(|obj| obj.as_stream().ok()),
-        document
-            .objects
-            .get(&fg_id)
             .and_then(|obj| obj.as_stream().ok()),
         document
             .objects
@@ -4121,10 +4173,24 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
             reason: "ambiguous-mrc-rows",
         });
     };
+    let fg_stream = match fg_id {
+        Some(id) => match document
+            .objects
+            .get(&id)
+            .and_then(|obj| obj.as_stream().ok())
+        {
+            Some(stream) => Some(stream),
+            None => {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "ambiguous-mrc-rows",
+                });
+            }
+        },
+        None => None,
+    };
     let bg_eff_scope = effective_occurrence_scope_for_stream(document, bg_stream, false, bg_scope);
-    let fg_eff_scope = effective_occurrence_scope_for_stream(document, fg_stream, false, fg_scope);
     let mask_eff_scope =
-        effective_occurrence_scope_for_stream(document, mask_stream, true, mask_scope);
+        effective_occurrence_scope_for_stream(document, mask_stream, !is_stencil, mask_scope);
     // Reject ambiguous streams whose painted occurrences conflict in role, parent,
     // placement (CTM), or effective color-space resource scope for that stream's color space.
     let role_is_ambiguous =
@@ -4146,6 +4212,16 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
                         }) != Some(expected_scope))
             })
         };
+    let fg_ambiguous = match (foreground, fg_id, fg_stream, fg_scope) {
+        (Some(fg), Some(id), Some(stream), Some(scope)) => {
+            let fg_eff_scope =
+                effective_occurrence_scope_for_stream(document, stream, false, scope);
+            role_is_ambiguous(id, stream, false, "image", id, fg.placement, fg_eff_scope)
+        }
+        _ => false,
+    };
+    let mask_expected_kind = if is_stencil { "stencil" } else { "smask" };
+    let mask_expected_parent = fg_id.unwrap_or(mask_id);
     if role_is_ambiguous(
         bg_id,
         bg_stream,
@@ -4154,45 +4230,53 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
         bg_id,
         background.placement,
         bg_eff_scope,
-    ) || role_is_ambiguous(
-        fg_id,
-        fg_stream,
-        false,
-        "image",
-        fg_id,
-        foreground.placement,
-        fg_eff_scope,
-    ) || role_is_ambiguous(
-        mask_id,
-        mask_stream,
-        true,
-        "smask",
-        fg_id,
-        selection.placement,
-        mask_eff_scope,
-    ) {
+    ) || fg_ambiguous
+        || role_is_ambiguous(
+            mask_id,
+            mask_stream,
+            !is_stencil,
+            mask_expected_kind,
+            mask_expected_parent,
+            selection.placement,
+            mask_eff_scope,
+        )
+    {
         return Ok(ExtractMrcDecodedOutcome::Unsupported {
             reason: "ambiguous-mrc-rows",
         });
     }
 
-    // Verify true direct /SMask parent linkage on foreground stream.
-    let active_smask_id = fg_stream
-        .dict
-        .get(b"SMask")
-        .ok()
-        .and_then(|obj| resolve_stream_with_id(document, obj))
-        .and_then(|(id, _)| id);
-    if active_smask_id != Some(mask_id) {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "ambiguous-mrc-rows",
-        });
+    if is_stencil {
+        let is_image_mask = dictionary_value(document, &mask_stream.dict, &[b"ImageMask", b"IM"])
+            .and_then(|obj| obj.as_bool().ok())
+            == Some(true);
+        if !is_image_mask {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "ambiguous-mrc-rows",
+            });
+        }
+    } else if let Some(stream) = fg_stream {
+        // Verify true direct /SMask parent linkage on foreground stream.
+        let active_smask_id = stream
+            .dict
+            .get(b"SMask")
+            .ok()
+            .and_then(|obj| resolve_stream_with_id(document, obj))
+            .and_then(|(id, _)| id);
+        if active_smask_id != Some(mask_id) {
+            return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                reason: "ambiguous-mrc-rows",
+            });
+        }
     }
 
     // Refuse hidden candidates.
     let oc = OptionalContent::read(document);
     let mut oc_check = RasterInventory::new();
-    for stream in [bg_stream, fg_stream, mask_stream] {
+    for stream in [Some(bg_stream), fg_stream, Some(mask_stream)]
+        .into_iter()
+        .flatten()
+    {
         if let Ok(layer) = stream.dict.get(b"OC") {
             if !oc.visible(document, layer, &mut oc_check) || !oc_check.complete {
                 return Ok(ExtractMrcDecodedOutcome::Unsupported {
@@ -4298,61 +4382,71 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
         }
     }
 
-    // 2. Validate foreground stream (must be unaltered straight JPXDecode without alpha/ICC/Decode).
-    let (fg_w, fg_h) = match (
-        u32::try_from(foreground.width_px).ok(),
-        u32::try_from(foreground.height_px).ok(),
-    ) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
-        _ => {
-            return Ok(ExtractMrcDecodedOutcome::Unsupported {
-                reason: "unsupported-dimensions",
-            });
-        }
-    };
-    let Some(fg_filter_names) = extract_stream_filters(document, &fg_stream.dict) else {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "unsupported-filter",
-        });
-    };
-    if fg_filter_names.len() > 1 && fg_filter_names.iter().any(|f| f == "JPXDecode") {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "transport-wrapped-jpx",
-        });
-    }
-    if fg_filter_names.len() != 1 || fg_filter_names[0] != "JPXDecode" {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "unsupported-foreground-filter",
-        });
-    }
-    if has_embedded_opacity(document, &fg_stream.dict) {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "jpx-alpha",
-        });
-    }
-    let fg_components = match validate_i3_device_color_space(document, &fg_stream.dict, fg_scope) {
-        Ok(c) => c,
-        Err(reason) => return Ok(ExtractMrcDecodedOutcome::Unsupported { reason }),
-    };
-    if decode_polarity(document, &fg_stream.dict, usize::from(fg_components)) != Some(false) {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "unsupported-decode",
-        });
-    }
-    let Some((_, _, fg_range_len)) = pdf.stream_range(fg_id) else {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "ambiguous-mrc-rows",
-        });
-    };
-    if fg_range_len == 0 {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported {
-            reason: "invalid-jpx-header",
-        });
-    }
-    let fg_header_bytes = pdf.raw_stream_prefix(fg_id, JPX_HEADER_PROBE_BYTES)?;
-    if let Err(reason) = validate_jpx_header(&fg_header_bytes, fg_w, fg_h, fg_components) {
-        return Ok(ExtractMrcDecodedOutcome::Unsupported { reason });
-    }
+    // 2. Validate foreground stream (3-layer /SMask MRC only: unaltered straight JPXDecode without alpha/ICC/Decode).
+    let (fg_w, fg_h, fg_components, fg_range_len) =
+        if let (Some(foreground), Some(fg_id), Some(fg_stream), Some(fg_scope)) =
+            (foreground, fg_id, fg_stream, fg_scope)
+        {
+            let (fg_w, fg_h) = match (
+                u32::try_from(foreground.width_px).ok(),
+                u32::try_from(foreground.height_px).ok(),
+            ) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+                _ => {
+                    return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                        reason: "unsupported-dimensions",
+                    });
+                }
+            };
+            let Some(fg_filter_names) = extract_stream_filters(document, &fg_stream.dict) else {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "unsupported-filter",
+                });
+            };
+            if fg_filter_names.len() > 1 && fg_filter_names.iter().any(|f| f == "JPXDecode") {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "transport-wrapped-jpx",
+                });
+            }
+            if fg_filter_names.len() != 1 || fg_filter_names[0] != "JPXDecode" {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "unsupported-foreground-filter",
+                });
+            }
+            if has_embedded_opacity(document, &fg_stream.dict) {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "jpx-alpha",
+                });
+            }
+            let fg_components =
+                match validate_i3_device_color_space(document, &fg_stream.dict, fg_scope) {
+                    Ok(c) => c,
+                    Err(reason) => return Ok(ExtractMrcDecodedOutcome::Unsupported { reason }),
+                };
+            if decode_polarity(document, &fg_stream.dict, usize::from(fg_components)) != Some(false)
+            {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "unsupported-decode",
+                });
+            }
+            let Some((_, _, fg_range_len)) = pdf.stream_range(fg_id) else {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "ambiguous-mrc-rows",
+                });
+            };
+            if fg_range_len == 0 {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported {
+                    reason: "invalid-jpx-header",
+                });
+            }
+            let fg_header_bytes = pdf.raw_stream_prefix(fg_id, JPX_HEADER_PROBE_BYTES)?;
+            if let Err(reason) = validate_jpx_header(&fg_header_bytes, fg_w, fg_h, fg_components) {
+                return Ok(ExtractMrcDecodedOutcome::Unsupported { reason });
+            }
+            (fg_w, fg_h, fg_components, fg_range_len)
+        } else {
+            (mask_w, mask_h, 1u8, 0u64)
+        };
 
     // 3. Validate background stream.
     let (bg_w, bg_h) = match (
@@ -4500,6 +4594,7 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
         target_transport,
         target_codec,
         request.background_format,
+        request.selection_mask_format,
     ) else {
         return Ok(ExtractMrcDecodedOutcome::Unsupported {
             reason: "memory-budget-exceeded",
@@ -4512,7 +4607,7 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
     }
 
     let bg_dpi = background.x_ppi.min(background.y_ppi);
-    let fg_dpi = foreground.x_ppi.min(foreground.y_ppi);
+    let fg_dpi = foreground.map_or(selection_dpi, |fg| fg.x_ppi.min(fg.y_ppi));
     let physical_scale = if user_unit.is_finite() && user_unit > 0.0 {
         1.0 / user_unit
     } else {
@@ -4523,6 +4618,12 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
     // 5. Decode / copy ONLY the requested stream and stream directly into `output`.
     match request.layer {
         MrcLayerRole::Foreground => {
+            let fg_id = fg_id.ok_or_else(|| {
+                domain_error(
+                    NativeErrorCode::InvalidRequest,
+                    "Stencil MRC page has no separate foreground stream",
+                )
+            })?;
             let copied = pdf.copy_stream_range(fg_id, output)?;
             if copied != fg_range_len {
                 return Err(domain_error(
@@ -4593,47 +4694,93 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
                 inner: std::io::BufWriter::with_capacity(1 << 18, output),
                 bytes: 0,
             };
-            {
-                let mut encoder = png::Encoder::new(&mut counting, mask_w, mask_h);
-                encoder.set_color(png::ColorType::Grayscale);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder.set_compression(png::Compression::Fast);
-                let mut png_writer = encoder.write_header().map_err(|e| {
-                    domain_error(NativeErrorCode::Io, format!("PNG header failed: {e}"))
-                })?;
-                let mut stream_writer = png_writer.stream_writer().map_err(|e| {
-                    domain_error(
-                        NativeErrorCode::Io,
-                        format!("PNG stream writer failed: {e}"),
-                    )
-                })?;
-                let mut row_buf = vec![0u8; mask_w as usize];
-                for packed_row in samples.data.chunks_exact(stride).take(mask_h as usize) {
-                    for (x, pixel) in row_buf.iter_mut().enumerate() {
-                        let bit = (packed_row[x / 8] & (0x80 >> (x % 8))) != 0;
-                        *pixel = if bit != mask_inverted { 255 } else { 0 };
+            let bits_per_component = match request.selection_mask_format {
+                MrcSelectionMaskFormat::Png => {
+                    let mut encoder = png::Encoder::new(&mut counting, mask_w, mask_h);
+                    encoder.set_color(png::ColorType::Grayscale);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    encoder.set_compression(png::Compression::Fast);
+                    let mut png_writer = encoder.write_header().map_err(|e| {
+                        domain_error(NativeErrorCode::Io, format!("PNG header failed: {e}"))
+                    })?;
+                    let mut stream_writer = png_writer.stream_writer().map_err(|e| {
+                        domain_error(
+                            NativeErrorCode::Io,
+                            format!("PNG stream writer failed: {e}"),
+                        )
+                    })?;
+                    let mut row_buf = vec![0u8; mask_w as usize];
+                    for packed_row in samples.data.chunks_exact(stride).take(mask_h as usize) {
+                        for (x, pixel) in row_buf.iter_mut().enumerate() {
+                            let bit = (packed_row[x / 8] & (0x80 >> (x % 8))) != 0;
+                            let paints_ink = if is_stencil {
+                                bit == mask_inverted
+                            } else {
+                                bit != mask_inverted
+                            };
+                            *pixel = if paints_ink { 255 } else { 0 };
+                        }
+                        stream_writer
+                            .write_all(&row_buf)
+                            .map_err(crate::io_domain_error)?;
                     }
-                    stream_writer
-                        .write_all(&row_buf)
-                        .map_err(crate::io_domain_error)?;
+                    stream_writer.finish().map_err(|e| {
+                        domain_error(NativeErrorCode::Io, format!("PNG finish failed: {e}"))
+                    })?;
+                    8
                 }
-                stream_writer.finish().map_err(|e| {
-                    domain_error(NativeErrorCode::Io, format!("PNG finish failed: {e}"))
-                })?;
-            }
+                MrcSelectionMaskFormat::Pbm => {
+                    // Standard Netpbm P4 encodes white (255, selected ink) as bit 0
+                    // and black (0, unselected background) as bit 1.
+                    let header = format!("P4\n{mask_w} {mask_h}\n");
+                    counting
+                        .write_all(header.as_bytes())
+                        .map_err(crate::io_domain_error)?;
+                    let invert_for_pbm = is_stencil == mask_inverted;
+                    let tail_bits = (mask_w as usize) % 8;
+                    let tail_mask = if tail_bits == 0 {
+                        0xFFu8
+                    } else {
+                        u8::MAX << (8 - tail_bits)
+                    };
+                    if !invert_for_pbm && tail_bits == 0 {
+                        counting
+                            .write_all(&samples.data[..stride * mask_h as usize])
+                            .map_err(crate::io_domain_error)?;
+                    } else {
+                        let mut row_buf = vec![0u8; stride];
+                        for packed_row in samples.data.chunks_exact(stride).take(mask_h as usize) {
+                            if invert_for_pbm {
+                                for (dst, &src) in row_buf.iter_mut().zip(packed_row) {
+                                    *dst = !src;
+                                }
+                            } else {
+                                row_buf.copy_from_slice(packed_row);
+                            }
+                            if let Some(last) = row_buf.last_mut() {
+                                *last &= tail_mask;
+                            }
+                            counting
+                                .write_all(&row_buf)
+                                .map_err(crate::io_domain_error)?;
+                        }
+                    }
+                    1
+                }
+            };
             counting.flush().map_err(crate::io_domain_error)?;
             Ok(ExtractMrcDecodedOutcome::Extracted(
                 ExtractMrcDecodedLayerReceipt {
                     page_number: request.page_number,
                     layer: MrcLayerRole::SelectionMask,
-                    format: "png",
+                    format: request.selection_mask_format.as_str(),
                     object_number: mask_id.0,
                     generation_number: mask_id.1,
-                    parent_object_number: Some(fg_id.0),
-                    parent_generation_number: Some(fg_id.1),
+                    parent_object_number: fg_id.map(|id| id.0),
+                    parent_generation_number: fg_id.map(|id| id.1),
                     width_px: mask_w,
                     height_px: mask_h,
-                    bits_per_component: 8,
+                    bits_per_component,
                     channels: 1,
                     dpi: selection_dpi,
                     physical_dpi: selection_dpi as f64 * physical_scale,
@@ -4841,6 +4988,193 @@ mod tests {
             serde_json::json!([sidecar[2], sidecar[0]])
         );
         assert!(inspect_scan_cleanup_pdf_bytes(&bytes, &[4]).is_err());
+    }
+
+    #[test]
+    fn extract_mrc_decoded_session_supports_two_layer_stencil_polarity() {
+        let build_pdf = |decode: Option<[i64; 2]>| -> Vec<u8> {
+            let mut doc = lopdf::Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let bg_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 2,
+                    "Height" => 2,
+                    "BitsPerComponent" => 8,
+                    "ColorSpace" => "DeviceRGB",
+                },
+                vec![250u8; 2 * 2 * 3],
+            ));
+            let mut mask_dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "ImageMask" => true,
+                "Width" => 8,
+                "Height" => 8,
+                "BitsPerComponent" => 1,
+            };
+            if let Some([d0, d1]) = decode {
+                mask_dict.set("Decode", vec![d0.into(), d1.into()]);
+            }
+            // Bit pattern per row: 1,0,1,0,0,0,0,0
+            let mask_id = doc.add_object(Stream::new(mask_dict, vec![0b1010_0000u8; 8]));
+            let content_id = doc.add_object(Stream::new(
+                dictionary! {},
+                b"q 72 0 0 72 0 0 cm /BG Do Q q 72 0 0 72 0 0 cm /MK Do Q".to_vec(),
+            ));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 72.into(), 72.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! {
+                        "BG" => bg_id,
+                        "MK" => mask_id,
+                    },
+                },
+                "Contents" => content_id,
+            });
+            doc.objects.insert(
+                pages_id,
+                lopdf::Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![page_id.into()],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id = doc.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            doc.trailer.set("Root", catalog_id);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            bytes
+        };
+
+        let decode_gray8_png_to_packed = |png_bytes: &[u8], w: u32, h: u32| -> Vec<u8> {
+            let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+            let mut reader = decoder.read_info().unwrap();
+            let info = reader.info();
+            assert_eq!((info.width, info.height), (w, h));
+            assert_eq!(info.color_type, png::ColorType::Grayscale);
+            assert_eq!(info.bit_depth, png::BitDepth::Eight);
+            let mut pixels = vec![0u8; reader.output_buffer_size().unwrap()];
+            let frame = reader.next_frame(&mut pixels).unwrap();
+            let pixels = &pixels[..frame.buffer_size()];
+            assert!(pixels.iter().all(|&p| p == 0 || p == 255));
+            let stride = (w as usize).div_ceil(8);
+            let mut packed = vec![0u8; stride * h as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    if pixels[y * w as usize + x] == 255 {
+                        packed[y * stride + x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+            packed
+        };
+
+        for (decode, expected_byte) in [
+            (None, 0b0101_1111u8),         // default /Decode [0 1]: 0 paints ink
+            (Some([0, 1]), 0b0101_1111u8), // explicit /Decode [0 1]: 0 paints ink
+            (Some([1, 0]), 0b1010_0000u8), // inverted /Decode [1 0]: 1 paints ink
+        ] {
+            let pdf = build_pdf(decode);
+
+            let req_mask = serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "layer": "selectionMask",
+            }))
+            .unwrap();
+            let mut mask_out = Vec::new();
+            match extract_mrc_decoded_source(
+                pdf.as_slice(),
+                pdf.len() as u64,
+                &req_mask,
+                &mut mask_out,
+            )
+            .unwrap()
+            {
+                ExtractMrcDecodedOutcome::Extracted(report) => {
+                    assert_eq!(report.format, "png");
+                    assert_eq!(report.width_px, 8);
+                    assert_eq!(report.height_px, 8);
+                    assert_eq!(report.background_width_px, 2);
+                    assert_eq!(report.background_height_px, 2);
+                    assert_eq!(
+                        decode_gray8_png_to_packed(&mask_out, 8, 8),
+                        vec![expected_byte; 8],
+                        "unexpected selection mask bytes for decode={decode:?}"
+                    );
+                }
+                other => panic!("expected Extracted selectionMask, got {other:?}"),
+            }
+
+            let req_mask_pbm = serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "layer": "selectionMask",
+                "selectionMaskFormat": "pbm",
+            }))
+            .unwrap();
+            let mut pbm_out = Vec::new();
+            match extract_mrc_decoded_source(
+                pdf.as_slice(),
+                pdf.len() as u64,
+                &req_mask_pbm,
+                &mut pbm_out,
+            )
+            .unwrap()
+            {
+                ExtractMrcDecodedOutcome::Extracted(report) => {
+                    assert_eq!(report.format, "pbm");
+                    assert_eq!(report.bits_per_component, 1);
+                    assert_eq!(report.width_px, 8);
+                    assert_eq!(report.height_px, 8);
+                    // Standard Netpbm P4 encodes white (255 = selected ink) as bit 0
+                    // and black (0 = background) as bit 1, so P4 payload bits are !expected_byte.
+                    assert_eq!(
+                        pbm_out,
+                        [b"P4\n8 8\n".as_slice(), &[!expected_byte; 8]].concat(),
+                        "PBM selection mask polarity mismatch for decode={decode:?}"
+                    );
+                }
+                other => panic!("expected Extracted PBM selectionMask, got {other:?}"),
+            }
+
+            let req_bg = serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "layer": "background",
+            }))
+            .unwrap();
+            let mut bg_out = Vec::new();
+            match extract_mrc_decoded_source(pdf.as_slice(), pdf.len() as u64, &req_bg, &mut bg_out)
+                .unwrap()
+            {
+                ExtractMrcDecodedOutcome::Extracted(report) => {
+                    assert_eq!(report.width_px, 2);
+                    assert_eq!(report.height_px, 2);
+                    assert!(!bg_out.is_empty());
+                }
+                other => panic!("expected Extracted background, got {other:?}"),
+            }
+
+            let req_fg = serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "layer": "foreground",
+            }))
+            .unwrap();
+            let mut fg_out = Vec::new();
+            match extract_mrc_decoded_source(pdf.as_slice(), pdf.len() as u64, &req_fg, &mut fg_out)
+                .unwrap()
+            {
+                ExtractMrcDecodedOutcome::Unsupported { reason } => {
+                    assert_eq!(reason, "no-mrc-foreground");
+                }
+                other => panic!("expected Unsupported foreground for stencil PDF, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -9292,7 +9626,12 @@ impl<'a> ScanSource<'a> {
         mask: bool,
         size: (f64, f64),
     ) -> Result<Option<(Vec<u8>, usize)>> {
-        let request = serde_json::json!({"pageNumber":page,"layer":if mask{"selectionMask"}else{"background"},"backgroundFormat":"ppm"});
+        let request = serde_json::json!({
+            "pageNumber": page,
+            "layer": if mask { "selectionMask" } else { "background" },
+            "backgroundFormat": "ppm",
+            "selectionMaskFormat": "pbm",
+        });
         let mut bytes = Vec::new();
         Ok(
             match extract_mrc_decoded_session(

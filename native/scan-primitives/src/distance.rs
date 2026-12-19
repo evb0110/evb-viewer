@@ -107,7 +107,50 @@ impl Lane for u16 {
                 *v = v.saturating_add(1);
             }
         }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            use core::arch::aarch64::{vdupq_n_u16, vld1q_u16, vqaddq_u16, vst1q_u16};
+            let len = values.len();
+            let ptr = values.as_mut_ptr();
+            let mut i = 0usize;
+            // SAFETY: every `i + 32 <= len` / `i + 8 <= len` stays within `values`.
+            unsafe {
+                let ones = vdupq_n_u16(1);
+                while i + 32 <= len {
+                    for off in [0usize, 8, 16, 24] {
+                        let p = ptr.add(i.wrapping_add(off));
+                        vst1q_u16(p, vqaddq_u16(vld1q_u16(p), ones));
+                    }
+                    i = i.wrapping_add(32);
+                }
+                while i + 8 <= len {
+                    let p = ptr.add(i);
+                    vst1q_u16(p, vqaddq_u16(vld1q_u16(p), ones));
+                    i = i.wrapping_add(8);
+                }
+            }
+            for v in &mut values[i..] {
+                *v = v.saturating_add(1);
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut i = 0usize;
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 availability was just checked.
+                unsafe {
+                    i = saturating_inc_u16_avx2(values);
+                }
+            }
+            for v in &mut values[i..] {
+                *v = v.saturating_add(1);
+            }
+        }
+        #[cfg(not(any(
+            all(target_arch = "wasm32", target_feature = "simd128"),
+            all(target_arch = "aarch64", target_feature = "neon"),
+            target_arch = "x86_64"
+        )))]
         for v in values {
             *v = v.saturating_add(1);
         }
@@ -144,11 +187,113 @@ impl Lane for u16 {
                 *d = (*d).min(s);
             }
         }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        {
+            use core::arch::aarch64::{vld1q_u16, vminq_u16, vst1q_u16};
+            let len = dst.len();
+            let d_ptr = dst.as_mut_ptr();
+            let s_ptr = src.as_ptr();
+            let mut i = 0usize;
+            // SAFETY: `dst.len() == src.len() == len`; every `i + 32 <= len` /
+            // `i + 8 <= len` stays within both slices.
+            unsafe {
+                while i + 32 <= len {
+                    for off in [0usize, 8, 16, 24] {
+                        let dp = d_ptr.add(i.wrapping_add(off));
+                        let sp = s_ptr.add(i.wrapping_add(off));
+                        vst1q_u16(dp, vminq_u16(vld1q_u16(dp), vld1q_u16(sp)));
+                    }
+                    i = i.wrapping_add(32);
+                }
+                while i + 8 <= len {
+                    let dp = d_ptr.add(i);
+                    let sp = s_ptr.add(i);
+                    vst1q_u16(dp, vminq_u16(vld1q_u16(dp), vld1q_u16(sp)));
+                    i = i.wrapping_add(8);
+                }
+            }
+            for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
+                *d = (*d).min(s);
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            let mut i = 0usize;
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 availability was just checked.
+                unsafe {
+                    i = min_slice_u16_avx2(dst, src);
+                }
+            }
+            for (d, &s) in dst[i..].iter_mut().zip(&src[i..]) {
+                *d = (*d).min(s);
+            }
+        }
+        #[cfg(not(any(
+            all(target_arch = "wasm32", target_feature = "simd128"),
+            all(target_arch = "aarch64", target_feature = "neon"),
+            target_arch = "x86_64"
+        )))]
         for (d, &s) in dst.iter_mut().zip(src) {
             *d = (*d).min(s);
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn saturating_inc_u16_avx2(values: &mut [u16]) -> usize {
+    use core::arch::x86_64::{
+        __m256i, _mm256_adds_epu16, _mm256_loadu_si256, _mm256_set1_epi16, _mm256_storeu_si256,
+    };
+    let len = values.len();
+    let ptr = values.as_mut_ptr();
+    let ones = _mm256_set1_epi16(1);
+    let mut i = 0usize;
+    while i + 64 <= len {
+        for off in [0usize, 16, 32, 48] {
+            let p = ptr.add(i.wrapping_add(off)).cast::<__m256i>();
+            _mm256_storeu_si256(p, _mm256_adds_epu16(_mm256_loadu_si256(p), ones));
+        }
+        i = i.wrapping_add(64);
+    }
+    while i + 16 <= len {
+        let p = ptr.add(i).cast::<__m256i>();
+        _mm256_storeu_si256(p, _mm256_adds_epu16(_mm256_loadu_si256(p), ones));
+        i = i.wrapping_add(16);
+    }
+    i
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn min_slice_u16_avx2(dst: &mut [u16], src: &[u16]) -> usize {
+    use core::arch::x86_64::{__m256i, _mm256_loadu_si256, _mm256_min_epu16, _mm256_storeu_si256};
+    let len = dst.len();
+    let d_ptr = dst.as_mut_ptr();
+    let s_ptr = src.as_ptr();
+    let mut i = 0usize;
+    while i + 64 <= len {
+        for off in [0usize, 16, 32, 48] {
+            let dp = d_ptr.add(i.wrapping_add(off)).cast::<__m256i>();
+            let sp = s_ptr.add(i.wrapping_add(off)).cast::<__m256i>();
+            _mm256_storeu_si256(
+                dp,
+                _mm256_min_epu16(_mm256_loadu_si256(dp), _mm256_loadu_si256(sp)),
+            );
+        }
+        i = i.wrapping_add(64);
+    }
+    while i + 16 <= len {
+        let dp = d_ptr.add(i).cast::<__m256i>();
+        let sp = s_ptr.add(i).cast::<__m256i>();
+        _mm256_storeu_si256(
+            dp,
+            _mm256_min_epu16(_mm256_loadu_si256(dp), _mm256_loadu_si256(sp)),
+        );
+        i = i.wrapping_add(16);
+    }
+    i
 }
 
 macro_rules! lane_scalar {
@@ -380,6 +525,8 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
     let mut maxima = BinaryImage::new(width, height);
     let words_per_line = maxima.words_per_line();
     let strip_words = PARALLEL_BAND_ROWS * words_per_line;
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
     let scan_strip = |(strip_index, strip_slice): (usize, &mut [u32])| {
         let strip_start_y = strip_index * PARALLEL_BAND_ROWS;
         for (local_y, row_words) in strip_slice.chunks_exact_mut(words_per_line).enumerate() {
@@ -392,8 +539,19 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                     if is_border_maximum(Some(prev), curr, Some(next), 0, width) {
                         row_words[0] |= 1u32 << 31;
                     }
-                    let mut x = 1usize;
                     let end_x = width - 1;
+                    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+                    let mut x = scan_peaks_interior_neon(prev, curr, next, row_words, end_x);
+                    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+                    let mut x = 1usize;
+                    #[cfg(target_arch = "x86_64")]
+                    if use_avx2 {
+                        // SAFETY: AVX2 availability was checked before entering `scan_strip`.
+                        unsafe {
+                            x = scan_peaks_interior_avx2(prev, curr, next, row_words, end_x);
+                        }
+                    }
+                    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
                     while x + 4 <= end_x {
                         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
                         let all_zero = unsafe {
@@ -403,7 +561,7 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
                         let all_zero = (curr[x] | curr[x + 1] | curr[x + 2] | curr[x + 3]) == 0;
                         if all_zero {
-                            x += 4;
+                            x = x.wrapping_add(4);
                             continue;
                         }
                         for ix in x..x + 4 {
@@ -422,7 +580,7 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                                 row_words[ix >> 5] |= 1u32 << (31 - (ix & 31));
                             }
                         }
-                        x += 4;
+                        x = x.wrapping_add(4);
                     }
                     while x < end_x {
                         let value = curr[x];
@@ -439,7 +597,7 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                         {
                             row_words[x >> 5] |= 1u32 << (31 - (x & 31));
                         }
-                        x += 1;
+                        x = x.wrapping_add(1);
                     }
                     let last_x = width - 1;
                     if is_border_maximum(Some(prev), curr, Some(next), last_x, width) {
@@ -588,6 +746,8 @@ fn square(value: usize) -> i64 {
 
 pub(crate) struct TransformScratch {
     envelope: Vec<usize>,
+    envelope_terms: Vec<i64>,
+    envelope_f64: Vec<f64>,
     boundaries: Vec<f64>,
     pub(crate) output: Vec<i64>,
 }
@@ -596,63 +756,198 @@ impl TransformScratch {
     pub(crate) fn new(len: usize) -> Self {
         Self {
             envelope: vec![0; len],
+            envelope_terms: vec![0; len],
+            envelope_f64: vec![0.0; len],
             boundaries: vec![0.0; len.saturating_add(1)],
             output: vec![0; len],
         }
     }
 }
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn scan_peaks_interior_neon(
+    prev: &[u32],
+    curr: &[u32],
+    next: &[u32],
+    row_words: &mut [u32],
+    end_x: usize,
+) -> usize {
+    use core::arch::aarch64::{
+        vbicq_u32, vceqq_u32, vcgeq_u32, vdupq_n_u32, vld1q_u32, vmaxq_u32, vmaxvq_u32, vst1q_u32,
+    };
+    let pp = prev.as_ptr();
+    let cp = curr.as_ptr();
+    let np = next.as_ptr();
+    let mut x = 1usize;
+    // SAFETY: `1 <= x` and `x + 4 <= end_x == width - 1`, so `x - 1..x + 5`
+    // stays strictly within `prev`, `curr`, and `next` (all length `width`).
+    unsafe {
+        let zero = vdupq_n_u32(0);
+        let max_u32 = vdupq_n_u32(u32::MAX);
+        while x + 4 <= end_x {
+            let v = vld1q_u32(cp.add(x));
+            if vmaxvq_u32(v) == 0 {
+                x = x.wrapping_add(4);
+                continue;
+            }
+            let m0 = vmaxq_u32(vld1q_u32(cp.add(x - 1)), vld1q_u32(cp.add(x + 1)));
+            let m1 = vmaxq_u32(vld1q_u32(pp.add(x - 1)), vld1q_u32(pp.add(x)));
+            let m2 = vmaxq_u32(vld1q_u32(pp.add(x + 1)), vld1q_u32(np.add(x - 1)));
+            let m3 = vmaxq_u32(vld1q_u32(np.add(x)), vld1q_u32(np.add(x + 1)));
+            let max_nbr = vmaxq_u32(vmaxq_u32(m0, m1), vmaxq_u32(m2, m3));
+            let ok = vbicq_u32(
+                vbicq_u32(vcgeq_u32(v, max_nbr), vceqq_u32(v, zero)),
+                vceqq_u32(v, max_u32),
+            );
+            if vmaxvq_u32(ok) != 0 {
+                let mut lanes = [0u32; 4];
+                vst1q_u32(lanes.as_mut_ptr(), ok);
+                for (k, &lane) in lanes.iter().enumerate() {
+                    if lane != 0 {
+                        let ix = x.wrapping_add(k);
+                        row_words[ix >> 5] |= 1u32 << (31 - (ix & 31));
+                    }
+                }
+            }
+            x = x.wrapping_add(4);
+        }
+    }
+    x
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_peaks_interior_avx2(
+    prev: &[u32],
+    curr: &[u32],
+    next: &[u32],
+    row_words: &mut [u32],
+    end_x: usize,
+) -> usize {
+    use core::arch::x86_64::{
+        __m256i, _mm256_andnot_si256, _mm256_castsi256_ps, _mm256_cmpeq_epi32, _mm256_loadu_si256,
+        _mm256_max_epu32, _mm256_movemask_ps, _mm256_or_si256, _mm256_set1_epi32,
+        _mm256_setzero_si256, _mm256_testz_si256,
+    };
+    let pp = prev.as_ptr();
+    let cp = curr.as_ptr();
+    let np = next.as_ptr();
+    let zero = _mm256_setzero_si256();
+    let all_ones = _mm256_set1_epi32(-1);
+    let mut x = 1usize;
+    while x + 8 <= end_x {
+        let v = _mm256_loadu_si256(cp.add(x).cast::<__m256i>());
+        if _mm256_testz_si256(v, v) != 0 {
+            x = x.wrapping_add(8);
+            continue;
+        }
+        let m0 = _mm256_max_epu32(
+            _mm256_loadu_si256(cp.add(x - 1).cast::<__m256i>()),
+            _mm256_loadu_si256(cp.add(x + 1).cast::<__m256i>()),
+        );
+        let m1 = _mm256_max_epu32(
+            _mm256_loadu_si256(pp.add(x - 1).cast::<__m256i>()),
+            _mm256_loadu_si256(pp.add(x).cast::<__m256i>()),
+        );
+        let m2 = _mm256_max_epu32(
+            _mm256_loadu_si256(pp.add(x + 1).cast::<__m256i>()),
+            _mm256_loadu_si256(np.add(x - 1).cast::<__m256i>()),
+        );
+        let m3 = _mm256_max_epu32(
+            _mm256_loadu_si256(np.add(x).cast::<__m256i>()),
+            _mm256_loadu_si256(np.add(x + 1).cast::<__m256i>()),
+        );
+        let max_nbr = _mm256_max_epu32(_mm256_max_epu32(m0, m1), _mm256_max_epu32(m2, m3));
+        let ge = _mm256_cmpeq_epi32(_mm256_max_epu32(v, max_nbr), v);
+        let bad = _mm256_or_si256(_mm256_cmpeq_epi32(v, zero), _mm256_cmpeq_epi32(v, all_ones));
+        let ok = _mm256_andnot_si256(bad, ge);
+        let mut mask = _mm256_movemask_ps(_mm256_castsi256_ps(ok)) as u32;
+        while mask != 0 {
+            let k = mask.trailing_zeros() as usize;
+            mask &= mask.wrapping_sub(1);
+            let ix = x.wrapping_add(k);
+            row_words[ix >> 5] |= 1u32 << (31 - (ix & 31));
+        }
+        x = x.wrapping_add(8);
+    }
+    x
+}
+
 pub(crate) fn transform_1d(values: &[i64], scratch: &mut TransformScratch) {
     let n = values.len();
     scratch.envelope.resize(n, 0);
+    scratch.envelope_terms.resize(n, 0);
+    scratch.envelope_f64.resize(n, 0.0);
     scratch.boundaries.resize(n.saturating_add(1), 0.0);
     scratch.output.resize(n, 0);
     let mut top = 0usize;
     let mut has_seed = false;
+    let envelope = scratch.envelope.as_mut_slice();
+    let envelope_terms = scratch.envelope_terms.as_mut_slice();
+    let envelope_f64 = scratch.envelope_f64.as_mut_slice();
+    let boundaries = scratch.boundaries.as_mut_slice();
     for (seed, &seed_val) in values.iter().enumerate() {
         if seed_val >= INF {
-            continue;
-        }
-        if !has_seed {
-            scratch.boundaries[0] = f64::NEG_INFINITY;
-            scratch.envelope[0] = seed;
-            scratch.boundaries[1] = f64::INFINITY;
-            has_seed = true;
             continue;
         }
         let seed_sq = (seed as i64).wrapping_mul(seed as i64);
         let seed_term = seed_val.wrapping_add(seed_sq);
         let seed_f = seed as f64;
+        if !has_seed {
+            boundaries[0] = f64::NEG_INFINITY;
+            envelope[0] = seed;
+            envelope_terms[0] = seed_term;
+            envelope_f64[0] = seed_f;
+            boundaries[1] = f64::INFINITY;
+            has_seed = true;
+            continue;
+        }
         let mut intersection;
         loop {
-            let previous = scratch.envelope[top];
-            let prev_sq = (previous as i64).wrapping_mul(previous as i64);
-            let prev_term = values[previous].wrapping_add(prev_sq);
-            intersection =
-                seed_term.wrapping_sub(prev_term) as f64 / (2.0 * (seed_f - previous as f64));
-            if intersection > scratch.boundaries[top] || top == 0 {
+            let prev_term = envelope_terms[top];
+            let prev_f = envelope_f64[top];
+            intersection = seed_term.wrapping_sub(prev_term) as f64 / (2.0 * (seed_f - prev_f));
+            if intersection > boundaries[top] || top == 0 {
                 break;
             }
             top = top.wrapping_sub(1);
         }
         top = top.wrapping_add(1);
-        scratch.envelope[top] = seed;
-        scratch.boundaries[top] = intersection;
-        scratch.boundaries[top + 1] = f64::INFINITY;
+        envelope[top] = seed;
+        envelope_terms[top] = seed_term;
+        envelope_f64[top] = seed_f;
+        boundaries[top] = intersection;
+        boundaries[top + 1] = f64::INFINITY;
     }
     if !has_seed {
         scratch.output.fill(INF);
         return;
     }
+    let output = scratch.output.as_mut_slice();
+    let last_f = (n.saturating_sub(1)) as f64;
     let mut candidate = 0usize;
-    for (x, target) in scratch.output.iter_mut().enumerate() {
+    let mut x = 0usize;
+    while x < n {
+        let mut next_b = boundaries[candidate + 1];
         let xf = x as f64;
-        while scratch.boundaries[candidate + 1] < xf {
+        while next_b < xf {
             candidate = candidate.wrapping_add(1);
+            next_b = boundaries[candidate + 1];
         }
-        let seed = scratch.envelope[candidate];
-        let d = x.abs_diff(seed) as i64;
-        *target = d.wrapping_mul(d).wrapping_add(values[seed]);
+        let end_x = if next_b >= last_f {
+            n
+        } else {
+            (next_b.floor() as usize).wrapping_add(1).min(n)
+        };
+        let seed = envelope[candidate];
+        let seed_i64 = seed as i64;
+        let seed_val = values[seed];
+        for (idx, target) in output[x..end_x].iter_mut().enumerate() {
+            let d = (x.wrapping_add(idx) as i64).wrapping_sub(seed_i64);
+            *target = d.wrapping_mul(d).wrapping_add(seed_val);
+        }
+        x = end_x;
     }
 }
 

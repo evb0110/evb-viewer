@@ -1012,3 +1012,85 @@ fn render_source_gray_matches_two_pass_coverage_oracle() {
         );
     }
 }
+
+#[test]
+fn fail_closed_blank_in_auto_mode_emits_bilevel_white_bw() {
+    let w = 16;
+    let h = 12;
+    let white = GrayImage::new(w, h, 255);
+    let options = CleanupOptions {
+        layout: crate::LayoutMode::Single,
+        output_mode: OutputMode::Auto,
+        ..CleanupOptions::default()
+    };
+    let split = crate::split::single_page(w, h);
+    let region = Rect::new(0.0, 0.0, w as f64, h as f64);
+    let render_plan = ComposedRenderPlan::new(
+        region,
+        Affine::IDENTITY,
+        Affine::IDENTITY,
+        None,
+        w,
+        h,
+        region,
+    );
+    let calibration = PageCalibration::estimate(&white, options.dpi, CalibrationConfig::default());
+    let mut timings = PageStageTimings::default();
+    let out = process_output_mode(OutputModeProcessingInput {
+        rendered_gray: white.clone(),
+        rendered_source_gray: Some(white.clone()),
+        rendered_color: None,
+        rendered_picture_mask: None,
+        rendered_chroma_picture_mask: None,
+        rendered_text_vicinity_mask: None,
+        rendered_text_mask: None,
+        rendered_trusted_foreground_mask: None,
+        rendered_acquisition_edge_mask: None,
+        rendered_manual_protected_mask: None,
+        canonical_routing_sample: &white,
+        options: &options,
+        resolved_output_mode: ResolvedOutputMode::Grayscale,
+        spread_plan: None,
+        calibration,
+        source_page_index: 0,
+        half: PageHalf::Full,
+        split: &split,
+        region,
+        render_plan: &render_plan,
+        source_content_box: None,
+        deskew: DeskewResult {
+            angle_degrees: 0.0,
+            confidence: 0.0,
+            accepted: false,
+        },
+        effective_dewarp: false,
+        fail_closed_blank: true,
+        fold_edge_blank_leaf: false,
+        unowned_fold_edge_blank_leaf: false,
+        suppress_bilevel_collapse: false,
+        effectively_blank: true,
+        pale_tonal_structure: false,
+        create_mixed_layers: false,
+        create_mixed_composite: false,
+        preserve_confirmed_photo_tones: false,
+        use_soft_alpha_foreground: false,
+        ink_ownership_mask: None,
+        normalized_width: w,
+        normalized_height: h,
+        output_width: w,
+        output_height: h,
+        analyze_layout: false,
+        timings: &mut timings,
+        rendered_source_ownership: None,
+    });
+    assert_eq!(out.emitted_output_mode, OutputMode::Bw);
+    match out.image {
+        CleanupRaster::Bilevel(bilevel) => {
+            assert_eq!(bilevel.width(), w);
+            assert_eq!(bilevel.height(), h);
+            assert_eq!(bilevel.count_black(), 0);
+        }
+        other => panic!("expected CleanupRaster::Bilevel, got {other:?}"),
+    }
+    assert!(out.color_image.is_none());
+}
