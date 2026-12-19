@@ -122,6 +122,7 @@ export function resolvePdfOpeningPageFrameStyle(
     }
     return {
         style: Object.freeze({
+            '--scale-factor': String(placed?.pageScale ?? scale),
             width: `${String(width)}px`,
             height: `${String(height)}px`,
             ...(placed
@@ -337,6 +338,8 @@ function placeOnPageLayout(
         left: placedPage.left - scroll.left,
         width: rect.width,
         height: rect.height,
+        // The canvas paints at the equalized page scale. Wheel zoom uses the layout scale.
+        pageScale: scale * (metrics[page - 1]?.viewScale ?? 1),
         scale,
         ...(isPerRowFitHeight ? { targetRowHeight: availableFitHeight } : {}),
         ...(trailingSpacerHeight !== undefined ? { trailingSpacerHeight } : {}),

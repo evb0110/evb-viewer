@@ -845,7 +845,7 @@ it('keeps a different-height Fit Height neighbor aligned through pinch release',
     }
 });
 
-it('scales the gap between equal pages around the pinch point through zoom and release', async () => {
+it('scales the gap and page shadow around the pinch point through zoom and release', async () => {
     const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 668 } });
     try {
         const pdf = await PDFDocument.create();
@@ -870,6 +870,14 @@ it('scales the gap between equal pages around the pinch point through zoom and r
             const [upper, lower] = await Promise.all(sheets.map(async (sheet) => (await sheet.boundingBox())!));
             return { boxes: [upper!, lower!], edge: upper!.y + upper!.height, gap: lower!.y - upper!.y - upper!.height };
         };
+        const readShadow = () =>
+            sheets[0]!.locator('.page_canvas').evaluate((canvas) => {
+                const lengths = getComputedStyle(canvas).boxShadow.match(/-?[\d.]+px/g) ?? [];
+                return { offset: Number.parseFloat(lengths[1]!), blur: Number.parseFloat(lengths[2]!) };
+            });
+        const initialShadow = await readShadow();
+        expect(initialShadow.offset).toBeGreaterThan(0);
+        expect(initialShadow.blur).toBeGreaterThan(0);
         const initial = await measure();
         expect(initial.gap).toBeGreaterThan(4);
         const cdp = await page.context().newCDPSession(page);
@@ -917,6 +925,12 @@ it('scales the gap between equal pages around the pinch point through zoom and r
             await waitForAnimationFrames(page, 3);
             const final = await measure();
             expect(held.boxes[0]!.height / before.boxes[0]!.height).toBeCloseTo(radii.at(-1)! / radii[0]!, 1);
+            // After the compositor transform is removed, the new paper must
+            // keep the same shadow proportions it had under the fingers.
+            const shadow = await readShadow();
+            const ratio = final.boxes[0]!.width / initial.boxes[0]!.width;
+            expect(shadow.offset / initialShadow.offset).toBeCloseTo(ratio, 2);
+            expect(shadow.blur / initialShadow.blur).toBeCloseTo(ratio, 2);
             const expectedGap = before.gap * (radii.at(-1)! / radii[0]!);
             for (const frame of [held, final]) {
                 expect(Math.abs(frame.gap - expectedGap)).toBeLessThan(0.1);

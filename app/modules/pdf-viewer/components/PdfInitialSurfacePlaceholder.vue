@@ -5,7 +5,7 @@
         data-evb-initial-visual-placeholder="true"
     >
         <div
-            class="pdf-initial-surface-placeholder__page-shell"
+            class="pdf-initial-surface-placeholder__page-shell document-page-shadow"
             :class="{ 'pdf-initial-surface-placeholder__page-shell--measured': pageStyle != null }"
             :style="pageStyle ?? undefined"
         />
@@ -40,7 +40,6 @@ defineProps<{ pageStyle?: StyleValue | null }>();
     overflow: hidden;
     border-radius: var(--app-pdf-page-radius);
     background: var(--app-pdf-page-bg);
-    box-shadow: var(--app-pdf-page-shadow);
 }
 
 .pdf-initial-surface-placeholder__page-shell--measured {

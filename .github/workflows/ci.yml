@@ -103,6 +103,7 @@ jobs:
     outputs:
       selected: ${{ steps.classify.outputs.selected }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      desktop_only: ${{ steps.classify.outputs.desktop_only }}
       verified_tree: ${{ steps.classify.outputs.verified_tree }}
       wasm_cache_hit: ${{ steps.classify.outputs.wasm_cache_hit }}
       wasm_cache_key: ${{ steps.wasm_cache_lookup.outputs.cache-primary-key }}
@@ -905,6 +906,81 @@ jobs:
 
       - name: Scan-cleanup catastrophe baseline
         run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
+
+  # The native desktop client, EVB Viewer Next (desktop/, docs/gpui-migration.md).
+  # Its own Cargo workspace and toolchain: run Cargo from desktop/ so rustup and
+  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. Release builds for
+  # every supported target come from the one committed lockfile.
+  desktop_native:
+    name: Desktop Native (${{ matrix.target }})
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: changed_areas
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: ${{ matrix.target }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            desktop
+
+      - name: Install Linux build libraries
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install the desktop toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add llvm-tools
+          rustup target add "$TARGET"
+
+      - name: Restore Rust dependency cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --target "$TARGET"
+
+      - name: Release build
+        run: cargo build --locked --release --target "$TARGET"
+
+      - name: Build report
+        run: node scripts/build-report.mjs --target "$TARGET"
 
   # The one desktop production build of a run: the strict build, held to the
   # warning allowlist, of the renderer the packaged app loads, the Nitro server
@@ -1816,6 +1892,7 @@ jobs:
       - unit_app
       - unit
       - rust
+      - desktop_native
       - scan_cleanup_catastrophe
       - strict_build
       - native_pdf_integration

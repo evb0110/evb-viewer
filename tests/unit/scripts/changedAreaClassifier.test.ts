@@ -31,6 +31,7 @@ const lanesModulePath = resolve(process.cwd(), 'scripts/electron-e2e-lanes.mjs')
 
 interface IChangedAreaSelection {
     browser_specs: string[];
+    desktopOnly?: boolean;
     docsOnly: boolean;
     fallback_reasons: { file: string | null; pattern: string; selected: string }[];
     lanes: string[];
@@ -447,6 +448,41 @@ describe('changed-area classifier', () => {
             });
         }
         expect(selectLocalPrelandChecks(files)).toMatchObject({ unit_projects: [], needs_wasm: false });
+    });
+
+    it('runs only desktop_native for a desktop/-only change and adds it to a mixed change', () => {
+        const pr = { event: 'pull_request' };
+        const desktopFiles = [
+            'desktop/src/main.rs',
+            'desktop/Cargo.toml',
+            'desktop/Cargo.lock',
+            'desktop/rust-toolchain.toml',
+            'desktop/README.md',
+        ];
+        expect(classifyChangedFiles(desktopFiles, pr)).toMatchObject({
+            selected: ['publication_policy', 'desktop_native'],
+            desktopOnly: true,
+            docsOnly: false,
+            browser_specs: [],
+            lanes: [],
+            rust_shards: [],
+            packaged_smoke: false,
+        });
+        expect(selectLocalPrelandChecks(desktopFiles).commands).toEqual([
+            'cd desktop && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked',
+        ]);
+
+        const mixed = classifyChangedFiles(['desktop/src/main.rs', 'app/app.vue'], pr);
+        expect(mixed.desktopOnly).toBeUndefined();
+        expect(mixed.selected).toEqual([...BROWSER_AND_ELECTRON_JOBS.toSpliced(BASE_JOBS.length, 0, 'desktop_native')]);
+        expect(mixed.lanes).toEqual(ALL_LANES);
+        expect(classifyChangedFiles(['app/app.vue'], pr).selected).not.toContain('desktop_native');
+
+        // desktop/ Cargo files share no graph with native/, so they keep scoped Rust tests.
+        expect(classifyChangedFiles(['desktop/Cargo.lock', 'native/pdf-search/src/lib.rs'], RUST_PR)).toMatchObject({
+            rust_crates: ['evb-pdf-search'],
+            selected: expect.arrayContaining(['rust', 'desktop_native']),
+        });
     });
 
     it('runs lint and unit for the lint plugin and desktop gates for the desktop WASM manifest', () => {
@@ -1227,6 +1263,7 @@ describe('changed-area classifier', () => {
                     outputs: {
                         selected: JSON.stringify(selection.selected),
                         docs_only: JSON.stringify(selection.docsOnly),
+                        desktop_only: JSON.stringify(selection.desktopOnly ?? false),
                         verified_tree: JSON.stringify(selection.verifiedTree),
                         wasm_cache_hit: JSON.stringify(wasmCacheHit),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
@@ -1559,6 +1596,8 @@ describe('changed-area classifier', () => {
             { event: 'pull_request', files: ['native/pdf-search/src/lib.rs'] },
             { event: 'pull_request', files: ['native/scan-cleanup/src/lib.rs'] },
             { event: 'push', files: ['docs/testing.md'] },
+            { event: 'pull_request', files: ['desktop/src/main.rs', 'desktop/Cargo.lock'] },
+            { event: 'pull_request', files: ['desktop/src/main.rs', 'app/app.vue'] },
             { event: 'push', files: [], verifiedTree: true },
             { event: 'push', files: ['native/pdf-search/src/lib.rs'], verifiedTree: true },
             { event: 'workflow_dispatch', files: [] },
@@ -1573,6 +1612,21 @@ describe('changed-area classifier', () => {
 
             const mixedNeeds = makeNeeds(['app/app.vue']);
             mixedNeeds.changed_areas.outputs.docs_only = 'true';
+            expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
+        });
+
+        it('requires desktop_native and the desktop-only decision before accepting a desktop-only selection', () => {
+            const needs = makeNeeds(['desktop/src/main.rs']);
+            expect(needs.changed_areas.outputs.desktop_only).toBe('true');
+            needs.desktop_native = { result: 'failure' };
+            expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('desktop_native: failure');
+
+            const undeclared = makeNeeds(['desktop/src/main.rs']);
+            undeclared.changed_areas.outputs.desktop_only = 'false';
+            expect(() => requireWorkflowGates(undeclared, 'pull_request')).toThrow('Incomplete changed-area job selection');
+
+            const mixedNeeds = makeNeeds(['desktop/src/main.rs', 'app/app.vue']);
+            mixedNeeds.changed_areas.outputs.desktop_only = 'true';
             expect(() => requireWorkflowGates(mixedNeeds, 'pull_request')).toThrow('Incomplete changed-area job selection');
         });
 
@@ -1996,6 +2050,7 @@ describe('changed-area classifier', () => {
             expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
                 `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS.filter((job) => job !== 'android_build'))}`,
                 'docs_only=false',
+                'desktop_only=false',
                 'verified_tree=false',
                 'wasm_cache_hit=false',
                 `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(['e2e-smoke']))}`,

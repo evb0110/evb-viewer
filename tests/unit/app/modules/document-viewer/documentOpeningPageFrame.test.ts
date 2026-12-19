@@ -103,6 +103,7 @@ describe('documentOpeningPageFrame', () => {
         expect(createAuthority(surface).prepareOpeningPageFrame(generation)).toBe(true);
         // The page's middle at the viewport's middle: 800 / 2 - 1280 / 2.
         expect(surface.snapshot.value.openingPageFrame?.style).toEqual({
+            '--scale-factor': '1.6',
             width: '960px',
             height: '1280px',
             top: '-240px',
@@ -257,6 +258,7 @@ describe('documentOpeningPageFrame', () => {
 
         expect(createAuthority(surface).prepareOpeningPageFrame(generation)).toBe(true);
         expect(surface.snapshot.value.openingPageFrame?.style).toEqual({
+            '--scale-factor': '1.2',
             width: '720px',
             height: '960px',
         });
@@ -703,6 +705,7 @@ describe('documentOpeningPageFrame', () => {
         expect(fitHeightSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(expectedEqualizedPage3Scale, 6);
         expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.width ?? '')).toBeCloseTo(1130, 6);
         expect(fitHeightAuthority.shell.value?.style.height).toBe('800px');
+        expect(Number(fitHeightAuthority.shell.value?.style['--scale-factor'])).toBeCloseTo(800 / 906, 6);
 
         // Opening wheel zoom starts from box scale 1 (not render scale 2) on a 300pt page equalized to 600px.
         const wheelSurface = createDocumentOpenSurfaceSession();

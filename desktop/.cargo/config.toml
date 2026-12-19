@@ -1,0 +1,3 @@
+# A self-contained Windows executable: no Visual C++ runtime on the target.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
