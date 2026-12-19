@@ -30,6 +30,10 @@ const SLOW_PAGE_MARGIN_FRACTION = 1 / 12;
 const MAX_REGIONS = 10;
 // A detail raster is made only where it is clearly sharper than the page.
 const MIN_DENSITY_GAIN = 1 / 0.9;
+// Unclamped pages below 4 MP paint fast in a single whole-page pass; running a
+// high-priority detail strip for an edge sliver would pre-empt primary pages
+// and decode the page twice.
+const DETAIL_FIRST_MIN_PAGE_PIXELS = 4 * 1024 * 1024;
 
 type TCanvasRenderer = ReturnType<typeof usePdfCanvasRenderer>;
 type TPreparedCanvas = NonNullable<Awaited<ReturnType<TCanvasRenderer['prepareCanvasRender']>>>;
@@ -636,7 +640,7 @@ export function createPdfDetailRaster(options: {
             const fullPixels = Math.min(pageDevicePixels, options.settledMaxCanvasPixels);
             if (
                 (previous && previous.width >= pageGrid.pixelWidth && previous.height >= pageGrid.pixelHeight) ||
-                (visiblePixels > fullPixels * 0.6 && pageDevicePixels <= fullPixels) ||
+                (pageDevicePixels <= fullPixels && (visiblePixels > fullPixels * 0.6 || pageDevicePixels < DETAIL_FIRST_MIN_PAGE_PIXELS)) ||
                 (sourceMaxPixels !== null && sourceMaxPixels <= fullPixels)
             ) {
                 return 'keep';

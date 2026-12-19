@@ -1036,7 +1036,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     documentRevision: options.documentRevisionToken?.value == null ? null : String(options.documentRevisionToken.value),
                 },
                 leasePage,
-                maxConcurrency: Math.min(2, getPerformanceProfile().concurrentPdfRenders),
+                maxConcurrency: Math.min(3, getPerformanceProfile().concurrentPdfRenders),
             });
             if (!preservePageMetrics && loadOptions?.preservePageMetrics === true && !(nativeGeometry && isNativeGeometryCurrent())) {
                 pageMetrics.value = [];

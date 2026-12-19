@@ -1,6 +1,10 @@
 import type { TBrowserPdfTileWorkerMessage } from '@app/platform/browser-api/browserPdfTile.worker';
 import { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
-import { BrowserWorkerClient, BrowserWorkerRequestOwner } from '@app/platform/browser-api/browserWorkerClient';
+import {
+    BrowserWorkerClient,
+    BrowserWorkerRequestOwner,
+    resolveInteractiveWorkerPoolSize,
+} from '@app/platform/browser-api/browserWorkerClient';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { getErrorMessage } from '@app/utils/error';
 import { assertNever } from '@contracts/assertNever';
@@ -109,7 +113,7 @@ function getTileWorkerOwner() {
                     createError: (event) =>
                         new BrowserPageOpsWorkerUnavailableError(event.message || 'The browser PDF tile worker stopped'),
                 }),
-            1,
+            resolveInteractiveWorkerPoolSize(3),
         );
     }
     return tileWorkerOwner;
@@ -135,54 +139,58 @@ export async function renderPdfPageTileInWorker(
     };
     options.signal?.addEventListener('abort', onAbort, { once: true });
     try {
-        return await owner.run(requestId, (client, isAdmitted) => {
-            if (!isAdmitted() || options.signal?.aborted) {
-                return Promise.reject(createAbortError(options.signal?.reason));
-            }
-            let worker: Worker;
-            try {
-                worker = client.getWorker();
-            } catch (error) {
-                return Promise.reject(
-                    error instanceof BrowserPageOpsWorkerUnavailableError
-                        ? error
-                        : new BrowserPageOpsWorkerUnavailableError(
-                              `Could not start the browser PDF tile worker: ${getErrorMessage(error)}`,
-                          ),
-                );
-            }
-            const retain = options.retain
-                ? {
-                      key: options.retain.key,
-                      ...(options.retain.id === undefined ? {} : { id: options.retain.id }),
-                  }
-                : undefined;
-            const message: TBrowserPdfTileWorkerMessage = {
-                type: 'render',
-                requestId,
-                request,
-                ...(options.slice === undefined ? {} : { slice: options.slice }),
-                ...(retain === undefined ? {} : { retain }),
-            };
-            return new Promise<TBrowserPdfTileWorkerOutcome>((resolve, reject) => {
-                client.registerPendingRequest(
-                    requestId,
-                    { resolve, reject },
-                    () => new BrowserPageOpsWorkerUnavailableError('The browser PDF tile worker timed out'),
-                );
+        return await owner.run(
+            requestId,
+            (client, isAdmitted) => {
+                if (!isAdmitted() || options.signal?.aborted) {
+                    return Promise.reject(createAbortError(options.signal?.reason));
+                }
+                let worker: Worker;
                 try {
-                    worker.postMessage(message);
+                    worker = client.getWorker();
                 } catch (error) {
-                    client.cancelPendingRequest(
-                        requestId,
-                        new BrowserPageOpsWorkerUnavailableError(
-                            `Could not post to the browser PDF tile worker: ${getErrorMessage(error)}`,
-                        ),
-                        { resetWorker: true },
+                    return Promise.reject(
+                        error instanceof BrowserPageOpsWorkerUnavailableError
+                            ? error
+                            : new BrowserPageOpsWorkerUnavailableError(
+                                  `Could not start the browser PDF tile worker: ${getErrorMessage(error)}`,
+                              ),
                     );
                 }
-            });
-        });
+                const retain = options.retain
+                    ? {
+                          key: options.retain.key,
+                          ...(options.retain.id === undefined ? {} : { id: options.retain.id }),
+                      }
+                    : undefined;
+                const message: TBrowserPdfTileWorkerMessage = {
+                    type: 'render',
+                    requestId,
+                    request,
+                    ...(options.slice === undefined ? {} : { slice: options.slice }),
+                    ...(retain === undefined ? {} : { retain }),
+                };
+                return new Promise<TBrowserPdfTileWorkerOutcome>((resolve, reject) => {
+                    client.registerPendingRequest(
+                        requestId,
+                        { resolve, reject },
+                        () => new BrowserPageOpsWorkerUnavailableError('The browser PDF tile worker timed out'),
+                    );
+                    try {
+                        worker.postMessage(message);
+                    } catch (error) {
+                        client.cancelPendingRequest(
+                            requestId,
+                            new BrowserPageOpsWorkerUnavailableError(
+                                `Could not post to the browser PDF tile worker: ${getErrorMessage(error)}`,
+                            ),
+                            { resetWorker: true },
+                        );
+                    }
+                });
+            },
+            options.retain ? { affinityKey: options.retain.key } : {},
+        );
     } finally {
         options.signal?.removeEventListener('abort', onAbort);
     }

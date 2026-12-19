@@ -613,7 +613,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             }),
         );
 
-        await expect(capability.readPdfPageLabelRanges(workingRef)).resolves.toEqual([
+        expect(await capability.readPdfPageLabelRanges(workingRef)).toEqual([
             {
                 startPage: 1,
                 style: 'r',
@@ -628,6 +628,32 @@ describe('createBrowserDocumentsFileCapability', () => {
             },
         ]);
         expectEngineJobCall({ kind: 'pdf-operation', options: { operation: 'readCatalog' } }, [expect.any(Blob)]);
+    });
+
+    it('deduplicates concurrent readCatalog calls for the same document revision', async () => {
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
+        const workingRef = await browserDocumentStore.createStoredDocument('concurrent-catalog.pdf', await createPdfBytes(), {
+            ...PDF_SOURCE_OPTIONS,
+            kind: 'working',
+        });
+        const gate = Promise.withResolvers<unknown>();
+        engineRun.mockImplementationOnce(() => gate.promise);
+
+        const labelsPromise = capability.readPdfPageLabelRanges(workingRef);
+        const openingPagePromise = capability.readPdfOpeningPage(workingRef);
+        await vi.waitFor(() => expect(engineRun).toHaveBeenCalledTimes(1));
+
+        gate.resolve(
+            pdfOpResult({
+                bookmarks: [],
+                pageLabels: [{ pageIndex: 0, style: 'D' }],
+                openingPageIndex: 2,
+            }),
+        );
+
+        await expect(labelsPromise).resolves.toEqual([{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }]);
+        await expect(openingPagePromise).resolves.toBe(3);
+        expect(engineRun).toHaveBeenCalledTimes(1);
     });
 
     // PDFs are merged by range and have no such budget.

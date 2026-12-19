@@ -414,6 +414,83 @@ describe('resolvePdfDetailArea', () => {
         expect(setDemand).toHaveBeenCalledTimes(2);
         expect(setDemand.mock.calls[1]?.[0].input).toEqual([]);
     });
+
+    it('skips detail-first pre-emption for small unclamped edge-sliver pages while keeping it for large sheets', () => {
+        const viewerContainer = document.createElement('div');
+        Object.defineProperties(viewerContainer, {
+            clientLeft: { value: 0 },
+            clientTop: { value: 0 },
+            clientWidth: { value: 390 },
+            clientHeight: { value: 844 },
+            getBoundingClientRect: {
+                value: () => ({ left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }),
+            },
+        });
+        const pageContainer = document.createElement('div');
+        const pageCanvas = document.createElement('div');
+        pageCanvas.className = 'page_canvas';
+        const detailHost = document.createElement('div');
+        pageContainer.append(pageCanvas, detailHost);
+        viewerContainer.append(pageContainer);
+        document.body.append(viewerContainer);
+
+        const setDemand = vi.fn();
+        const scheduler: IPdfPageRasterScheduler = {
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-1' },
+            setDemand,
+            request: vi.fn(),
+            invalidate: vi.fn(),
+            cancelSource: vi.fn(async () => {}),
+            releaseSource: vi.fn(async () => {}),
+            snapshot: vi.fn(),
+            dispose: vi.fn(async () => {}),
+        };
+        const pageNumber = requirePageNumber(4, 10);
+        const pageResources = createPdfPageResources();
+        let rect = { left: 0, top: 760, right: 390, bottom: 1038, width: 390, height: 278 };
+        Object.defineProperty(pageContainer, 'getBoundingClientRect', {
+            value: () => rect,
+        });
+
+        const detail = createPdfDetailRaster({
+            sourceId: 'detail-sliver-test',
+            budgetPixels: 16_777_216,
+            settledMaxCanvasPixels: 33_554_432,
+            maxCanvasDimension: 4_096,
+            canvasRenderer: cast<ReturnType<typeof usePdfCanvasRenderer>>({
+                cleanupCanvasRenderResult: vi.fn(),
+                prepareCanvasRender: vi.fn(),
+            }),
+            pageResources,
+            viewerContainer: ref(viewerContainer),
+            isActive: ref(true),
+            getScheduler: () => scheduler,
+            getDocument: () => ({ id: 'doc' }),
+            getAnnotationSignature: () => '',
+            canPaintFirst: () => true,
+            onPresented: vi.fn(),
+            getMountedTarget: () => ({ container: pageContainer, detailHost }),
+            getScale: () => 0.5,
+            getOutputScale: () => 3,
+            getRotation: () => 0,
+            getHiddenAnnotationIds: () => new Set(),
+            getSourceMaxPixels: () => null,
+            isCommittedVisual: () => false,
+            canStartWork: () => true,
+            requestReconcileFrame: vi.fn(),
+        });
+
+        // A small 390x278 @ 3x (0.98 MP) edge sliver must not schedule a viewport-detail pre-empt pass.
+        detail.reconcile([pageNumber], true);
+        expect(setDemand).toHaveBeenCalledTimes(1);
+        expect(setDemand.mock.calls[0]?.[0].input).toEqual([]);
+
+        // A tall zoomed sheet (420x7000 @ 3x >> 4 MP) still schedules detail-first for its visible window.
+        rect = { left: 0, top: 0, right: 420, bottom: 7000, width: 420, height: 7000 };
+        detail.reconcile([pageNumber], true);
+        expect(setDemand).toHaveBeenCalledTimes(2);
+        expect(setDemand.mock.calls[1]?.[0].input).toHaveLength(1);
+    });
 });
 
 describe('coverage of the visible PDF page', () => {
