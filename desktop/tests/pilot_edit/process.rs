@@ -1,0 +1,137 @@
+//! Run with the pilot modules and the real evb-engine next to this test
+//! executable. Point PILOT_EDIT_DIR at a fresh directory for readback.py.
+use crate::{engine, layout::PageBox, pilot_edit::PilotEdit};
+use serde_json::{Value, json};
+use std::{env, fs, path::PathBuf};
+
+const NOTE: &str = "ܫܠܳܡܳܐ · שלום · café";
+
+#[test]
+fn saved_undo_and_redo() {
+    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let source = root.join("original.pdf");
+    let original = fs::read(&source).unwrap();
+    let page = PageBox {
+        view_box: [0., 0., 200., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let mut session = PilotEdit::new(source.clone());
+    session
+        .highlight(
+            0,
+            page,
+            &[
+                [20., 180., 100., 180., 20., 166., 100., 166.],
+                [20., 160., 130., 160., 20., 146., 130., 146.],
+            ],
+        )
+        .unwrap();
+    let rect = [10., 60., 190., 135.];
+    let draft = "ܫܠܳܡܳܐ 日本語".to_owned();
+    let refusal = session.free_text(0, page, rect, 14., &draft).unwrap_err();
+    assert!(refusal.message.contains("draft was kept"), "{refusal}");
+    assert!(refusal.message.contains("U+65E5"), "{refusal}");
+    assert_eq!(draft, "ܫܠܳܡܳܐ 日本語");
+    let preview = session.free_text(0, page, rect, 14., NOTE).unwrap();
+    fs::write(root.join("preview.pdf"), preview).unwrap();
+    assert!(session.save_copy(&source).is_err());
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    let mut previous = source.clone();
+    for (step, highlights, notes) in [
+        ("edit", 1, 1),
+        ("undo", 1, 0),
+        ("redo", 1, 1),
+        ("clear", 0, 0),
+        ("restore", 1, 1),
+    ] {
+        match step {
+            "undo" => assert!(session.undo()),
+            "redo" => assert!(session.redo()),
+            "clear" => assert!(session.undo() && session.undo()),
+            "restore" => assert!(session.redo() && session.redo()),
+            _ => {}
+        }
+        let before = fs::read(&previous).unwrap();
+        let output = root.join(format!("{step}.pdf"));
+        session.save_copy(&output).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(&previous).unwrap(), before);
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(&before) && bytes.len() > before.len());
+        let scratch = engine::Scratch::create().unwrap();
+        let reply = engine::run(
+            &[&output],
+            &scratch,
+            json!({
+                "kind": "pdf-operation", "options": {"operation": "parseAnnotationsToSink"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(reply.report["pageCount"], 2);
+        let mut entries = Vec::new();
+        for line in fs::read_to_string(reply.output.unwrap())
+            .unwrap()
+            .lines()
+            .skip(1)
+        {
+            let chunk: Value = serde_json::from_str(line).unwrap();
+            entries.extend(chunk["entries"].as_array().unwrap().iter().cloned());
+        }
+        assert_eq!(
+            entries.iter().filter(|e| e["kind"] == "highlight").count(),
+            highlights
+        );
+        let boxes: Vec<_> = entries.iter().filter(|e| e["kind"] == "text-box").collect();
+        assert_eq!(boxes.len(), notes);
+        for entry in boxes {
+            assert_eq!(entry["text"], NOTE);
+        }
+        println!(
+            "{step}: {} bytes, {highlights} highlight, {notes} FreeText",
+            bytes.len()
+        );
+        previous = output;
+    }
+    let unchanged = root.join("unchanged.pdf");
+    assert_eq!(session.save_copy(&unchanged).unwrap_err().code, "unchanged");
+    assert!(!unchanged.exists());
+}
+
+fn page() -> PageBox {
+    PageBox {
+        view_box: [10., 20., 210., 120.],
+        rotation: 0,
+        user_unit: 2.,
+    }
+}
+
+#[test]
+fn refused_drafts_leave_history_and_redo_intact() {
+    let mut session = PilotEdit::new("unused.pdf".into());
+    let rect = [10., 20., 100., 70.];
+    session
+        .free_text(0, page(), rect, 12., "ܫܠܳܡܳܐ · שלום · café")
+        .unwrap();
+    assert!(session.undo());
+    for (input, code) in [
+        ("にほんご", "306B"),
+        ("日本語", "65E5"),
+        ("a\0b", "0000"),
+        ("ܫܠܳܡܳܐ🦀", "1F980"),
+    ] {
+        let draft = input.to_owned();
+        let err = session.free_text(0, page(), rect, 12., &draft).unwrap_err();
+        assert!(err.message.contains("draft was kept"), "{err}");
+        assert!(err.message.contains(&format!("U+{code}")), "{err}");
+        assert_eq!(draft, input);
+        assert!(!session.undo());
+    }
+    assert!(session.redo());
+    assert!(session.undo());
+    session
+        .highlight(0, page(), &[[30., 100., 110., 100., 30., 90., 110., 90.]])
+        .unwrap();
+    assert!(!session.redo());
+}
