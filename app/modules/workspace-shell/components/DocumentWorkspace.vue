@@ -477,7 +477,7 @@ provide(immersiveScrollSampleKey, immersiveChrome.sample);
 const showCompactPageChip = computed(() => {
     const mode = compactMode.activeMode.value;
     return (
-        file.hasPdf.value &&
+        presentation.toolbarHasPdf.value &&
         totalPages.value > 0 &&
         !documentContext.isOpeningDocument.value &&
         (!compactReview.value || compactReviewPane.value === 'page') &&

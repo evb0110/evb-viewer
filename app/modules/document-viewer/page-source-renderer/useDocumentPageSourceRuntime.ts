@@ -818,7 +818,6 @@ export const useDocumentPageSourceRuntime = (options: {
             bufferPages: renderDemand.value.bufferPages,
             concurrency: renderConcurrency,
             currentPage: navigationTargetPage.value ?? currentPage.value,
-            guardRadius: DOCUMENT_SOURCE_CONTINUOUS_MOUNT_RADIUS,
             inFlightPages,
             mountedPages: mountedPages.value,
             needsRender: needsPageRender,

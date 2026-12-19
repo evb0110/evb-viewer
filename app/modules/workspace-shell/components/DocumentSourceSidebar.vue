@@ -15,7 +15,7 @@
                 :source="source"
                 :current-page="currentPage"
                 :defer-slot-shape-sampling="documentOpening"
-                :is-active="isActive && activeTab === 'thumbnails'"
+                :is-active="isActive && isOpen && activeTab === 'thumbnails'"
                 :is-resizing="isResizing"
                 @go-to-page="forwardThumbnailActivation"
             />
@@ -81,12 +81,14 @@ import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumb
 import DocumentSidebarPagesPanel from '@app/components/document-viewer/DocumentSidebarPagesPanel.vue';
 
 const { t } = useTypedI18n();
-const { source, currentPage, documentOpening, isActive, searchSession, isResizing, searchFocusRequest, activeTab, availableTabs } =
+const { source, currentPage, documentOpening, isActive, isOpen, searchSession, isResizing, searchFocusRequest, activeTab, availableTabs } =
     defineProps<{
         source: IDocumentPageSource | null;
         currentPage: number;
         documentOpening?: boolean;
         isActive?: boolean;
+        /** Whether the sidebar is shown; a closed rail renders no thumbnails. */
+        isOpen?: boolean;
         searchSession: IDocumentSearchSession;
         isResizing?: boolean;
         searchFocusRequest?: number;
