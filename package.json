@@ -80,6 +80,7 @@
     "diag:pdf-skeleton-navigation": "pnpm run build:electron && pnpm exec tsx scripts/diagnostics/runPdfSkeletonNavigationDiagnostics.ts",
     "diag:pdf-facing-continuous": "pnpm run build:electron && pnpm exec tsx scripts/diagnostics/pdfFacingContinuousRegression.ts",
     "diag:pdf-open": "pnpm run build:electron && pnpm exec tsx scripts/diagnostics/runPdfOpenDiagnostics.ts",
+    "diag:desktop-baseline": "pnpm exec tsx scripts/diagnostics/desktopBaseline.ts",
     "diag:pdf-tabs": "pnpm exec tsx scripts/diagnostics/pdfTabPressure.ts",
     "diag:scan-cleanup-corpus-verify": "pnpm run build:fixture-codec && node scripts/diagnostics/scan-cleanup-corpus-verify.mjs",
     "diag:scan-cleanup-preview-harness": "node scripts/diagnostics/scan-cleanup-preview-harness.mjs",
