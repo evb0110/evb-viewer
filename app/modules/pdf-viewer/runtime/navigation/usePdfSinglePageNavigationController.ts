@@ -10,6 +10,7 @@ import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/engine/p
 import {
     createPdfViewportGeometryFromLayout,
     readArrivedViewportClientSize,
+    readDocumentNavigationTopInset,
     resolveAnchorFromScroll,
     resolvePageIndicatorFromScroll,
     resolveRetainedAnchorFromScroll,
@@ -248,6 +249,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 ...viewportSize,
                 paddingInline: options.scaledMargin.value,
                 paddingBlockStart,
+                navigationTopInset: readDocumentNavigationTopInset(container),
             },
             geometryRevision,
             options.getPhysicalScrollOrigin(),

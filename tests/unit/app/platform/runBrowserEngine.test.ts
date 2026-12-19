@@ -520,4 +520,193 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
         // Keep parentLoadWasm referenced so module cache stays live during the assertions.
         expect(typeof parentLoadWasm.handlePrecompiledWasmModuleMessage).toBe('function');
     });
+
+    it('reuses a warm engine worker and WASM instance across read-only viewer PDF operations, disposing on abort, non-viewer jobs, and idle TTL', async () => {
+        vi.useFakeTimers();
+        const EMPTY_WASM = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        let wasmInstantiations = 0;
+        let callIndex = 0;
+        const encodeResult = () =>
+            new TextEncoder().encode(
+                JSON.stringify({
+                    type: 'result',
+                    result: {
+                        output: null,
+                        kind: 'pdf-operation',
+                        report: { pageCount: 1, bytes: 0, appended: false, data: { callIndex } },
+                    },
+                }),
+            );
+        const toolExports = {
+            memory,
+            evb_wasm_request_allocation_abi_version: () => WASM_REQUEST_ALLOCATION_ABI_VERSION,
+            evb_engine_alloc: (_byteLength: number) => 16,
+            evb_engine_free: (_pointer: number, _byteLength: number) => undefined,
+            evb_engine_run: (_pointer: number, _byteLength: number) => {
+                callIndex += 1;
+                const payload = encodeResult();
+                new Uint8Array(memory.buffer, 128, payload.byteLength).set(payload);
+                return 0;
+            },
+            evb_engine_output_ptr: () => 128,
+            evb_engine_output_len: () => encodeResult().byteLength,
+            evb_engine_error_ptr: () => 0,
+            evb_engine_error_len: () => 0,
+        } as unknown as WebAssembly.Exports;
+
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
+        vi.stubGlobal('FileReaderSync', class {});
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response(EMPTY_WASM, { headers: { 'content-type': 'application/wasm' } })),
+        );
+        const realCompile = WebAssembly.compile.bind(WebAssembly);
+        vi.spyOn(WebAssembly, 'instantiateStreaming').mockImplementation((async (response: Response) => {
+            wasmInstantiations += 1;
+            const module = await realCompile(await response.arrayBuffer());
+            return { module, instance: { exports: toolExports } as unknown as WebAssembly.Instance };
+        }) as unknown as typeof WebAssembly.instantiateStreaming);
+        vi.spyOn(WebAssembly, 'instantiate').mockImplementation((async (source: WebAssembly.Module | BufferSource) => {
+            wasmInstantiations += 1;
+            if (source instanceof WebAssembly.Module) {
+                return { exports: toolExports } as unknown as WebAssembly.Instance;
+            }
+            const module = await realCompile(source);
+            return { module, instance: { exports: toolExports } as unknown as WebAssembly.Instance };
+        }) as unknown as typeof WebAssembly.instantiate);
+        vi.doMock('@app/platform/androidShell', () => ({ isInstalledAndroidApp: () => false }));
+        vi.doMock('@app/platform/browser-api/warmBrowserPdfOpenEngines', () => ({
+            stopPrefetchingBrowserPdfOpenEngines: () => undefined,
+        }));
+        vi.doMock('@app/platform/browser/browserWasmAssets', () => ({
+            browserWasmPath: (name: string) => `/wasm/by-content/pool-test/${name}`,
+        }));
+
+        const { runBrowserEngine } = await import('@app/platform/browser-api/runBrowserEngine');
+
+        const workerLogs: Array<{ terminated: boolean; posts: number }> = [];
+        let holdNextWorkerReply = false;
+        let releaseHeldReply: (() => void) | null = null;
+
+        class PooledEngineWorker {
+            public onmessage: ((event: MessageEvent) => void) | null = null;
+            public onerror: ((event: ErrorEvent) => void) | null = null;
+            public onmessageerror: (() => void) | null = null;
+            private terminated = false;
+            private listener: ((event: MessageEvent) => void) | null = null;
+            private readonly inbox: unknown[] = [];
+            private readonly log: (typeof workerLogs)[number];
+
+            public constructor() {
+                this.log = { terminated: false, posts: 0 };
+                workerLogs.push(this.log);
+                const workerSelf = {
+                    crossOriginIsolated: false,
+                    location: { href: 'https://viewer.test/_nuxt/engine.worker.js' },
+                    addEventListener: (type: string, fn: (event: MessageEvent) => void) => {
+                        if (type === 'message') {
+                            this.listener = fn;
+                        }
+                    },
+                    postMessage: (data: unknown) => {
+                        const deliver = () => {
+                            if (!this.terminated) {
+                                this.onmessage?.({ data } as MessageEvent);
+                            }
+                        };
+                        if (holdNextWorkerReply) {
+                            holdNextWorkerReply = false;
+                            releaseHeldReply = deliver;
+                            return;
+                        }
+                        queueMicrotask(deliver);
+                    },
+                };
+                void (async () => {
+                    vi.resetModules();
+                    vi.stubGlobal('self', workerSelf);
+                    await import('@app/platform/browser-api/engine.worker');
+                    for (const queued of this.inbox.splice(0)) {
+                        if (!this.terminated) {
+                            this.listener?.({ data: queued } as MessageEvent);
+                        }
+                    }
+                })();
+            }
+
+            public postMessage(data: unknown) {
+                this.log.posts += 1;
+                if (this.listener) {
+                    this.listener({ data } as MessageEvent);
+                } else {
+                    this.inbox.push(data);
+                }
+            }
+
+            public terminate() {
+                this.terminated = true;
+                this.log.terminated = true;
+            }
+        }
+
+        vi.stubGlobal('Worker', PooledEngineWorker);
+        try {
+            const pdf = new Blob(['%PDF-1.7']);
+            const first = await runBrowserEngine(
+                { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: { kind: 'page', pageNumber: 1 } } },
+                [pdf],
+            );
+            const second = await runBrowserEngine(
+                { kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [1], afterPage: 0 } },
+                [pdf],
+            );
+            const third = await runBrowserEngine(
+                { kind: 'pdf-operation', options: { operation: 'readViewerSlice', pages: [1], afterPage: 0, payload: {} } },
+                [pdf],
+            );
+            expect(first.report.data).toEqual({ callIndex: 1 });
+            expect(second.report.data).toEqual({ callIndex: 2 });
+            expect(third.report.data).toEqual({ callIndex: 3 });
+            // All three read-only viewer operations shared one worker and one WASM instantiation.
+            expect(workerLogs).toHaveLength(1);
+            expect(workerLogs[0]!.terminated).toBe(false);
+            expect(wasmInstantiations).toBe(1);
+
+            // An aborted viewer read terminates the pooled worker immediately.
+            holdNextWorkerReply = true;
+            const abortController = new AbortController();
+            const aborted = runBrowserEngine(
+                { kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [2], afterPage: 0 } },
+                [pdf],
+                { signal: abortController.signal },
+            );
+            await vi.waitFor(() => expect(releaseHeldReply).not.toBeNull());
+            const abortReason = new DOMException('Viewer read cancelled', 'AbortError');
+            abortController.abort(abortReason);
+            await expect(aborted).rejects.toBe(abortReason);
+            expect(workerLogs[0]!.terminated).toBe(true);
+            releaseHeldReply = null;
+
+            // The next viewer read spawns a fresh pooled worker, which then terminates after the idle TTL.
+            await runBrowserEngine({ kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [3], afterPage: 0 } }, [
+                pdf,
+            ]);
+            expect(workerLogs).toHaveLength(2);
+            expect(workerLogs[1]!.terminated).toBe(false);
+            vi.advanceTimersByTime(15_000);
+            expect(workerLogs[1]!.terminated).toBe(true);
+
+            // A non-poolable job disposes any idle pooled worker before running one-shot.
+            await runBrowserEngine({ kind: 'pdf-operation', options: { operation: 'readPageSizes' } }, [pdf]);
+            expect(workerLogs).toHaveLength(3);
+            expect(workerLogs[2]!.terminated).toBe(false);
+            await runBrowserEngine({ kind: 'pdf-operation', options: { operation: 'textBoxAppearance' } }, [pdf]);
+            expect(workerLogs[2]!.terminated).toBe(true);
+            expect(workerLogs).toHaveLength(4);
+            expect(workerLogs[3]!.terminated).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

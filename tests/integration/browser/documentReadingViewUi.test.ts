@@ -2385,3 +2385,114 @@ it.each([
         }
     },
 );
+
+it(
+    'keeps compact jump-to-page pinned across soft-keyboard height resize and reuses the warm engine worker',
+    { timeout: 60_000 },
+    async () => {
+        const context = await lifecycle.browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+        try {
+            const page = await context.newPage();
+            await page.addInitScript(() => {
+                const state = { engineWorkerSpawns: 0 };
+                Reflect.set(window, '__engineWorkerStats', state);
+                const NativeWorker = window.Worker;
+                window.Worker = new Proxy(NativeWorker, {
+                    construct(Target, args) {
+                        const workerUrl = String(args[0]);
+                        const workerName = typeof args[1] === 'object' && args[1] !== null ? Reflect.get(args[1], 'name') : undefined;
+                        if (workerUrl.includes('engine.worker') || workerName === 'Document engine') {
+                            state.engineWorkerSpawns += 1;
+                        }
+                        return Reflect.construct(Target, args);
+                    },
+                });
+            });
+            const pdf = await PDFDocument.create();
+            for (let i = 1; i <= 20; i += 1) {
+                pdf.addPage([612, 792]).drawText(`Compact keyboard jump fixture page ${i}`, { x: 48, y: 720, size: 18 });
+            }
+            await openPdfFromChooser(
+                page,
+                {
+                    name: 'compact-keyboard-jump.pdf',
+                    mimeType: 'application/pdf',
+                    buffer: Buffer.from(await pdf.save()),
+                },
+                lifecycle.origin,
+            );
+            await settleActiveOpen(page);
+
+            const chip = page.getByRole('button', { name: 'Jump to page' });
+            const reader = page.locator('[data-document-viewer-chassis-viewport]').first();
+            const spawnsBeforeJump = await page.evaluate(
+                () => (Reflect.get(window, '__engineWorkerStats') as { engineWorkerSpawns: number }).engineWorkerSpawns,
+            );
+
+            await chip.click();
+            const jumpDialog = page.getByRole('dialog', { name: 'Jump to page' });
+            const pageInput = jumpDialog.getByRole('textbox', { name: 'Jump to page' });
+            await pageInput.fill('15');
+            // Simulate Android adjustResize soft keyboard shrinking the viewport while the dialog is open.
+            await page.setViewportSize({ width: 390, height: 500 });
+            await expect.poll(() => reader.evaluate((el) => el.clientHeight)).toBeLessThan(550);
+
+            // Submit jump while viewport height is compressed, then restore full height as keyboard dismisses.
+            await jumpDialog.getByRole('button', { name: 'Jump to page' }).click();
+            await page.setViewportSize({ width: 390, height: 844 });
+
+            await expect.poll(() => chip.textContent()).toContain('15 / 20');
+            await expect
+                .poll(
+                    () =>
+                        page
+                            .locator('.page_container[data-page="15"] canvas')
+                            .evaluateAll((canvases) => canvases.some((canvas) => (canvas as HTMLCanvasElement).width > 0)),
+                    { timeout: 15_000 },
+                )
+                .toBe(true);
+
+            // Sample settled placement right below the compact topbar, then confirm no delayed shift follows.
+            const measurePlacement = () =>
+                reader.evaluate((viewport) => {
+                    const topInset = Number.parseFloat(getComputedStyle(viewport).scrollPaddingBlockStart) || 0;
+                    const page14 = viewport.querySelector<HTMLElement>('.page_container[data-page="14"]');
+                    const page15 = viewport.querySelector<HTMLElement>('.page_container[data-page="15"]');
+                    const viewportRect = viewport.getBoundingClientRect();
+                    return {
+                        clientHeight: viewport.clientHeight,
+                        scrollTop: viewport.scrollTop,
+                        topInset,
+                        page14Bottom: page14 ? page14.getBoundingClientRect().bottom - viewportRect.top : null,
+                        page15Top: page15 ? page15.getBoundingClientRect().top - viewportRect.top : null,
+                    };
+                });
+
+            await expect.poll(async () => (await measurePlacement()).clientHeight).toBeGreaterThan(750);
+            const afterRender = await measurePlacement();
+            await page.waitForTimeout(450);
+            const settled = await measurePlacement();
+
+            expect(afterRender.topInset).toBeGreaterThan(0);
+            expect(settled.page15Top).not.toBeNull();
+            // No delayed upward snap after pages paint.
+            expect(Math.abs(settled.scrollTop - afterRender.scrollTop)).toBeLessThanOrEqual(1);
+            expect(Math.abs((settled.page15Top ?? 0) - (afterRender.page15Top ?? 0))).toBeLessThanOrEqual(1);
+            // Page 15 sits cleanly below the topbar inset (not pushed down by a scaled viewportYFraction),
+            // and page 14 stays tucked above the topbar bottom rather than sticking out below it.
+            expect(settled.page15Top!).toBeGreaterThanOrEqual(settled.topInset);
+            expect(settled.page15Top!).toBeLessThanOrEqual(settled.topInset + 32);
+            if (settled.page14Bottom !== null) {
+                expect(settled.page14Bottom).toBeLessThanOrEqual(settled.topInset + 1);
+            }
+
+            const spawnsAfterJump = await page.evaluate(
+                () => (Reflect.get(window, '__engineWorkerStats') as { engineWorkerSpawns: number }).engineWorkerSpawns,
+            );
+            // Jumping across cold pages reuses the warm engine worker instead of spawning per page/read.
+            expect(spawnsAfterJump - spawnsBeforeJump).toBe(0);
+        } finally {
+            await context.close();
+        }
+    },
+);

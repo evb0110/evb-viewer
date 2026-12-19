@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp, effectScope, h, nextTick, queuePostFlushCb, ref, shallowRef } from 'vue';
 import {
     buildPageLayoutMetrics,
+    createDocumentViewerRuntime,
     createPdfViewportGeometryFromLayout,
     getLayoutPageTop,
     resolveScrollForAnchor,
@@ -13,6 +14,7 @@ import {
     type IPdfSemanticAnchor,
 } from '@app/modules/document-viewer/public';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { createPdfOpenSurfaceViewportCallbacks } from '@app/modules/pdf-viewer/runtime/viewport/createPdfOpenSurfaceViewportCallbacks';
 import { usePdfSinglePageNavigationController } from '@app/modules/pdf-viewer/runtime/navigation/usePdfSinglePageNavigationController';
 import { getRequestAnchor } from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
 import { createTestPdfViewportWritePort } from '@tests/helpers/createTestPdfViewportWritePort';
@@ -724,6 +726,180 @@ describe('usePdfSinglePageNavigationController', () => {
         } finally {
             raster.resolve();
             view.dispose();
+        }
+    });
+
+    it('keeps a compact-topbar navigation pinned when viewport height grows mid-navigation (soft keyboard dismissal)', async () => {
+        const scope = effectScope();
+        const topInset = 90;
+        let clientHeight = 450;
+        const viewer = document.createElement('div');
+        viewer.style.paddingTop = `${topInset}px`;
+        viewer.style.scrollPaddingBlockStart = `${topInset}px`;
+        document.body.append(viewer);
+        Object.defineProperties(viewer, {
+            clientHeight: { get: () => clientHeight },
+            clientWidth: { value: 400 },
+            scrollHeight: { value: 10_000 },
+            scrollWidth: { value: 400 },
+            scrollLeft: {
+                value: 0,
+                writable: true,
+            },
+            scrollTop: {
+                value: 0,
+                writable: true,
+            },
+        });
+        const layout = buildPageLayoutMetrics({
+            pageMetrics: Array.from({ length: 6 }, () => ({
+                width: 380,
+                height: 600,
+            })),
+            totalPages: 6,
+            viewMode: 'single',
+            scale: 1,
+            gap: 20,
+            paddingTop: 20,
+            paddingBottom: 20,
+        });
+        if (!layout) {
+            throw new Error('Expected PDF layout metrics');
+        }
+        const pages = new Map<number, HTMLElement>();
+        for (let pageNumber = 1; pageNumber <= 6; pageNumber += 1) {
+            const page = document.createElement('div');
+            page.className = 'page_container';
+            page.dataset.page = String(pageNumber);
+            page.innerHTML = '<div class="page_canvas"><canvas width="380" height="600"></canvas></div>';
+            const pageTop = topInset + requireLayoutPageTop(layout, pageNumber - 1);
+            vi.spyOn(page, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, pageTop - viewer.scrollTop, 380, 600));
+            viewer.append(page);
+            pages.set(pageNumber, page);
+        }
+        vi.spyOn(viewer, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, 400, clientHeight));
+
+        const chassisAuthority = scope.run(() => createDocumentViewerRuntime(ref('pdf')));
+        if (!chassisAuthority) {
+            throw new Error('Expected chassis authority');
+        }
+        const generation = chassisAuthority.openSurface.begin(
+            {
+                documentId: 'browser://documents/test.pdf',
+                documentRevision: '1',
+            },
+            null,
+            1,
+        );
+        chassisAuthority.openSurface.metadataReady(6);
+        chassisAuthority.openSurface.commitGeometry(generation, {
+            width: 380,
+            height: 600,
+            margin: 20,
+        });
+        const openingFence = chassisAuthority.openSurface.createRenderFence({
+            generation,
+            documentRevision: '1',
+            renderVersion: 1,
+            requestId: 1,
+            pageNumber: 1,
+        })!;
+        chassisAuthority.openSurface.commitCanvas(openingFence);
+        chassisAuthority.openSurface.commitViewport({
+            generation,
+            documentRevision: '1',
+            viewportIntentId: openingFence.viewportIntentId,
+            documentGeometryRevision: 1,
+            interactionEpoch: 0,
+            pageNumber: 1,
+            left: 0,
+            top: 0,
+        });
+        chassisAuthority.openSurface.markReady(openingFence);
+        if (chassisAuthority.openSurface.navigationTicket.value) {
+            chassisAuthority.openSurface.reportNavigation(chassisAuthority.openSurface.navigationTicket.value, {
+                kind: 'arrived',
+                page: 1,
+            });
+        }
+
+        const freshPages = new Set([1]);
+        const raster = createDeferred();
+        const visibleRange = ref({ start: 1, end: 1 });
+        const viewportWrites = createTestPdfViewportWritePort();
+        const expectedPage4ScrollTop = requireLayoutPageTop(layout, 3) - 20;
+
+        try {
+            const controller = scope.run(() =>
+                usePdfSinglePageNavigationController({
+                    chassisAuthority,
+                    viewerContainer: ref(viewer),
+                    numPages: ref(6),
+                    currentPage: ref(1),
+                    scaledMargin: ref(20),
+                    viewMode: ref('single'),
+                    continuousScroll: ref(true),
+                    isLoading: ref(false),
+                    pdfDocument: shallowRef({ numPages: 6 } as IPdfDocument),
+                    updateVisibleRange: () => {
+                        visibleRange.value = { start: 4, end: 5 };
+                    },
+                    renderVisiblePages: async (range) => {
+                        await raster.promise;
+                        for (let pageNumber = range.start; pageNumber <= range.end; pageNumber += 1) {
+                            freshPages.add(pageNumber);
+                        }
+                        return true;
+                    },
+                    isPageFreshlyRenderedForNavigation: (pageNumber) => freshPages.has(pageNumber),
+                    visibleRange,
+                    viewportWritePort: viewportWrites.port,
+                    getPageLayoutMetrics: () => layout,
+                    getPhysicalScrollOrigin: () => 0,
+                    getDocumentRevision: () => 1,
+                    getGeometryRevision: () => 1,
+                    onPageVisualReady: (pageNumber) => {
+                        const fence = chassisAuthority.openSurface.createRenderFence({
+                            generation,
+                            documentRevision: '1',
+                            renderVersion: 1,
+                            requestId: pageNumber + 10,
+                            pageNumber,
+                        });
+                        if (fence) {
+                            chassisAuthority.openSurface.commitCanvas(fence);
+                            chassisAuthority.openSurface.markReady(fence);
+                        }
+                    },
+                    ...createPdfOpenSurfaceViewportCallbacks(chassisAuthority, () => undefined),
+                }),
+            );
+            if (!controller) {
+                throw new Error('Expected navigation controller');
+            }
+
+            // 1. Navigate to page 4 while the soft keyboard holds clientHeight at 450px.
+            const ticket = controller.scrollToPage(requirePageNumber(4));
+            expect(ticket).toBeTruthy();
+            await vi.waitFor(() => expect(controller.viewportAuthority.phase.value).toBe('awaiting-visual'));
+            expect(viewer.scrollTop).toBeCloseTo(expectedPage4ScrollTop, 1);
+
+            // 2. Soft keyboard dismisses: clientHeight grows from 450px to 850px and relayout refines the active navigation.
+            clientHeight = 850;
+            const receipt = await controller.relayout();
+            expect(receipt.outcome).toBe('placed');
+            // Page 4 must stay pinned right below the fixed topbar inset with zero downward drift.
+            expect(viewer.scrollTop).toBeCloseTo(expectedPage4ScrollTop, 1);
+
+            // 3. Visual rendering finishes and refineAfterVisual runs: no final upward snap.
+            raster.resolve();
+            await vi.waitFor(() => expect(controller.viewportAuthority.phase.value).toBe('settled'));
+            expect(viewer.scrollTop).toBeCloseTo(expectedPage4ScrollTop, 1);
+            expect(pages.get(4)!.getBoundingClientRect().top).toBeCloseTo(topInset + 20, 1);
+        } finally {
+            raster.resolve();
+            scope.stop();
+            viewer.remove();
         }
     });
 

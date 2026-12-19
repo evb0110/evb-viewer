@@ -22,6 +22,7 @@ export interface IEngineWorkerRequest {
     inputs: readonly Blob[];
     scratch: string;
     allowThreads?: boolean | undefined;
+    keepAlive?: boolean | undefined;
     output?: IEngineWorkerOutputStage | undefined;
 }
 
@@ -67,88 +68,103 @@ function createFiles(inputs: readonly Blob[]) {
         }
         position += bytes.byteLength;
     }
+    function sourceLen(index: number) {
+        return index === stageIndex && stage ? position : (get(index)?.size ?? -1);
+    }
+
+    function sourceRead(memory: () => WebAssembly.Memory, index: number, offset: number, ptr: number, len: number) {
+        const view = (p: number, l: number) => new Uint8Array(memory().buffer, p >>> 0, l >>> 0);
+        if (stage && index === stageIndex) {
+            const target = view(ptr, len);
+            return stage.read(target, { at: offset }) === target.byteLength ? 0 : -1;
+        }
+        const file = get(index);
+        if (!file || offset + len > file.size) {
+            return -1;
+        }
+        const target = view(ptr, len);
+        // Never materialize a second copy of a document in JS memory.
+        for (let at = 0; at < target.length; at += 1024 * 1024) {
+            const part = file.slice(offset + at, offset + Math.min(target.length, at + 1024 * 1024));
+            target.set(new Uint8Array(reader.readAsArrayBuffer(part)), at);
+        }
+        return 0;
+    }
+
+    function open(memory: () => WebAssembly.Memory, ptr: number, len: number, create: number) {
+        const view = (p: number, l: number) => new Uint8Array(memory().buffer, p >>> 0, l >>> 0);
+        const path = decoder.decode(view(ptr, len).slice());
+        if (!create) {
+            return handles.get(path) ?? -1;
+        }
+        const index = handles.get(path) ?? next++;
+        handles.set(path, index);
+        // Mode 2 starts an incremental revision from input zero.
+        const base = create === 2 ? inputs[0] : undefined;
+        if (stage && path.endsWith('/output')) {
+            stageIndex = index;
+            position = 0;
+            stage.truncate(0);
+            if (base) {
+                const chunk = 1024 * 1024;
+                for (let offset = 0; offset < base.size; offset += chunk) {
+                    writeStage(new Uint8Array(reader.readAsArrayBuffer(base.slice(offset, offset + chunk))));
+                }
+            }
+        } else {
+            files.set(index, base ? [base] : []);
+        }
+        return index;
+    }
+
+    function write(memory: () => WebAssembly.Memory, index: number, ptr: number, len: number) {
+        const view = (p: number, l: number) => new Uint8Array(memory().buffer, p >>> 0, l >>> 0);
+        if (index === stageIndex && stage) {
+            writeStage(view(ptr, len));
+            return 0;
+        }
+        const file = files.get(index);
+        if (!file) {
+            return -1;
+        }
+        file.push(new Blob([view(ptr, len).slice()]));
+        return 0;
+    }
+
+    function move(memory: () => WebAssembly.Memory, ptr: number, len: number, to: number, toLen: number) {
+        const view = (p: number, l: number) => new Uint8Array(memory().buffer, p >>> 0, l >>> 0);
+        const from = decoder.decode(view(ptr, len).slice());
+        const index = handles.get(from);
+        handles.delete(from);
+        if (toLen === 0) {
+            if (index !== undefined) {
+                files.delete(index);
+            }
+            return 0;
+        }
+        if (index === undefined) {
+            return -1;
+        }
+        const dest = decoder.decode(view(to, toLen).slice());
+        const previous = handles.get(dest);
+        if (previous !== undefined) {
+            files.delete(previous);
+        }
+        handles.set(dest, index);
+        return 0;
+    }
+
     function imports(memory: () => WebAssembly.Memory) {
-        const view = (ptr: number, len: number) => new Uint8Array(memory().buffer, ptr >>> 0, len >>> 0);
-        const name = (ptr: number, len: number) => decoder.decode(view(ptr, len).slice());
         return {
             env: { evb_now_ms: () => performance.now() },
             evb_host: {
                 evb_host_random_fill: (ptr: number, len: number) => fillCheckedWasmCryptoRandom(memory, ptr, len),
-                evb_host_source_len: (index: number) => (index === stageIndex && stage ? position : (get(index)?.size ?? -1)),
-                evb_host_source_read(index: number, offset: number, ptr: number, len: number) {
-                    if (stage && index === stageIndex) {
-                        const target = view(ptr, len);
-                        return stage.read(target, { at: offset }) === target.byteLength ? 0 : -1;
-                    }
-                    const file = get(index);
-                    if (!file || offset + len > file.size) {
-                        return -1;
-                    }
-                    const target = view(ptr, len);
-                    // Never materialize a second copy of a document in JS memory.
-                    for (let at = 0; at < target.length; at += 1024 * 1024) {
-                        const part = file.slice(offset + at, offset + Math.min(target.length, at + 1024 * 1024));
-                        target.set(new Uint8Array(reader.readAsArrayBuffer(part)), at);
-                    }
-                    return 0;
-                },
-                evb_host_open(ptr: number, len: number, create: number) {
-                    const path = name(ptr, len);
-                    if (!create) {
-                        return handles.get(path) ?? -1;
-                    }
-                    const index = handles.get(path) ?? next++;
-                    handles.set(path, index);
-                    // Mode 2 starts an incremental revision from input zero.
-                    const base = create === 2 ? inputs[0] : undefined;
-                    if (stage && path.endsWith('/output')) {
-                        stageIndex = index;
-                        position = 0;
-                        stage.truncate(0);
-                        if (base) {
-                            const chunk = 1024 * 1024;
-                            for (let offset = 0; offset < base.size; offset += chunk) {
-                                writeStage(new Uint8Array(reader.readAsArrayBuffer(base.slice(offset, offset + chunk))));
-                            }
-                        }
-                    } else {
-                        files.set(index, base ? [base] : []);
-                    }
-                    return index;
-                },
-                evb_host_write(index: number, ptr: number, len: number) {
-                    if (index === stageIndex && stage) {
-                        writeStage(view(ptr, len));
-                        return 0;
-                    }
-                    const file = files.get(index);
-                    if (!file) {
-                        return -1;
-                    }
-                    file.push(new Blob([view(ptr, len).slice()]));
-                    return 0;
-                },
-                evb_host_move(ptr: number, len: number, to: number, toLen: number) {
-                    const from = name(ptr, len);
-                    const index = handles.get(from);
-                    handles.delete(from);
-                    if (toLen === 0) {
-                        if (index !== undefined) {
-                            files.delete(index);
-                        }
-                        return 0;
-                    }
-                    if (index === undefined) {
-                        return -1;
-                    }
-                    const dest = name(to, toLen);
-                    const previous = handles.get(dest);
-                    if (previous !== undefined) {
-                        files.delete(previous);
-                    }
-                    handles.set(dest, index);
-                    return 0;
-                },
+                evb_host_source_len: sourceLen,
+                evb_host_source_read: (index: number, offset: number, ptr: number, len: number) =>
+                    sourceRead(memory, index, offset, ptr, len),
+                evb_host_open: (ptr: number, len: number, create: number) => open(memory, ptr, len, create),
+                evb_host_write: (index: number, ptr: number, len: number) => write(memory, index, ptr, len),
+                evb_host_move: (ptr: number, len: number, to: number, toLen: number) => move(memory, ptr, len, to, toLen),
                 evb_host_progress(completed: number, total: number) {
                     send({ type: 'progress', completed, total });
                 },
@@ -157,6 +173,11 @@ function createFiles(inputs: readonly Blob[]) {
     }
     return {
         imports,
+        sourceLen,
+        sourceRead,
+        open,
+        write,
+        move,
         async prepare({ path, stageDir: dirName, stageName: name }: IEngineWorkerOutputStage) {
             // Create the destination entry without taking a sync access handle on it.
             // Only the private stage file is locked by this worker, so terminating it on
@@ -212,7 +233,38 @@ function createFiles(inputs: readonly Blob[]) {
     };
 }
 
-async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorkerRequest) {
+let activeSerialFiles: ReturnType<typeof createFiles> | null = null;
+let serialLoader: ReturnType<typeof createNativeWasmToolLoader> | null = null;
+
+function getSerialLoader() {
+    serialLoader ??= createNativeWasmToolLoader({
+        prefix: 'evb_engine',
+        runExport: 'run',
+        label: 'document engine',
+        path: browserWasmPath('evb-engine.wasm'),
+        maxRequestBytes: 64 * 1024 * 1024,
+        maxOutputBytes: 128 * 1024 * 1024,
+        imports(memory) {
+            return {
+                env: { evb_now_ms: () => performance.now() },
+                evb_host: {
+                    evb_host_random_fill: (ptr: number, len: number) => fillCheckedWasmCryptoRandom(memory, ptr, len),
+                    evb_host_source_len: (index: number) => activeSerialFiles?.sourceLen(index) ?? -1,
+                    evb_host_source_read: (index: number, offset: number, ptr: number, len: number) =>
+                        activeSerialFiles?.sourceRead(memory, index, offset, ptr, len) ?? -1,
+                    evb_host_open: (ptr: number, len: number, create: number) => activeSerialFiles?.open(memory, ptr, len, create) ?? -1,
+                    evb_host_write: (index: number, ptr: number, len: number) => activeSerialFiles?.write(memory, index, ptr, len) ?? -1,
+                    evb_host_move: (ptr: number, len: number, to: number, toLen: number) =>
+                        activeSerialFiles?.move(memory, ptr, len, to, toLen) ?? -1,
+                    evb_host_progress: (completed: number, total: number) => send({ type: 'progress', completed, total }),
+                },
+            };
+        },
+    });
+    return serialLoader;
+}
+
+async function run({ inputs, scratch, job, allowThreads, keepAlive, output }: IEngineWorkerRequest) {
     const files = createFiles(inputs);
     const cores = navigator.hardwareConcurrency || 1;
     const threaded =
@@ -221,6 +273,7 @@ async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorker
         typeof SharedArrayBuffer === 'function' &&
         cores > 1 &&
         job.kind.startsWith('scan-');
+    const reuseInstance = keepAlive === true && !threaded && !output;
     const createLoader = (useThreads: boolean) =>
         createNativeWasmToolLoader({
             prefix: 'evb_engine',
@@ -244,7 +297,7 @@ async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorker
                   }
                 : {}),
         });
-    let loader = createLoader(threaded);
+    let loader = reuseInstance ? getSerialLoader() : createLoader(threaded);
     let effectiveCores = threaded ? cores : 1;
     try {
         let tool: Awaited<ReturnType<typeof loader.load>>;
@@ -263,7 +316,21 @@ async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorker
         if (output) {
             await files.prepare(output);
         }
-        const response = loader.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), { rethrowNonTrapErrors: true });
+        let response: ReturnType<typeof loader.callLoaded>;
+        if (reuseInstance) {
+            activeSerialFiles = files;
+            try {
+                response = loader.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), { rethrowNonTrapErrors: true });
+            } catch (error) {
+                // An unwound JS exception leaves the WASM request slot unreleased; discard the instance.
+                loader.discard(tool);
+                throw error;
+            } finally {
+                activeSerialFiles = null;
+            }
+        } else {
+            response = loader.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), { rethrowNonTrapErrors: true });
+        }
         if (response.status === 'failed') {
             await files.discard();
             await sendFinal({ type: 'error', code: response.error.code, message: response.error.message });
@@ -282,7 +349,9 @@ async function run({ inputs, scratch, job, allowThreads, output }: IEngineWorker
         }
     } finally {
         await files.discard();
-        loader.discard();
+        if (!reuseInstance) {
+            loader.discard();
+        }
     }
 }
 

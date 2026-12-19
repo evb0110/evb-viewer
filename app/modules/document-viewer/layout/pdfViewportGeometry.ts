@@ -36,6 +36,7 @@ export function createPdfViewportGeometryFromLayout(
         height: number;
         paddingInline?: number;
         paddingBlockStart?: number;
+        navigationTopInset?: number;
     },
     revision: number,
     physicalScrollOrigin = 0,
@@ -44,6 +45,7 @@ export function createPdfViewportGeometryFromLayout(
     // The compact shell pads the scroller above the page track. Mounted
     // anchors already include it; use the same origin and extent on relayout.
     const paddingBlockStart = Math.max(0, viewport.paddingBlockStart ?? 0);
+    const navigationTopInset = Math.max(0, Math.min(viewport.navigationTopInset ?? 0, viewport.height));
     let cachedContentWidth: number | undefined;
     const getContentWidth = () => (cachedContentWidth ??= getLayoutContentWidth(metrics, viewport.width, paddingInline));
     const getPageRect = (index: number): IPdfViewportRect => {
@@ -102,6 +104,7 @@ export function createPdfViewportGeometryFromLayout(
         revision,
         insetTop: metrics.paddingTop,
         insetInline: paddingInline,
+        navigationTopInset,
         viewportWidth: viewport.width,
         viewportHeight: viewport.height,
         // Native scroll needs only indexed page/row reads. Authored anchor
@@ -123,6 +126,7 @@ export interface IPdfViewportGeometry {
     revision: number;
     insetTop: number;
     insetInline?: number;
+    navigationTopInset?: number;
     viewportWidth: number;
     viewportHeight: number;
     contentWidth: number;
@@ -187,7 +191,12 @@ export function resolveScrollForPageRect(
         height: number;
     },
     startInset: number,
+    navigationTopInset = 0,
 ) {
+    // Keep the shell's fixed topbar clearance in pixels rather than encoding it
+    // into `viewportYFraction`, so viewport height changes (e.g. soft-keyboard
+    // dismissal) never scale the clearance and shift a placed navigation.
+    const topClearance = anchor.affinity === 'start' ? startInset + (anchor.viewportYFraction === 0 ? navigationTopInset : 0) : 0;
     return {
         left: clamp(
             page.left + clamp(anchor.pageXFraction, 0, 1) * page.width - clamp(anchor.viewportXFraction, 0, 1) * viewport.width,
@@ -198,7 +207,7 @@ export function resolveScrollForPageRect(
             page.top +
                 clamp(anchor.pageYFraction, 0, 1) * page.height -
                 clamp(anchor.viewportYFraction, 0, 1) * viewport.height -
-                (anchor.affinity === 'start' ? startInset : 0),
+                topClearance,
             0,
             Math.max(0, content.height - viewport.height),
         ),
@@ -302,6 +311,7 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
             height: contentHeight,
         },
         geometry.insetTop,
+        geometry.navigationTopInset ?? 0,
     );
     const top = edgeHold
         ? clamp(

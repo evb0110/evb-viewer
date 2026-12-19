@@ -3,7 +3,7 @@ import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
 import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { engineError, type IEngineOptions, type IEngineResult } from '@contracts/engine';
-import type { Job } from '@contracts/engine.generated';
+import type { Job, PdfOptions } from '@contracts/engine.generated';
 import type { IEngineWorkerRequest, TEngineWorkerReply } from './engine.worker';
 import { stopPrefetchingBrowserPdfOpenEngines } from './warmBrowserPdfOpenEngines';
 
@@ -13,7 +13,61 @@ interface IBrowserOptions extends IEngineOptions {
 }
 
 const ENGINE_STAGE_DIR = 'engine-stage';
+const ENGINE_WORKER_IDLE_TTL_MS = 15_000;
 const stageLockName = (name: string) => `evb-engine-stage:${name}`;
+const POOLED_VIEWER_PDF_OPERATIONS: ReadonlySet<PdfOptions['operation']> = new Set([
+    'readViewerData',
+    'readPageDisplayList',
+    'decodePageImageFile',
+    'readViewerSlice',
+    'getPageGeometry',
+    'readPageSizes',
+    'readCatalog',
+    'appendAdmission',
+    'conformance',
+    'parseAnnotationsToSink',
+    'ocrTextVisibility',
+]);
+
+let pooledWorker: Worker | null = null;
+let pooledIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function isPoolableViewerJob(job: Job, options: IBrowserOptions): boolean {
+    return !options.outputPath && job.kind === 'pdf-operation' && POOLED_VIEWER_PDF_OPERATIONS.has(job.options.operation);
+}
+
+function clearPooledIdleTimer() {
+    if (pooledIdleTimer !== null) {
+        clearTimeout(pooledIdleTimer);
+        pooledIdleTimer = null;
+    }
+}
+
+function disposePooledWorker() {
+    clearPooledIdleTimer();
+    const worker = pooledWorker;
+    if (worker !== null) {
+        pooledWorker = null;
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
+        worker.terminate();
+    }
+}
+
+function schedulePooledWorkerIdleDisposal() {
+    clearPooledIdleTimer();
+    pooledIdleTimer = setTimeout(() => {
+        pooledIdleTimer = null;
+        if (!workerBusy) {
+            disposePooledWorker();
+        }
+    }, ENGINE_WORKER_IDLE_TTL_MS);
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', disposePooledWorker);
+}
 
 type TMovableOpfsFileHandle = FileSystemFileHandle & {
     move?: (destinationDirectory: FileSystemDirectoryHandle, newName: string) => Promise<void>;
@@ -94,19 +148,36 @@ async function publishStage(stageName: string, outputPath: string, signal?: Abor
 async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOptions) {
     options.signal?.throwIfAborted();
     const stageName = options.outputPath ? crypto.randomUUID() : undefined;
+    const reuseWorker = isPoolableViewerJob(job, options);
     const execute = async () => {
         if (stageName) {
             await sweepEngineStage();
             options.signal?.throwIfAborted();
         }
         stopPrefetchingBrowserPdfOpenEngines();
-        const worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
+        clearPooledIdleTimer();
+        let worker: Worker;
+        let freshWorker = true;
+        if (reuseWorker) {
+            if (pooledWorker !== null) {
+                worker = pooledWorker;
+                freshWorker = false;
+            } else {
+                worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
+                pooledWorker = worker;
+            }
+        } else {
+            // Keep one WASM address space at a time before launching a one-shot job.
+            disposePooledWorker();
+            worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: 'Document engine' });
+        }
         const ports: MessagePort[] = [];
         const { promise, resolve, reject } = Promise.withResolvers<{
             output: Blob | null;
             report: IEngineResult<Job['kind'], Blob>['report'];
             staged: boolean;
         }>();
+        let workerHealthy = false;
         const abort = () => reject(options.signal?.reason);
         options.signal?.addEventListener('abort', abort, { once: true });
         let settled: { output: Blob | null; report: IEngineResult<Job['kind'], Blob>['report']; staged: boolean };
@@ -121,6 +192,7 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
                     ports.push(data.port);
                     data.port.onmessage = (fault: MessageEvent<string>) => reject(new Error(fault.data));
                 } else if (data.type === 'error') {
+                    workerHealthy = true;
                     reject(
                         data.code === 'storage-full'
                             ? new DOMException(data.message, 'QuotaExceededError')
@@ -131,20 +203,24 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
                 } else if (data.type === 'progress') {
                     options.onProgress?.(data.completed, data.total);
                 } else {
+                    workerHealthy = true;
                     resolve({ output: data.output, report: data.result.report, staged: data.staged === true });
                 }
             };
-            const allowThreads = !isInstalledAndroidApp();
-            const preloadPaths =
-                allowThreads && job.kind.startsWith('scan-')
-                    ? [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]
-                    : [browserWasmPath('evb-engine.wasm')];
-            postPrecompiledWasmModules(worker, preloadPaths);
+            const allowThreads = !reuseWorker && !isInstalledAndroidApp();
+            if (freshWorker) {
+                const preloadPaths =
+                    allowThreads && job.kind.startsWith('scan-')
+                        ? [browserWasmPath('evb-engine.wasm'), browserWasmPath('evb-engine-threads.wasm')]
+                        : [browserWasmPath('evb-engine.wasm')];
+                postPrecompiledWasmModules(worker, preloadPaths);
+            }
             worker.postMessage({
                 job,
                 inputs,
                 scratch: options.scratch ?? '',
                 ...(allowThreads ? {} : { allowThreads: false }),
+                ...(reuseWorker ? { keepAlive: true } : {}),
                 ...(options.outputPath && stageName ? { output: { path: options.outputPath, stageDir: ENGINE_STAGE_DIR, stageName } } : {}),
             } satisfies IEngineWorkerRequest);
             settled = await promise;
@@ -153,7 +229,18 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
             for (const port of ports) {
                 port.close();
             }
-            worker.terminate();
+            if (!reuseWorker) {
+                worker.terminate();
+            } else if (!workerHealthy || pooledWorker !== worker) {
+                disposePooledWorker();
+            } else {
+                worker.onmessage = null;
+                worker.onerror = null;
+                worker.onmessageerror = null;
+                if (engineQueue.length === 0) {
+                    schedulePooledWorkerIdleDisposal();
+                }
+            }
         }
         if (settled.staged && options.outputPath && stageName) {
             try {
