@@ -175,7 +175,12 @@ func capture() async throws {
     guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { exit(4) }
     try png.write(to: URL(fileURLWithPath: arguments[3]))
 }
-do { try await capture() } catch { print(error); exit(1) }
+@main
+struct Capture {
+    static func main() async {
+        do { try await capture() } catch { print(error); exit(1) }
+    }
+}
 `;
 
 /** macOS: ScreenCaptureKit's image of the titled window. The client area is its bottom part. */
