@@ -36,7 +36,9 @@ export function nextSequence(base, tags) {
 
 // A failed run can leave signed packages even before the durable tag and draft.
 // Count every attempted live dispatch on protected main; drills have a different
-// title. The current run (including its own retry) does not reserve against itself.
+// title. The current run (including its own retry) does not reserve against itself,
+// and a later dispatch cannot take a slot from an earlier one: when two sessions
+// dispatch the same tag, the earliest run keeps it and the others fail.
 /** @param {TRun} run @param {string} base @param {string} currentRun */
 function attemptedTags(run, base, currentRun) {
     const result = run('gh', [
@@ -55,7 +57,8 @@ function attemptedTags(run, base, currentRun) {
             throw new Error('Invalid Nightly dispatch reservation');
         }
         const parsed = parseNightlyTag(tag);
-        if (id !== currentRun && parsed?.baseVersion === base && parsed.sequence <= ANDROID_NIGHTLY_SLOT_COUNT) {
+        const earlier = !currentRun || BigInt(id) < BigInt(currentRun);
+        if (earlier && parsed?.baseVersion === base && parsed.sequence <= ANDROID_NIGHTLY_SLOT_COUNT) {
             tags.push(tag);
         }
     }
