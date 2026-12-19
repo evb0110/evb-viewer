@@ -73,11 +73,7 @@ impl<'a> MqSource<'a> {
 impl MqRegs {
     /// 100% branchless MQ decision decode (only branches on rare `ct < 16` refill).
     #[inline(always)]
-    pub(crate) fn decode(
-        &mut self,
-        src: &mut MqSource<'_>,
-        context: &mut ArithmeticDecoderContext,
-    ) -> u32 {
+    pub(crate) fn decode(&mut self, src: &mut MqSource<'_>, context: &mut ArithmeticDecoderContext) -> u32 {
         let raw_ctx = context.0;
         let s = (raw_ctx & 0x7F) as usize;
         let entry = MQ_STATES[s];
@@ -133,31 +129,6 @@ impl MqRegs {
         let flip = cond ^ is_lps;
         let d = ((s as u32) & 1) ^ (flip as u32);
         context.0 = if flip { entry.nlps } else { entry.nmps };
-
-        let need = new_a.leading_zeros();
-        self.a = new_a << need;
-        self.c <<= need;
-        self.ct -= need;
-        if self.ct < 16 {
-            src.refill(self);
-        }
-        d
-    }
-
-    /// Specialized decode for uniform context 18 (`qe = 0x5601 << 16`, `mps = 0`, state immutable).
-    #[inline(always)]
-    pub(crate) fn decode_uniform(&mut self, src: &mut MqSource<'_>) -> u32 {
-        const UNIFORM_QE: u32 = 0x5601 << 16;
-
-        let a = self.a.wrapping_sub(UNIFORM_QE);
-        let c_hi = (self.c >> 32) as u32;
-
-        let is_lps = c_hi >= a;
-        let lps_mask = (is_lps as u32).wrapping_neg();
-        let new_a = (a & !lps_mask) | (UNIFORM_QE & lps_mask);
-        self.c = self.c.wrapping_sub(((a & lps_mask) as u64) << 32);
-
-        let d = ((a < UNIFORM_QE) ^ is_lps) as u32;
 
         let need = new_a.leading_zeros();
         self.a = new_a << need;
@@ -302,35 +273,3 @@ const fn build_mq_states() -> [MqState; 128] {
 }
 
 static MQ_STATES: [MqState; 128] = build_mq_states();
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decode_uniform_matches_decode_ctx18() {
-        let data: [u8; 64] = core::array::from_fn(|i| match i {
-            5 => 0xFF,
-            6 => 0x00,
-            17 => 0xFF,
-            18 => 0x8F,
-            31 => 0xFF,
-            32 => 0x90,
-            _ => ((i as u32 * 97 + 13) & 0xFF) as u8,
-        });
-
-        let mut d_ref = ArithmeticDecoder::new(&data);
-        let mut d_opt = ArithmeticDecoder::new(&data);
-        let mut ctx18 = ArithmeticDecoderContext::default();
-        ctx18.reset_with_index(46);
-
-        for step in 0..512 {
-            let b_ref = d_ref.regs.decode(&mut d_ref.src, &mut ctx18);
-            let b_opt = d_opt.regs.decode_uniform(&mut d_opt.src);
-            assert_eq!(b_opt, b_ref, "bit mismatch at step {step}");
-            assert_eq!(d_opt.regs.a, d_ref.regs.a);
-            assert_eq!(d_opt.regs.c, d_ref.regs.c);
-            assert_eq!(d_opt.regs.ct, d_ref.regs.ct);
-        }
-    }
-}
