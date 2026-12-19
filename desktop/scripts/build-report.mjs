@@ -34,7 +34,7 @@ if (!existsSync(binary)) {
 const size = statSync(binary).size;
 
 // Packages linked into the UI executable on this target.
-const treeArgs = ['tree', '--locked', '--target', target, '--edges', 'normal'];
+const treeArgs = ['tree', '--locked', '--package', 'evb-desktop', '--target', target, '--edges', 'normal'];
 const packages = [...new Set(run('cargo', [...treeArgs, '--prefix', 'none', '--format', '{p}']).split('\n'))]
     .map((line) =>
         line
@@ -55,7 +55,7 @@ const duplicates = [
 
 // D09: no PDF or DjVu reader, document codec or OCR crate in the UI process.
 const FORBIDDEN_PACKAGE =
-    /^(evb-(?!desktop )|hayro|lopdf |pdf|djvu|jbig2|jpeg2000|openjpeg|mupdf|tesseract|leptonica|ort |ort-sys |onnx|ocr|scan-)/u;
+    /^(evb-(?!(?:desktop|updater) )|hayro|lopdf |pdf|djvu|jbig2|jpeg2000|openjpeg|mupdf|tesseract|leptonica|ort |ort-sys |onnx|ocr|scan-)/u;
 const forbiddenPackages = packages.filter((name) => FORBIDDEN_PACKAGE.test(name));
 const bytes = readFileSync(binary);
 const FORBIDDEN_MARKERS = [

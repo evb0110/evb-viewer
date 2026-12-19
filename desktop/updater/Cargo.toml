@@ -1,8 +1,4 @@
 # Native successor updater for EVB Viewer (docs/gpui-migration.md D18, 13.1).
-# Standalone workspace until desktop/Cargo.toml takes it as a member after M09.
-# Run cargo from this directory so rustup picks up desktop/rust-toolchain.toml.
-[workspace]
-
 [package]
 name = "evb-updater"
 version = "0.1.0"

@@ -3,7 +3,7 @@
 // Prepare the cache with cargo fetch --locked. No network or compilation here.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,44 +21,37 @@ const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 function inventory() {
     const packages = new Map();
     const members = new Set();
-    // A separate lock is transitional. Once updater is a member, Cargo returns
-    // it with the desktop graph and we never consult a stale nested lock.
-    for (const cwd of [desktop, path.join(desktop, 'updater')]) {
-        if (members.has('evb-updater') || !existsSync(path.join(cwd, 'Cargo.toml'))) {
-            continue;
-        }
-        const graph = JSON.parse(
-            execFileSync('cargo', ['metadata', '--format-version', '1', '--frozen', '--all-features'], {
-                cwd,
-                encoding: 'utf8',
-                maxBuffer: 64 << 20,
-            }),
-        );
-        // Independently reconcile Cargo's canonical v4 package headers. Never
-        // silently lose a target, an optional dependency or a second version.
-        const locked = read(cwd, 'Cargo.lock').split('\n[[package]]\n').slice(1);
-        const remaining = new Set(graph.packages.map(key));
-        for (const entry of locked) {
-            const match = /^name = "([^"]+)"\nversion = "([^"]+)"/u.exec(entry);
-            if (!match || !remaining.delete(`${match[1]} ${match[2]}`)) {
-                throw new Error(`Unaccounted lock entry: ${entry.split('\n', 2).join(' ')}`);
-            }
-        }
-        if (remaining.size || locked.length !== graph.packages.length) {
-            throw new Error('Cargo metadata and lock disagree');
-        }
-        for (const pkg of graph.packages) {
-            if (graph.workspace_members.includes(pkg.id) && pkg.license === 'MIT' && pkg.name.startsWith('evb-')) {
-                members.add(pkg.name);
-            } else if (pkg.source === 'registry+https://github.com/rust-lang/crates.io-index') {
-                packages.set(key(pkg), pkg);
-            } else {
-                throw new Error(`Review non-registry dependency or workspace license: ${key(pkg)}`);
-            }
+    const graph = JSON.parse(
+        execFileSync('cargo', ['metadata', '--format-version', '1', '--frozen', '--all-features'], {
+            cwd: desktop,
+            encoding: 'utf8',
+            maxBuffer: 64 << 20,
+        }),
+    );
+    // Independently reconcile Cargo's canonical v4 package headers. Never
+    // silently lose a target, an optional dependency or a second version.
+    const locked = read(desktop, 'Cargo.lock').split('\n[[package]]\n').slice(1);
+    const remaining = new Set(graph.packages.map(key));
+    for (const entry of locked) {
+        const match = /^name = "([^"]+)"\nversion = "([^"]+)"/u.exec(entry);
+        if (!match || !remaining.delete(`${match[1]} ${match[2]}`)) {
+            throw new Error(`Unaccounted lock entry: ${entry.split('\n', 2).join(' ')}`);
         }
     }
-    if (!members.has('evb-desktop')) {
-        throw new Error('Missing desktop workspace');
+    if (remaining.size || locked.length !== graph.packages.length) {
+        throw new Error('Cargo metadata and lock disagree');
+    }
+    for (const pkg of graph.packages) {
+        if (graph.workspace_members.includes(pkg.id) && pkg.license === 'MIT' && pkg.name.startsWith('evb-')) {
+            members.add(pkg.name);
+        } else if (pkg.source === 'registry+https://github.com/rust-lang/crates.io-index') {
+            packages.set(key(pkg), pkg);
+        } else {
+            throw new Error(`Review non-registry dependency or workspace license: ${key(pkg)}`);
+        }
+    }
+    if (!members.has('evb-desktop') || !members.has('evb-updater')) {
+        throw new Error('Missing desktop or updater workspace member');
     }
     return packages;
 }
