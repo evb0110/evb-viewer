@@ -520,4 +520,241 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
         // Keep parentLoadWasm referenced so module cache stays live during the assertions.
         expect(typeof parentLoadWasm.handlePrecompiledWasmModuleMessage).toBe('function');
     });
+
+    it('reuses warm persistent engine workers in parallel for interactive PDF operations with zero-copy output transfer and isolated abort', async () => {
+        vi.stubGlobal('navigator', { hardwareConcurrency: 8, deviceMemory: 8 });
+        vi.doMock('@app/platform/androidShell', () => ({ isInstalledAndroidApp: () => false }));
+        vi.doMock('@app/platform/browser-api/warmBrowserPdfOpenEngines', () => ({
+            stopPrefetchingBrowserPdfOpenEngines: () => undefined,
+        }));
+        vi.doMock('@app/platform/browser/loadWasmWithDeadline', () => ({
+            WASM_MEMORY_HIGH_WATER_LOW_BYTES: 128 * 1024 * 1024,
+            wasmMemoryHighWaterBytes: () => 256 * 1024 * 1024,
+            flushPrecompiledWasmModuleReports: () => Promise.resolve(),
+            handlePrecompiledWasmModuleMessage: () => false,
+            postPrecompiledWasmModules: () => undefined,
+        }));
+
+        interface IFakePoolWorker {
+            readonly posted: Array<Record<string, unknown>>;
+            terminated: boolean;
+            respond: (requestId: number, payload: Record<string, unknown>) => void;
+        }
+        const workers: IFakePoolWorker[] = [];
+        class PoolWorker extends EventTarget {
+            public readonly posted: Array<Record<string, unknown>> = [];
+            public terminated = false;
+            public constructor() {
+                super();
+                workers.push(this);
+            }
+            public postMessage(data: Record<string, unknown>) {
+                this.posted.push(data);
+            }
+            public respond(requestId: number, payload: Record<string, unknown>) {
+                this.dispatchEvent(new MessageEvent('message', { data: { requestId, ...payload } }));
+            }
+            public terminate() {
+                this.terminated = true;
+            }
+        }
+        vi.stubGlobal('Worker', PoolWorker);
+
+        const { runBrowserEngine } = await import('@app/platform/browser-api/runBrowserEngine');
+        const { tagBrowserEngineSourceBlob } = await import('@app/platform/browser-api/browserEngineBlobMetadata');
+        const { blobToUint8Array } = await import('@app/platform/browser-api/browserPdfOperation');
+
+        const source = tagBrowserEngineSourceBlob(new Blob(['%PDF-1.7']), 'doc://1|rev1|1');
+
+        // 1. Cold warmup serializes concurrent initial interactive calls so only 1 worker compiles WASM first.
+        const first = runBrowserEngine(
+            { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: { kind: 'document' } } },
+            [source],
+        );
+        const waitingWarmup = runBrowserEngine(
+            { kind: 'pdf-operation', options: { operation: 'readPageDisplayList', pages: [1], afterPage: 0 } },
+            [source],
+        );
+        await vi.waitFor(() => expect(workers).toHaveLength(1));
+        expect(workers[0]!.posted).toHaveLength(1);
+        expect(workers[0]!.posted[0]).toMatchObject({ keepAlive: true, sourceCacheKey: 'doc://1|rev1|1' });
+
+        const firstReqId = workers[0]!.posted[0]!.requestId as number;
+        workers[0]!.respond(firstReqId, {
+            type: 'result',
+            output: null,
+            result: {
+                output: null,
+                kind: 'pdf-operation',
+                report: { pageCount: 1, bytes: 0, appended: false, data: { kind: 'document' } },
+            },
+        });
+        await expect(first).resolves.toMatchObject({ report: { data: { kind: 'document' } } });
+        expect(workers[0]!.terminated).toBe(false);
+
+        // Second request reuses warm worker #1 instead of spawning a new worker.
+        await vi.waitFor(() => expect(workers[0]!.posted).toHaveLength(2));
+        expect(workers).toHaveLength(1);
+        const secondReqId = workers[0]!.posted[1]!.requestId as number;
+        workers[0]!.respond(secondReqId, {
+            type: 'result',
+            output: null,
+            result: { output: null, kind: 'pdf-operation', report: { pageCount: 1, bytes: 0, appended: false, data: [] } },
+        });
+        await expect(waitingWarmup).resolves.toMatchObject({ report: { data: [] } });
+
+        // 2. Once warm, concurrent interactive requests fan out across parallel pool workers and transfer outputBytes zero-copy.
+        const pixelBytes = new Uint8Array([10, 20, 30, 40]);
+        const expectedBuffer = pixelBytes.buffer;
+        const p1 = runBrowserEngine(
+            { kind: 'pdf-operation', options: { operation: 'decodePageImageFile', afterPage: 0, payload: { pageNumber: 1 } } },
+            [source],
+        );
+        const abort2 = new AbortController();
+        const p2 = runBrowserEngine(
+            { kind: 'pdf-operation', options: { operation: 'decodePageImageFile', afterPage: 0, payload: { pageNumber: 2 } } },
+            [source],
+            { signal: abort2.signal },
+        );
+        await vi.waitFor(() => expect(workers).toHaveLength(2));
+        expect(workers[0]!.posted.at(-1)).toMatchObject({ preferBuffer: true });
+        expect(workers[1]!.posted.at(-1)).toMatchObject({ preferBuffer: true });
+
+        // Aborting request #2 terminates ONLY worker #2 while worker #1 finishes cleanly with zero-copy outputBytes.
+        abort2.abort(new DOMException('Cancelled page 2', 'AbortError'));
+        await expect(p2).rejects.toMatchObject({ name: 'AbortError' });
+        expect(workers[1]!.terminated).toBe(true);
+        expect(workers[0]!.terminated).toBe(false);
+
+        const p1ReqId = workers[0]!.posted.at(-1)!.requestId as number;
+        workers[0]!.respond(p1ReqId, {
+            type: 'result',
+            output: null,
+            outputBytes: pixelBytes,
+            result: { output: 'result/output', kind: 'pdf-operation', report: { pageCount: 1, bytes: 4, appended: false, data: null } },
+        });
+        const decoded = await p1;
+        expect(decoded.output).toBeInstanceOf(Blob);
+        const claimed = await blobToUint8Array(decoded.output!);
+        expect(claimed.buffer).toBe(expectedBuffer);
+        expect(claimed).toEqual(new Uint8Array([10, 20, 30, 40]));
+    });
+
+    it('caches 64 KiB source blocks across persistent engine.worker requests and recycles instances above high-water memory', async () => {
+        const readSlices: Array<{ size: number }> = [];
+        const discards = vi.fn();
+        let currentMemoryBytes = 12 * 1024 * 1024;
+        let capturedImports: ((getMemory: () => WebAssembly.Memory) => WebAssembly.Imports) | undefined;
+
+        vi.doMock('@app/platform/browser/loadWasmWithDeadline', () => ({
+            flushPrecompiledWasmModuleReports: () => Promise.resolve(),
+            handlePrecompiledWasmModuleMessage: () => false,
+            wasmMemoryHighWaterBytes: () => 256 * 1024 * 1024,
+        }));
+        vi.doMock('@app/platform/browser/nativeWasmTool', () => ({
+            createNativeWasmToolLoader: (desc: { imports: (getMemory: () => WebAssembly.Memory) => WebAssembly.Imports }) => {
+                capturedImports = desc.imports;
+                return {
+                    load: async () => ({
+                        get memory() {
+                            return { buffer: new ArrayBuffer(currentMemoryBytes) } as unknown as WebAssembly.Memory;
+                        },
+                    }),
+                    callLoaded: (tool: { memory: WebAssembly.Memory }) => {
+                        const imports = capturedImports!(() => tool.memory) as {
+                            evb_host: {
+                                evb_host_source_read: (i: number, o: number, p: number, l: number) => number;
+                                evb_host_open: (p: number, l: number, c: number) => number;
+                                evb_host_write: (i: number, p: number, l: number) => number;
+                            };
+                        };
+                        imports.evb_host.evb_host_source_read(0, 0, 0, 16);
+                        imports.evb_host.evb_host_source_read(0, 32, 0, 16);
+                        return {
+                            status: 'ok',
+                            output: new TextEncoder().encode(
+                                JSON.stringify({
+                                    type: 'result',
+                                    result: {
+                                        output: null,
+                                        kind: 'pdf-operation',
+                                        report: { pageCount: 1, bytes: 0, appended: false, data: { kind: 'document' } },
+                                    },
+                                }),
+                            ),
+                        };
+                    },
+                    discard: discards,
+                };
+            },
+        }));
+
+        const replies: Array<Record<string, unknown>> = [];
+        const listeners: Array<(e: MessageEvent) => void> = [];
+        vi.stubGlobal('self', {
+            crossOriginIsolated: false,
+            addEventListener: (type: string, fn: (e: MessageEvent) => void) => {
+                if (type === 'message') {
+                    listeners.push(fn);
+                }
+            },
+            postMessage: (msg: Record<string, unknown>) => replies.push(msg),
+        });
+        vi.stubGlobal(
+            'FileReaderSync',
+            class {
+                public readAsArrayBuffer(blob: Blob) {
+                    readSlices.push({ size: blob.size });
+                    return new ArrayBuffer(blob.size);
+                }
+            },
+        );
+
+        await import('@app/platform/browser-api/engine.worker');
+
+        const blobA1 = new Blob([new Uint8Array(1024).fill(1)]);
+        const blobA2 = new Blob([new Uint8Array(1024).fill(1)]);
+        const blobB = new Blob([new Uint8Array(1024).fill(2)]);
+
+        // Request 1 & Request 2 share sourceCacheKey -> only ONE block read total across 4 host reads.
+        listeners[0]!({
+            data: {
+                requestId: 1,
+                keepAlive: true,
+                sourceCacheKey: 'doc://a|rev1|1',
+                inputs: [blobA1],
+                scratch: '',
+                job: { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: { kind: 'document' } } },
+            },
+        } as MessageEvent);
+        listeners[0]!({
+            data: {
+                requestId: 2,
+                keepAlive: true,
+                sourceCacheKey: 'doc://a|rev1|1',
+                inputs: [blobA2],
+                scratch: '',
+                job: { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: { kind: 'document' } } },
+            },
+        } as MessageEvent);
+        await vi.waitFor(() => expect(replies).toHaveLength(2));
+        expect(readSlices).toHaveLength(1);
+        expect(discards).not.toHaveBeenCalled();
+
+        // Request 3 switches sourceCacheKey and exceeds interactive 64 MiB high-water -> invalidates cache and discards instance.
+        currentMemoryBytes = 80 * 1024 * 1024;
+        listeners[0]!({
+            data: {
+                requestId: 3,
+                keepAlive: true,
+                sourceCacheKey: 'doc://b|rev2|1',
+                inputs: [blobB],
+                scratch: '',
+                job: { kind: 'pdf-operation', options: { operation: 'readViewerData', afterPage: 0, payload: { kind: 'document' } } },
+            },
+        } as MessageEvent);
+        await vi.waitFor(() => expect(replies).toHaveLength(3));
+        expect(readSlices).toHaveLength(2);
+        expect(discards).toHaveBeenCalledTimes(1);
+    });
 });

@@ -1,8 +1,46 @@
 import { BrowserWorkerClientLifecycle, BrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
 export { BrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
-import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
+import {
+    handlePrecompiledWasmModuleMessage,
+    postPrecompiledWasmModules,
+    WASM_MEMORY_HIGH_WATER_LOW_BYTES,
+    wasmMemoryHighWaterBytes,
+} from '@app/platform/browser/loadWasmWithDeadline';
+import { isMobileBrowserUserAgent, readNavigatorBrowserMemoryEnvironment } from '@app/utils/browserEngine';
 import { captureRendererFailure } from '@app/utils/failureReporter';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+
+const MAX_INTERACTIVE_WORKERS = 4;
+
+/**
+ * Bounded pool size for warm interactive WASM workers.
+ * High-core devices with >4 GiB RAM (desktops and modern 8-16 GB Android phones)
+ * decode multiple visible pages in parallel; constrained devices stay at 1-2.
+ */
+export function resolveInteractiveWorkerPoolSize(maxWorkers = MAX_INTERACTIVE_WORKERS): number {
+    const cap = Math.max(1, Math.trunc(maxWorkers));
+    const nav = readNavigatorBrowserMemoryEnvironment();
+    const cores =
+        typeof nav?.hardwareConcurrency === 'number' && Number.isFinite(nav.hardwareConcurrency) && nav.hardwareConcurrency > 0
+            ? Math.trunc(nav.hardwareConcurrency)
+            : 4;
+    if (cores <= 2) {
+        return 1;
+    }
+    const deviceMemory =
+        typeof nav?.deviceMemory === 'number' && Number.isFinite(nav.deviceMemory) && nav.deviceMemory > 0 ? nav.deviceMemory : undefined;
+    if (deviceMemory !== undefined && deviceMemory <= 2) {
+        return 1;
+    }
+    if (deviceMemory !== undefined && deviceMemory <= 4) {
+        return Math.min(cap, 2);
+    }
+    const mobile = nav?.mobile ?? isMobileBrowserUserAgent(nav?.userAgent, nav?.maxTouchPoints);
+    if (mobile && deviceMemory === undefined && wasmMemoryHighWaterBytes() <= WASM_MEMORY_HIGH_WATER_LOW_BYTES) {
+        return Math.min(cap, 2);
+    }
+    return Math.min(cap, Math.max(2, Math.floor(cores / 2)));
+}
 
 interface IBrowserWorkerClientOptions<TPendingRequest> {
     /** Starts the worker. */
