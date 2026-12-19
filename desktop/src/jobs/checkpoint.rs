@@ -1,0 +1,372 @@
+//! Resumable job checkpoints (section 10.3). A long job runs in a slot keyed
+//! by its options and inputs, so a retry after a crash or an interruption
+//! resumes from what the engine left there. A slot is resumed only when its
+//! record matches the key and the engine that wrote it; any other content
+//! is stale scratch and is cleared before the attempt starts.
+//!
+//! `CheckpointStore` is the seam for M12: the store can back it later with
+//! its own records. `DirCheckpoints` keeps the BASE layout, one directory
+//! per key under `engine-checkpoints`.
+use super::scratch::{OWNER_FILE, lock_owner, private_dir, release};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+/// The bytes read from each end of an input for its fingerprint, as at BASE.
+const SAMPLE_BYTES: u64 = 64 * 1024;
+/// The record that makes a slot resumable.
+const RECORD_FILE: &str = ".evb-checkpoint.json";
+/// The directory name of the slots, as at BASE.
+pub const CHECKPOINTS_DIR: &str = "engine-checkpoints";
+/// Slots untouched this long are swept, as at BASE.
+pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What a checkpoint must match to be resumed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Identity {
+    /// SHA-256 of the canonical job and an input sample, hex.
+    pub key: String,
+    /// The engine build that writes the checkpoint.
+    pub engine: String,
+}
+
+/// A claimed slot. `resumed` tells the attempt it starts from a checkpoint.
+pub struct Slot {
+    pub dir: PathBuf,
+    pub resumed: bool,
+    owner: Option<File>,
+}
+
+/// Where checkpoints live. One claim holds a slot until it is settled.
+pub trait CheckpointStore: Send + Sync {
+    /// Claims the slot for `identity` for one attempt. `None` when another
+    /// attempt, in this process or another instance, holds it: that job
+    /// then runs from fresh scratch instead of sharing the slot.
+    fn claim(&self, identity: &Identity, attempt: u64) -> io::Result<Option<Slot>>;
+    /// Ends a claim. `keep` retains the checkpoint for a retry after an
+    /// interruption; otherwise (completed or cancelled) it goes.
+    fn settle(&self, slot: Slot, keep: bool);
+    /// Removes unclaimed slots older than `max_age` and returns how many.
+    fn sweep(&self, max_age: Duration) -> usize;
+}
+
+/// The key of a job: its canonical JSON and, per input, its size and first
+/// and last 64 KiB, or its path when it cannot be read (BASE
+/// `withResumableEngineScratch`).
+pub fn key(job: &Value, inputs: &[PathBuf]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(canonical(job).as_bytes());
+    hash.update(b"\0");
+    for input in inputs {
+        sample(&mut hash, input);
+    }
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// JSON with object keys sorted at every level.
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Array(items) => {
+            let items: Vec<_> = items.iter().map(canonical).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            let fields: Vec<_> = keys
+                .into_iter()
+                .map(|key| format!("{}:{}", Value::from(key.as_str()), canonical(&map[key])))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        scalar => scalar.to_string(),
+    }
+}
+
+fn sample(hash: &mut Sha256, input: &Path) {
+    let read = || -> io::Result<Vec<u8>> {
+        let mut file = File::open(input)?;
+        let size = file.metadata()?.len();
+        let mut bytes = format!("file:{size}:").into_bytes();
+        let head = size.min(SAMPLE_BYTES);
+        file.by_ref().take(head).read_to_end(&mut bytes)?;
+        if size > SAMPLE_BYTES {
+            let tail_start = SAMPLE_BYTES.max(size - SAMPLE_BYTES);
+            file.seek(SeekFrom::Start(tail_start))?;
+            file.take(size - tail_start).read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    };
+    match read() {
+        Ok(bytes) => hash.update(&bytes),
+        Err(_) => {
+            let path = std::path::absolute(input).unwrap_or_else(|_| input.to_owned());
+            hash.update(format!("path:{}", path.display()).as_bytes());
+        }
+    }
+    hash.update(b"\0");
+}
+
+/// The identity of an engine executable: its size and modification time.
+/// A rebuilt or reinstalled engine never resumes an older engine's work.
+pub fn engine_identity(engine: &Path) -> String {
+    let Ok(metadata) = fs::metadata(engine) else {
+        return "missing".into();
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!("{}:{modified}", metadata.len())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    identity: Identity,
+    attempt: u64,
+}
+
+/// Slots as directories under `<root>/engine-checkpoints`.
+pub struct DirCheckpoints {
+    root: PathBuf,
+}
+
+impl DirCheckpoints {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.join(CHECKPOINTS_DIR),
+        }
+    }
+
+    /// Removes everything in `dir` except its owner file.
+    fn clear(dir: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_name() == OWNER_FILE {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl CheckpointStore for DirCheckpoints {
+    fn claim(&self, identity: &Identity, attempt: u64) -> io::Result<Option<Slot>> {
+        if identity.key.len() != 64 || !identity.key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::other("a checkpoint key is not a SHA-256"));
+        }
+        let dir = self.root.join(&identity.key);
+        private_dir(&self.root)?;
+        private_dir(&dir)?;
+        let Some(owner) = lock_owner(&dir)? else {
+            return Ok(None);
+        };
+        let previous = fs::read(dir.join(RECORD_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
+        let resumed = previous.is_some_and(|record| record.identity == *identity);
+        if !resumed {
+            Self::clear(&dir)?;
+        }
+        let record = Record {
+            identity: identity.clone(),
+            attempt,
+        };
+        let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
+        // Written whole before the engine starts; it also refreshes the age.
+        fs::write(dir.join(RECORD_FILE), bytes)?;
+        Ok(Some(Slot {
+            dir,
+            resumed,
+            owner: Some(owner),
+        }))
+    }
+
+    fn settle(&self, mut slot: Slot, keep: bool) {
+        if keep {
+            // Touch the record so the sweep counts the age from now.
+            if let Ok(bytes) = fs::read(slot.dir.join(RECORD_FILE)) {
+                let _ = fs::write(slot.dir.join(RECORD_FILE), bytes);
+            }
+            return;
+        }
+        let _ = Self::clear(&slot.dir);
+        // Windows keeps a directory with an open handle in it.
+        if let Some(owner) = slot.owner.take() {
+            release(owner);
+        }
+        let _ = fs::remove_dir_all(&slot.dir);
+        let _ = fs::remove_dir(&self.root);
+    }
+
+    fn sweep(&self, max_age: Duration) -> usize {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let named = entry.file_name().to_str().is_some_and(|name| {
+                name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            if !named || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let touched = fs::metadata(dir.join(RECORD_FILE))
+                .or_else(|_| fs::metadata(&dir))
+                .and_then(|metadata| metadata.modified());
+            let young = touched.is_ok_and(|time| time.elapsed().is_ok_and(|age| age < max_age));
+            if young {
+                continue;
+            }
+            let Ok(Some(owner)) = lock_owner(&dir) else {
+                continue;
+            };
+            release(owner);
+            if fs::remove_dir_all(&dir).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+}
+
+/// Claims of slots whose worker's exit was not proven. They stay held until
+/// this process ends, so no retry or sweep takes a slot a worker may write.
+static HELD: std::sync::Mutex<Vec<File>> = std::sync::Mutex::new(Vec::new());
+
+impl Slot {
+    /// Keeps the claim and the checkpoint until this process ends.
+    pub fn hold_until_exit(mut self) {
+        if let Some(owner) = self.owner.take() {
+            HELD.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(owner);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // An unsettled slot keeps its checkpoint and releases its claim.
+        if let Some(owner) = self.owner.take() {
+            release(owner);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn root(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("evb-checkpoint-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        root
+    }
+
+    fn identity(key: &str, engine: &str) -> Identity {
+        Identity {
+            key: key.into(),
+            engine: engine.into(),
+        }
+    }
+
+    #[test]
+    fn the_key_ignores_field_order_and_follows_the_input_bytes() {
+        let root = root("key");
+        fs::create_dir_all(&root).unwrap();
+        let input = root.join("book.pdf");
+        fs::write(&input, vec![1; 200_000]).unwrap();
+        let a = key(
+            &json!({"kind": "ocr", "options": {"dpi": 300, "lang": ["eng"]}}),
+            std::slice::from_ref(&input),
+        );
+        let b = key(
+            &json!({"options": {"lang": ["eng"], "dpi": 300}, "kind": "ocr"}),
+            std::slice::from_ref(&input),
+        );
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 64);
+        let mut bytes = vec![1; 200_000];
+        bytes[199_999] = 2;
+        fs::write(&input, bytes).unwrap();
+        assert_ne!(
+            key(
+                &json!({"kind": "ocr", "options": {"dpi": 300, "lang": ["eng"]}}),
+                &[input]
+            ),
+            a
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_slot_resumes_only_for_the_same_key_and_engine() {
+        let root = root("resume");
+        let store = DirCheckpoints::new(&root);
+        let first = identity(&"a".repeat(64), "engine-1");
+
+        let slot = store.claim(&first, 1).unwrap().unwrap();
+        assert!(!slot.resumed);
+        fs::write(slot.dir.join("page-1.json"), b"done").unwrap();
+        // Another attempt cannot share a claimed slot.
+        assert!(store.claim(&first, 2).unwrap().is_none());
+        store.settle(slot, true);
+
+        let slot = store.claim(&first, 3).unwrap().unwrap();
+        assert!(slot.resumed);
+        assert!(slot.dir.join("page-1.json").is_file());
+        store.settle(slot, true);
+
+        // A different engine build finds only stale scratch.
+        let rebuilt = identity(&"a".repeat(64), "engine-2");
+        let slot = store.claim(&rebuilt, 4).unwrap().unwrap();
+        assert!(!slot.resumed);
+        assert!(!slot.dir.join("page-1.json").exists());
+        let dir = slot.dir.clone();
+        store.settle(slot, false);
+        assert!(!dir.exists());
+        assert!(!root.join(CHECKPOINTS_DIR).exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sweep_removes_old_unclaimed_slots() {
+        let root = root("sweep");
+        let store = DirCheckpoints::new(&root);
+        let held = store
+            .claim(&identity(&"b".repeat(64), "e"), 1)
+            .unwrap()
+            .unwrap();
+        let kept = store
+            .claim(&identity(&"c".repeat(64), "e"), 2)
+            .unwrap()
+            .unwrap();
+        let kept_dir = kept.dir.clone();
+        store.settle(kept, true);
+        assert_eq!(store.sweep(MAX_AGE), 0);
+        assert_eq!(store.sweep(Duration::ZERO), 1);
+        assert!(!kept_dir.exists());
+        assert!(held.dir.is_dir());
+        store.settle(held, false);
+        let _ = fs::remove_dir_all(&root);
+    }
+}
