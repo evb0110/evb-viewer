@@ -1495,7 +1495,7 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 
 | Stage | State | Pull requests | Result |
 |---|---|---|---|
-| M00 | DONE | PR_PLACEHOLDER | Ledger on `main`. Working base `093a7b76b8`. Eight behaviour changes routed: M05 ×3, M06 ×2, M15, M20, M21. Five lanes reachable plus hosted ARM64. Installer re-measured below. |
+| M00 | DONE | [#2513](https://github.com/evb0110/evb-viewer/pull/2513) | Ledger on `main`. Working base `093a7b76b8`. Eight behaviour changes routed: M05 ×3, M06 ×2, M15, M20, M21. Five lanes reachable plus hosted ARM64. Installer re-measured below. |
 | M01 | OPEN | | |
 | M02 | OPEN | | |
 | M03 | OPEN | | |
