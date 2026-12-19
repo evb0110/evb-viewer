@@ -1,7 +1,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
-//! page count and page sizes of the file named on the command line.
+//! page count and page sizes of the file named on the command line. M04:
+//! `--view-check FILE LOG` runs the view-session checks without a window.
 mod engine;
+mod session;
+mod view_check;
 
 use gpui::{
     App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -96,7 +99,20 @@ impl Render for Viewer {
 }
 
 fn main() {
-    let file = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some("--view-check".as_ref()) {
+        let (Some(file), Some(log)) = (args.next(), args.next()) else {
+            eprintln!("Usage: evb-viewer-next --view-check FILE LOG");
+            std::process::exit(2);
+        };
+        if let Err(error) = view_check::run(file.into(), log.into()) {
+            eprintln!("evb-viewer-next: view check failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let file = first.map(PathBuf::from);
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
