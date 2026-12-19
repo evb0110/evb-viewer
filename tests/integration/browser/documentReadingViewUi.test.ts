@@ -893,7 +893,26 @@ it('keeps the gap between equal pages fixed through a pinch in and out that star
             }
             await waitForAnimationFrames(page, 2);
             const held = await measure();
+            const zoomingIn = before === initial;
+            if (zoomingIn) {
+                // Keep the wheel idle timeout in the future while rendering can run.
+                const now = Date.now();
+                await page.clock.install({ time: now });
+                await page.clock.pauseAt(now + 1000);
+            }
             await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            if (zoomingIn) {
+                await page.clock.runFor(48);
+                const sharpWidth = () =>
+                    sheets[1]!.evaluate((sheet) => {
+                        const canvas = sheet.querySelector<HTMLCanvasElement>('.page_canvas__render-layer canvas');
+                        return sheet.getAttribute('data-page-raster') === 'current' && canvas?.width === sheet.clientWidth
+                            ? canvas.width
+                            : 0;
+                    });
+                await expect.poll(sharpWidth, { timeout: 15_000 }).toBeGreaterThan(initial.boxes[1]!.width);
+                await page.clock.resume();
+            }
             await fitWidth.waitFor({ state: settled });
             await waitForAnimationFrames(page, 3);
             const final = await measure();

@@ -267,18 +267,21 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             isZoomGestureActive.value = false;
         }, DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS);
     }
+    function runZoomGestureWrite(writeZoom: () => void) {
+        acceptingZoomGestureStep = true;
+        try {
+            writeZoom();
+        } finally {
+            acceptingZoomGestureStep = false;
+        }
+    }
     function markZoomGestureActivity(writeZoom?: () => void) {
         if (writeZoom) {
             if (!isZoomGestureActive.value) {
                 isZoomGestureActive.value = true;
             }
             armZoomGestureSettleTimer();
-            acceptingZoomGestureStep = true;
-            try {
-                writeZoom();
-            } finally {
-                acceptingZoomGestureStep = false;
-            }
+            runZoomGestureWrite(writeZoom);
             return;
         }
         // A sub-deadzone wheel packet extends an active gesture without arming
@@ -651,13 +654,21 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                     }
                     const { anchor, zoom } = preview;
                     clearPinchPreview();
-                    void singlePageScroll.relayout(() => {
-                        if (zoom !== null) {
-                            markZoomGestureActivity(() => options.emitZoomState({ kind: 'custom', scale: zoom }));
-                        } else {
+                    if (zoom === null) {
+                        void singlePageScroll.relayout(undefined, anchor);
+                        endZoomGesture();
+                        return;
+                    }
+                    const placement = singlePageScroll.relayout(() => {
+                        runZoomGestureWrite(() => options.emitZoomState({ kind: 'custom', scale: zoom }));
+                    }, anchor);
+                    // The fingers have lifted. Wait only for the zoomed layout and
+                    // anchor, unless a new pinch or wheel gesture has taken over.
+                    void placement.then(() => {
+                        if (!pinchPreview && zoomGestureSettleTimer === null) {
                             endZoomGesture();
                         }
-                    }, anchor);
+                    });
                 },
                 { once: true },
             );
