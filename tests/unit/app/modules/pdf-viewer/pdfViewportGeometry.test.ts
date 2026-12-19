@@ -236,6 +236,37 @@ describe('pdfViewportGeometry', () => {
         },
     ];
 
+    it('holds an off-centre divider point when zoom adds or removes a horizontal scrollbar', () => {
+        const anchor = {
+            page: 1,
+            pageXFraction: 0.5,
+            pageYFraction: 1,
+            viewportXFraction: 0.5,
+            viewportYFraction: 0.75,
+            affinity: 'center',
+            rowGapFraction: 0.25,
+            pointerY: 450,
+        } as const;
+        for (const [scale, height] of [
+            [1, 600],
+            [2, 585],
+        ] as const) {
+            const layout = buildPageLayoutMetrics({
+                pageMetrics: pages,
+                totalPages: pages.length,
+                viewMode: 'single',
+                scale,
+                gap: 20,
+                scaleRowGap: true,
+                paddingTop: 20,
+            })!;
+            const geometry = createPdfViewportGeometryFromLayout(layout, { width: 800, height }, 1);
+            const { top } = resolveScrollForAnchor(geometry, anchor);
+            const first = geometry.pageRects[0]!;
+            expect(first.top + first.height + 5 * scale - top).toBe(450);
+        }
+    });
+
     it('resolves the visible page from the session-owned physical scroll origin', () => {
         const pageMetrics = Array.from({ length: 20_000 }, () => ({
             width: 600,

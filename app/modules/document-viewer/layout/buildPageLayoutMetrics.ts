@@ -6,6 +6,7 @@ import type { TPageIndex } from '@contracts/pageNumbers';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
 import {
     collectSparseCandidateRowIndices,
+    scalePdfRowGap,
     type IPdfPageLayoutBase,
     type IPdfPageLayoutMetrics,
     type IPdfPerRowHeightPrefix,
@@ -805,6 +806,7 @@ export function buildPageLayoutMetrics(options: {
     targetRowHeight?: number | null | undefined;
     dimensionRoundStep?: number | null | undefined;
     gap: number;
+    scaleRowGap?: boolean;
     paddingTop: number;
     paddingBottom?: number;
 }): IPdfPageLayoutMetrics | null {
@@ -834,12 +836,14 @@ export function buildPageLayoutMetrics(options: {
         typeof options.dimensionRoundStep === 'number' && Number.isFinite(options.dimensionRoundStep) && options.dimensionRoundStep > 0
             ? options.dimensionRoundStep
             : undefined;
+    // Fit Height has a separate scale per row and no uniform document zoom.
     if (!usePerRowFitHeight) {
+        const spacing = options.scaleRowGap ? { gap, rowGap: scalePdfRowGap(gap, safeScale) } : { gap };
         if (dimensionRoundStep === undefined) {
             return {
                 base,
                 scale: safeScale,
-                gap,
+                ...spacing,
                 paddingTop,
                 paddingBottom,
             };
@@ -857,7 +861,7 @@ export function buildPageLayoutMetrics(options: {
                 dimensionRoundStep,
                 gap,
             }),
-            gap,
+            ...spacing,
             paddingTop,
             paddingBottom,
         };

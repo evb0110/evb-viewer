@@ -11,13 +11,19 @@ import {
     getLayoutPageWidth,
     getLayoutPhysicalScrollSegment,
     getLayoutRowHeight,
+    getLayoutRowGap,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import { createLazyIndexedCollection } from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import { holdPageEdges, type IPageEdgeHold } from '@app/modules/document-viewer/layout/pageEdgeHold';
 
-import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { IPdfSemanticAnchor as IReadingAnchor } from '@contracts/recentReadingView';
 
-export type { IPdfSemanticAnchor };
+export interface IPdfSemanticAnchor extends IReadingAnchor {
+    /** Signed distance from the nearest page edge inside a divider, for live zoom only. */
+    readonly rowGapFraction?: number;
+    /** A scrollbar can change the client height without moving the pointer. */
+    readonly pointerY?: number;
+}
 export interface IPdfViewportRect {
     left: number;
     top: number;
@@ -103,6 +109,7 @@ export function createPdfViewportGeometryFromLayout(
     return {
         revision,
         insetTop: metrics.paddingTop,
+        rowGap: getLayoutRowGap(metrics),
         insetInline: paddingInline,
         navigationTopInset,
         viewportWidth: viewport.width,
@@ -125,6 +132,7 @@ export function createPdfViewportGeometryFromLayout(
 export interface IPdfViewportGeometry {
     revision: number;
     insetTop: number;
+    rowGap?: number;
     insetInline?: number;
     navigationTopInset?: number;
     viewportWidth: number;
@@ -206,7 +214,7 @@ export function resolveScrollForPageRect(
         top: clamp(
             page.top +
                 clamp(anchor.pageYFraction, 0, 1) * page.height -
-                clamp(anchor.viewportYFraction, 0, 1) * viewport.height -
+                (anchor.pointerY ?? clamp(anchor.viewportYFraction, 0, 1) * viewport.height) -
                 topClearance,
             0,
             Math.max(0, content.height - viewport.height),
@@ -296,7 +304,7 @@ export function resolveScrollForAnchor(geometry: IPdfViewportGeometry, anchor: I
     }
     const page = {
         ...rect,
-        top: rect.top - geometry.physicalScrollOrigin,
+        top: rect.top - geometry.physicalScrollOrigin + (anchor.rowGapFraction ?? 0) * (geometry.rowGap ?? 0),
     };
     const contentHeight = Math.max(geometry.viewportHeight, geometry.physicalScrollHeight);
     const scroll = resolveScrollForPageRect(

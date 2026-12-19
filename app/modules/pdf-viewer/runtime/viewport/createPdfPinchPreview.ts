@@ -3,6 +3,7 @@ import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
 import {
     createPdfViewportGeometryFromLayout,
     getLayoutRowTop,
+    scalePdfRowGap,
     resolveLayoutPhysicalScrollOrigin,
     resolveScrollForAnchor,
     resolveScrollForPageRect,
@@ -66,9 +67,8 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
         return null;
     }
     const page = requirePageNumber(anchor.page);
-    // Each page moves on its own, with all its layers. A transform on the
-    // track would also scale the gaps between rows and spread pages, which
-    // stay fixed at every zoom, and Fit Height can give rows different scales.
+    // Project each page separately. Facing columns keep their spacing
+    // and Fit Height can give rows different starting scales.
     const boxes = Array.from(
         track.querySelectorAll<HTMLElement>(`${pdfViewerDomSelectors.pageContainer}:not(.page_container--buffered)`),
         (element) => {
@@ -80,11 +80,10 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
     if (!painted) {
         return null;
     }
-    // Fingers in a gap or margin anchor the nearest page edge. Keep their
-    // offset from it fixed, as the gaps are, instead of pulling that edge
-    // under the fingers.
+    // The anchor already carries the scalable part of a divider offset.
+    // Only margins outside the rows need a fixed screen offset.
     const offsetX = clientX - painted.left - anchor.pageXFraction * painted.width;
-    const offsetY = clientY - painted.top - anchor.pageYFraction * painted.height;
+    const offsetY = anchor.rowGapFraction === undefined ? clientY - painted.top - anchor.pageYFraction * painted.height : 0;
     const startScale = getPageScale(page);
     const inset = track.getBoundingClientRect().top - top + container.scrollTop;
     const { base, gap, paddingTop, paddingBottom } = layout;
@@ -131,7 +130,7 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
     function projectPages() {
         // The base has indexed row prefixes. A custom zoom is uniform, so it
         // needs neither a new page array nor the previous scale's rounding.
-        const metrics = scale === startScale ? layout : { base, gap, paddingTop, paddingBottom, scale };
+        const metrics = scale === startScale ? layout : { base, gap, paddingTop, paddingBottom, scale, rowGap: scalePdfRowGap(gap, scale) };
         const origin = resolveLayoutPhysicalScrollOrigin(metrics, getLayoutRowTop(metrics, rowIndex), height, null);
         const geometry = createPdfViewportGeometryFromLayout(metrics, viewport, 0, origin);
         const shift = resolveShift(geometry, origin);
@@ -150,6 +149,7 @@ export function createPdfPinchPreview({ container, layout, continuous, clientX, 
             }
             targetAnchor = {
                 ...anchor,
+                ...(anchor.pointerY === undefined ? {} : { pointerY: event.clientY - top }),
                 viewportXFraction: clamp((event.clientX - offsetX - left) / width, 0, 1),
                 viewportYFraction: clamp((event.clientY - offsetY - top) / height, 0, 1),
             };

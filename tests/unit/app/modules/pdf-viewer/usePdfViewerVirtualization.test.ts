@@ -91,7 +91,7 @@ describe('usePdfViewerVirtualization', () => {
             visibleRange,
             navigationAnchorPage,
         });
-        const expectedHeight = 241 * Math.floor(792 * 3.8) + 242 * 20;
+        const expectedHeight = 241 * Math.floor(792 * 3.8) + 240 * 76 + 2 * 20;
         expect(virtualization.virtualPageSegments.value).toHaveLength(2);
         expect(virtualization.virtualScrollHeight.value).toBeCloseTo(expectedHeight);
         visibleRange.value = {
@@ -372,7 +372,7 @@ describe('usePdfViewerVirtualization', () => {
             }
             // Page 2 top and leading spacer match mounted page 1 height + gap with zero jump.
             const page1Height = Number.parseFloat(virtualization.getPagePlaceholderStyle(requirePageNumber(1))!.height!);
-            expect(getPageTop(layout, requirePageNumber(2))).toBe(20 + page1Height + 20);
+            expect(getPageTop(layout, requirePageNumber(2))).toBe(20 + page1Height + 27.796875);
             expect(getLeadingSpacerHeightForPage(layout, 2)).toBe(page1Height);
         }
     });

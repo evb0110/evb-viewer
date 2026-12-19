@@ -4,6 +4,7 @@ export interface IDocumentViewportResizeAnchor {
     readonly pageNumber: number;
     readonly pageRatioX: number;
     readonly pageRatioY: number;
+    readonly rowGapFraction?: number;
     readonly viewportRatioX: number;
     readonly viewportRatioY: number;
 }
@@ -71,7 +72,19 @@ export function captureDocumentViewportResizeAnchor(
     const { rect } = candidate;
     const pageX = Math.max(rect.left, Math.min(rect.right, anchorX));
     const pageY = Math.max(rect.top, Math.min(rect.bottom, anchorY));
+    // Only a point between mounted rows scales with the divider. Keep
+    // outside margins and the space beside a shorter facing page fixed.
+    const offset = anchorY - pageY;
+    let rowGapFraction: number | undefined;
+    if (offset && options?.viewportPoint) {
+        const above = Math.max(...candidates.map(({ rect: box }) => (box.top <= anchorY ? box.bottom : -Infinity)));
+        const below = Math.min(...candidates.map(({ rect: box }) => (box.top >= anchorY ? box.top : Infinity)));
+        if (Number.isFinite(below - above) && above < anchorY && (pageY === above || pageY === below)) {
+            rowGapFraction = offset / (below - above);
+        }
+    }
     return Object.freeze({
+        ...(rowGapFraction === undefined ? {} : { rowGapFraction }),
         pageNumber: candidate.pageNumber,
         pageRatioX: clampRatio((pageX - rect.left) / rect.width),
         pageRatioY: clampRatio((pageY - rect.top) / rect.height),

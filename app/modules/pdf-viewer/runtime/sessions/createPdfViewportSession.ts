@@ -572,7 +572,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         chassisAuthority,
         continuousScroll: options.continuousScroll,
         viewMode: options.viewMode,
-        scaledMargin: scale.scaledMargin,
+        scaledMargin: viewModel.rowGap,
         virtualizedBottomVirtualSpacerStyle: viewModel.bottomVirtualSpacerStyle,
         getLastMountedPage: () => viewModel.virtualPageSegments.value.at(-1)?.end,
         viewerContainer: options.viewerContainer,
