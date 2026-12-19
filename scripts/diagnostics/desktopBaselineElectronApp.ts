@@ -5,6 +5,7 @@ import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectr
 import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { callWorkspaceCommand, getWorkspaceToolbarSnapshot } from '@tests/e2e/electron/helpers/workspaceExpose';
 import { readProcessStartEpochMs } from '@scripts/diagnostics/processTreeMemory';
+import { startRendererFrameStream } from '@scripts/diagnostics/startRendererFrameStream';
 import type { IPageCapture } from '@scripts/diagnostics/pageCaptureMatch';
 
 /** One visual sample of the document viewport: pages that intersect it and are not showing final content. */
@@ -70,6 +71,7 @@ declare global {
 }
 
 const SAMPLE_LIMIT = 40_000;
+const CAPTURE_TIMEOUT_MS = 15_000;
 
 /**
  * Installs one in-page reader of the document viewport. A PDF page is final
@@ -318,8 +320,19 @@ function createElectronSession(options: {
                     target,
                 ),
             );
-            const png = await page.screenshot({ type: 'png', clip: region.clip, captureBeyondViewport: false });
-            return { png, pageFraction: region.pageFraction };
+            // A hidden window paints only on damage, so a capture of a settled page can wait forever for a
+            // frame. An active screencast keeps the compositor producing frames, as session recordings do.
+            const stream = await startRendererFrameStream(page, () => {}, { quality: 1, maxWidth: 64, maxHeight: 64 });
+            try {
+                const shot = await stream.client.send(
+                    'Page.captureScreenshot',
+                    { format: 'png', clip: { ...region.clip, scale: 1 }, captureBeyondViewport: false },
+                    { timeout: CAPTURE_TIMEOUT_MS },
+                );
+                return { png: Buffer.from(shot.data, 'base64'), pageFraction: region.pageFraction };
+            } finally {
+                await stream.stop();
+            }
         },
         async pageCount() {
             const snapshot = v.parse(toolbarSchema, await getWorkspaceToolbarSnapshot(page, { requireVisible: true }));
