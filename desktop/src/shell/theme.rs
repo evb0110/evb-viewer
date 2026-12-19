@@ -1,0 +1,33 @@
+//! Semantic Folio tokens from app/assets/css/main.css. These apply to the
+//! workspace and its controls, never to the document or annotation colors.
+use gpui::{Hsla, rgb};
+
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub chrome: Hsla,
+    pub canvas: Hsla,
+    pub overlay: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub border: Hsla,
+    pub primary: Hsla,
+    pub selected: Hsla,
+    pub warning: Hsla,
+}
+
+impl Theme {
+    pub fn new(dark: bool) -> Self {
+        let token = |light, night| rgb(if dark { night } else { light }).into();
+        Self {
+            chrome: token(0xfcfbf8, 0x222321),
+            canvas: token(0xe7e5df, 0x191a19),
+            overlay: token(0xfffefd, 0x302f2d),
+            text: token(0x302f2d, 0xfcfbf8),
+            muted: token(0x585751, 0xc1beb7),
+            border: token(0xdcd9d2, 0x454541),
+            primary: token(0x384f66, 0xb3cde4),
+            selected: token(0xdce8f3, 0x2a3e52),
+            warning: token(0x8a3612, 0xffc497),
+        }
+    }
+}

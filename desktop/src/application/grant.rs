@@ -1,0 +1,75 @@
+//! A read grant names one regular local file selected by the user. Hold the
+//! handle for this document's lifetime. Recheck both the name and the handle
+//! before crossing into another engine job, even when size and mtime match.
+use crate::{engine::Error, store::witness};
+use std::{
+    fs::{self, File},
+    path::PathBuf,
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub struct Grant {
+    pub path: PathBuf,
+    handle: Arc<File>,
+    source: witness::Stat,
+}
+
+impl Grant {
+    pub fn acquire(path: PathBuf) -> Result<Self, Error> {
+        if !fs::metadata(&path)?.is_file() {
+            return Err(Error::new("invalid-source", "Choose a document file"));
+        }
+        let handle = Arc::new(File::open(&path)?);
+        let source = witness::stat(&handle)?;
+        Ok(Self {
+            path,
+            handle,
+            source,
+        })
+    }
+
+    pub fn same_document(&self, other: &Grant) -> bool {
+        if self.source.ino == 0 || other.source.ino == 0 {
+            return self.path == other.path;
+        }
+        (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
+    }
+
+    pub fn recheck(&self) -> Result<(), Error> {
+        if witness::stat(&self.handle)?.fact() != self.source.fact()
+            || witness::path_fact(&self.path)?.as_deref() != Some(&self.source.fact())
+        {
+            return Err(Error::new(
+                "revision",
+                "The document was replaced or modified. Reopen it before continuing.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_aliases_share_one_identity_and_equal_size_replacement_invalidates_the_old_grant() {
+        let dir = crate::store::testing::scratch("source-grant");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"first").unwrap();
+        let alias = dir.join("alias.pdf");
+        fs::hard_link(&path, &alias).unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        assert!(grant.same_document(&Grant::acquire(alias).unwrap()));
+        grant.recheck().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"other").unwrap();
+        let replacement = Grant::acquire(path).unwrap();
+        assert!(!grant.same_document(&replacement));
+        assert_eq!(grant.recheck().unwrap_err().code, "revision");
+        assert!(Grant::acquire(dir.clone()).is_err());
+        drop((grant, replacement));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -11,8 +11,10 @@
 //! text readiness separately, plus the ledger after a close. `--script STEPS` drives the viewer without
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
+mod controls;
 mod editor;
 use crate::{
+    application::{self, grant::Grant},
     djvu,
     engine::{self, Error, Reply},
     field,
@@ -24,15 +26,15 @@ use crate::{
     pilot_edit::PilotEdit,
     selection::layer::{Layer, PageData, Placement},
     session::{Session, TileRequest},
+    shell::{self, catalog::Command, commands::Action, settings::Settings, theme::Theme},
     tiles::{self, Delivery, TileKey, Tiles},
     viewport_djvu::{self, Djvu},
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
-    Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, Corners, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Render, RenderImage, Role, ScrollEvent, SharedString, Styled, Task, Window, canvas, div, fill,
-    hsla, point, prelude::*, px, rgb, size,
+    Bounds, BoxShadow, Context, Corners, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderImage, Role,
+    ScrollEvent, Styled, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -56,20 +58,6 @@ const WHEEL_ZOOM_SENSITIVITY: f64 = 0.0016;
 /// Command-wheel zoom on macOS steps faster (#2510).
 const COMMAND_WHEEL_ZOOM_GAIN: f64 = 2.5;
 const LINE: f32 = 20.0;
-/// The toolbar's children in order; the named ones are controls.
-const TOOLBAR_CHILDREN: [&str; 11] = [
-    "zoom-out",
-    "",
-    "zoom-in",
-    "fit-width",
-    "fit-page",
-    "rotate-ccw",
-    "rotate-cw",
-    "mode",
-    "",
-    "",
-    "",
-];
 const ARROW_STEP: f64 = 40.0;
 
 #[derive(Clone, Debug)]
@@ -101,6 +89,7 @@ enum Status {
 }
 
 struct Document {
+    grant: Grant,
     id: u64,
     name: String,
     revision: Arc<str>,
@@ -179,6 +168,7 @@ impl Source {
 }
 
 pub struct Opened {
+    grant: Grant,
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
@@ -188,6 +178,7 @@ pub struct Opened {
 
 impl Opened {
     pub fn open(path: PathBuf, edits: Option<PathBuf>) -> Result<Self, Error> {
+        let grant = Grant::acquire(path.clone())?;
         // Pin the session to the length and modification time at open.
         // The engine fences its open handle on the same pair.
         let revision = engine::file_revision(&path)?;
@@ -224,7 +215,9 @@ impl Opened {
             let session = Session::open(path.clone(), revision.clone())?;
             (Source::Pdf(slice), pages, session)
         };
+        grant.recheck()?;
         Ok(Self {
+            grant,
             path,
             revision,
             pages,
@@ -302,6 +295,7 @@ impl Step {
 }
 
 pub struct Viewer {
+    controls: controls::Controls,
     editor: editor::Editor,
     focus: FocusHandle,
     options: Options,
@@ -335,7 +329,7 @@ pub struct Viewer {
     /// A script step is pending: wait for its rest or drain.
     stepping: bool,
     /// Toolbar controls in window logical pixels, for the lanes' pointer.
-    buttons: Vec<Bounds<Pixels>>,
+    buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The last frame gave bytes back: refused tiles may fit now.
     released: bool,
 }
@@ -359,6 +353,7 @@ impl Viewer {
                 .unwrap_or(true)
         });
         let mut viewer = Self {
+            controls: controls::Controls::new(cx),
             editor: editor::Editor::default(),
             focus,
             options: options.clone(),
@@ -389,6 +384,7 @@ impl Viewer {
             buttons: Vec::new(),
             released: false,
         };
+        viewer.defaults(cx);
         viewer.record(
             json!({"event": "start", "tile": viewer.options.tile, "policy": {
             "cpuBytes": viewer.ledger.policy.cpu_bytes, "gpuBytes": viewer.ledger.policy.gpu_bytes,
@@ -482,6 +478,7 @@ impl Viewer {
             return;
         }
         let Opened {
+            grant,
             path,
             revision,
             pages,
@@ -517,6 +514,7 @@ impl Viewer {
             && self.options.script.is_empty())
         .then(|| PilotEdit::new(path));
         self.document = Some(Document {
+            grant,
             id,
             name,
             revision: revision.into(),
@@ -706,7 +704,10 @@ impl Viewer {
         document.text.lost_in_flight();
         document.tiles.lost_in_flight(&mut self.ledger);
         // The fresh process answers on the same reply stream.
-        let restarted = document.session.restart();
+        let restarted = document
+            .grant
+            .recheck()
+            .and_then(|()| document.session.restart());
         let line = json!({"event": "restart", "why": why, "ok": restarted.is_ok()});
         self.record(line);
     }
@@ -965,82 +966,56 @@ impl Viewer {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.composing() {
-            // A note owns its shortcuts and its contents never enter the diagnostics log.
+        if self.shell_key(event, window, cx) {
+            cx.stop_propagation();
             return;
         }
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let secondary = if cfg!(target_os = "macos") {
-            modifiers.platform
-        } else {
-            modifiers.control
-        };
-        let key = keystroke.key.as_str();
+        // Local text and composition never enter the document shortcuts or log.
+        let modifiers = event.keystroke.modifiers;
+        if self.editor.composing()
+            || self.document.is_none()
+            || modifiers.alt
+            || modifiers.control
+            || modifiers.platform
+            || event.prefer_character_input
+        {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
         self.input(
             "key",
-            json!({"key": key, "secondary": secondary, "shift": modifiers.shift}),
+            json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
-        let centre = self.centre();
-        match (secondary, key) {
-            (true, "c") if !modifiers.alt && !modifiers.shift => {
-                if let Some(document) = &self.document {
-                    let text = document.text.copy_text();
-                    if !text.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                }
-            }
-            (true, "w") => {
-                if self.may_close(false, window, cx) {
-                    self.close(cx);
-                }
-            }
-            (true, "s") => self.save_copy(cx),
-            (true, "h") if modifiers.shift => self.highlight(cx),
-            (true, "n") if modifiers.shift => self.place_note(cx),
-            (true, "z") => self.history(modifiers.shift, cx),
-            (true, "y") => self.history(true, cx),
-            (true, "=" | "+") => {
-                let next = step_zoom(self.scale(self.viewport), 1);
-                self.zoom_to(Zoom::Manual(next), centre);
-            }
-            (true, "-") => {
-                let next = step_zoom(self.scale(self.viewport), -1);
-                self.zoom_to(Zoom::Manual(next), centre);
-            }
-            (true, "0") => self.zoom_to(Zoom::Manual(1.0), centre),
-            (true, "1") => self.zoom_to(Zoom::FitWidth, centre),
-            (true, "2") => self.zoom_to(Zoom::FitHeight, centre),
-            (false, digit) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+        match key {
+            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 if self.entry.len() < 6 {
                     self.entry.push_str(digit);
                 }
             }
-            (false, "backspace") => {
+            "backspace" => {
                 self.entry.pop();
             }
-            (false, "escape") => {
+            "escape" => {
                 self.editor.reset_tools();
                 self.entry.clear();
                 if let Some(document) = &mut self.document {
                     document.text.clear();
                 }
             }
-            (false, "enter") => {
+            "enter" => {
                 if let Ok(page) = self.entry.parse::<usize>() {
                     self.jump(page);
                 }
                 self.entry.clear();
             }
-            (false, "pagedown") | (false, "space") if !modifiers.shift => self.jump(self.page + 1),
-            (false, "pageup") | (false, "space") => self.jump(self.page.saturating_sub(1).max(1)),
-            (false, "home") => self.jump(1),
-            (false, "end") => self.jump(self.pages().len()),
-            (false, "down") => self.scroll_by(0.0, ARROW_STEP),
-            (false, "up") => self.scroll_by(0.0, -ARROW_STEP),
-            (false, "right") => self.scroll_by(ARROW_STEP, 0.0),
-            (false, "left") => self.scroll_by(-ARROW_STEP, 0.0),
+            "pagedown" | "space" if !modifiers.shift => self.jump(self.page + 1),
+            "pageup" | "space" => self.jump(self.page.saturating_sub(1).max(1)),
+            "home" => self.jump(1),
+            "end" => self.jump(self.pages().len()),
+            "down" => self.scroll_by(0.0, ARROW_STEP),
+            "up" => self.scroll_by(0.0, -ARROW_STEP),
+            "right" => self.scroll_by(ARROW_STEP, 0.0),
+            "left" => self.scroll_by(-ARROW_STEP, 0.0),
             _ => {}
         }
         cx.notify();
@@ -1457,9 +1432,7 @@ impl Viewer {
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
-            "buttons": TOOLBAR_CHILDREN
-                .iter()
-                .zip(&self.buttons)
+            "buttons": self.buttons.iter()
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, bounds)| {
                     let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
@@ -1572,37 +1545,6 @@ impl Viewer {
         }
         format!("{:.0}%", self.scale(self.viewport) * 100.0)
     }
-
-    fn button(
-        id: &'static str,
-        label: &str,
-        description: &str,
-        cx: &mut Context<Self>,
-        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        let name = SharedString::from(description.to_string());
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(name)
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(0xb8b8b8))
-            .bg(rgb(0xf6f6f6))
-            .cursor_pointer()
-            .child(SharedString::from(label.to_string()))
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
-            })
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                viewer.input("click", json!({"button": id}));
-                action(viewer, cx);
-                window.focus(&viewer.focus, cx);
-                cx.notify();
-            }))
-    }
 }
 
 /// Swaps red and blue in place: straight RGBA in, BGRA out.
@@ -1612,154 +1554,15 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     }
 }
 
-impl Viewer {
-    fn header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if let Some(header) = self.edit_header(cx) {
-            return header;
-        }
-        let entity = cx.entity();
-        let status: SharedString = match &self.status {
-            Status::Empty => "No document. Run: evb-viewer-next FILE".into(),
-            Status::Opening => "Opening…".into(),
-            Status::Open => {
-                let count = self.pages().len();
-                match self.entry.is_empty() {
-                    true if self
-                        .document
-                        .as_ref()
-                        .is_some_and(|doc| doc.source.unavailable(self.page)) =>
-                    {
-                        format!("Page {} of {count} unavailable", self.page).into()
-                    }
-                    true => {
-                        let status = self
-                            .document
-                            .as_ref()
-                            .map_or("", |d| d.text.status(self.page));
-                        format!("Page {} of {count}  {status}", self.page).into()
-                    }
-                    false => format!("Go to page {}▏ of {count}", self.entry).into(),
-                }
-            }
-            Status::Failed(error) => {
-                // No document is open. Give the error the width of the window
-                // instead of squeezing it behind the inactive page controls.
-                let message = SharedString::from(format!("Cannot open: {error}"));
-                return div()
-                    .id("open-error")
-                    .role(Role::Alert)
-                    .aria_label(message.clone())
-                    .w_full()
-                    .overflow_y_scroll()
-                    .whitespace_normal()
-                    .p_3()
-                    .child(message)
-                    .into_any_element();
-            }
-        };
-        let title: SharedString = self
-            .document
-            .as_ref()
-            .map_or("".into(), |document| document.name.clone().into());
-        let mode = if self.continuous {
-            "Continuous"
-        } else {
-            "Single page"
-        };
-        div()
-            .h(px(TOOLBAR))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .bg(rgb(0xe9e9e9))
-            .border_b_1()
-            .border_color(rgb(0xc8c8c8))
-            .text_sm()
-            .on_children_prepainted({
-                let entity = entity.clone();
-                move |bounds, _, cx| entity.update(cx, |viewer, _| viewer.buttons = bounds)
-            })
-            .child(Self::button(
-                "zoom-out",
-                "−",
-                "Zoom out",
-                cx,
-                |viewer, _| {
-                    let next = step_zoom(viewer.scale(viewer.viewport), -1);
-                    viewer.zoom_to(Zoom::Manual(next), viewer.centre());
-                },
-            ))
-            .child(
-                div()
-                    .id("zoom")
-                    .min_w(px(52.0))
-                    .child(SharedString::from(self.zoom_label())),
-            )
-            .child(Self::button("zoom-in", "+", "Zoom in", cx, |viewer, _| {
-                let next = step_zoom(viewer.scale(viewer.viewport), 1);
-                viewer.zoom_to(Zoom::Manual(next), viewer.centre());
-            }))
-            .child(Self::button(
-                "fit-width",
-                "Fit width",
-                "Fit width",
-                cx,
-                |viewer, _| viewer.zoom_to(Zoom::FitWidth, viewer.centre()),
-            ))
-            .child(Self::button(
-                "fit-page",
-                "Fit page",
-                "Fit page",
-                cx,
-                |viewer, _| viewer.zoom_to(Zoom::FitHeight, viewer.centre()),
-            ))
-            .child(Self::button(
-                "rotate-ccw",
-                "⟲",
-                "Rotate view counterclockwise",
-                cx,
-                |viewer, _| viewer.rotate(3),
-            ))
-            .child(Self::button(
-                "rotate-cw",
-                "⟳",
-                "Rotate view clockwise",
-                cx,
-                |viewer, _| viewer.rotate(1),
-            ))
-            .child(Self::button(
-                "mode",
-                mode,
-                "Toggle continuous scroll",
-                cx,
-                |viewer, _| viewer.set_continuous(!viewer.continuous),
-            ))
-            .child(div().id("page").px_2().child(status))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("title")
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(0x5a5a5a))
-                    .child(title),
-            )
-            .when(self.editable(), |bar| {
-                bar.child(Self::button("edit", "Edit", "Edit PDF", cx, |viewer, _| {
-                    viewer.editor.show()
-                }))
-            })
-            .into_any_element()
-    }
-}
-
 impl Render for Viewer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
-        let toolbar = self.header(cx);
+        let settings = &cx.global::<Settings>().active;
+        let theme = Theme::new(settings.dark);
+        let pages = settings.strings.text("sidebar.pages").to_owned();
+        let toolbar = self.header(window, cx);
+        let status = self.notice(cx);
+        let modal = self.overlay(window, cx);
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
         let accessible = Rc::new(Cell::new(
@@ -1768,7 +1571,7 @@ impl Render for Viewer {
         let area = div()
             .id("pages")
             .role(Role::Document)
-            .aria_label("Pages")
+            .aria_label(pages)
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 move |builder| {
@@ -1793,6 +1596,13 @@ impl Render for Viewer {
                     }
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    viewer.platform(Action::Menu, window, cx);
+                }),
+            )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if event.dragging()
                     && let Some(document) = &mut viewer.document
@@ -1806,7 +1616,7 @@ impl Render for Viewer {
             .flex_1()
             .w_full()
             .overflow_hidden()
-            .bg(rgb(0x8a8d91))
+            .bg(theme.canvas)
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| viewer.on_wheel(event, cx)))
             .child(
                 canvas(
@@ -1890,6 +1700,29 @@ impl Render for Viewer {
             .id("viewer")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
+                if viewer.can_drop() {
+                    application::submit(paths.paths().to_vec(), cx);
+                }
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Open, window, cx| {
+                viewer.platform(Action::Reader(Command::OpenFile), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Preferences, window, cx| {
+                viewer.platform(Action::Reader(Command::Settings), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Fullscreen, window, cx| {
+                viewer.platform(Action::Reader(Command::Fullscreen), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Close, window, cx| {
+                viewer.platform(Action::Close, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
+                viewer.commit_page(window, cx)
+            }))
+            .on_action(
+                cx.listener(|viewer, _: &field::CancelPage, window, cx| viewer.dismiss(window, cx)),
+            )
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
                 viewer.commit_note(window, cx)
             }))
@@ -1899,10 +1732,13 @@ impl Render for Viewer {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x1f1f1f))
+            .relative()
+            .bg(theme.chrome)
+            .text_color(theme.text)
             .child(toolbar)
+            .children(status)
             .child(area)
+            .children(modal)
     }
 }
 

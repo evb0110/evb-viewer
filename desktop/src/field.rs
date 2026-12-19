@@ -16,6 +16,8 @@ actions!(
     [
         CommitNote,
         CancelNote,
+        CommitPage,
+        CancelPage,
         Backspace,
         Delete,
         Left,
@@ -93,6 +95,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("shift-home", SelectHome, context),
         KeyBinding::new("shift-end", SelectEnd, context),
         KeyBinding::new("enter", Newline, context),
+        KeyBinding::new("enter", CommitPage, Some("PageNumber")),
+        KeyBinding::new("escape", CancelPage, Some("PageNumber")),
         KeyBinding::new(secondary!("a"), SelectAll, context),
         KeyBinding::new(secondary!("c"), Copy, context),
         KeyBinding::new(secondary!("x"), Cut, context),
@@ -132,6 +136,7 @@ struct Snapshot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Probe,
+    Page,
     Draft,
     Pending,
 }
@@ -166,6 +171,20 @@ pub struct Field {
 }
 
 impl Field {
+    pub fn page(page: usize, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Page, 136.0);
+        field.text = page.to_string();
+        field.head = field.text.len();
+        field
+    }
+
+    pub fn page_number(&self) -> Option<usize> {
+        if self.marked.is_some() {
+            return None;
+        }
+        self.text.trim().parse().ok()
+    }
+
     pub fn note(cx: &mut Context<Self>) -> Self {
         Self::new(cx.focus_handle().tab_stop(true), Mode::Draft, 360.0)
     }
@@ -917,13 +936,26 @@ impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, label, context) = match self.mode {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
+            Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
             Mode::Draft => ("note-field", "FreeText note", "TextField Note"),
             Mode::Pending => ("note-field", "FreeText note", "PendingNote"),
         };
+        let label = if self.mode == Mode::Page {
+            cx.global::<crate::shell::settings::Settings>()
+                .active
+                .strings
+                .text(label)
+        } else {
+            label
+        };
         div()
             .id(id)
-            .role(Role::MultilineTextInput)
-            .aria_label(label)
+            .role(if self.mode == Mode::Page {
+                Role::TextInput
+            } else {
+                Role::MultilineTextInput
+            })
+            .aria_label(SharedString::from(label.to_owned()))
             .aria_value(SharedString::from(self.text.clone()))
             .key_context(context)
             .track_focus(&self.focus_handle)
@@ -1260,7 +1292,12 @@ impl Element for FieldElement {
         let width = self.field.read(cx).width;
         let mut style = Style::default();
         style.size.width = px(width).into();
-        style.size.height = px(LINE_HEIGHT * VISIBLE_LINES as f32).into();
+        let lines = if self.field.read(cx).mode == Mode::Page {
+            1
+        } else {
+            VISIBLE_LINES
+        };
+        style.size.height = px(LINE_HEIGHT * lines as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 

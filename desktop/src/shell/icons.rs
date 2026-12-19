@@ -1,0 +1,38 @@
+//! Phosphor 2.1.1 from the app icon set. See desktop/assets/phosphor/LICENSE.
+pub fn svg(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "ph:folder-open" => include_bytes!("../../assets/phosphor/folder-open.svg"),
+        "ph:gear" => include_bytes!("../../assets/phosphor/gear.svg"),
+        "ph:corners-out" => include_bytes!("../../assets/phosphor/corners-out.svg"),
+        "ph:list" => include_bytes!("../../assets/phosphor/list.svg"),
+        "ph:magnifying-glass-plus" => {
+            include_bytes!("../../assets/phosphor/magnifying-glass-plus.svg")
+        }
+        "ph:magnifying-glass-minus" => {
+            include_bytes!("../../assets/phosphor/magnifying-glass-minus.svg")
+        }
+        "ph:arrows-out-line-horizontal" => {
+            include_bytes!("../../assets/phosphor/arrows-out-line-horizontal.svg")
+        }
+        "ph:arrows-out-line-vertical" => {
+            include_bytes!("../../assets/phosphor/arrows-out-line-vertical.svg")
+        }
+        "ph:arrow-counter-clockwise" => {
+            include_bytes!("../../assets/phosphor/arrow-counter-clockwise.svg")
+        }
+        "ph:arrow-clockwise" => include_bytes!("../../assets/phosphor/arrow-clockwise.svg"),
+        "ph:scroll" => include_bytes!("../../assets/phosphor/scroll.svg"),
+        "ph:x" => include_bytes!("../../assets/phosphor/x.svg"),
+        "ph:floppy-disk" => include_bytes!("../../assets/phosphor/floppy-disk.svg"),
+        "ph:floppy-disk-back" => include_bytes!("../../assets/phosphor/floppy-disk-back.svg"),
+        "ph:arrow-u-up-left" => include_bytes!("../../assets/phosphor/arrow-u-up-left.svg"),
+        "ph:arrow-u-up-right" => include_bytes!("../../assets/phosphor/arrow-u-up-right.svg"),
+        "ph:highlighter" => include_bytes!("../../assets/phosphor/highlighter.svg"),
+        "ph:chat-circle-dots" => include_bytes!("../../assets/phosphor/chat-circle-dots.svg"),
+        "ph:pencil-simple" => include_bytes!("../../assets/phosphor/pencil-simple.svg"),
+        "ph:copy" => include_bytes!("../../assets/phosphor/copy.svg"),
+        "ph:caret-right" => include_bytes!("../../assets/phosphor/caret-right.svg"),
+        "ph:magnifying-glass" => include_bytes!("../../assets/phosphor/magnifying-glass.svg"),
+        _ => return None,
+    })
+}

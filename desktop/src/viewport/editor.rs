@@ -1,10 +1,18 @@
 //! The reader owns one document, one active draft and one pending user action.
 //! Only the real engine decides if a FreeText appearance can be saved.
 use super::{Document, Error, Opened, PageBox, PilotEdit, TOOLBAR, Viewer};
-use crate::field::Field;
+use crate::{
+    field::Field,
+    shell::{
+        catalog::Command,
+        commands::{Action, Focus},
+        settings::Settings,
+        theme::Theme,
+    },
+};
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
-    PromptLevel, Role, SharedString, Window, div, prelude::*, px, rgb,
+    PromptLevel, Role, SharedString, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::Path;
@@ -45,8 +53,12 @@ impl Editor {
         self.message = message.into();
     }
 
-    fn blocked(&self) -> bool {
+    pub(super) fn blocked(&self) -> bool {
         self.busy || self.composing()
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.busy
     }
 }
 
@@ -92,7 +104,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.busy {
+        if self.editor.busy || cx.global::<crate::shell::settings::Settings>().saving {
             return false;
         }
         let dirty = self
@@ -319,6 +331,7 @@ impl Viewer {
             return;
         }
         let (id, revision) = (doc.id, doc.revision.clone());
+        let grant = doc.grant.clone();
         let directory = edits
             .source()
             .parent()
@@ -333,6 +346,7 @@ impl Viewer {
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
             let result = match choice {
                 Ok(Some(path)) => executor.spawn(async move {
+                    grant.recheck()?;
                     edits.save_copy(&path, &revision)?;
                     let opened = Opened::open(path, None).map_err(|error| Error::new("reopen",
                         format!("The copy was saved but could not reopen. Your edits are still open. {error}")))?;
@@ -369,12 +383,13 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn edit_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn edit_header(&self, focus: Focus, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.editor.tools {
             return None;
         }
-        let doc = self.document.as_ref()?;
-        let edits = doc.edits.as_ref()?;
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let labels = active.strings.clone();
         let message = SharedString::from(self.editor.message.clone());
         let base = div()
             .flex_none()
@@ -383,9 +398,9 @@ impl Viewer {
             .gap_2()
             .px_2()
             .text_sm()
-            .bg(rgb(0xe9e9e9))
+            .bg(theme.chrome)
             .border_b_1()
-            .border_color(rgb(0xc8c8c8));
+            .border_color(theme.border);
         let feedback = div()
             .id("edit-status")
             .role(Role::Status)
@@ -394,17 +409,18 @@ impl Viewer {
             .whitespace_normal()
             .child(message);
         if let Some(draft) = &self.editor.draft {
-            let button = |label: &'static str, commit: bool, cx: &mut Context<Self>| {
+            let button = |key: &'static str, commit: bool, cx: &mut Context<Self>| {
+                let label = SharedString::from(labels.text(key).to_owned());
                 div()
-                    .id(label)
+                    .id(key)
                     .role(Role::Button)
-                    .aria_label(label)
+                    .aria_label(label.clone())
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(0xb8b8b8))
-                    .bg(rgb(0xffffff))
+                    .border_color(theme.border)
+                    .bg(theme.overlay)
                     .cursor_pointer()
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -428,14 +444,18 @@ impl Viewer {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(format!("Note on page {}", draft.number))
+                            .child(format!(
+                                "{} {}",
+                                labels.text("annotations.page"),
+                                draft.number
+                            ))
                             .child(feedback)
                             .child(
                                 div()
                                     .flex()
                                     .gap_2()
-                                    .child(button("Add note", true, cx))
-                                    .child(button("Cancel", false, cx)),
+                                    .child(button("annotations.createNotes", true, cx))
+                                    .child(button("common.cancel", false, cx)),
                             ),
                     )
                     .into_any_element(),
@@ -443,51 +463,30 @@ impl Viewer {
         }
         Some(
             base.min_h(px(TOOLBAR))
-                .child(Self::button(
-                    "read",
-                    "Read",
-                    "Return to reading",
-                    cx,
-                    |viewer, _| viewer.editor.reset_tools(),
-                ))
-                .child(Self::button(
-                    "highlight",
-                    "Highlight",
-                    "Highlight selection",
-                    cx,
-                    Self::highlight,
-                ))
-                .child(Self::button(
-                    "note",
-                    "Note",
-                    "Place a FreeText note",
-                    cx,
-                    Self::place_note,
-                ))
-                .child(Self::button(
-                    "undo",
-                    "Undo",
-                    "Undo edit",
-                    cx,
-                    |viewer, cx| viewer.history(false, cx),
-                ))
-                .child(Self::button(
-                    "redo",
-                    "Redo",
-                    "Redo edit",
-                    cx,
-                    |viewer, cx| viewer.history(true, cx),
-                ))
-                .child(Self::button(
-                    "save-copy",
-                    "Save copy",
-                    "Save and reopen a copy",
-                    cx,
-                    Self::save_copy,
-                ))
-                .when(edits.dirty(), |bar| {
-                    bar.child(div().text_color(rgb(0x744209)).child("Unsaved"))
-                })
+                .child(
+                    div()
+                        .id("return-reader")
+                        .role(Role::Button)
+                        .aria_label(labels.text("common.back").to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .child("←")
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.editor.reset_tools();
+                            cx.notify();
+                        })),
+                )
+                .children(
+                    [
+                        Action::Highlight,
+                        Action::Reader(Command::QuickNote),
+                        Action::Reader(Command::Undo),
+                        Action::Reader(Command::Redo),
+                        Action::Reader(Command::SaveAs),
+                    ]
+                    .into_iter()
+                    .map(|action| self.edit_control(action, focus, cx)),
+                )
                 .child(feedback)
                 .into_any_element(),
         )
