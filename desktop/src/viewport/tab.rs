@@ -38,6 +38,8 @@ pub struct TabSeed {
     pub initial: Option<Result<Opened, Error>>,
     /// A file to open.
     pub path: Option<PathBuf>,
+    /// Open the on-disk bytes independently of any pending edits.
+    pub from_disk: bool,
     /// The document this view joins: a linked view, a moved tab, a recovered document.
     pub shared: Option<Entity<SharedDocument>>,
     pub view: Option<ViewState>,
@@ -154,6 +156,7 @@ impl Sidebar {
 pub(super) struct Tab {
     pub id: String,
     shared: Option<Entity<SharedDocument>>,
+    from_disk: bool,
     attached: bool,
     _observe: Option<Subscription>,
     generation: u64,
@@ -184,6 +187,7 @@ impl Viewer {
             tab_id,
             initial,
             path,
+            from_disk,
             shared,
             view,
             note,
@@ -223,6 +227,7 @@ impl Viewer {
         viewer.tab.pending_view = view;
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
+        viewer.tab.from_disk = from_disk;
         // Opening attaches this tab to its shared owner. Install the seed first
         // so a synchronous open cannot lose that owner to an empty seed.
         if let Some(result) = initial {
@@ -405,11 +410,14 @@ impl Viewer {
         };
         if !self.tab.attached {
             let grant = document.grant.clone();
+            let from_disk = std::mem::take(&mut self.tab.from_disk);
             let shared = self
                 .tab
                 .shared
                 .clone()
-                .or_else(|| document::find(&grant, cx))
+                .or_else(|| {
+                    document::find(&grant, cx).filter(|d| !from_disk || !d.read(cx).dirty())
+                })
                 .unwrap_or_else(|| {
                     let edits = document.edits.clone();
                     let revision = document.revision.to_string();
