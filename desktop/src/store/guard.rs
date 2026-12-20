@@ -117,6 +117,17 @@ fn inside(path: &[String], root: &[String]) -> bool {
     path.len() >= root.len() && path[..root.len()] == *root
 }
 
+/// User-chosen output files must also stay outside the running native app's own state.
+pub(crate) fn reserved_for_output(path: &Path, store: &Path) -> std::io::Result<bool> {
+    let target = folded(&resolved(path));
+    Ok(inside(&target, &folded(&resolved(store)))
+        || inside(
+            &target,
+            &folded(&resolved(&crate::application::profile_root()?)),
+        )
+        || live_root_of(path, &Environment::current()).is_some())
+}
+
 /// The live folder `root` lies in, if any.
 pub fn live_root_of(root: &Path, env: &Environment) -> Option<PathBuf> {
     let target = folded(&resolved(root));

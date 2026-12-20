@@ -11,15 +11,16 @@ const projectRoot = path.resolve(currentDir, '..');
 const allowlistPath = path.join(projectRoot, 'scripts', 'build-warning-allowlist.json');
 
 function isWarningHeader(line) {
-    return /^\s*(?:WARN\b|\[warn\])/u.test(line);
+    return /^\s*(?:WARN\b|\[warn\]|warning(?:\[[^\]]+\])?:|▲\s*\[WARNING\])/u.test(line);
 }
 
 function isBuildLogBoundary(line) {
     const trimmed = line.trimStart();
 
     // Consola prints build progress as `[info]` lines without a TTY and as
-    // glyph lines (`ℹ ✓ built in`, `✔ Client built in`) with one.
-    return /^(?:\[(?:debug|info|log|ready|start|success|error|fail|trace|nitro)\](?:\s|$)|[ℹ✔✓]\s|\(node:\d+\)\s+\[[A-Z0-9]+\]|\(Use `node --trace-)/u.test(
+    // glyph lines (`ℹ ✓ built in`, `✔ Client built in`) with one. Cargo and
+    // native staging print capitalized status headers on their own lines.
+    return /^(?:\[(?:debug|info|log|ready|start|success|error|fail|trace|nitro)\](?:\s|$)|[ℹ✔✓]\s|\(node:\d+\)\s+\[[A-Z0-9]+\]|\(Use `node --trace-|(?:Blocking|Building|Checking|Compiling|Downloading|Finished|Lowered|Restored|Reusing|Running|Staged|Updating)\s)/u.test(
         trimmed,
     );
 }
@@ -29,8 +30,11 @@ function isWarningRepeatTrailer(line) {
 }
 
 function getWarningHeaderLine(line) {
-    const headerTail = line.replace(/^\s*(?:WARN\s*|\[warn\]\s*)/u, '').trim();
-    return headerTail.length > 0 ? `WARN ${headerTail}` : 'WARN';
+    if (/^\s*(?:WARN\b|\[warn\])/u.test(line)) {
+        const headerTail = line.replace(/^\s*(?:WARN\s*|\[warn\]\s*)/u, '').trim();
+        return headerTail.length > 0 ? `WARN ${headerTail}` : 'WARN';
+    }
+    return line.trim();
 }
 
 function readWarningBlockLines(lines, startIndex) {

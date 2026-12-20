@@ -12,6 +12,7 @@ workspace = true
 crate-type = ["rlib"]
 
 [features]
+bindings = ["dep:ts-rs"]
 optimization = ["dep:evb-pdf-tile", "dep:evb-pdf-image-combine"]
 
 
@@ -19,13 +20,13 @@ optimization = ["dep:evb-pdf-tile", "dep:evb-pdf-image-combine"]
 getrandom = "0.4.3"
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-pdf-reader = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "488d0d54b4f548dc903612b92777202f95153045" }
-ts-rs = "12.0.1"
+ts-rs = { version = "12.0.1", optional = true, features = ["no-serde-warnings"] }
 lopdf = { version = "0.47.0", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 sha2 = "0.11"
 
-harfrust = "0.13.3"
+harfrust = "0.16.2"
 hayro-font = { version = "0.6.0", default-features = false, features = ["embed-fonts"] }
 skrifa = { version = "0.50.0", default-features = false, features = ["std", "type1"] }
 unicode-bidi = "0.3.18"

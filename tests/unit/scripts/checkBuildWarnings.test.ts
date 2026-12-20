@@ -63,4 +63,30 @@ describe('check-build-warnings', () => {
         expect(result.status).toBe(1);
         expect(result.stderr).toContain('#pdfjsFillableField');
     });
+
+    it('fails on Cargo or proc-macro lowercase warning blocks and stops at Cargo status lines', () => {
+        const result = runWarningCheck(
+            [
+                '   Compiling evb-pdf-page-ops v0.1.0 (/repo/native/pdf-page-ops)',
+                'warning: failed to parse serde attribute',
+                '  |',
+                '  | deserialize_with =',
+                '  |',
+                '  = note: ts-rs failed to parse this attribute. It will be ignored.',
+                '   Compiling evb-engine v0.1.0 (/repo/native/evb-engine)',
+            ].join('\n'),
+        );
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('warning: failed to parse serde attribute');
+        expect(result.stderr).toContain('deserialize_with =');
+        expect(result.stderr).not.toContain('Compiling evb-engine');
+    });
+
+    it('fails on esbuild warning headers', () => {
+        const result = runWarningCheck(
+            ['▲ [WARNING] Ignoring this import because the target is not supported [ignored-bare-import]', ''].join('\n'),
+        );
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('▲ [WARNING] Ignoring this import');
+    });
 });

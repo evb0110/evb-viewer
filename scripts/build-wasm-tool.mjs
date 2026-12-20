@@ -134,7 +134,7 @@ export function runCargo(args, { cwd, env }) {
  * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
  * @param {{outputDir?: string}} [options]
  */
-export async function buildWasmArtifact(artifact, { outputDir } = {}) {
+export async function buildWasmArtifact(artifact, { jobs = null, outputDir } = {}) {
     const plan = createWasmToolBuildPlan({
         artifact,
         outputDir,
@@ -161,7 +161,8 @@ export async function buildWasmArtifact(artifact, { outputDir } = {}) {
         rustTarget: plan.rustTarget,
         targetDirectory: cargoTargetDirectory,
     });
-    await runCargo(plan.cargoArgs, {
+    const cargoArgs = jobs !== null ? [...plan.cargoArgs, '-j', String(jobs)] : plan.cargoArgs;
+    await runCargo(cargoArgs, {
         cwd: projectRoot,
         env,
     });

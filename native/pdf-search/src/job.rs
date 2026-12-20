@@ -143,7 +143,7 @@ pub fn run(host: &impl Host, task: &SearchTask) -> Result<SearchReport> {
                     .iter()
                     .map(|&(number, text)| (number, text.len())),
             )?;
-            let mut file = host.create("output")?;
+            let mut file = io::BufWriter::with_capacity(64 * 1024, host.create("output")?);
             file.write_all(&header)?;
             for &(_, text) in &pages.pages {
                 file.write_all(text.as_bytes())?;
@@ -250,7 +250,12 @@ fn extract(
     };
     // Keep the reader's original JSON on disk. The shared renderer projection
     // consumes one page at a time, including MCIDs for tagged-table vetoes.
-    let mut file = host.create("output")?;
+    let mut file = io::BufWriter::with_capacity(64 * 1024, host.create("output")?);
+    #[derive(Deserialize)]
+    struct PageStructureFlag {
+        #[serde(default, rename = "hasStructure")]
+        has_structure: bool,
+    }
     let mut bytes = 0;
     for &page_number in pages {
         if page_number == 0 {
@@ -275,7 +280,7 @@ fn extract(
             Err(error) => return Err(error),
         };
         let structure = if purpose == TextPurpose::Catalog
-            && serde_json::from_slice::<serde_json::Value>(&geometry)?["hasStructure"] == true
+            && serde_json::from_slice::<PageStructureFlag>(&geometry)?.has_structure
         {
             reader
                 .execute_reader_query(ReaderQuery::Structure { page_number }, Some(""))

@@ -225,6 +225,15 @@ impl Field {
         field
     }
 
+    /// A labelled single-line field, with the same selection and clipboard behavior as search.
+    pub fn range(label: String, cx: &mut Context<Self>) -> Self {
+        Self {
+            label: Some(label),
+            width: 220.,
+            ..Self::search("", cx)
+        }
+    }
+
     /// A search field that fits the sidebar: its 200 logical pixels less the padding and the field's frame.
     pub fn sidebar(text: &str, cx: &mut Context<Self>) -> Self {
         Self {

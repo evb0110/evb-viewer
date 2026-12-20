@@ -1381,6 +1381,13 @@ export default {
         }),
         systemDialogHint: 'Printer, papierformaat, aantal exemplaren, dubbelzijdig, marges en bestemming volgen in het systeemvenster.',
         preparing: 'Afdruk voorbereiden...',
+        waitingForSystem: 'Wachten op de afdrukservice…',
+        submitted: 'Afdruktaak verzonden.',
+        unconfirmed:
+            'De afdrukservice heeft de ontvangst van de taak niet bevestigd. Controleer de wachtrij voordat je het opnieuw probeert.',
+        cancelled: 'Afdrukken geannuleerd.',
+        noService: 'Geen afdrukvenster of beschikbare printer gevonden.',
+        denied: 'Toegang tot de afdrukservice geweigerd.',
         fileNamePage: 'pagina {page}',
         fileNamePages: "pagina's {pages}",
         fileNamePageSelection: "pagina's {count}-geselecteerd_{first}-tot-{last}_id-{fingerprint}",

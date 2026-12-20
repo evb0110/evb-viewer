@@ -1466,35 +1466,172 @@ fn stream_is_evb_ocr_layer_candidate<S: ByteSource>(
     Ok(bytes.is_some_and(|decoded| is_evb_ocr_layer_stream(&decoded)))
 }
 
-/// Fast path for search's EVB OCR layer lookup: loads only the page tree and
-/// `/Contents` streams to identify pages that actually carry an EVB OCR stream,
-/// avoiding full object-graph parsing, content-stream operator decoding, and
-/// XObject inspection on ordinary non-EVB PDFs. Pages that do carry an EVB OCR
-/// stream still run through full `OcrTextVisibilitySession` inspection so pure
-/// EVB visibility proof and line decoding stay identical.
+enum SparsePageResolution {
+    Resolved(Vec<(u32, ObjectId, Vec<ObjectId>)>),
+    OutOfRange(u32, u32),
+    FallbackFull,
+}
+
+fn resolve_sparse_requested_pages<S: ByteSource + ?Sized>(
+    target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
+    page_numbers: &[u32],
+) -> SparsePageResolution {
+    let Ok((_root_pages_id, page_count)) = target.viewer_root() else {
+        return SparsePageResolution::FallbackFull;
+    };
+    let page_tree_cache =
+        evb_pdf_reader::pdf_source::viewer::session::SharedPageTreeCache::default();
+    if page_count > 0 {
+        if target
+            .load_verified_viewer_page_branch(1, &page_tree_cache)
+            .is_err()
+        {
+            return SparsePageResolution::FallbackFull;
+        }
+        if page_count > 1
+            && target
+                .load_verified_viewer_page_branch(page_count, &page_tree_cache)
+                .is_err()
+        {
+            return SparsePageResolution::FallbackFull;
+        }
+    }
+    let mut resolved = Vec::with_capacity(page_numbers.len());
+    for &page_number in page_numbers {
+        if page_number == 0 || page_number > page_count {
+            return SparsePageResolution::OutOfRange(page_number, page_count);
+        }
+        match target.load_verified_viewer_page_branch(page_number, &page_tree_cache) {
+            Ok((page_id, ancestors)) => resolved.push((page_number, page_id, ancestors)),
+            Err(_) => return SparsePageResolution::FallbackFull,
+        }
+    }
+    SparsePageResolution::Resolved(resolved)
+}
+
+fn load_page_visibility_objects<S: ByteSource + ?Sized>(
+    target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
+    page_id: ObjectId,
+    ancestors: &[ObjectId],
+) -> Result<()> {
+    const VISIBILITY_INHERITED_KEYS: &[&[u8]] = &[
+        b"MediaBox",
+        b"CropBox",
+        b"Rotate",
+        b"UserUnit",
+        b"Resources",
+    ];
+    let resolved_page_id = target.resolve_object_id(page_id)?;
+    let mut seeds = Vec::new();
+    if let Some(Object::Dictionary(page)) = target.document.objects.get(&resolved_page_id) {
+        if let Ok(contents) = page.get(b"Contents") {
+            crate::pdf_source::collect_object_references(contents, &mut seeds);
+        }
+    }
+    let mut visited_nodes = HashSet::new();
+    for &branch_id in ancestors.iter().chain(std::iter::once(&page_id)) {
+        if !visited_nodes.insert(branch_id) {
+            continue;
+        }
+        let resolved_id = target.resolve_object_id(branch_id)?;
+        visited_nodes.insert(resolved_id);
+        if let Some(Object::Dictionary(dict)) = target.document.objects.get(&resolved_id) {
+            for &key in VISIBILITY_INHERITED_KEYS {
+                if let Ok(value) = dict.get(key) {
+                    crate::pdf_source::collect_object_references(value, &mut seeds);
+                }
+            }
+        }
+    }
+    // Also follow `/Parent` links in case a page inherits resources or boxes
+    // through a `/Parent` chain that differs from `ancestors`.
+    let mut current = target
+        .document
+        .objects
+        .get(&resolved_page_id)
+        .and_then(|obj| obj.as_dict().ok())
+        .and_then(|dict| dict.get(b"Parent").ok())
+        .and_then(|v| v.as_reference().ok());
+    let mut parent_seen = HashSet::new();
+    parent_seen.insert(resolved_page_id);
+    while let Some(parent_id) = current {
+        if !parent_seen.insert(parent_id) {
+            break;
+        }
+        let resolved_parent_id = target.resolve_object_id(parent_id)?;
+        if resolved_parent_id != parent_id && !parent_seen.insert(resolved_parent_id) {
+            break;
+        }
+        let mut next_parent = None;
+        if let Some(Object::Dictionary(dict)) = target.document.objects.get(&resolved_parent_id) {
+            if visited_nodes.insert(resolved_parent_id) {
+                for &key in VISIBILITY_INHERITED_KEYS {
+                    if let Ok(value) = dict.get(key) {
+                        crate::pdf_source::collect_object_references(value, &mut seeds);
+                    }
+                }
+            }
+            next_parent = dict.get(b"Parent").ok().and_then(|v| v.as_reference().ok());
+        }
+        current = next_parent;
+    }
+    target.load_subgraph_stopping_at_pages(seeds)
+}
+
+/// Fast path for search's EVB OCR layer lookup: loads only the requested page
+/// branches and their `/Contents` stream headers to identify pages that carry
+/// an EVB OCR stream, avoiding full-document object parsing and full page-tree
+/// walks on ordinary non-EVB PDFs. Pages that do carry an EVB OCR stream run
+/// through full `inspect_page_text_visibility` so visibility proof and line
+/// decoding stay identical.
 pub(crate) fn evb_ocr_text_only_json_from_source<S: ByteSource>(
     source: S,
     len: u64,
     page_numbers: &[u32],
 ) -> Result<Vec<u8>> {
-    let (parts, page_streams) = {
-        let (reader, index) = crate::pdf_source::open_append_base_index(&source, len)
-            .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-        let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
-        assert_plaintext_base(
-            &target.document,
-            "Encrypted PDFs are not supported by native page ops",
-        )?;
-        target.load_page_tree_all(false)?;
-        let resolver = target.validate_full_page_tree()?;
-        let mut page_streams = Vec::with_capacity(page_numbers.len());
-        for &page_number in page_numbers {
-            let page_id = resolver.page_id(&target.document, page_number)?;
-            let stream_ids = load_page_content_stream_ids(&mut target, page_id)?;
-            page_streams.push((page_number, stream_ids));
+    let sparse: Option<Result<_>> = match crate::pdf_source::open_append_base_index(&source, len) {
+        Ok((reader, index)) => {
+            let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
+            if target.document.is_encrypted() {
+                None
+            } else {
+                match resolve_sparse_requested_pages(&mut target, page_numbers) {
+                    SparsePageResolution::Resolved(resolved_pages) => {
+                        let mut page_streams = Vec::with_capacity(resolved_pages.len());
+                        for (page_number, page_id, _) in resolved_pages {
+                            let stream_ids = load_page_content_stream_ids(&mut target, page_id)?;
+                            page_streams.push((page_number, stream_ids));
+                        }
+                        Some(Ok((target.into_parts(), page_streams)))
+                    }
+                    SparsePageResolution::OutOfRange(page_number, page_count) => {
+                        Some(Err(format!(
+                            "Page {page_number} is outside the document page range 1-{page_count}"
+                        )
+                        .into()))
+                    }
+                    SparsePageResolution::FallbackFull => None,
+                }
+            }
         }
-        (target.into_parts(), page_streams)
+        Err(_) => None,
     };
+    let Some(sparse_result) = sparse else {
+        let mut session = OcrTextVisibilitySession::open(source, len)?;
+        let report = session.inspect_pages(page_numbers, true)?;
+        let evb_pages: Vec<OcrPageTextVisibility> = report
+            .pages
+            .into_iter()
+            .filter(|page| page.evb_ocr_layer)
+            .collect();
+        return Ok(serde_json::to_vec(&OcrTextVisibilityReport {
+            format: report.format,
+            schema_version: report.schema_version,
+            pages: evb_pages,
+            strip_increment_base64: None,
+        })?);
+    };
+    let (parts, page_streams) = sparse_result?;
     let pdf = SourcePdf::from_targeted_parts_pub(parts, &source, len);
     let mut candidate_pages = Vec::new();
     for (page_number, stream_ids) in page_streams {
@@ -1515,8 +1652,7 @@ pub(crate) fn evb_ocr_text_only_json_from_source<S: ByteSource>(
         };
         return Ok(serde_json::to_vec(&report)?);
     }
-    let mut session = OcrTextVisibilitySession::open(source, len)?;
-    session.inspect_pages_json(&candidate_pages, true)
+    ocr_text_visibility_from_source(source, len, &candidate_pages, true)
 }
 
 pub(crate) fn dispatch_ocr_text_visibility<S: ByteSource>(
@@ -1607,27 +1743,82 @@ impl<S: ByteSource> OcrTextVisibilitySession<S> {
 
 /// The `ocrTextVisibility` operation over a document read by range,
 /// serialized as `ocr-text-visibility` prints it.
+///
+/// Loads only the requested page branches and their `/Contents`, `/Resources`,
+/// and inherited geometry subgraphs via `TargetedLoader` instead of parsing the
+/// entire document object graph. Falls back to `OcrTextVisibilitySession::open`
+/// on unusual or damaged page trees so error semantics stay identical.
 pub(crate) fn ocr_text_visibility_from_source<S: ByteSource>(
     source: S,
     len: u64,
     page_numbers: &[u32],
     with_evb_ocr_text: bool,
 ) -> Result<Vec<u8>> {
-    let mut session = OcrTextVisibilitySession::open(source, len)?;
-    session.inspect_pages_json(page_numbers, with_evb_ocr_text)
+    let sparse: Option<Result<_>> = match crate::pdf_source::open_append_base_index(&source, len) {
+        Ok((reader, index)) => {
+            let mut target = crate::pdf_source::TargetedLoader::new(&reader, &index);
+            if target.document.is_encrypted() {
+                None
+            } else {
+                target.load_trailer_id();
+                match resolve_sparse_requested_pages(&mut target, page_numbers) {
+                    SparsePageResolution::Resolved(resolved_pages) => {
+                        let mut loaded_pages = HashSet::with_capacity(resolved_pages.len());
+                        let mut page_entries = Vec::with_capacity(resolved_pages.len());
+                        let mut load_ok = true;
+                        for (page_number, page_id, ancestors) in resolved_pages {
+                            if loaded_pages.insert(page_id)
+                                && load_page_visibility_objects(&mut target, page_id, &ancestors)
+                                    .is_err()
+                            {
+                                load_ok = false;
+                                break;
+                            }
+                            page_entries.push((page_number, page_id));
+                        }
+                        if load_ok {
+                            Some(Ok((target.into_parts(), page_entries)))
+                        } else {
+                            None
+                        }
+                    }
+                    SparsePageResolution::OutOfRange(page_number, page_count) => {
+                        Some(Err(format!(
+                            "Page {page_number} is outside the document page range 1-{page_count}"
+                        )
+                        .into()))
+                    }
+                    SparsePageResolution::FallbackFull => None,
+                }
+            }
+        }
+        Err(_) => None,
+    };
+    let Some(sparse_result) = sparse else {
+        let mut session = OcrTextVisibilitySession::open(source, len)?;
+        return session.inspect_pages_json(page_numbers, with_evb_ocr_text);
+    };
+    let (parts, page_entries) = sparse_result?;
+    let mut pdf = SourcePdf::from_targeted_parts_pub(parts, source, len);
+    let mut incremental = pdf.take_append_base_unchecked()?;
+    let report = inspect_ocr_text_visibility_pages(
+        &mut incremental,
+        Some(&pdf as StructuralSource),
+        &page_entries,
+        with_evb_ocr_text,
+    )?;
+    Ok(serde_json::to_vec(&report)?)
 }
 
-pub(crate) fn inspect_ocr_text_visibility_with_resolver(
+fn inspect_ocr_text_visibility_pages(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
-    resolver: &PageTreeResolver,
-    page_numbers: &[u32],
+    page_entries: &[(u32, ObjectId)],
     with_evb_ocr_text: bool,
 ) -> Result<OcrTextVisibilityReport> {
-    let mut pages = Vec::with_capacity(page_numbers.len());
+    let mut pages = Vec::with_capacity(page_entries.len());
     let mut text_bytes = 0;
-    for &page_number in page_numbers {
-        let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
+    for &(page_number, page_id) in page_entries {
         let mut inspection = PageTextInspection::new(structural);
         let page = inspect_page_text_visibility(
             incremental,
@@ -1653,6 +1844,21 @@ pub(crate) fn inspect_ocr_text_visibility_with_resolver(
         pages,
         strip_increment_base64: None,
     })
+}
+
+pub(crate) fn inspect_ocr_text_visibility_with_resolver(
+    incremental: &mut IncrementalDocument,
+    structural: Option<StructuralSource<'_>>,
+    resolver: &PageTreeResolver,
+    page_numbers: &[u32],
+    with_evb_ocr_text: bool,
+) -> Result<OcrTextVisibilityReport> {
+    let mut page_entries = Vec::with_capacity(page_numbers.len());
+    for &page_number in page_numbers {
+        let page_id = resolver.page_id(&incremental.previous_document, page_number)?;
+        page_entries.push((page_number, page_id));
+    }
+    inspect_ocr_text_visibility_pages(incremental, structural, &page_entries, with_evb_ocr_text)
 }
 
 #[cfg(test)]
@@ -2669,6 +2875,185 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&mixed_fast_report.pages).unwrap(),
             serde_json::to_value(&full_report.pages).unwrap()
+        );
+    }
+
+    #[test]
+    fn sparse_visibility_matches_full_session_across_fixtures_and_bounds_loaded_objects() {
+        // 1. Differential byte-exact parity against full `OcrTextVisibilitySession::open`
+        //    across every readable repository fixture PDF for both payloads.
+        let mut checked = 0usize;
+        for path in crate::pdf_source::repository_fixture_pdfs() {
+            let bytes = std::fs::read(&path).unwrap();
+            let len = bytes.len() as u64;
+            let Ok(mut full_session) = OcrTextVisibilitySession::open(bytes.as_slice(), len) else {
+                continue;
+            };
+            let page_count = full_session.resolver.page_count();
+            if page_count == 0 {
+                continue;
+            }
+            let sample_pages: Vec<u32> = if page_count <= 4 {
+                (1..=page_count).collect()
+            } else {
+                vec![1, page_count / 2, page_count]
+            };
+            for with_evb_ocr_text in [false, true] {
+                let expected = full_session
+                    .inspect_pages_json(&sample_pages, with_evb_ocr_text)
+                    .unwrap();
+                let got = ocr_text_visibility_from_source(
+                    bytes.as_slice(),
+                    len,
+                    &sample_pages,
+                    with_evb_ocr_text,
+                )
+                .unwrap();
+                assert_eq!(
+                    got, expected,
+                    "sparse ocr_text_visibility mismatch on {} (with_evb_ocr_text={with_evb_ocr_text})",
+                    path.display()
+                );
+            }
+            let full_report = full_session.inspect_pages(&sample_pages, true).unwrap();
+            let expected_evb_only = serde_json::to_vec(&OcrTextVisibilityReport {
+                format: full_report.format,
+                schema_version: full_report.schema_version,
+                pages: full_report
+                    .pages
+                    .into_iter()
+                    .filter(|page| page.evb_ocr_layer)
+                    .collect(),
+                strip_increment_base64: None,
+            })
+            .unwrap();
+            let got_evb_only =
+                evb_ocr_text_only_json_from_source(bytes.as_slice(), len, &sample_pages).unwrap();
+            assert_eq!(
+                got_evb_only,
+                expected_evb_only,
+                "sparse evb_ocr_text_only mismatch on {}",
+                path.display()
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "expected at least one readable fixture PDF");
+
+        // 2. Large 200-page nested tree with inherited /MediaBox, /Rotate, and /Resources:
+        //    sparse loading must inspect only requested pages (never loading all 200 pages)
+        //    and match full session byte-for-byte on both payloads and out-of-range errors.
+        let mut doc = Document::with_version("1.5");
+        let root_pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let mut branch_ids = Vec::new();
+        for branch in 0..10u32 {
+            let branch_id = doc.new_object_id();
+            let mut kids = Vec::new();
+            for offset in 0..20u32 {
+                let page_num = branch * 20 + offset + 1;
+                let content_bytes = if page_num == 42 {
+                    b"% EVB_VIEWER_OCR_LAYER_BEGIN\nq\n1 0 0 1 0 0 cm\nBT\n3 Tr\n/F1 12 Tf\n1 0 0 1 10 380 Tm\n(Page 42 OCR) Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER_END\n".to_vec()
+                } else {
+                    format!("BT /F1 10 Tf 10 700 Td (Page {page_num}) Tj ET").into_bytes()
+                };
+                let content_id = doc.add_object(Stream::new(Dictionary::new(), content_bytes));
+                let page_id = doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => branch_id,
+                    "Contents" => content_id,
+                });
+                kids.push(Object::Reference(page_id));
+            }
+            doc.set_object(
+                branch_id,
+                dictionary! {
+                    "Type" => "Pages",
+                    "Parent" => root_pages_id,
+                    "Kids" => kids,
+                    "Count" => 20,
+                    "Rotate" => if branch % 2 == 0 { 90 } else { 0 },
+                },
+            );
+            branch_ids.push(Object::Reference(branch_id));
+        }
+        doc.set_object(
+            root_pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => branch_ids,
+                "Count" => 200,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+            },
+        );
+        let catalog_id =
+            doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut nested_bytes = Vec::new();
+        doc.save_to(&mut nested_bytes).unwrap();
+        let nested_len = nested_bytes.len() as u64;
+
+        let mut full_session =
+            OcrTextVisibilitySession::open(nested_bytes.as_slice(), nested_len).unwrap();
+        for pages in [&[1u32, 2, 3][..], &[41, 42, 43][..], &[198, 199, 200][..]] {
+            let expected_with = full_session.inspect_pages_json(pages, true).unwrap();
+            crate::pdf_source::reset_source_pdf_loaded_object_count();
+            let got_with =
+                ocr_text_visibility_from_source(nested_bytes.as_slice(), nested_len, pages, true)
+                    .unwrap();
+            let loaded_with = crate::pdf_source::source_pdf_loaded_object_count();
+            assert_eq!(got_with, expected_with);
+            assert!(
+                loaded_with < 80,
+                "sparse ocr_text_visibility loaded {loaded_with} objects for 3 of 200 pages"
+            );
+
+            let full_report = full_session.inspect_pages(pages, true).unwrap();
+            let expected_only = serde_json::to_vec(&OcrTextVisibilityReport {
+                format: full_report.format,
+                schema_version: full_report.schema_version,
+                pages: full_report
+                    .pages
+                    .into_iter()
+                    .filter(|p| p.evb_ocr_layer)
+                    .collect(),
+                strip_increment_base64: None,
+            })
+            .unwrap();
+            crate::pdf_source::reset_source_pdf_loaded_object_count();
+            let got_only =
+                evb_ocr_text_only_json_from_source(nested_bytes.as_slice(), nested_len, pages)
+                    .unwrap();
+            let loaded_only = crate::pdf_source::source_pdf_loaded_object_count();
+            assert_eq!(got_only, expected_only);
+            assert!(
+                loaded_only < 120,
+                "sparse evb_ocr_text_only loaded {loaded_only} objects for 3 of 200 pages"
+            );
+        }
+
+        // Out-of-range errors match full session identically.
+        assert_eq!(
+            ocr_text_visibility_from_source(nested_bytes.as_slice(), nested_len, &[201], true)
+                .unwrap_err()
+                .to_string(),
+            full_session
+                .inspect_pages_json(&[201], true)
+                .unwrap_err()
+                .to_string()
+        );
+        assert_eq!(
+            evb_ocr_text_only_json_from_source(nested_bytes.as_slice(), nested_len, &[201])
+                .unwrap_err()
+                .to_string(),
+            full_session
+                .inspect_pages_json(&[201], true)
+                .unwrap_err()
+                .to_string()
         );
     }
 }
