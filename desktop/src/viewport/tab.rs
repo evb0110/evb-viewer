@@ -428,14 +428,17 @@ impl Viewer {
                 Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
             self.tab.shared = Some(shared);
             self.tab.attached = true;
-            if self.tab.pending_view.is_none()
-                && let Some(view) = session::reading_view(&grant.path, cx)
-                && view.page_count == self.pages().len()
-                && (1..=view.page_count).contains(&view.current_page)
-            {
-                self.tab.pending_view = Some(ViewState::from_reading(view));
+            // A recovered, transferred or linked view continues an existing tab.
+            // Only an explicit open should repopulate a cleared Recent list.
+            if self.tab.pending_view.is_none() {
+                if let Some(view) = session::reading_view(&grant.path, cx)
+                    && view.page_count == self.pages().len()
+                    && (1..=view.page_count).contains(&view.current_page)
+                {
+                    self.tab.pending_view = Some(ViewState::from_reading(view));
+                }
+                session::opened_file(&grant.path, cx);
             }
-            session::opened_file(&self.document.as_ref().unwrap().grant.path, cx);
         }
         let edits = self
             .tab
