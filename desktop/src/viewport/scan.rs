@@ -400,7 +400,7 @@ impl Rendered {
                 let mode = serde_json::from_value(output.metadata["outputMode"].clone()).ok()?;
                 Some(Shown {
                     half,
-                    image: image_of(output.image, 0),
+                    image: image_of(output.composed(), 0),
                     mode,
                     region,
                     content,
@@ -439,7 +439,7 @@ impl Viewer {
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
-        shared.update(cx, |document, cx| document.ensure_scan_detection(pages, cx));
+        shared.update(cx, |document, cx| document.open_scan(pages, cx));
         window.focus(&focus, cx);
         self.record(json!({"event": "scan-cleanup", "open": true}));
         cx.notify();
@@ -462,13 +462,37 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether the workspace has the keyboard: its own focus, or the view's, which has nothing else
+    /// to do while the workspace stands in for the pages (a restored or activated tab).
     pub(super) fn scan_focused(&self, window: &Window) -> bool {
         self.scan.open
-            && self
-                .scan
-                .focus
-                .as_ref()
-                .is_some_and(|focus| focus.is_focused(window))
+            && (self.focus.is_focused(window)
+                || self
+                    .scan
+                    .focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.is_focused(window)))
+    }
+
+    /// Opens the workspace a checkpoint or a moved view names, without taking the keyboard.
+    pub(super) fn scan_restore(&mut self, cx: &mut Context<Self>) {
+        if self.scan.open {
+            return;
+        }
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
+        self.scan = Workspace {
+            open: true,
+            focus: Some(focus),
+            page: self.page.max(1) as u32,
+            ..Default::default()
+        };
+        let pages = self.pages().len() as u32;
+        shared.update(cx, |document, cx| document.open_scan(pages, cx));
+        self.record(json!({"event": "scan-cleanup", "open": true, "restored": true}));
+        cx.notify();
     }
 
     fn scan_options(&self, cx: &App) -> Options {
@@ -1042,7 +1066,10 @@ impl Viewer {
             return false;
         }
         let selected = self.scan.row.min(rows.len() - 1);
-        let moved = |row: usize| json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": rows[row].enabled});
+        let moved = |row: usize| {
+            json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": rows[row].enabled,
+                "value": rows[row].value})
+        };
         match key {
             "down" | "up" | "home" | "end" => {
                 self.scan.row = match key {

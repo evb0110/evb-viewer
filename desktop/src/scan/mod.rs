@@ -4,6 +4,7 @@
 //! model or tonal rule.
 pub mod job;
 pub mod output;
+pub mod preferences;
 #[cfg(test)]
 mod process_tests;
 pub mod review;

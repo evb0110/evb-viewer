@@ -96,86 +96,131 @@ fn outside_tonal_evidence_excluding(
     if let Some(mask) = protected_tone_mask {
         excluded = excluded.or(mask);
     }
-    let page_pixels = normalized
-        .width()
-        .saturating_mul(normalized.height())
-        .max(1);
-    let mut outside_midtone_mask = BinaryImage::new(normalized.width(), normalized.height());
-    let tile_edge = (normalized.width().min(normalized.height()) / 64).clamp(6, 24);
-    let mut histogram = [0u16; 256];
-    for top in (0..normalized.height()).step_by(tile_edge) {
-        let bottom = (top + tile_edge).min(normalized.height());
-        for left in (0..normalized.width()).step_by(tile_edge) {
-            let right = (left + tile_edge).min(normalized.width());
-            let tile_pixels = (right - left).saturating_mul(bottom - top);
-            let min_samples = tile_pixels.div_ceil(4);
-            let mut sample_count = 0usize;
-            let mut min_v = 255u8;
-            let mut max_v = 0u8;
-            for y in top..bottom {
-                let row = normalized.row(y);
-                let ex_words = excluded.row_words(y);
-                for x in left..right {
-                    if (ex_words[x >> 5] >> (31 - (x & 31))) & 1 == 0 {
-                        let v = row[x];
-                        histogram[usize::from(v)] += 1;
-                        sample_count += 1;
-                        if v < min_v {
-                            min_v = v;
+    let width = normalized.width();
+    let height = normalized.height();
+    let page_pixels = width.saturating_mul(height).max(1);
+    let mut outside_midtone_mask = BinaryImage::new(width, height);
+    let tile_edge = (width.min(height) / 64).clamp(6, 24);
+    let band_starts: Vec<usize> = (0..height).step_by(tile_edge).collect();
+    let accepted_bands: Vec<_> = band_starts
+        .into_par_iter()
+        .map(|top| {
+            let bottom = (top + tile_edge).min(height);
+            let mut histogram = [0u16; 256];
+            let mut accepted_cols = Vec::new();
+            for left in (0..width).step_by(tile_edge) {
+                let right = (left + tile_edge).min(width);
+                let tile_pixels = (right - left).saturating_mul(bottom - top);
+                let min_samples = tile_pixels.div_ceil(4);
+                let mut sample_count = 0usize;
+                let mut min_v = 255u8;
+                let mut max_v = 0u8;
+                let first_word = left >> 5;
+                let last_word = (right - 1) >> 5;
+                for y in top..bottom {
+                    let row = normalized.row(y);
+                    let ex_words = excluded.row_words(y);
+                    for (word_idx, &ex) in ex_words
+                        .iter()
+                        .enumerate()
+                        .take(last_word + 1)
+                        .skip(first_word)
+                    {
+                        let w_start = (word_idx << 5).max(left);
+                        let w_end = ((word_idx + 1) << 5).min(right);
+                        if ex == u32::MAX {
+                            continue;
                         }
-                        if v > max_v {
-                            max_v = v;
+                        if ex == 0 {
+                            for &v in &row[w_start..w_end] {
+                                histogram[usize::from(v)] += 1;
+                                if v < min_v {
+                                    min_v = v;
+                                }
+                                if v > max_v {
+                                    max_v = v;
+                                }
+                            }
+                            sample_count += w_end - w_start;
+                        } else {
+                            let start_bit = w_start & 31;
+                            let count = w_end - w_start;
+                            let mask = if count == 32 {
+                                u32::MAX
+                            } else {
+                                ((1u32 << count) - 1) << (32 - start_bit - count)
+                            };
+                            let mut active = (!ex) & mask;
+                            while active != 0 {
+                                let bit = active.leading_zeros() as usize;
+                                active &= !(1u32 << (31 - bit));
+                                let x = (word_idx << 5) + bit;
+                                let v = row[x];
+                                histogram[usize::from(v)] += 1;
+                                sample_count += 1;
+                                if v < min_v {
+                                    min_v = v;
+                                }
+                                if v > max_v {
+                                    max_v = v;
+                                }
+                            }
                         }
                     }
                 }
-            }
-            if sample_count == 0 {
-                continue;
-            }
-            let accepted = if sample_count >= min_samples
-                && max_v.saturating_sub(min_v) >= LOCAL_TONAL_ROBUST_RANGE
-            {
-                let last = sample_count - 1;
-                let low_rank = (last as f64 * 0.10).round() as usize;
-                let med_rank = (last as f64 * 0.50).round() as usize;
-                let high_rank = (last as f64 * 0.90).round() as usize;
-                let mut cumulative = 0usize;
-                let mut low = 255u8;
-                let mut median = 255u8;
-                let mut high = 255u8;
-                let mut got_low = false;
-                let mut got_med = false;
-                for (level, &count) in histogram
-                    .iter()
-                    .enumerate()
-                    .take(usize::from(max_v) + 1)
-                    .skip(usize::from(min_v))
+                if sample_count == 0 {
+                    continue;
+                }
+                let accepted = if sample_count >= min_samples
+                    && max_v.saturating_sub(min_v) >= LOCAL_TONAL_ROBUST_RANGE
                 {
-                    cumulative += usize::from(count);
-                    if !got_low && cumulative > low_rank {
-                        low = level as u8;
-                        got_low = true;
+                    let last = sample_count - 1;
+                    let low_rank = (last as f64 * 0.10).round() as usize;
+                    let med_rank = (last as f64 * 0.50).round() as usize;
+                    let high_rank = (last as f64 * 0.90).round() as usize;
+                    let mut cumulative = 0usize;
+                    let mut low = 255u8;
+                    let mut median = 255u8;
+                    let mut high = 255u8;
+                    let mut got_low = false;
+                    let mut got_med = false;
+                    for (level, &count) in histogram
+                        .iter()
+                        .enumerate()
+                        .take(usize::from(max_v) + 1)
+                        .skip(usize::from(min_v))
+                    {
+                        cumulative += usize::from(count);
+                        if !got_low && cumulative > low_rank {
+                            low = level as u8;
+                            got_low = true;
+                        }
+                        if !got_med && cumulative > med_rank {
+                            median = level as u8;
+                            got_med = true;
+                        }
+                        if cumulative > high_rank {
+                            high = level as u8;
+                            break;
+                        }
                     }
-                    if !got_med && cumulative > med_rank {
-                        median = level as u8;
-                        got_med = true;
-                    }
-                    if cumulative > high_rank {
-                        high = level as u8;
-                        break;
-                    }
+                    high.saturating_sub(low) >= LOCAL_TONAL_ROBUST_RANGE
+                        && median.saturating_sub(low) >= LOCAL_TONAL_TWO_SIDED_RANGE
+                        && high.saturating_sub(median) >= LOCAL_TONAL_TWO_SIDED_RANGE
+                        && (MIDTONE_LOW..=MIDTONE_HIGH).contains(&median)
+                } else {
+                    false
+                };
+                histogram[usize::from(min_v)..=usize::from(max_v)].fill(0);
+                if accepted {
+                    accepted_cols.push((left, right));
                 }
-                high.saturating_sub(low) >= LOCAL_TONAL_ROBUST_RANGE
-                    && median.saturating_sub(low) >= LOCAL_TONAL_TWO_SIDED_RANGE
-                    && high.saturating_sub(median) >= LOCAL_TONAL_TWO_SIDED_RANGE
-                    && (MIDTONE_LOW..=MIDTONE_HIGH).contains(&median)
-            } else {
-                false
-            };
-            histogram[usize::from(min_v)..=usize::from(max_v)].fill(0);
-            if !accepted {
-                continue;
             }
+            (top, bottom, accepted_cols)
+        })
+        .collect();
+    for (top, bottom, accepted_cols) in accepted_bands {
+        for (left, right) in accepted_cols {
             for y in top..bottom {
                 let ex_words = excluded.row_words(y);
                 for x in left..right {
