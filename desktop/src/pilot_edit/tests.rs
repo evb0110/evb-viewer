@@ -85,7 +85,9 @@ fn every_kind_lives_many_times_and_undoes_one_command_at_a_time() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let quad = [[30., 100., 110., 100., 30., 90., 110., 90.]];
     edits.highlight(0, page(), &quad).unwrap();
-    edits.highlight(0, page(), &quad).unwrap();
+    edits
+        .highlight(0, page(), &[[30., 60., 110., 60., 30., 50., 110., 50.]])
+        .unwrap();
     let underline = edits
         .markup("Underline", 0, page(), &quad, "#00aa00", 1.)
         .unwrap();
@@ -120,6 +122,40 @@ fn every_kind_lives_many_times_and_undoes_one_command_at_a_time() {
     // A new edit discards the redo tail.
     edits.highlight(0, page(), &quad).unwrap();
     assert!(!edits.redo());
+}
+
+#[test]
+fn an_overlapping_highlight_of_the_same_colour_merges_as_one_command() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let first = [[30., 100., 110., 100., 30., 90., 110., 90.]];
+    let wider = [[30., 100., 160., 100., 30., 90., 160., 90.]];
+    let id = edits
+        .markup("Highlight", 0, page(), &first, "#ffd400", 0.35)
+        .unwrap();
+    let merged = edits
+        .markup("Highlight", 0, page(), &wider, "#ffd400", 0.35)
+        .unwrap();
+    assert_eq!(merged, id, "the existing highlight takes the union");
+    let live: Vec<_> = edits.live().collect();
+    assert_eq!(live.len(), 1);
+    let lines: Vec<geometry::Rect> =
+        serde_json::from_value(live[0].fields["quadPoints"].clone()).unwrap();
+    assert_eq!(lines.len(), 1, "one rectangle, painted once");
+    let merged_width = lines[0].width;
+    // One Undo returns to the first highlight alone.
+    assert!(edits.undo());
+    assert_eq!(edits.live().count(), 1);
+    let lines: Vec<geometry::Rect> =
+        serde_json::from_value(edits.get(&id).unwrap().fields["quadPoints"].clone()).unwrap();
+    assert!(lines[0].width < merged_width - 1e-6);
+    // Another colour, or another markup, stays its own annotation.
+    edits
+        .markup("Highlight", 0, page(), &wider, "#22c55e", 0.35)
+        .unwrap();
+    edits
+        .markup("Underline", 0, page(), &wider, "#ffd400", 1.)
+        .unwrap();
+    assert_eq!(edits.live().count(), 3);
 }
 
 #[test]

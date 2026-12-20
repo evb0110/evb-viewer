@@ -540,6 +540,35 @@ impl AnnotationStore {
         self.change(id, now, |entity| entity.deleted = true)
     }
 
+    /// Several entities changed as one undoable command: each gets its patch, and is deleted when asked.
+    pub fn batch(
+        &mut self,
+        edits: Vec<(String, Map<String, Value>, bool)>,
+        now: i64,
+    ) -> Result<AnnotationCommand, Error> {
+        let mut changes = Vec::with_capacity(edits.len());
+        for (id, patch, delete) in edits {
+            let before = self
+                .entities
+                .get(&id)
+                .ok_or_else(|| Error::Unknown(id.clone()))?;
+            if before.deleted {
+                return Err(Error::Deleted(id));
+            }
+            let mut after = before.clone();
+            after.fields.extend(patch);
+            after.deleted = delete;
+            after.revision = before.revision + 1;
+            after.fields.insert("modifiedAt".into(), now.into());
+            changes.push(Change {
+                id,
+                before: Some(before.clone()),
+                after: Some(after),
+            });
+        }
+        Ok(self.commit(changes))
+    }
+
     fn change(
         &mut self,
         id: &str,

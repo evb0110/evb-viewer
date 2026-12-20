@@ -78,7 +78,14 @@ fn skewed_marked_run_uses_its_own_axes_after_zoom() {
         selected.quads,
         [[128., 666., 138., 666., 118., 646., 128., 646.]]
     );
-    assert_eq!(page.hit([102., 664.]), None);
+    // Beside the line in its band, the run's visual left edge answers: this right-to-left line's end.
+    let beside = page.hit([102., 664.]).unwrap();
+    assert_eq!(
+        page.select(anchor, beside).unwrap().text,
+        "ܠ\u{735}ܡ\u{735}ܐ"
+    );
+    // Above every text band nothing is hit.
+    assert_eq!(page.hit([102., 760.]), None);
 }
 
 #[test]

@@ -277,7 +277,8 @@ impl Action {
             Action::Find => "F",
             Action::Highlight => "Shift+H",
             Action::DeleteAnnotation => return "Del".into(),
-            Action::PasteImage => "V",
+            Action::Image => "Shift+I",
+            Action::PasteImage => "Shift+V",
             Action::Menu => return "F10".into(),
             _ => return String::new(),
         };
@@ -471,7 +472,9 @@ impl Action {
             (true, true, "n") => Reader(QuickNote),
             (true, true, "e") => Reader(ExportDocx),
             (true, false, "c") => Copy,
-            (true, false, "v") => PasteImage,
+            // insertImageFromFile and pasteImageFromClipboard (`shortcuts.ts`); Ctrl+V pastes an image too.
+            (true, true, "i") => Image,
+            (true, true | false, "v") => PasteImage,
             (true, false, "a") => SelectAll,
             (true, false, "f") => Find,
             (true, false, "w") => Close,
@@ -634,6 +637,13 @@ mod tests {
             Action::shortcut(&event),
             Some(Action::Reader(Command::PageNavigation))
         );
+        event.keystroke.modifiers.shift = true;
+        event.keystroke.key = "i".into();
+        assert_eq!(Action::shortcut(&event), Some(Action::Image));
+        event.keystroke.key = "v".into();
+        assert_eq!(Action::shortcut(&event), Some(Action::PasteImage));
+        event.keystroke.modifiers.shift = false;
+        assert_eq!(Action::shortcut(&event), Some(Action::PasteImage));
         event.keystroke.key = "o".into();
         event.is_held = true;
         assert_eq!(Action::shortcut(&event), None);

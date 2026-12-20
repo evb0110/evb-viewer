@@ -1482,6 +1482,17 @@ impl Viewer {
             "enter" => {
                 if let Ok(page) = self.entry.parse::<usize>() {
                     self.jump(page);
+                } else if matches!(
+                    self.editor.tool,
+                    Some(editor::Tool::Note | editor::Tool::Text)
+                ) {
+                    // E069: with the Text or Note tool armed from the keyboard, Enter on the pages
+                    // places the draft at the middle of the view, as a click there would.
+                    let centre = gpui::point(
+                        px(self.origin.0 + (self.viewport.0 / 2.0) as f32),
+                        px(self.origin.1 + (self.viewport.1 / 2.0) as f32),
+                    );
+                    self.note_pointer(centre, window, cx);
                 }
                 self.entry.clear();
             }
