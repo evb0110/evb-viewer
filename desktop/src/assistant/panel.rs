@@ -3,7 +3,7 @@
 //! in front; it holds none itself, so closing it changes nothing. Every
 //! control is a tab stop with a label and answers Enter and Space.
 use super::{
-    chat::{Role, Status},
+    chat::{DocumentTab, Key, Role, Status},
     codex_registration::State as Registration,
     runtime::{self, Assistant, Panel},
     secrets::Secret,
@@ -47,11 +47,12 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn ensure(window_id: u64, cx: &mut App) {
-    if cx.global::<Assistant>().panels.contains_key(&window_id) {
+fn ensure(owner: &DocumentTab, cx: &mut App) {
+    if cx.global::<Assistant>().panels.contains_key(owner) {
         return;
     }
-    let field = cx.new(Field::note);
+    // Panel border, two 8px insets and the text field’s own 6px padding.
+    let field = cx.new(|cx| Field::composer(WIDTH - 1. - 16. - 12., cx));
     let panel = Panel {
         open: false,
         field,
@@ -59,14 +60,16 @@ fn ensure(window_id: u64, cx: &mut App) {
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
         strip: cx.focus_handle().tab_stop(true),
     };
-    cx.global_mut::<Assistant>().panels.insert(window_id, panel);
+    cx.global_mut::<Assistant>()
+        .panels
+        .insert(owner.clone(), panel);
 }
 
-fn set_open(window_id: u64, open: bool, window: &mut Window, cx: &mut App) {
+fn set_open(owner: &DocumentTab, open: bool, window: &mut Window, cx: &mut App) {
     if open {
         runtime::load_instances(cx);
     }
-    let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&window_id) else {
+    let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
         return;
     };
     panel.open = open;
@@ -81,38 +84,48 @@ fn set_open(window_id: u64, open: bool, window: &mut Window, cx: &mut App) {
 }
 
 struct Target {
-    tab: String,
+    owner: DocumentTab,
     viewer: Entity<Viewer>,
 }
 
-fn key_of(target: &Target, cx: &App) -> Option<(super::chat::Key, Guard)> {
+fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
     let selected = cx.global::<Assistant>().selected.clone()?;
     let state = target.viewer.read(cx).agent_tab(cx);
     state.path.as_ref()?;
+    // An input from an earlier frame must never go to a replacement document.
+    if state.instance != target.owner.document {
+        return None;
+    }
     let guard = Guard {
-        tab_id: target.tab.clone(),
+        tab_id: target.owner.tab.clone(),
         instance: state.instance,
         revision: state.revision,
     };
     Some((
-        runtime::conversation_key(&selected, &target.tab, state.instance),
+        Key {
+            instance: selected,
+            owner: target.owner.clone(),
+        },
         guard,
     ))
 }
 
-fn send(window_id: u64, target: &Target, window: &mut Window, cx: &mut App) {
+fn send(target: &Target, window: &mut Window, cx: &mut App) {
     let Some((key, guard)) = key_of(target, cx) else {
         return;
     };
     let Some(field) = cx
         .global::<Assistant>()
         .panels
-        .get(&window_id)
+        .get(&target.owner)
+        .filter(|p| p.open)
         .map(|p| p.field.clone())
     else {
         return;
     };
-    let message = field.read(cx).text().trim().to_owned();
+    let Some(message) = field.read(cx).entry().map(|text| text.trim().to_owned()) else {
+        return;
+    };
     if message.is_empty() {
         return;
     }
@@ -133,14 +146,19 @@ fn send(window_id: u64, target: &Target, window: &mut Window, cx: &mut App) {
     if busy {
         return;
     }
-    if let Some(chats) = runtime::chats(cx) {
-        chats.send(&key, &instance, window_id, guard, message, None);
-    }
+    let Some(chats) = runtime::chats(cx) else {
+        return;
+    };
+    chats.send(
+        &key,
+        &instance,
+        window.window_handle().window_id().as_u64(),
+        guard,
+        message,
+        None,
+    );
     runtime::trace(cx);
-    field.update(cx, |field, cx| {
-        field.clear(cx);
-    });
-    let _ = window;
+    field.update(cx, |field, cx| field.clear_text(cx));
     cx.refresh_windows();
 }
 
@@ -690,10 +708,12 @@ pub fn mount(
     if !runtime::enabled(cx) {
         return None;
     }
-    ensure(window_id, cx);
+    let (tab, viewer) = tab.zip(viewer)?;
+    let owner = DocumentTab::of(tab, viewer.read(cx), cx);
+    ensure(&owner, cx);
     let theme = Theme::new(cx.global::<Settings>().active.dark);
     let assistant = cx.global::<Assistant>();
-    let panel = assistant.panels.get(&window_id)?;
+    let panel = assistant.panels.get(&owner)?;
     if !panel.open {
         let strip = panel.strip.clone();
         return Some(
@@ -714,16 +734,19 @@ pub fn mount(
                     &strip,
                     theme,
                     icon("ph:chat-circle-dots", theme),
-                    move |window, cx| set_open(window_id, true, window, cx),
+                    move |window, cx| set_open(&owner, true, window, cx),
                 ))
                 .into_any_element(),
         );
     }
     let strings = cx.global::<Settings>().active.strings.clone();
-    let target = tab.zip(viewer).map(|(tab, viewer)| Target { tab, viewer });
-    let state = target.as_ref().map(|t| t.viewer.read(cx).agent_tab(cx));
-    let has_document = state.as_ref().is_some_and(|s| s.path.is_some());
-    let key = target.as_ref().and_then(|t| key_of(t, cx));
+    let target = Target {
+        owner: owner.clone(),
+        viewer,
+    };
+    let state = target.viewer.read(cx).agent_tab(cx);
+    let has_document = state.path.is_some();
+    let key = key_of(&target, cx);
     let assistant = cx.global::<Assistant>();
     let conversation = key
         .as_ref()
@@ -761,10 +784,7 @@ pub fn mount(
     match conversation.filter(|c| !c.messages.is_empty()) {
         None => {
             let (title, body) = if has_document {
-                let name = state
-                    .as_ref()
-                    .and_then(|s| s.file_name.clone())
-                    .unwrap_or_default();
+                let name = state.file_name.clone().unwrap_or_default();
                 (
                     text(cx, "assistant.emptyDocumentTitle"),
                     strings
@@ -849,7 +869,11 @@ pub fn mount(
         );
     }
 
-    let close_target = window_id;
+    let close_target = owner.clone();
+    let heading = state
+        .file_name
+        .filter(|_| has_document)
+        .unwrap_or_else(|| text(cx, "assistant.title"));
     let header = div()
         .flex()
         .items_center()
@@ -862,9 +886,13 @@ pub fn mount(
             div()
                 .id("assistant-heading")
                 .role(A11y::Heading)
+                .aria_label(heading.clone())
+                .flex_1()
+                .min_w_0()
+                .truncate()
                 .text_sm()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(text(cx, "assistant.title")),
+                .child(heading),
         )
         .child(control(
             "assistant-close",
@@ -872,7 +900,7 @@ pub fn mount(
             &buttons[3],
             theme,
             icon("ph:x", theme),
-            move |window, cx| set_open(close_target, false, window, cx),
+            move |window, cx| set_open(&close_target, false, window, cx),
         ));
     let provider_label = format!(
         "{}: {}",
@@ -906,11 +934,7 @@ pub fn mount(
             &buttons[1],
             theme,
             icon("ph:plus", theme),
-            move |_, cx| {
-                if let Some(target) = new_target.as_ref() {
-                    new_chat(target, cx);
-                }
-            },
+            move |_, cx| new_chat(&new_target, cx),
         ));
     let act_target = target.clone();
     let action = if busy {
@@ -923,11 +947,7 @@ pub fn mount(
                 .text_sm()
                 .child(text(cx, "assistant.stop"))
                 .into_any_element(),
-            move |_, cx| {
-                if let Some(target) = act_target.as_ref() {
-                    stop(target, cx);
-                }
-            },
+            move |_, cx| stop(&act_target, cx),
         )
     } else {
         control(
@@ -939,11 +959,7 @@ pub fn mount(
                 .text_sm()
                 .child(text(cx, "assistant.send"))
                 .into_any_element(),
-            move |window, cx| {
-                if let Some(target) = act_target.as_ref() {
-                    send(window_id, target, window, cx);
-                }
-            },
+            move |window, cx| send(&act_target, window, cx),
         )
     };
     let placeholder = if has_document {
@@ -965,9 +981,7 @@ pub fn mount(
         .when(has_document, |d| d.child(field.clone()))
         .child(div().flex().justify_end().child(action))
         .on_action(move |_: &SendMessage, window, cx| {
-            if let Some(target) = send_target.as_ref() {
-                send(window_id, target, window, cx);
-            }
+            send(&send_target, window, cx);
         });
     Some(
         div()
@@ -984,7 +998,7 @@ pub fn mount(
             .border_color(theme.border)
             .bg(theme.chrome)
             .text_color(theme.text)
-            .on_action(move |_: &ClosePanel, window, cx| set_open(window_id, false, window, cx))
+            .on_action(move |_: &ClosePanel, window, cx| set_open(&owner, false, window, cx))
             .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
             .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
             // Reader and workspace shortcuts (Ctrl+W, Ctrl+Tab, Ctrl+S, Ctrl+Q…)
@@ -993,12 +1007,10 @@ pub fn mount(
                 if crate::shell::commands::Action::shortcut(event).is_none() {
                     return;
                 }
-                if let Some(target) = forward_target.as_ref() {
-                    let focus = target.viewer.read(cx).focus_handle(cx);
-                    window.focus(&focus, cx);
-                    window.dispatch_keystroke(event.keystroke.clone(), cx);
-                    cx.stop_propagation();
-                }
+                let focus = forward_target.viewer.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+                window.dispatch_keystroke(event.keystroke.clone(), cx);
+                cx.stop_propagation();
             })
             .child(header)
             .child(tools)
@@ -1007,4 +1019,51 @@ pub fn mount(
             .child(composer)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::EntityInputHandler;
+
+    #[gpui::test]
+    fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            runtime::install_with(None, false, Vec::new(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
+        cx.update(|window, cx| {
+            let owner = DocumentTab {
+                tab: "a".into(),
+                document: Some(17),
+            };
+            ensure(&owner, cx);
+            set_open(&owner, true, window, cx);
+            let field = cx.global::<Assistant>().panels[&owner].field.clone();
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "private draft", window, cx);
+            });
+            for other in [
+                DocumentTab {
+                    tab: "linked view".into(),
+                    ..owner.clone()
+                },
+                DocumentTab {
+                    document: Some(18),
+                    ..owner.clone()
+                },
+            ] {
+                ensure(&other, cx);
+                let panel = &cx.global::<Assistant>().panels[&other];
+                assert!(!panel.open);
+                assert_eq!(panel.field.read(cx).entry(), Some(""));
+            }
+            ensure(&owner, cx);
+            let panel = &cx.global::<Assistant>().panels[&owner];
+            assert!(panel.open);
+            assert_eq!(panel.field.read(cx).entry(), Some("private draft"));
+            assert!(cx.global::<Assistant>().chats.is_none());
+        });
+    }
 }

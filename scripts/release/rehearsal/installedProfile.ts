@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as v from 'valibot';
@@ -14,14 +14,26 @@ export const excludedRendererPreferences = ['assistant.selection.v2', 'assistant
 
 // Only inspect the durable records. Reading the editor DOM or finding a
 // superseded drafts file cannot prove the next process will recover the note.
+const editorKind = v.picklist(['text-box', 'note']);
+const identity = v.object({ id: v.string() });
+export interface IInstalledNote {
+    readonly annotation: string;
+    readonly kind: v.InferOutput<typeof editorKind>;
+    readonly text: string;
+}
 const recoverySchema = v.object({
     annotationRecovery: v.object({
         artifactId: v.literal('document-drafts'),
         workingByteRevision: v.string(),
         payload: v.object({
             version: v.literal(3),
-            drafts: v.array(v.object({ annotationId: v.string(), text: v.string() })),
-            entities: v.array(v.object({ identity: v.object({ id: v.string() }), text: v.optional(v.string()) })),
+            drafts: v.array(v.object({ annotationId: v.string(), kind: editorKind, text: v.string() })),
+            entities: v.array(
+                v.variant('kind', [
+                    v.object({ identity, kind: v.literal('text-box'), text: v.string() }),
+                    v.object({ identity, kind: v.literal('note'), contents: v.string() }),
+                ]),
+            ),
         }),
     }),
 });
@@ -32,6 +44,24 @@ export async function fingerprint(path: string) {
         hash.update(chunk);
     }
     return hash.digest('hex');
+}
+
+/** In the disposable account only. A newer Next settings version must
+ * block recovery if the release uses the wrong profile. Never replace an
+ * existing preview or allow a release to leave anything in its directory. */
+export async function seedNextProfile(profile: string) {
+    const parent = dirname(profile);
+    assert.equal(profile, join(parent, 'EVB Viewer'));
+    const next = join(parent, 'EVB Viewer Next');
+    const settings = join(next, 'settings.json');
+    const original = JSON.stringify({ version: 99, updateChannel: 'stable' });
+    await mkdir(parent, { recursive: true });
+    await mkdir(next);
+    await writeFile(settings, original, { flag: 'wx' });
+    return async () => {
+        assert.deepEqual(await readdir(next), ['settings.json']);
+        assert.equal(await readFile(settings, 'utf8'), original);
+    };
 }
 
 /** Compare a stopped Chromium store byte for byte, without decoding LevelDB. */
@@ -68,7 +98,7 @@ export async function withBlockedDraftWrites(directory: string, exercise: () => 
     }
 }
 
-type TCheckpoint = { readonly draft: string } | { readonly annotation: string; readonly text: string };
+type TCheckpoint = { readonly draft: string } | IInstalledNote;
 
 export async function readCheckpoint(profile: string, source: string, expected: TCheckpoint) {
     const matches = [];
@@ -86,22 +116,27 @@ export async function readCheckpoint(profile: string, source: string, expected: 
         const bytes = await readFile(join(directory, manifest.drafts));
         const { annotationRecovery: recovery } = v.parse(recoverySchema, JSON.parse(bytes.toString('utf8')));
         const { drafts, entities } = recovery.payload;
-        const ids =
-            'draft' in expected
-                ? drafts.filter((draft) => draft.text === expected.draft).map((draft) => draft.annotationId)
-                : entities
-                      .filter(
-                          (entity) =>
-                              entity.identity.id === expected.annotation &&
-                              entity.text === expected.text &&
-                              !drafts.some((draft) => draft.annotationId === expected.annotation),
-                      )
-                      .map((entity) => entity.identity.id);
-        for (const annotation of ids) {
+        for (const entity of entities) {
+            const { id: annotation } = entity.identity;
+            const editors = drafts.filter((draft) => draft.annotationId === annotation);
+            assert.ok(editors.length <= 1, 'Duplicate open editor');
+            const [editor] = editors;
+            if (editor) {
+                assert.equal(editor.kind, entity.kind, 'Draft and entity disagree about the annotation type');
+            }
+            const text = entity.kind === 'text-box' ? entity.text : entity.contents;
+            const match =
+                'draft' in expected
+                    ? editor?.text === expected.draft
+                    : !editor && entity.kind === expected.kind && annotation === expected.annotation && text === expected.text;
+            if (!match) {
+                continue;
+            }
             assert.equal(entities.filter((item) => item.identity.id === annotation).length, 1);
             matches.push({
                 directory,
                 annotation,
+                kind: entity.kind,
                 revision: recovery.workingByteRevision,
                 sha256: createHash('sha256').update(bytes).digest('hex'),
             });

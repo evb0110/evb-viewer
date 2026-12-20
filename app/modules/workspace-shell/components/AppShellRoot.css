@@ -59,8 +59,8 @@
     display: flex;
     flex: 0 0 auto;
     align-items: center;
-    padding-block: var(--app-space-3xl);
-    border-block: 1px solid var(--app-toolbar-border);
+    padding-block: var(--app-toolbar-padding-block);
+    border-block-end: 1px solid var(--app-toolbar-border);
     background: var(--app-toolbar-bg);
 }
 

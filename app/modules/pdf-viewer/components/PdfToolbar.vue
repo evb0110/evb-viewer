@@ -423,12 +423,11 @@ function handleToolbarCommand(command: TToolbarCommand) {
 .toolbar {
     display: flex;
     align-items: center;
-    padding-block: var(--app-space-3xl);
+    padding-block: var(--app-toolbar-padding-block);
 
     /* The window's row drops the padding of an edge that meets its Menu or More tools cell. */
     padding-inline: var(--toolbar-padding-inline-start, var(--app-space-7xl)) var(--toolbar-padding-inline-end, var(--app-space-7xl));
     border-bottom: 1px solid var(--app-toolbar-border);
-    border-top: 1px solid var(--app-toolbar-border);
     background: var(--app-toolbar-bg);
     white-space: nowrap;
     overflow: visible;

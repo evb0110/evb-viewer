@@ -8,8 +8,8 @@
 //! GPUI's quit hook (bounded, it only kills), and dropping a handle, which
 //! kills the provider's process tree and closes its server.
 use super::{
-    bridge::{self, Bridge, Job},
-    chat::{Chats, Environment, Key, Tagged},
+    bridge::{Bridge, Job},
+    chat::{Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
     providers::{self, Instance},
     scope::Scopes,
@@ -48,7 +48,8 @@ pub struct Assistant {
     /// Whether each secret field of the selected instance has a usable value,
     /// read when the panel opens or the selection changes, never per frame.
     pub secrets: Vec<(String, secrets::Secret)>,
-    pub panels: HashMap<u64, Panel>,
+    /// Ephemeral, like the provider sessions. Never written to a checkpoint.
+    pub panels: HashMap<DocumentTab, Panel>,
     applied: (bool, bool),
     /// The first `apply` follows the stored settings without asking.
     started: bool,
@@ -214,7 +215,7 @@ pub fn install_with(
             cx.background_executor()
                 .timer(Duration::from_millis(500))
                 .await;
-            cx.update(retire_conversations);
+            cx.update(retire_documents);
         }
     })
     .detach();
@@ -492,7 +493,7 @@ pub fn trace(cx: &App) {
                     serde_json::json!({"role": format!("{:?}", m.role), "sha": digest})
                 })
                 .collect();
-            serde_json::json!({"instance": key.instance, "tab": key.tab, "document": key.document,
+            serde_json::json!({"instance": key.instance, "tab": key.owner.tab, "document": key.owner.document,
                 "status": format!("{:?}", c.status).split('(').next().unwrap_or_default(), "messages": messages})
         })
         .collect();
@@ -502,29 +503,57 @@ pub fn trace(cx: &App) {
     );
 }
 
-fn retire_conversations(cx: &mut App) {
-    if cx
-        .global::<Assistant>()
-        .chats
-        .as_ref()
-        .is_none_or(|c| c.conversations.is_empty())
+impl DocumentTab {
+    pub(super) fn of(tab: String, viewer: &crate::viewport::Viewer, cx: &App) -> Self {
+        Self {
+            tab,
+            document: viewer.owner().map(|s| s.read(cx).key),
+        }
+    }
+}
+
+fn retire_documents(cx: &mut App) {
+    let assistant = cx.global::<Assistant>();
+    if assistant.panels.is_empty()
+        && assistant
+            .chats
+            .as_ref()
+            .is_none_or(|c| c.conversations.is_empty())
     {
         return;
     }
+    // A tab can temporarily exist in two windows during a move. Keep its state
+    // until neither window owns the document. A new view of the same file gets
+    // its own tab ID, even if it still shares the underlying document.
     let mut live = HashSet::new();
     for handle in crate::workspace::session::workspaces(cx) {
-        if let Ok((view, _)) = bridge::view_of(handle, cx) {
-            live.extend(view.tabs.into_iter().map(|t| (t.tab_id, t.instance)));
+        if let Ok(workspace) = handle.read(cx) {
+            for (tab, _, _, viewer) in workspace.agent_tabs().1 {
+                live.insert(DocumentTab::of(tab.clone(), viewer.read(cx), cx));
+            }
         }
     }
-    if let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut() {
+    let assistant = cx.global_mut::<Assistant>();
+    assistant.panels.retain(|owner, _| live.contains(owner));
+    if let Some(chats) = assistant.chats.as_mut() {
         let before = chats.conversations.len();
-        chats.retain_documents(&|tab, document| live.contains(&(tab.to_owned(), document)));
+        chats.retain_documents(&|owner| live.contains(owner));
         if chats.conversations.len() != before {
             trace(cx);
             cx.refresh_windows();
         }
     }
+}
+
+pub fn working(tab: &str, reader: &crate::viewport::Viewer, cx: &App) -> bool {
+    let Some(chats) = cx.try_global::<Assistant>().and_then(|a| a.chats.as_ref()) else {
+        return false;
+    };
+    let document = reader.owner().map(|s| s.read(cx).key);
+    chats
+        .conversations
+        .iter()
+        .any(|(key, chat)| key.owner.tab == tab && key.owner.document == document && chat.busy())
 }
 
 fn store(profile: &std::path::Path) -> secrets::Store {
@@ -654,14 +683,6 @@ pub fn chats(cx: &mut App) -> Option<&mut Chats> {
         ));
     }
     assistant.chats.as_mut()
-}
-
-pub fn conversation_key(instance: &str, tab: &str, document: Option<u64>) -> Key {
-    Key {
-        instance: instance.into(),
-        tab: tab.into(),
-        document,
-    }
 }
 
 fn schedule_usage(cx: &mut App) {

@@ -1114,14 +1114,9 @@ const canvasNoticeKind = computed(() => {
     }
     // This describes the displayed frame, not whichever detection generation
     // is live now. A frame rendered from an open plan stays provisional while
-    // pinned, except once detection has already finished and an active cleanup
-    // run has paused preview refreshes (every page is already analyzed and the
-    // run is using the settled page size). Once layout has settled and a fresh
-    // frame lands, an older frame instead says that the preview is updating.
+    // pinned. Once layout has settled, an older frame instead says that the
+    // preview is updating and its placement still reflects previous settings.
     if (resultPresentationKey !== undefined && !displayedPresentation.value.settled) {
-        if (disabled && layoutDetectionComplete === true) {
-            return '';
-        }
         return 'provisional';
     }
     if (
