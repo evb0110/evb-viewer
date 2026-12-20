@@ -13,6 +13,8 @@
 //! runs the G09 open, jump, close cycles the same way.
 mod controls;
 mod editor;
+mod reader;
+pub(crate) use reader::Readers;
 mod tab;
 pub use tab::{TabEvent, TabSeed, ViewState, WorkspaceContext};
 pub(crate) mod pilot;
@@ -31,7 +33,7 @@ use crate::{
     session::{Session, TileRequest},
     shell::{self, catalog::Command, commands::Action, settings::Settings, theme::Theme},
     tiles::{self, Delivery, TileKey, Tiles},
-    viewport_djvu::{self, Djvu},
+    viewport_djvu::Djvu,
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
@@ -98,7 +100,7 @@ struct Document {
     name: String,
     revision: Arc<str>,
     pages: Vec<PageBox>,
-    session: Session,
+    session: reader::Client,
     text: Layer,
     tiles: Tiles<Arc<RenderImage>>,
     source: Source,
@@ -176,7 +178,7 @@ pub struct Opened {
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
-    session: Session,
+    reader: Arc<reader::Reader>,
     source: Source,
 }
 
@@ -185,51 +187,64 @@ impl Opened {
         &self.grant
     }
 
-    pub fn open(path: PathBuf, edits: Option<PathBuf>) -> Result<Self, Error> {
+    pub(crate) fn open(
+        path: PathBuf,
+        edits: Option<PathBuf>,
+        readers: Readers,
+        lease: Option<Arc<crate::store::lease::ReadLease>>,
+    ) -> Result<Self, Error> {
         let grant = Grant::acquire(path.clone())?;
         // Pin the session to the length and modification time at open.
         // The engine fences its open handle on the same pair.
         let revision = engine::file_revision(&path)?;
-        let (source, pages, session) = if djvu::is_djvu(&path) {
-            if edits.is_some() {
+        let slice = match edits {
+            None => json!({"intent": "display"}),
+            Some(_) if djvu::is_djvu(&path) => {
                 return Err(Error::new("edits", "Edits require a PDF"));
             }
-            let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
-            let (view, pages) = Djvu::new(opened.document)?;
-            (Source::Djvu(view), pages, opened.session)
+            Some(file) => {
+                let bytes = fs::read(file).map_err(|error| Error::new("edits", error))?;
+                serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
+            }
+        };
+        let reader = if let Some(reader) = readers.find(&grant, &revision) {
+            reader
         } else {
-            let slice = match edits {
-                None => json!({"intent": "display"}),
-                Some(file) => {
-                    let bytes = fs::read(file).map_err(|error| Error::new("edits", error))?;
-                    serde_json::from_slice(&bytes).map_err(|error| Error::new("edits", error))?
-                }
+            let (djvu, pages, session) = if djvu::is_djvu(&path) {
+                let opened = djvu::open(path.clone(), revision.clone(), Duration::from_secs(60))?;
+                let (view, pages) = Djvu::new(opened.document)?;
+                (Some(view), pages, opened.session)
+            } else {
+                let sizes = engine::read_page_sizes(&path)?;
+                let pages = sizes
+                    .pages
+                    .iter()
+                    .map(|page| PageBox {
+                        view_box: [
+                            page.x_points,
+                            page.y_points,
+                            page.x_points + page.width_points,
+                            page.y_points + page.height_points,
+                        ],
+                        rotation: layout::quarter(page.rotation),
+                        user_unit: page.user_unit,
+                    })
+                    .collect();
+                let session = Session::open(path.clone(), revision.clone())?;
+                (None, pages, session)
             };
-            let sizes = engine::read_page_sizes(&path)?;
-            let pages = sizes
-                .pages
-                .iter()
-                .map(|page| PageBox {
-                    view_box: [
-                        page.x_points,
-                        page.y_points,
-                        page.x_points + page.width_points,
-                        page.y_points + page.height_points,
-                    ],
-                    rotation: layout::quarter(page.rotation),
-                    user_unit: page.user_unit,
-                })
-                .collect();
-            let session = Session::open(path.clone(), revision.clone())?;
-            (Source::Pdf(slice), pages, session)
+            grant.recheck()?;
+            readers.register(grant.clone(), revision.clone(), pages, djvu, session, lease)?
         };
         grant.recheck()?;
+        let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
+        let pages = reader.pages.clone();
         Ok(Self {
             grant,
             path,
             revision,
             pages,
-            session,
+            reader,
             source,
         })
     }
@@ -459,9 +474,14 @@ impl Viewer {
         self.next_document += 1;
         let id = self.next_document;
         let edits = self.options.edits.clone();
+        let readers = cx
+            .global::<crate::workspace::session::Session>()
+            .readers
+            .clone();
+        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         let task = cx
             .background_executor()
-            .spawn(async move { Opened::open(path, edits) });
+            .spawn(async move { Opened::open(path, edits, readers, lease) });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
@@ -479,7 +499,7 @@ impl Viewer {
             path,
             revision,
             pages,
-            mut session,
+            reader,
             source,
         } = match opened {
             Ok(opened) => opened,
@@ -491,10 +511,14 @@ impl Viewer {
                 return;
             }
         };
-        let pump = match session.take_replies() {
-            Some(replies) => self.pump(id, replies, cx),
-            None => Task::ready(()),
-        };
+        let (session, replies) = reader.subscribe();
+        let pump = self.pump(id, replies, cx);
+        if crate::workspace::session::logging(cx) {
+            crate::workspace::session::log(
+                json!({"event":"reader-attached", "tab":self.tab.id, "pid":session.process_id()}),
+                cx,
+            );
+        }
         let appearance = match &source {
             Source::Pdf(slice) => tiles::digest(slice.to_string().as_bytes()),
             Source::Djvu(_) => 0,
@@ -540,27 +564,31 @@ impl Viewer {
     fn pump(
         &self,
         id: u64,
-        replies: std::sync::mpsc::Receiver<(u64, Result<Reply, Error>)>,
+        replies: std::sync::mpsc::Receiver<reader::Message>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         let (sender, mut receiver) = channel::unbounded();
         let spawned = thread::Builder::new()
             .name("evb-view-pump".into())
             .spawn(move || {
-                for (epoch, mut reply) in replies {
+                for reader::Message {
+                    mut reply,
+                    rejected,
+                } in replies
+                {
                     // GPUI images are BGRA; the engine sends straight RGBA.
                     match &mut reply {
                         Ok(Reply::Tile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         _ => {}
                     }
-                    // Build the inventory off the UI thread. The session still
-                    // admits the envelope before the result can be installed.
+                    // Build the inventory off the UI thread after the worker
+                    // admitted the envelope and checked its generation.
                     let text = match &mut reply {
                         Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
                         _ => None,
                     };
-                    if sender.unbounded_send((epoch, reply, text)).is_err() {
+                    if sender.unbounded_send((rejected, reply, text)).is_err() {
                         break;
                     }
                 }
@@ -569,9 +597,9 @@ impl Viewer {
             return Task::ready(());
         }
         cx.spawn(async move |this, cx| {
-            while let Some((epoch, reply, text)) = receiver.next().await {
+            while let Some((rejected, reply, text)) = receiver.next().await {
                 if this
-                    .update(cx, |viewer, cx| viewer.reply(id, epoch, reply, text, cx))
+                    .update(cx, |viewer, cx| viewer.reply(id, rejected, reply, text, cx))
                     .is_err()
                 {
                     break;
@@ -583,7 +611,7 @@ impl Viewer {
     fn reply(
         &mut self,
         id: u64,
-        epoch: u64,
+        rejected: Option<String>,
         reply: Result<Reply, Error>,
         text: Option<PageData>,
         cx: &mut Context<Self>,
@@ -591,10 +619,7 @@ impl Viewer {
         let Some(document) = self.document.as_mut().filter(|document| document.id == id) else {
             return;
         };
-        let Some(reply) = document.session.accept(epoch, reply) else {
-            return;
-        };
-        if let Some(digest) = document.session.rejected_appearance()
+        if let Some(digest) = rejected.as_deref()
             && let Some(edits) = &mut document.edits
             && edits.discard_preview(digest)
         {
@@ -648,7 +673,8 @@ impl Viewer {
                 {
                     document.text.receive(generation, self.generation, None);
                 } else if let Some(generation) = generation {
-                    if let Source::Djvu(view) = &mut document.source
+                    if error.code != "cancelled"
+                        && let Source::Djvu(view) = &mut document.source
                         && let Some(key) = document.tiles.pending(generation)
                     {
                         // Replan without a refused component instead of
@@ -660,7 +686,9 @@ impl Viewer {
                         .tiles
                         .delivered(generation, false, &mut self.ledger);
                 }
-                self.record(json!({"event": "engine-error", "error": error.to_string()}));
+                if error.code != "cancelled" {
+                    self.record(json!({"event": "engine-error", "error": error.to_string()}));
+                }
                 if replan {
                     cx.notify();
                     return;
@@ -702,12 +730,13 @@ impl Viewer {
         };
         document.text.lost_in_flight();
         document.tiles.lost_in_flight(&mut self.ledger);
-        // The fresh process answers on the same reply stream.
-        let restarted = document
-            .grant
-            .recheck()
-            .and_then(|()| document.session.restart());
-        let line = json!({"event": "restart", "why": why, "ok": restarted.is_ok()});
+        // The document reader replaces a failed process before reporting
+        // its lost request. Other views keep their queued work.
+        let restarted = document.session.process_id() != 0;
+        if !restarted {
+            self.editor.feedback(why.to_owned());
+        }
+        let line = json!({"event": "restart", "why": why, "ok": restarted});
         self.record(line);
     }
 
@@ -722,7 +751,7 @@ impl Viewer {
         self.close_session(cx);
     }
 
-    /// Closes the view's engine session and tiles; the shared document stays (a reopen after Save).
+    /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
@@ -732,18 +761,12 @@ impl Viewer {
             }
             return;
         };
+        drop(document.session);
         document.tiles.close(&mut self.ledger);
         let Document {
-            session,
-            tiles,
-            name,
-            id,
-            ..
+            tiles, name, id, ..
         } = document;
         self.closing.push(tiles);
-        cx.background_executor()
-            .spawn(async move { session.close() })
-            .detach();
         self.record(json!({"event": "closed", "document": id, "name": name}));
         self.status = Status::Empty;
         self.geometry = None;
@@ -1207,6 +1230,7 @@ impl Viewer {
             self.generation += 1;
             self.planned = wanted.clone();
             if let Some(document) = self.document.as_mut() {
+                document.session.plan(&wanted);
                 document.tiles.plan(wanted, &mut self.ledger);
             }
         } else if let Some(document) = self.document.as_mut()
@@ -1235,30 +1259,24 @@ impl Viewer {
             // A reply for the old plan raced an edit. Prepare the next frame first.
             return;
         }
-        if let Some(edits) = &document.edits {
-            match document.session.prepare_appearance(edits.appearance()) {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(error) => {
-                    self.fault(&error.to_string(), cx);
-                    return;
-                }
-            }
+        if document.session.process_id() == 0 {
+            return;
         }
         let mut failed = None;
-        while let Some(key) = document.tiles.next_request(generation, &self.ledger) {
+        // A shared batch can complete out of order relative to other views.
+        // Keep the per-view FIFO unambiguous, including across a replan.
+        if document.tiles.in_flight_len() == 0
+            && let Some(key) = document.tiles.next_request(generation, &self.ledger)
+        {
             let Source::Pdf(slice) = &document.source else {
-                if let Err(error) = document
-                    .session
-                    .render_djvu(viewport_djvu::request(&key, generation))
-                {
-                    failed = Some(error.to_string());
-                    break;
+                if let Err(error) = document.session.render_djvu(key, generation) {
+                    self.fault(&error.to_string(), cx);
                 }
-                continue;
+                return;
             };
             let Some(page) = document.pages.get(key.page as usize - 1) else {
-                continue;
+                self.fault("A tile requests an absent page", cx);
+                return;
             };
             let (mut matrix, _, _) = page_transform(
                 page.view_box,
@@ -1280,9 +1298,12 @@ impl Viewer {
                     .map_or(slice, |(edited, _)| edited)
                     .clone(),
             };
-            if let Err(error) = document.session.render(request) {
+            if let Err(error) = document.session.render(
+                key,
+                request,
+                document.edits.as_ref().and_then(PilotEdit::appearance),
+            ) {
                 failed = Some(error.to_string());
-                break;
             }
         }
         if failed.is_none()

@@ -490,9 +490,11 @@ impl Viewer {
     fn reopen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.tab.reopening = true;
         let view = self.capture_view(true);
+        let readers = cx.global::<session::Session>().readers.clone();
+        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         let task = cx
             .background_executor()
-            .spawn(async move { Opened::open(path, None) });
+            .spawn(async move { Opened::open(path, None, readers, lease) });
         cx.spawn(async move |this, cx| {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| match opened {

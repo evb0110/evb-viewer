@@ -197,12 +197,14 @@ fn supported(path: &Path) -> bool {
 fn pump(cx: &mut App) {
     let workspace = cx.global_mut::<Workspace>();
     let tasks = workspace.queue.start();
+    let readers = cx.global::<session::Session>().readers.clone();
     for (id, path) in tasks {
+        let readers = readers.clone();
         let task = cx.background_executor().spawn(async move {
             if !supported(&path) {
                 return Err(Error::new("file-type", "Unsupported document type"));
             }
-            Opened::open(path, None)
+            Opened::open(path, None, readers, None)
         });
         cx.spawn(async move |cx| {
             let result = task.await;
@@ -326,8 +328,9 @@ pub fn run(
         }
         let initial = options.file.clone().map(|path| {
             let edits = options.edits.clone();
+            let readers = cx.global::<session::Session>().readers.clone();
             cx.background_executor()
-                .spawn(async move { Opened::open(path, edits) })
+                .spawn(async move { Opened::open(path, edits, readers, None) })
         });
         cx.spawn(async move |cx| {
             let initial = if wait {

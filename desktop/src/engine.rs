@@ -40,7 +40,7 @@ pub struct PageSizes {
     pub pages: Vec<PageSize>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Error {
     pub code: String,
     pub message: String,
@@ -404,7 +404,7 @@ pub enum Request {
 }
 
 /// A checked reply from a view process.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Reply {
     Opened,
     Interned(String),
@@ -427,7 +427,7 @@ pub enum Reply {
 }
 
 /// Straight RGBA rows of one rendered tile.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tile {
     pub generation: u64,
     pub width: u32,
@@ -437,7 +437,7 @@ pub struct Tile {
     pub pixels: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DjvuPageSize {
     pub width: u32,
@@ -445,7 +445,7 @@ pub struct DjvuPageSize {
     pub dpi: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DjvuDocument {
     /// Counts the DjVu documents this process opened.
@@ -467,7 +467,7 @@ pub struct DjvuCounters {
 }
 
 /// Straight RGBA rows of one DjVu rectangle, `4 × width` bytes per row.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DjvuTile {
     pub generation: u64,
     pub rect: [u32; 4],

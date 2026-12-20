@@ -1,6 +1,6 @@
 //! One open document, shared by every view of it (linked views, section 7.1 "Splits"): the single owner
 //! of its edit history, its store directory and the bytes its views read. A view keeps its own page,
-//! zoom, tiles and engine session; the edits are this entity's, so an Undo in one view replays once for
+//! zoom and presentation tiles; the edits are this entity's, so an Undo in one view replays once for
 //! all, and a Save started in one view settles against what the history holds when it ends (row 3 of
 //! section 3.6).
 //!
@@ -32,7 +32,7 @@ pub struct SharedDocument {
     /// Bumped when the bytes the views read change: each view reopens at `view_path`.
     pub generation: u64,
     /// The working revision a view reads while it holds edits the destination lacks.
-    working: Option<ReadLease>,
+    working: Option<std::sync::Arc<ReadLease>>,
     pub saving: bool,
     pub requires_save_as: bool,
     views: usize,
@@ -62,7 +62,10 @@ impl SharedDocument {
             directory: edits.as_ref().and_then(PilotEdit::directory_id),
             path,
             revision,
-            working: edits.as_ref().and_then(PilotEdit::working),
+            working: edits
+                .as_ref()
+                .and_then(PilotEdit::working)
+                .map(std::sync::Arc::new),
             requires_save_as: edits.as_ref().is_some_and(PilotEdit::needs_save_as),
             edits,
             generation: 0,
@@ -97,6 +100,10 @@ impl SharedDocument {
     /// Where Save publishes: the destination once the store has one, else the file as opened.
     pub fn destination(&self) -> PathBuf {
         self.destination.clone()
+    }
+
+    pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {
+        self.working.clone()
     }
 
     /// The bytes a view opens.
@@ -263,7 +270,7 @@ impl SharedDocument {
         self.directory = edits.directory_id();
         let working = edits.working();
         let changed_bytes = result.is_ok() || working.is_some();
-        self.working = working;
+        self.working = working.map(std::sync::Arc::new);
         self.requires_save_as = edits.needs_save_as();
         if changed_bytes {
             self.generation += 1;

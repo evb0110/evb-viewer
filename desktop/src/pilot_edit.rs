@@ -92,6 +92,7 @@ fn entity(kind: Kind, page_index: u32, fields: Value) -> Entity {
     }
 }
 
+#[derive(PartialEq)]
 pub struct Appearance {
     pub digest: String,
     pub document: String,
@@ -530,9 +531,8 @@ impl PilotEdit {
             .find_map(|entity| Some((entity, self.appearances.get(&entity.identity.id)?)))
     }
 
-    pub fn appearance(&self) -> Option<(&str, &str)> {
-        self.pending_appearance()
-            .map(|(_, pdf)| (pdf.digest.as_str(), pdf.document.as_str()))
+    pub fn appearance(&self) -> Option<Arc<Appearance>> {
+        self.pending_appearance().map(|(_, pdf)| pdf.clone())
     }
 
     /// The saved annotation is generated from its text, independently of
