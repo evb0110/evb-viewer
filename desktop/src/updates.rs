@@ -11,7 +11,7 @@ use evb_updater::health::{
     LegacyStartup, StartTicket,
 };
 use evb_updater::{
-    Candidate, Channel, CheckRequest, Disposition, Distribution, NightlyProbe, PublisherPolicy,
+    Candidate, Channel, CheckRequest, Disposition, Distribution, PublisherPolicy,
     PublisherVerifier, Refusal, ReleaseTag, Selection, Updater, VerifiedStage,
 };
 
@@ -299,19 +299,6 @@ impl Updates {
         self.engine.as_ref()?.cohort.as_deref()
     }
 
-    pub fn channel(&self) -> Option<Channel> {
-        self.engine.as_ref().map(|engine| engine.channel)
-    }
-
-    /// Leave a Stable selection and any verified bytes intact until the
-    /// service actually offers a Nightly feed for this machine.
-    pub fn probe_nightly(
-        &self,
-    ) -> Option<impl FnOnce() -> Result<Option<NightlyProbe>, Refusal> + Send + 'static> {
-        let engine = self.engine.clone()?;
-        Some(move || engine.updater.probe_nightly(engine.cohort.as_deref()))
-    }
-
     pub fn accepts_mutations(&self) -> bool {
         !matches!(
             self.state,
@@ -320,10 +307,6 @@ impl Updates {
     }
 
     pub fn check(&mut self) -> Option<Job> {
-        self.check_with(None)
-    }
-
-    pub fn check_with(&mut self, probe: Option<NightlyProbe>) -> Option<Job> {
         if !matches!(
             self.state,
             State::Idle | State::Available(_) | State::Suppressed(_)
@@ -347,31 +330,10 @@ impl Updates {
                 {
                     return Err(Refusal::Busy);
                 }
-                let selection = match probe {
-                    Some(probe) if engine.channel == Channel::Nightly => {
-                        engine.updater.check_after_opt_in(&engine.running, probe)?
-                    }
-                    _ => engine.updater.check(&engine.request())?,
-                };
+                let selection = engine.updater.check(&engine.request())?;
                 Ok(Done::Checked(Box::new(selection)))
             }),
         })
-    }
-
-    /// A track change invalidates a staged offer and any pending check.
-    pub fn set_channel(&mut self, channel: Channel) -> bool {
-        if !self.accepts_mutations() {
-            return false;
-        }
-        let Some(engine) = &mut self.engine else {
-            return false;
-        };
-        if engine.channel != channel {
-            engine.channel = channel;
-            self.attempt = Arc::new(());
-            self.state = State::Idle;
-        }
-        true
     }
 
     /// Remove just the offer. A later manual check may offer the same tag.

@@ -260,7 +260,7 @@ impl PublisherVerifier for MacVerifier {
         let info = self
             .verify_bundle(&staged, trust, &installed)
             .map_err(|error| error.to_string())?;
-        let expected = format!("EVB-Viewer-{}-arm64.zip", info.version);
+        let expected = format!("EVB-Viewer-Next-{}-arm64.zip", info.version);
         if artifact.file_name() != Some(OsStr::new(&expected)) {
             return Err("bundle version does not match the authenticated ZIP name".into());
         }
@@ -394,17 +394,17 @@ mod tests {
     fn production_requirements_pin_team_identifier_and_developer_id() {
         let trust = Trust::DeveloperId {
             team: "ABCDE12345",
-            bundle_id: "com.evb.viewer",
+            bundle_id: "com.evb.viewer.next",
         };
         let app = trust.app_requirement();
-        assert!(app.starts_with("identifier \"com.evb.viewer\" and anchor apple generic and "));
+        assert!(
+            app.starts_with("identifier \"com.evb.viewer.next\" and anchor apple generic and ")
+        );
         assert!(app.contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists"));
         assert!(app.ends_with("certificate leaf[subject.OU] = \"ABCDE12345\""));
-        assert!(
-            trust.helper_requirement().starts_with(
-                "identifier \"com.evb.viewer.update-helper\" and anchor apple generic"
-            )
-        );
+        assert!(trust.helper_requirement().starts_with(
+            "identifier \"com.evb.viewer.next.update-helper\" and anchor apple generic"
+        ));
         assert_eq!(
             trust.nested_requirement().as_deref(),
             Some(developer_id("ABCDE12345").as_str())
@@ -414,26 +414,26 @@ mod tests {
 
     #[test]
     fn policy_pins_are_validated_before_use() {
-        let verifier = MacVerifier::new(PathBuf::from("/Applications/EVB Viewer.app"));
+        let verifier = MacVerifier::new(PathBuf::from("/Applications/EVB Viewer Next.app"));
         let policy = |team_id, bundle_id| PublisherPolicy::MacDeveloperId { team_id, bundle_id };
         assert!(
             verifier
-                .trust(&policy("ABCDE12345", "com.evb.viewer"))
+                .trust(&policy("ABCDE12345", "com.evb.viewer.next"))
                 .is_ok()
         );
         assert!(
             verifier
-                .trust(&policy("abcde12345", "com.evb.viewer"))
+                .trust(&policy("abcde12345", "com.evb.viewer.next"))
                 .is_err()
         );
         assert!(
             verifier
-                .trust(&policy("ABCDE1234", "com.evb.viewer"))
+                .trust(&policy("ABCDE1234", "com.evb.viewer.next"))
                 .is_err()
         );
         assert!(
             verifier
-                .trust(&policy("ABCDE12345", "com.evb.viewer\" or true"))
+                .trust(&policy("ABCDE12345", "com.evb.viewer.next\" or true"))
                 .is_err()
         );
         assert!(verifier.trust(&PublisherPolicy::WindowsUnenrolled).is_err());
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn signing_flags_come_from_the_code_directory_line() {
-        let details = "Executable=/x\nIdentifier=com.evb.viewer\nCodeDirectory v=20500 size=308 flags=0x10002(adhoc,runtime) hashes=3+3 location=embedded\n";
+        let details = "Executable=/x\nIdentifier=com.evb.viewer.next\nCodeDirectory v=20500 size=308 flags=0x10002(adhoc,runtime) hashes=3+3 location=embedded\n";
         assert!(runtime_flag(details));
         let details = "CodeDirectory v=20500 size=308 flags=0x0(none) hashes=3+3\n";
         assert!(!runtime_flag(details));

@@ -24,7 +24,7 @@ const ENROLLED: PublisherPolicy = PublisherPolicy::WindowsAuthenticode {
 const UNENROLLED: PublisherPolicy = PublisherPolicy::WindowsUnenrolled;
 
 fn installer_name() -> String {
-    format!("EVB-Viewer-{VERSION}-x64-setup.exe")
+    format!("EVB-Viewer-Next-{VERSION}-x64-setup.exe")
 }
 
 struct Fixture {
@@ -1077,7 +1077,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
         policy: UNENROLLED,
     })
     .unwrap();
-    let tag = format!("v{VERSION}");
+    let tag = format!("next-v{VERSION}");
     let name = installer_name();
     let bytes = b"MZ staged installer";
     let sha512 = STANDARD.encode(Sha512::digest(bytes));
@@ -1085,12 +1085,12 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
         "version: {VERSION}\nfiles:\n  - url: {name}\n    sha512: {sha512}\n    size: {}\npath: {name}\nsha512: {sha512}\n",
         bytes.len()
     );
-    let metadata = "latest-win-x64.yml";
+    let metadata = "next-win-x64.yml";
     let download = format!("/gh/evb0110/evb-viewer/releases/download/{tag}");
     let rest = format!("/api/repos/evb0110/evb-viewer/releases/tags/{tag}");
     server.set("/landing/api/releases/latest", Response::status(503));
     server.set(
-        "/landing/api/releases/latest?channel=nightly",
+        "/landing/api/releases/next",
         Response::ok(json!({"release":{"tag":tag}}).to_string()),
     );
     server.redirect(&format!("{download}/{metadata}"), 302, "/assets/feed");
@@ -1109,7 +1109,7 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
                 json!({"tag_name":tag,"draft":false,"prerelease":true,"assets":assets}).to_string(),
             ),
         );
-        let receipt = json!({"schema":1,"tag":tag,"artifact":name,"size":bytes.len(),
+        let receipt = json!({"schema":1,"tag":format!("v{VERSION}"),"artifact":name,"size":bytes.len(),
             "sha256":sha256(bytes),"sha512":sha512});
         fs::write(fixture.staging.join("stage.json"), receipt.to_string()).unwrap();
         let outcome = fixture.run(&platform, &selector);

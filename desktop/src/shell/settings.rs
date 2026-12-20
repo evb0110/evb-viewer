@@ -2,7 +2,7 @@
 //! preferences it implements, retaining the rest of the Electron object intact.
 use super::catalog::{LANGUAGES, Strings, language};
 use crate::store::fsio;
-use evb_updater::{Channel, ReleaseTag};
+use evb_updater::ReleaseTag;
 use futures::channel::oneshot;
 use gpui::{App, Global};
 use serde_json::{Value, json};
@@ -148,25 +148,12 @@ impl Preferences {
 }
 
 #[derive(Clone)]
-pub enum UpdateEdit {
-    Channel(Channel),
-    Skip(ReleaseTag),
-}
+pub struct UpdateEdit(pub ReleaseTag);
 
 impl UpdateEdit {
     fn apply(&self, data: &mut Value) {
         Preferences::migrate(data);
-        match self {
-            Self::Channel(channel) => {
-                data["updateChannel"] = match channel {
-                    Channel::Stable => "stable",
-                    Channel::Nightly => "nightly",
-                }
-                .into();
-                data.as_object_mut().unwrap().remove("skippedUpdateVersion");
-            }
-            Self::Skip(tag) => data["skippedUpdateVersion"] = tag.version().into(),
-        }
+        data["skippedUpdateVersion"] = self.0.version().into();
     }
 }
 
@@ -254,14 +241,6 @@ impl Settings {
         }
     }
 
-    pub fn channel(&self, build: Channel) -> Channel {
-        match self.data["updateChannel"].as_str() {
-            Some("nightly") => Channel::Nightly,
-            Some("stable") => Channel::Stable,
-            _ => build,
-        }
-    }
-
     pub fn skipped(&self, tag: &ReleaseTag) -> bool {
         self.data["skippedUpdateVersion"]
             .as_str()
@@ -340,7 +319,7 @@ impl Settings {
         self.writable && !self.saving && !self.pending && self.proposed.is_none()
     }
 
-    /// A new channel or skip is effective only after its snapshot commits.
+    /// A skip is effective only after its snapshot commits.
     /// The writer still accepts and coalesces unrelated edits meanwhile.
     pub fn save_update(edit: UpdateEdit, cx: &mut App) -> Option<oneshot::Receiver<bool>> {
         let store = cx.global_mut::<Self>();
@@ -425,24 +404,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn channel_switch_is_backward_readable_and_clears_only_the_skip() {
+    fn skipping_a_next_version_preserves_unrelated_settings() {
         let dir = crate::store::testing::scratch("update-channel");
         let file = dir.join("settings.json");
         let tag = ReleaseTag::parse_version("0.1.630-nightly.20261220.2").unwrap();
-        let initial = Settings::load(Some(&dir));
-        assert_eq!(initial.channel(Channel::Nightly), Channel::Nightly);
         let mut data = json!({"version":1, "locale":"pt-BR", "future":{"key":7},
             "nativeUpdateCohort":"1111-abcd-3456-7890"});
-        UpdateEdit::Skip(tag.clone()).apply(&mut data);
+        UpdateEdit(tag.clone()).apply(&mut data);
         let bytes = serde_json::to_vec(&data).unwrap();
         write(&file, None, &bytes).unwrap();
         let before = Settings::load(Some(&dir));
         assert!(before.skipped(&tag));
-        UpdateEdit::Channel(Channel::Stable).apply(&mut data);
+        let newer = ReleaseTag::parse_version("0.1.630-nightly.20261220.3").unwrap();
+        UpdateEdit(newer.clone()).apply(&mut data);
         let next = serde_json::to_vec(&data).unwrap();
         write(&file, Some(&bytes), &next).unwrap();
         let after = Settings::load(Some(&dir));
-        assert_eq!(after.channel(Channel::Nightly), Channel::Stable);
+        assert!(after.skipped(&newer));
         assert!(!after.skipped(&tag));
         assert_eq!(after.data["future"]["key"], 7);
         assert_eq!(after.data["locale"], "pt-BR");
@@ -453,16 +431,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn channel_write_and_interleaved_edits_commit_in_order(cx: &mut gpui::TestAppContext) {
+    fn skip_and_interleaved_edits_commit_in_order(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let mut done = cx.update(|cx| {
             cx.set_global(Settings::load(Some(dir.path())));
             Settings::change(1, 1, cx);
-            let done = Settings::save_update(UpdateEdit::Channel(Channel::Nightly), cx).unwrap();
+            let done = Settings::save_update(
+                UpdateEdit(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
+                cx,
+            )
+            .unwrap();
             Settings::change(3, 1, cx);
             Settings::remember_cohort("1111-abcd-3456-7890", cx);
             let store = cx.global::<Settings>();
-            assert_eq!(store.channel(Channel::Stable), Channel::Stable);
+            assert!(store.data["skippedUpdateVersion"].is_null());
             assert!(!store.settled());
             done
         });
@@ -471,7 +453,10 @@ mod tests {
         cx.read(|cx| {
             let store = cx.global::<Settings>();
             assert!(store.settled());
-            assert_eq!(store.channel(Channel::Stable), Channel::Nightly);
+            assert_eq!(
+                store.data["skippedUpdateVersion"],
+                "0.1.632-nightly.20261220.2"
+            );
             assert_eq!(store.data, Settings::load(Some(dir.path())).data);
             assert_eq!(store.data["theme"], "dark");
             assert_eq!(store.data["defaultZoomPreset"], "fit-height");
@@ -480,7 +465,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_failed_channel_commit_cannot_leak_into_a_different_edit(cx: &mut gpui::TestAppContext) {
+    fn a_failed_skip_commit_cannot_leak_into_a_different_edit(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
         let before = br#"{"version":2,"updateChannel":"stable","skippedUpdateVersion":"0.1.631"}"#;
@@ -488,7 +473,11 @@ mod tests {
         let mut done = cx.update(|cx| {
             cx.set_global(Settings::load(Some(dir.path())));
             fs::write(&file, b"foreign write").unwrap();
-            Settings::save_update(UpdateEdit::Channel(Channel::Nightly), cx).unwrap()
+            Settings::save_update(
+                UpdateEdit(ReleaseTag::parse_version("0.1.632-nightly.20261220.2").unwrap()),
+                cx,
+            )
+            .unwrap()
         });
         cx.run_until_parked();
         assert_eq!(done.try_recv().unwrap(), Some(false));
@@ -497,7 +486,7 @@ mod tests {
         cx.update(|cx| Settings::change(1, 1, cx));
         cx.run_until_parked();
         let store = Settings::load(Some(dir.path()));
-        assert_eq!(store.channel(Channel::Nightly), Channel::Stable);
+        assert_eq!(store.data["updateChannel"], "stable");
         assert_eq!(store.data["skippedUpdateVersion"], "0.1.631");
         assert!(store.active.dark);
     }

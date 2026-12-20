@@ -23,9 +23,7 @@ pub mod windows;
 use std::fmt;
 use std::path::Path;
 
-pub use selector::{
-    Candidate, CheckRequest, NightlyProbe, Selection, StageLock, Updater, VerifiedStage,
-};
+pub use selector::{Candidate, CheckRequest, Selection, StageLock, Updater, VerifiedStage};
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
 /// Package verification runs this before signing and again on the installed
@@ -93,18 +91,18 @@ impl Target {
         Some(Self { os, arch })
     }
 
-    /// The legacy feed and installer names this target updates from (13.1).
+    /// The separate Next update assets for this target (D29).
     fn feed(self, tag: &ReleaseTag) -> Result<Feed, Refusal> {
         let version = tag.version();
         match (self.os, self.arch) {
-            // Electron ships Apple Silicon only; latest-mac.yml has no Intel entry.
+            // Next ships Apple Silicon only.
             (Os::MacOs, Arch::Arm64) => Ok(Feed {
-                metadata: "latest-mac.yml".to_owned(),
-                artifact: format!("EVB-Viewer-{version}-arm64.zip"),
+                metadata: "next-mac.yml".to_owned(),
+                artifact: format!("EVB-Viewer-Next-{version}-arm64.zip"),
             }),
             (Os::Windows, arch) => Ok(Feed {
-                metadata: format!("latest-win-{}.yml", arch.token()),
-                artifact: format!("EVB-Viewer-{version}-{}-setup.exe", arch.token()),
+                metadata: format!("next-win-{}.yml", arch.token()),
+                artifact: format!("EVB-Viewer-Next-{version}-{}-setup.exe", arch.token()),
             }),
             (Os::MacOs, Arch::X64) => {
                 Err(Refusal::UnsupportedTarget("macOS x64 has no update feed"))
@@ -143,7 +141,7 @@ pub enum PublisherPolicy {
     WindowsUnenrolled,
 }
 
-pub(crate) const PRODUCTION_BUNDLE_ID: &str = "com.evb.viewer";
+pub(crate) const PRODUCTION_BUNDLE_ID: &str = "com.evb.viewer.next";
 
 impl PublisherPolicy {
     /// Reads `EVB_MACOS_DEVELOPER_TEAM_ID` and `EVB_WINDOWS_UPDATER_PUBLISHER`
@@ -366,7 +364,7 @@ mod tests {
             PublisherPolicy::from_pins(MAC, Some("ABCDE12345"), None),
             Ok(PublisherPolicy::MacDeveloperId {
                 team_id: "ABCDE12345",
-                bundle_id: "com.evb.viewer"
+                bundle_id: "com.evb.viewer.next"
             })
         );
         assert_eq!(
@@ -404,12 +402,15 @@ mod tests {
         let feed = WIN_ARM.feed(&tag).unwrap();
         assert_eq!(
             (feed.metadata.as_str(), feed.artifact.as_str()),
-            ("latest-win-arm64.yml", "EVB-Viewer-0.1.630-arm64-setup.exe")
+            (
+                "next-win-arm64.yml",
+                "EVB-Viewer-Next-0.1.630-arm64-setup.exe"
+            )
         );
         let feed = MAC.feed(&tag).unwrap();
         assert_eq!(
             (feed.metadata.as_str(), feed.artifact.as_str()),
-            ("latest-mac.yml", "EVB-Viewer-0.1.630-arm64.zip")
+            ("next-mac.yml", "EVB-Viewer-Next-0.1.630-arm64.zip")
         );
         assert!(
             Target {

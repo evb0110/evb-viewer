@@ -23,7 +23,7 @@ use super::{Error, HANDOFF_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason};
 use crate::{Channel, PublisherPolicy, Refusal};
 
 const MAX_HANDOFF_BYTES: u64 = 64 * 1024;
-const STAGING_NAME: &str = "com.evb.viewer.update";
+const STAGING_NAME: &str = "com.evb.viewer.next.update";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -47,7 +47,7 @@ impl From<HandoffChannel> for Channel {
 #[serde(deny_unknown_fields)]
 pub struct HandoffManifest {
     pub schema: u32,
-    /// The installed bundle, `…/EVB Viewer.app`.
+    /// The installed bundle, `…/EVB Viewer Next.app`.
     pub target: PathBuf,
     /// The staged release version, without the leading `v`.
     pub version: String,
@@ -87,8 +87,8 @@ impl HandoffManifest {
 }
 
 /// Where the selector stages updates for `installed`: on the same volume, so
-/// the swap is one atomic rename. `~/Library/Caches/com.evb.viewer.update`
-/// normally, `<parent>/.com.evb.viewer.update` for an app on another volume.
+/// the swap is one atomic rename. `~/Library/Caches/com.evb.viewer.next.update`
+/// normally, `<parent>/.com.evb.viewer.next.update` for an app on another volume.
 pub fn staging_dir(installed: &Path) -> io::Result<PathBuf> {
     let parent = installed
         .parent()

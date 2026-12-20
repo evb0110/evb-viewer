@@ -40,7 +40,7 @@ pub mod sys;
 
 /// Executable name the per-user NSIS package installs and its running-app
 /// check looks for (`APP_EXECUTABLE_FILENAME` in electron-builder's template).
-pub const APP_EXECUTABLE: &str = "EVB Viewer.exe";
+pub const APP_EXECUTABLE: &str = "evb-viewer-next.exe";
 /// The launcher's name inside the staging directory.
 pub const LAUNCHER_EXECUTABLE: &str = "evb-update-launcher.exe";
 pub const HANDOFF_FILE: &str = "handoff.json";

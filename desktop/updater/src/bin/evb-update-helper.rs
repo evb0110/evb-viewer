@@ -10,7 +10,7 @@
 //! `--recover` resolves an interrupted transaction in its directory.
 //!
 //! It is versioned and identified by the property list embedded below, so
-//! `codesign` signs it as `com.evb.viewer.update-helper` at the release
+//! `codesign` signs it as `com.evb.viewer.next.update-helper` at the release
 //! version: `codesign --force --options runtime --timestamp --sign <Developer
 //! ID Application> <app>/Contents/MacOS/evb-update-helper`, before the bundle.
 
@@ -27,7 +27,7 @@ mod embedded {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
         "<plist version=\"1.0\"><dict>",
-        "<key>CFBundleIdentifier</key><string>com.evb.viewer.update-helper</string>",
+        "<key>CFBundleIdentifier</key><string>com.evb.viewer.next.update-helper</string>",
         "<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
         "<key>CFBundleName</key><string>evb-update-helper</string>",
         "<key>CFBundleShortVersionString</key><string>",

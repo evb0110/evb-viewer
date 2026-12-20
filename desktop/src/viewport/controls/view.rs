@@ -977,13 +977,6 @@ impl Viewer {
             );
         }
         if matches!(dialog.panel, Panel::Updates) {
-            panel = panel.child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(theme.muted)
-                    .child(text(cx, "updates.channelHelp")),
-            );
             if let Some((message, error)) = update::notice(cx) {
                 panel = panel.child(
                     div()

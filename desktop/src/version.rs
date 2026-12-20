@@ -6,7 +6,7 @@ pub const NEXT_NAME: &str = "EVB Viewer Next";
 
 pub fn product_name() -> &'static str {
     match option_env!("EVB_APP_DISTRIBUTION") {
-        Some("direct" | "store") if evb_updater::ReleaseTag::this_build().is_some() => "EVB Viewer",
+        Some("store") if evb_updater::ReleaseTag::this_build().is_some() => "EVB Viewer",
         _ => NEXT_NAME,
     }
 }

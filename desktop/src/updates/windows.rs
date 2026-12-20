@@ -22,7 +22,7 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or("missing local application data directory")?;
-    let dir = local.join("evb-viewer-updater");
+    let dir = local.join("evb-viewer-next-updater");
     // Reject overlap before the selector writes or discards any files.
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;

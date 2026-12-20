@@ -10,40 +10,26 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const USER_AGENT: &str = concat!("EVB-Viewer-Updater/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("EVB-Viewer-Next-Updater/", env!("CARGO_PKG_VERSION"));
 
 /// The pinned endpoint set. A rehearsal binary contains no public routes.
 #[derive(Clone, Debug)]
 pub(crate) struct Endpoints {
-    /// Landing rollout endpoint; `?channel=nightly` selects Nightly.
-    pub landing_latest: String,
+    /// Dedicated Next landing endpoint. No Electron channel parameters.
+    pub landing_next: String,
     /// `…/repos/evb0110/evb-viewer/releases/tags/` (tag appended).
     pub github_release_by_tag: String,
     /// `https://github.com/evb0110/evb-viewer/releases/download/` (tag/name appended).
     pub github_download: String,
     /// Origins a GitHub download may redirect to, each ending in `/`.
     pub github_asset_origins: Vec<String>,
-    pub stable_mirror: Mirror,
-    pub nightly_mirror: Mirror,
-}
-
-/// A release mirror: the public route redirects once to the same object path.
-#[derive(Clone, Debug)]
-pub(crate) struct Mirror {
-    /// Public release root ending in `/`, for example `…/evb-viewer/releases/`.
-    pub public_root: String,
-    /// Object-storage root the public route must redirect into, ending in `/`.
-    pub object_root: String,
 }
 
 impl Endpoints {
     #[cfg(not(feature = "rehearsal-feed"))]
     pub fn production() -> Self {
-        // Kept equal to electron/config.ts and packages/contracts/updateMirrorDefaults.mjs.
-        let mirror = "https://vps-420c0bae.vps.ovh.net/api/mss-backend/api/evb-viewer/";
-        let objects = "https://mss-backend.storage.yandexcloud.net/evb-viewer/";
         Self {
-            landing_latest: "https://evb-viewer.com/api/releases/latest".to_owned(),
+            landing_next: "https://evb-viewer.com/api/releases/next".to_owned(),
             github_release_by_tag: "https://api.github.com/repos/evb0110/evb-viewer/releases/tags/"
                 .to_owned(),
             github_download: "https://github.com/evb0110/evb-viewer/releases/download/".to_owned(),
@@ -51,32 +37,16 @@ impl Endpoints {
                 "https://release-assets.githubusercontent.com/".to_owned(),
                 "https://objects.githubusercontent.com/".to_owned(),
             ],
-            stable_mirror: Mirror {
-                public_root: format!("{mirror}releases/"),
-                object_root: format!("{objects}releases/"),
-            },
-            nightly_mirror: Mirror {
-                public_root: format!("{mirror}nightly/releases/"),
-                object_root: format!("{objects}nightly/releases/"),
-            },
         }
     }
 
     #[cfg(any(feature = "fixture", feature = "rehearsal-feed"))]
     pub fn loopback(origin: &str) -> Self {
         Self {
-            landing_latest: format!("{origin}/landing/api/releases/latest"),
+            landing_next: format!("{origin}/landing/api/releases/next"),
             github_release_by_tag: format!("{origin}/api/repos/evb0110/evb-viewer/releases/tags/"),
             github_download: format!("{origin}/gh/evb0110/evb-viewer/releases/download/"),
             github_asset_origins: vec![format!("{origin}/assets/")],
-            stable_mirror: Mirror {
-                public_root: format!("{origin}/mirror/releases/"),
-                object_root: format!("{origin}/objects/releases/"),
-            },
-            nightly_mirror: Mirror {
-                public_root: format!("{origin}/mirror/nightly/releases/"),
-                object_root: format!("{origin}/objects/nightly/releases/"),
-            },
         }
     }
 }
@@ -87,8 +57,6 @@ pub(crate) enum Route<'a> {
     Direct,
     /// One redirect into one of these origins.
     Origins(&'a [String]),
-    /// One redirect to `object_root + <same relative path> + '?'…` (a signed object URL).
-    MirrorObject { mirror: &'a Mirror },
 }
 
 #[derive(Debug)]
@@ -260,11 +228,6 @@ impl Transport {
     ) -> Result<ureq::http::Response<ureq::Body>, TransportError> {
         let first = self.send(url, headers, timeout)?;
         if !first.status().is_redirection() {
-            if first.status().is_success() && matches!(route, Route::MirrorObject { .. }) {
-                return Err(TransportError::Redirect(format!(
-                    "{url} did not redirect to object storage"
-                )));
-            }
             return Ok(first);
         }
         let location = first
@@ -282,16 +245,6 @@ impl Transport {
                     && origins
                         .iter()
                         .any(|origin| location.starts_with(origin.as_str()))
-            }
-            Route::MirrorObject { mirror } => {
-                first.status().as_u16() == 307
-                    && url
-                        .strip_prefix(mirror.public_root.as_str())
-                        .is_some_and(|relative| {
-                            location
-                                .strip_prefix(&format!("{}{relative}?", mirror.object_root))
-                                .is_some_and(|query| !query.is_empty())
-                        })
             }
         };
         if !allowed {
