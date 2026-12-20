@@ -74,6 +74,10 @@ export async function fetchAccountModels() {
 
 export type TAccountModels = Awaited<ReturnType<typeof fetchAccountModels>>;
 
+export async function readRecentFiles(profile: string) {
+    return v.parse(recentFiles, JSON.parse(await readFile(join(profile, 'recentFiles.json'), 'utf8'))).files;
+}
+
 export async function seedReturningAccount(profile: string, earlier: string, downloads: TAccountModels) {
     const preferences = join(profile, 'settings.json');
     const recents = join(profile, 'recentFiles.json');
@@ -98,7 +102,7 @@ export async function seedReturningAccount(profile: string, earlier: string, dow
     }
     return async () => {
         v.parse(choices, JSON.parse(await readFile(preferences, 'utf8')));
-        const { files } = v.parse(recentFiles, JSON.parse(await readFile(recents, 'utf8')));
+        const files = await readRecentFiles(profile);
         assert.deepEqual(
             files.filter((file) => file.originalPath === earlier),
             [prior],
