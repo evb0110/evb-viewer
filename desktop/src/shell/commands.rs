@@ -259,12 +259,10 @@ impl Action {
             Close | OpenRecent | ClearRecent => (true, true),
             PreviousPage => (open, focus.has_previous_page && !focus.composing),
             NextPage => (open, focus.has_next_page && !focus.composing),
-            Reader(
-                Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation
-                | DragMode | ViewMode | TextSelect,
-            )
+            // Zoom changes the view without ending the note or editing its text.
+            Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut => (open, true),
+            Reader(ContinuousScroll | PageNavigation | DragMode | ViewMode | TextSelect)
             | ZoomToArea
-            | ZoomOut
             | RotateLeft
             | RotateRight => (open, !focus.composing),
             Reader(QuickNote) | Edit => (focus.pdf, editing),
@@ -469,6 +467,35 @@ mod tests {
                 })
                 .visible
         );
+    }
+
+    #[test]
+    fn an_open_note_keeps_zoom_and_fit_available() {
+        use Command::*;
+        let draft = Focus {
+            document: Some(3),
+            composing: true,
+            ..Focus::default()
+        };
+        let modal = Focus {
+            modal: true,
+            ..draft
+        };
+        let busy = Focus {
+            busy: true,
+            ..draft
+        };
+        for action in [
+            Action::Reader(Zoom),
+            Action::ZoomOut,
+            Action::Reader(ActualSize),
+            Action::Reader(FitWidth),
+            Action::Reader(FitHeight),
+        ] {
+            assert!(action.state(draft).enabled, "{}", action.descriptor().0);
+            assert!(!action.state(modal).enabled);
+            assert!(!action.state(busy).enabled);
+        }
     }
 
     #[test]
