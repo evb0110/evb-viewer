@@ -497,7 +497,11 @@ mod tests {
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while server.in_flight() != 1 {
-            assert!(std::time::Instant::now() < deadline, "in flight: {}", server.in_flight());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "in flight: {}",
+                server.in_flight()
+            );
             thread::sleep(Duration::from_millis(10));
         }
         server.stop();
