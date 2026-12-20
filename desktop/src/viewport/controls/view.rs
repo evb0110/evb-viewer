@@ -241,7 +241,10 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let pending = application::pending(cx);
-        let failure = self.controls.error.is_some() || matches!(self.status, Status::Failed(_));
+        let problem = self.health.problem.clone();
+        let failure = self.controls.error.is_some()
+            || matches!(self.status, Status::Failed(_))
+            || problem.is_some();
         let mut retry = None;
         let label = if let Some((key, path)) = &self.controls.error {
             retry = path.clone().filter(|p| p.is_absolute());
@@ -260,6 +263,15 @@ impl Viewer {
             } else {
                 text(cx, "emptyState.openingDocument")
             }
+        } else if let Some(problem) = &problem {
+            // G08: the page could not be displayed, with why.
+            format!(
+                "{}  {}  ·  {}  ({})",
+                text(cx, "annotations.page"),
+                problem.page,
+                text(cx, "common.pageRenderFailed"),
+                problem.detail
+            )
         } else if let Some(document) = &self.document {
             if document.source.unavailable(self.page) {
                 format!(
@@ -300,6 +312,17 @@ impl Viewer {
                     .whitespace_normal()
                     .child(label),
             );
+        if problem.is_some() {
+            row = row.child(
+                div()
+                    .id("retry-render")
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .text_color(theme.primary)
+                    .child(text(cx, "common.retry"))
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.retry_render(cx))),
+            );
+        }
         if let Some(path) = retry {
             row = row.child(
                 div()
