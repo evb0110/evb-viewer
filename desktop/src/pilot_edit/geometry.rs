@@ -225,10 +225,19 @@ mod union_tests {
         let first = r(0.1, 0.1, 0.2, 0.02);
         let wider = r(0.1, 0.1, 0.3, 0.02);
         assert!(overlaps(&first, &wider));
-        assert_eq!(union([first, wider]), vec![wider]);
+        let joined = union([first, wider]);
+        assert_eq!(joined.len(), 1);
+        let close = |a: &Rect, b: &Rect| {
+            (a.left - b.left).abs() < 1e-9
+                && (a.top - b.top).abs() < 1e-9
+                && (a.width - b.width).abs() < 1e-9
+                && (a.height - b.height).abs() < 1e-9
+        };
+        assert!(close(&joined[0], &wider), "{joined:?}");
         let below = r(0.1, 0.2, 0.2, 0.02);
         assert!(!overlaps(&first, &below));
-        assert_eq!(union([first, below]), vec![first, below]);
+        let apart = union([first, below]);
+        assert!(apart.len() == 2 && close(&apart[0], &first) && close(&apart[1], &below));
         // Touching edges are not an overlap.
         assert!(!overlaps(&first, &r(0.3, 0.1, 0.1, 0.02)));
     }

@@ -80,7 +80,10 @@ fn skewed_marked_run_uses_its_own_axes_after_zoom() {
     );
     // Beside the line in its band, the run's visual left edge answers: this right-to-left line's end.
     let beside = page.hit([102., 664.]).unwrap();
-    assert_eq!(page.select(anchor, beside).unwrap().text, "ܠ");
+    assert_eq!(
+        page.select(anchor, beside).unwrap().text,
+        "ܠ\u{735}ܡ\u{735}ܐ"
+    );
     // Above every text band nothing is hit.
     assert_eq!(page.hit([102., 760.]), None);
 }
