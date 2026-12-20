@@ -1,0 +1,229 @@
+/** U3. Runs after the delivery checks, with their actual signed installer
+ * bytes and the same private listeners. No test package leaves this job. */
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { realpath, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { PDFDocument } from 'pdf-lib';
+import * as v from 'valibot';
+import { downloadCandidate, installCandidate, typeComposition, withInstalledElectron } from './installedElectron';
+import type { packagePredecessor } from './installedPredecessor';
+import { fingerprint, waitForComposition } from './installedProfile';
+import { continueDraft, inspected, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
+import { installedReader, type TInstalledReader, waitUntil } from './installedReader';
+import { installerFiles, type INativeTarget } from './nativeMatrix';
+import { type IPrivateFeedHandle, PRIVATE_FEED_ROUTES } from './privateUpdateFeed';
+
+interface ILeg {
+    readonly tag: string;
+    readonly version: string;
+    readonly stage: string;
+}
+
+const firstText = 'Nightly note 637';
+
+function offered(feed: IPrivateFeedHandle, leg: ILeg) {
+    feed.setPolicy({ activeNightlyTag: leg.tag, withdrawnTags: [] });
+    return feed.requests.length;
+}
+
+async function installLocal(reader: TInstalledReader, target: INativeTarget, feed: IPrivateFeedHandle, leg: ILeg) {
+    const { primary } = installerFiles(target, leg.tag);
+    const digest = feed.asset(leg.tag, primary);
+    assert.ok(digest);
+    await reader.install(join(leg.stage, primary), digest.sha256, leg.version);
+    await reader.verifyNative(leg.version);
+}
+
+function requested(feed: IPrivateFeedHandle, since: number, scheme: 'http' | 'https', name: string) {
+    return feed.requests
+        .slice(since)
+        .some(
+            (event) =>
+                event.scheme === scheme && event.method === 'GET' && event.status === 200 && event.path.split('?')[0]?.endsWith('/' + name),
+        );
+}
+
+async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, feed: IPrivateFeedHandle, next: ILeg) {
+    assert.ok(reader.stage);
+    const { primary, other } = installerFiles(target, next.tag);
+    const name = target.platform === 'darwin' ? other[0] : primary;
+    assert.ok(name);
+    const bytes = feed.asset(next.tag, name);
+    assert.ok(bytes);
+    const cursor = offered(feed, next);
+    const releases = () =>
+        feed.requests
+            .slice(cursor)
+            .filter(
+                (request) =>
+                    request.scheme === 'https' &&
+                    request.status === 200 &&
+                    request.path === PRIVATE_FEED_ROUTES.githubReleaseByTag + next.tag,
+            ).length;
+    // Settings starts on Language. Move back over Close to Updates, then Check.
+    await reader.keys('settings', 'up', 'up', 'enter', 'enter');
+    await waitUntil('native eligibility and release metadata', async () => releases() > 0, 30_000);
+    const receipt = join(reader.stage, 'stage.json');
+    const reuse = existsSync(receipt);
+    await reader.keys('down', 'down');
+    // Enter remains on Download. It is inert while the check or download is
+    // running and cannot turn into consent to install.
+    let retry = 0;
+    await waitUntil(
+        'verified successor stage',
+        async () => {
+            if (Date.now() >= retry) {
+                await reader.keys('enter');
+                retry = Date.now() + 3_000;
+            }
+            // stage.json is written before the second eligibility check and
+            // the publisher verification. It can survive a previous launch.
+            if (releases() < 2 || !(await reader.stageIdle())) {
+                return false;
+            }
+            const raw = await readRecord(receipt);
+            if (!raw) {
+                return false;
+            }
+            const stage = v.parse(v.object({ tag: v.string(), artifact: v.string(), sha256: v.string(), size: v.number() }), raw);
+            assert.deepEqual(stage, { tag: next.tag, artifact: name, sha256: bytes.sha256, size: bytes.size });
+            return true;
+        },
+        120_000,
+    );
+    if (!reuse) {
+        assert.ok(requested(feed, cursor, 'https', name));
+    }
+    console.log('Native client verified the private successor', next.tag, name, bytes.sha256);
+}
+
+async function holdRestart(reader: TInstalledReader, file: string, expected: string) {
+    const original = await fingerprint(file);
+    const draft = await waitForComposition(reader.profile, file, expected);
+    const pid = await reader.keys();
+    assert.ok(pid);
+    await reader.keys('down', 'down', 'enter');
+    await delay(1_000);
+    assert.equal(await reader.keys(), pid);
+    assert.equal(existsSync(join(reader.profile, 'update-health.json')), false);
+    assert.equal(await fingerprint(file), original);
+    assert.equal((await waitForComposition(reader.profile, file, expected)).annotation, draft.annotation);
+    await reader.keys('escape');
+    console.log('A restart with an open editor preserved the document and did not charge an install attempt');
+}
+
+async function document(directory: string) {
+    const file = join(directory, 'claim #1.pdf');
+    const pdf = await PDFDocument.create();
+    pdf.addPage([612, 792]).drawText('Private upgrade check', { x: 40, y: 730, size: 16 });
+    await writeFile(file, await pdf.save(), { flag: 'wx' });
+    return realpath(file);
+}
+
+export async function exerciseInstalledUpdates(
+    target: INativeTarget,
+    directory: string,
+    feed: IPrivateFeedHandle,
+    builds: readonly ILeg[],
+    predecessor: Awaited<ReturnType<typeof packagePredecessor>>,
+) {
+    const [candidate, successor, repair] = builds;
+    assert.ok(candidate && successor && repair);
+    const reader = await installedReader(directory, target);
+    const source = await document(directory);
+    const original = await fingerprint(source);
+    const direct = target.platform !== 'linux';
+    const start = feed.requests.length;
+    try {
+        await reader.install(predecessor.installer, predecessor.installerSha256, predecessor.version);
+        assert.equal(await fingerprint(reader.asar), predecessor.asar);
+        const cursor = offered(feed, candidate);
+        const note = await withInstalledElectron(reader.executable, source, async (page, quit) => {
+            if (direct) {
+                await downloadCandidate(page, candidate.version);
+                const { primary, other } = installerFiles(target, candidate.tag);
+                const installer = target.platform === 'darwin' ? other[0] : primary;
+                assert.ok(installer && requested(feed, cursor, 'http', installer), 'Missing legacy installer GET');
+            }
+            const draft = await typeComposition(page, reader.profile, source, firstText);
+            if (direct) {
+                await installCandidate(page, quit);
+            }
+            return draft;
+        });
+        if (!direct) {
+            await installLocal(reader, target, feed, candidate);
+            reader.start();
+        }
+        await inspected(reader, candidate.version, 1);
+        if (direct) {
+            await painted(reader, candidate.version, 1);
+            await stageSuccessor(reader, target, feed, successor);
+            await holdRestart(reader, source, firstText);
+        }
+        assert.equal(await fingerprint(source), original);
+        await continueDraft(reader, source, note.annotation, firstText, '2');
+        const saved = { annotation: note.annotation, text: firstText + ' 2' };
+        await saveAndQuit(reader, source, [saved]);
+        const published = await fingerprint(source);
+        if (direct) {
+            reader.start(source);
+            await painted(reader, candidate.version, 2);
+            await reader.keys('close');
+            await delay(800);
+            await stageSuccessor(reader, target, feed, successor);
+            await reader.keys('down', 'down', 'enter');
+            await inspected(reader, successor.version, 0);
+            // The installed launcher owns restart. Forward a document only
+            // after the relaunched process has inspected the empty session.
+            reader.start(source);
+            await painted(reader, successor.version, 1);
+        } else {
+            offered(feed, successor);
+            await installLocal(reader, target, feed, successor);
+            // The preceding clean quit retired the window checkpoint.
+            reader.start(source);
+            await inspected(reader, successor.version, 0);
+        }
+        await delay(1_000);
+        await reader.keys('note', 'place', '3');
+        const second = await waitForComposition(reader.profile, source, '3');
+        assert.notEqual(second.annotation, note.annotation);
+        assert.equal(await fingerprint(source), published);
+        await reader.interrupt();
+        feed.setPolicy({ activeNightlyTag: null, withdrawnTags: [successor.tag] });
+        const response = await fetch(feed.httpsOrigin + PRIVATE_FEED_ROUTES.landingLatest + '?channel=nightly', {
+            signal: AbortSignal.timeout(15_000),
+        });
+        assert.equal(response.status, 503);
+        await response.arrayBuffer();
+        await reader.disable();
+        // The higher package was admitted and pinned before withdrawal.
+        // Neither the failed executable nor a functioning feed is needed.
+        await installLocal(reader, target, feed, repair);
+        reader.start();
+        await inspected(reader, repair.version, 1);
+        await delay(1_000);
+        assert.equal(await fingerprint(source), published);
+        await continueDraft(reader, source, second.annotation, '3', '4');
+        await saveAndQuit(reader, source, [saved, { annotation: second.annotation, text: '3 4' }]);
+        assert.equal((await savedNotes(source)).length, 2);
+        console.log(
+            JSON.stringify({
+                installed: target,
+                versions: [predecessor.version, ...builds.map((leg) => leg.version)],
+                source: original,
+                published,
+                repaired: await fingerprint(source),
+                notes: 2,
+            }),
+        );
+    } finally {
+        const requests = feed.requests
+            .slice(start)
+            .map(({ method, path, scheme, status }) => ({ method, path: path.split('?')[0], scheme, status }));
+        console.log(JSON.stringify({ installedRequests: requests.slice(-60) }));
+    }
+}
