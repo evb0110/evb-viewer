@@ -40,7 +40,7 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
                 state.external.is_some(),
                 mcp,
                 "{assistant} {mcp}: {:?}",
-                state.external_error
+                state.guide.error
             );
             // Reading never starts a provider or the embedded server.
             assert!(state.chats.is_none());
@@ -68,6 +68,42 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
         }
         cx.update(shutdown);
     }
+}
+
+#[gpui::test]
+fn a_busy_external_port_is_reported_in_the_guide_without_moving_clients(
+    cx: &mut gpui::TestAppContext,
+) {
+    let owner = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = owner.local_addr().unwrap().port();
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), false, true);
+    let env = vec![
+        ("EVB_MCP_PORT".into(), port.to_string().into()),
+        ("PATH".into(), profile.path().into()),
+    ];
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with(Some(profile.path().to_owned()), false, env, cx);
+        refresh_guide(cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        assert!(state.external.is_none());
+        assert_eq!(state.guide.url, format!("http://127.0.0.1:{port}"));
+        assert!(
+            state
+                .guide
+                .error
+                .as_ref()
+                .is_some_and(|error| !error.is_empty())
+        );
+    });
+    cx.update(|cx| Settings::set_agent_mcp(false, cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Assistant>().guide.error.is_none()));
+    cx.update(shutdown);
 }
 
 /// Enabling and disabling External MCP from Settings: confirmed in the guide,
