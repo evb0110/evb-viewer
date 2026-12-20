@@ -1,0 +1,769 @@
+//! OCR model delivery (section 11.1 item 1, section 2.3 at the working base).
+//!
+//! No model ships with the application. A model downloads on first use from
+//! the pinned evb-ocr-models revision into the profile's `tessdata`, is
+//! checked against its pinned SHA-256 and becomes visible only once verified,
+//! by an atomic replacement, so a previous usable file stays usable until its
+//! successor passes. Verified models stay for offline runs. Nothing here runs
+//! on the start-up path: the first call verifies or downloads.
+//!
+//! Ported from Electron `languageModels.ts`: one shared download per model,
+//! which ends when its last waiter leaves; a bound on downloads at once; a
+//! HEAD precheck whose transient failure is ignored; three attempts with a
+//! growing delay; a 90 s stall timeout on headers or body bytes, however long
+//! a steady download takes; statuses 400, 401, 403, 404 and 410 are final.
+//! A download fetches model bytes only (11.1 item 7): no document, path or
+//! page leaves the machine, and errors name the model code, never a path.
+use super::registry;
+use crate::store::{fsio, replace};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const MIN_TRAINEDDATA_BYTES: u64 = 1024;
+const MAX_ATTEMPTS: u32 = 3;
+const NON_RETRYABLE: [u16; 5] = [400, 401, 403, 404, 410];
+const CHUNK: usize = 256 * 1024;
+const POLL: Duration = Duration::from_millis(50);
+
+/// What a pinned model is: where it comes from and what its bytes must be.
+#[derive(Clone, Debug)]
+pub struct Pin {
+    pub url: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Installed,
+    Downloading,
+    Missing,
+}
+
+/// `combineOcrModelStates`: installed once every file is, else the first state that is not.
+pub fn combine(states: impl IntoIterator<Item = State>) -> State {
+    states
+        .into_iter()
+        .find(|state| *state != State::Installed)
+        .unwrap_or(State::Installed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub model: &'static str,
+    pub received: u64,
+    pub total: u64,
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub retrying: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelError {
+    pub model: &'static str,
+    /// `HTTP_<status>`, `DOWNLOAD_TIMEOUT`, `NETWORK_UNREACHABLE`, `CHECKSUM_MISMATCH`,
+    /// `DOWNLOAD_FAILED`, `DOWNLOAD_ABORTED` or `UNKNOWN_MODEL`.
+    pub code: String,
+    pub retryable: bool,
+}
+
+impl ModelError {
+    fn new(model: &'static str, code: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            model,
+            code: code.into(),
+            retryable,
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.code == "DOWNLOAD_ABORTED"
+    }
+}
+
+/// A caller's stop request.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// The clocks of a download; tests shorten them.
+#[derive(Clone, Copy)]
+pub struct Timing {
+    pub stall: Duration,
+    pub precheck: Duration,
+    pub retry_delay: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            stall: Duration::from_secs(90),
+            precheck: Duration::from_secs(4),
+            retry_delay: Duration::from_millis(1_500),
+        }
+    }
+}
+
+type PinOf = dyn Fn(&str) -> Option<Pin> + Send + Sync;
+
+struct Task {
+    waiters: usize,
+    abort: Arc<AtomicBool>,
+    progress: Option<Progress>,
+    result: Option<Result<(), ModelError>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// Identity of each file whose bytes were last hashed equal to its pin.
+    verified: HashMap<PathBuf, Identity>,
+    tasks: HashMap<&'static str, Arc<Mutex<Task>>>,
+    active: usize,
+}
+
+struct Shared {
+    dir: PathBuf,
+    pin: Box<PinOf>,
+    agent: ureq::Agent,
+    timing: Timing,
+    concurrency: usize,
+    inner: Mutex<Inner>,
+    changed: Condvar,
+}
+
+/// The profile's model store. Clones share it; one per process.
+#[derive(Clone)]
+pub struct Models {
+    shared: Arc<Shared>,
+}
+
+fn registry_pin(code: &str) -> Option<Pin> {
+    registry::model(code).map(|model| Pin {
+        url: model.url.to_owned(),
+        sha256: model.sha256.to_owned(),
+        bytes: model.bytes,
+    })
+}
+
+fn agent(timing: Timing) -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::WebPki)
+        .build();
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(5)
+        .proxy(ureq::Proxy::try_from_env())
+        .tls_config(tls)
+        .user_agent("EVB Viewer")
+        .timeout_connect(Some(timing.stall))
+        .timeout_recv_response(Some(timing.stall))
+        // Bounds a reader abandoned after a stall or a cancel.
+        .timeout_global(Some(Duration::from_secs(3_600)))
+        .build()
+        .into()
+}
+
+/// The folder models live in: `tessdata` in the profile, or private scratch for a run without one.
+pub fn default_dir(profile: Option<&Path>) -> PathBuf {
+    profile.map_or_else(
+        || std::env::temp_dir().join("evb-viewer-next-tessdata"),
+        |profile| profile.join("tessdata"),
+    )
+}
+
+impl Models {
+    pub fn new(dir: PathBuf) -> Self {
+        Self::with(dir, Box::new(registry_pin), Timing::default(), 3)
+    }
+
+    pub fn with(dir: PathBuf, pin: Box<PinOf>, timing: Timing, concurrency: usize) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                dir,
+                pin,
+                agent: agent(timing),
+                timing,
+                concurrency: concurrency.max(1),
+                inner: Mutex::new(Inner::default()),
+                changed: Condvar::new(),
+            }),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.shared.dir
+    }
+
+    /// Where the engine reads `code`'s model.
+    pub fn path(&self, code: &str) -> PathBuf {
+        self.shared.dir.join(format!("{code}.traineddata"))
+    }
+
+    /// Each model's state: downloading while a download runs, else installed when its file verifies.
+    /// Hashes each file at most once while its identity holds.
+    pub fn state(&self, code: &'static str) -> State {
+        if self.shared.lock().tasks.contains_key(code) {
+            return State::Downloading;
+        }
+        match self.shared.verify(code, &Cancel::default()) {
+            Ok(true) => State::Installed,
+            _ => State::Missing,
+        }
+    }
+
+    /// Makes every model in `codes`, and the sub-languages they load, present and verified.
+    /// Blocks; run it off the interface thread. `progress` hears the latest download state.
+    pub fn ensure(
+        &self,
+        codes: &[&str],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(&Progress),
+    ) -> Result<(), ModelError> {
+        let mut joined = Vec::new();
+        for code in registry::with_sublanguages(codes.iter().copied()) {
+            joined.push((code, self.join(code)));
+        }
+        let result = self.wait(&joined, cancel, progress);
+        for (code, task) in &joined {
+            self.shared.leave(code, task);
+        }
+        result
+    }
+
+    fn join(&self, code: &'static str) -> Arc<Mutex<Task>> {
+        let mut inner = self.shared.lock();
+        if let Some(task) = inner.tasks.get(code) {
+            lock(task).waiters += 1;
+            return task.clone();
+        }
+        let task = Arc::new(Mutex::new(Task {
+            waiters: 1,
+            abort: Arc::new(AtomicBool::new(false)),
+            progress: None,
+            result: None,
+        }));
+        inner.tasks.insert(code, task.clone());
+        drop(inner);
+        let shared = self.shared.clone();
+        let running = task.clone();
+        thread::spawn(move || {
+            let abort = lock(&running).abort.clone();
+            let result = shared.provide(code, &abort, &running);
+            lock(&running).result = Some(result);
+            let mut inner = shared.lock();
+            if inner
+                .tasks
+                .get(code)
+                .is_some_and(|task| Arc::ptr_eq(task, &running))
+            {
+                inner.tasks.remove(code);
+            }
+            drop(inner);
+            shared.changed.notify_all();
+        });
+        task
+    }
+
+    fn wait(
+        &self,
+        joined: &[(&'static str, Arc<Mutex<Task>>)],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(&Progress),
+    ) -> Result<(), ModelError> {
+        let mut heard: HashMap<&str, Progress> = HashMap::new();
+        loop {
+            let mut pending = false;
+            for (code, task) in joined {
+                let task = lock(task);
+                match &task.result {
+                    Some(Err(error)) => return Err(error.clone()),
+                    Some(Ok(())) => {}
+                    None => pending = true,
+                }
+                if let Some(now) = &task.progress
+                    && heard.get(code) != Some(now)
+                {
+                    heard.insert(code, now.clone());
+                    progress(now);
+                }
+            }
+            if !pending {
+                return Ok(());
+            }
+            if cancel.is_cancelled() {
+                let model = joined.first().map_or("", |(code, _)| *code);
+                return Err(ModelError::new(model, "DOWNLOAD_ABORTED", false));
+            }
+            let inner = self.shared.lock();
+            let _ = self.shared.changed.wait_timeout(inner, POLL);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// A file's identity: its bytes are the ones last hashed while this holds.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Identity {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+fn identity(path: &Path) -> Option<Identity> {
+    let meta = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    Some(Identity {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        inode: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino())
+        },
+    })
+}
+
+/// `validateTraineddataFile`: a Tesseract component table whose offsets lie inside the file.
+pub fn valid_traineddata(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+        return false;
+    };
+    if len < MIN_TRAINEDDATA_BYTES {
+        return false;
+    }
+    let mut header = vec![0; 4 + 128 * 8];
+    let mut read = 0;
+    while read < header.len() {
+        match file.read(&mut header[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(_) => return false,
+        }
+    }
+    if read < 12 {
+        return false;
+    }
+    let count = u32::from_le_bytes(header[..4].try_into().expect("four bytes")) as usize;
+    if count == 0 || count > 128 {
+        return false;
+    }
+    let table = 4 + count * 8;
+    if len <= table as u64 || read < table {
+        return false;
+    }
+    let mut readable = 0;
+    for index in 0..count {
+        let at = 4 + index * 8;
+        let offset = i64::from_le_bytes(header[at..at + 8].try_into().expect("eight bytes"));
+        if offset == -1 {
+            continue;
+        }
+        if offset < table as i64 || offset as u64 >= len {
+            return false;
+        }
+        readable += 1;
+    }
+    readable > 0
+}
+
+fn hash_file(path: &Path, cancel: &dyn Fn() -> bool) -> io::Result<Option<String>> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; CHUNK];
+    loop {
+        if cancel() {
+            return Ok(None);
+        }
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(Some(crate::store::witness::hex(&hasher.finalize())))
+}
+
+enum Chunk {
+    Bytes(Vec<u8>),
+    End,
+    Failed(io::Error),
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.inner)
+    }
+
+    fn path(&self, code: &str) -> PathBuf {
+        self.dir.join(format!("{code}.traineddata"))
+    }
+
+    fn leave(&self, code: &str, task: &Arc<Mutex<Task>>) {
+        let mut task = lock(task);
+        task.waiters = task.waiters.saturating_sub(1);
+        if task.waiters == 0 && task.result.is_none() {
+            task.abort.store(true, Ordering::SeqCst);
+            drop(task);
+            let mut inner = self.lock();
+            // A later caller starts afresh rather than joining a download that is ending.
+            if inner.tasks.get(code).is_some_and(|t| lock(t).waiters == 0) {
+                inner.tasks.remove(code);
+            }
+            drop(inner);
+            self.changed.notify_all();
+        }
+    }
+
+    /// `verifyInstalledLanguageModel`: a readable component table and the pinned digest, unchanged while hashed.
+    fn verify(&self, code: &str, cancel: &Cancel) -> Result<bool, ModelError> {
+        let path = self.path(code);
+        let Some(pin) = (self.pin)(code) else {
+            return Ok(false);
+        };
+        if !valid_traineddata(&path) {
+            self.lock().verified.remove(&path);
+            return Ok(false);
+        }
+        let before = identity(&path);
+        if before.is_some() && self.lock().verified.get(&path) == before.as_ref() {
+            return Ok(true);
+        }
+        let digest = hash_file(&path, &|| cancel.is_cancelled()).ok().flatten();
+        let after = identity(&path);
+        match (digest, before, after) {
+            (Some(digest), Some(before), Some(after))
+                if digest == pin.sha256 && before == after =>
+            {
+                self.lock().verified.insert(path, after);
+                Ok(true)
+            }
+            _ => {
+                self.lock().verified.remove(&path);
+                Ok(false)
+            }
+        }
+    }
+
+    fn provide(
+        &self,
+        code: &'static str,
+        abort: &AtomicBool,
+        task: &Mutex<Task>,
+    ) -> Result<(), ModelError> {
+        let Some(pin) = (self.pin)(code) else {
+            return Err(ModelError::new(code, "UNKNOWN_MODEL", false));
+        };
+        let aborted = || abort.load(Ordering::SeqCst);
+        let cancel = Cancel::default();
+        if self.verify(code, &cancel)? {
+            return Ok(());
+        }
+        self.acquire(code, abort)?;
+        let result = self.download(code, &pin, abort, task);
+        self.lock().active -= 1;
+        self.changed.notify_all();
+        if aborted() {
+            return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
+        }
+        result
+    }
+
+    fn acquire(&self, code: &'static str, abort: &AtomicBool) -> Result<(), ModelError> {
+        let mut inner = self.lock();
+        while inner.active >= self.concurrency {
+            if abort.load(Ordering::SeqCst) {
+                return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
+            }
+            inner = self
+                .changed
+                .wait_timeout(inner, POLL)
+                .unwrap_or_else(|poison| poison.into_inner())
+                .0;
+        }
+        inner.active += 1;
+        Ok(())
+    }
+
+    fn download(
+        &self,
+        code: &'static str,
+        pin: &Pin,
+        abort: &AtomicBool,
+        task: &Mutex<Task>,
+    ) -> Result<(), ModelError> {
+        // A model another caller installed while this one waited for a slot.
+        if self.verify(code, &Cancel::default())? {
+            return Ok(());
+        }
+        self.precheck(code, pin, abort)?;
+        let publish = |progress: Progress| lock(task).progress = Some(progress);
+        for attempt in 1..=MAX_ATTEMPTS {
+            let progress = Progress {
+                model: code,
+                received: 0,
+                total: pin.bytes,
+                attempt,
+                max_attempts: MAX_ATTEMPTS,
+                retrying: false,
+            };
+            publish(progress.clone());
+            let error = match self.attempt(code, pin, abort, &mut |received| {
+                publish(Progress {
+                    received,
+                    ..progress.clone()
+                })
+            }) {
+                Ok(()) => return Ok(()),
+                Err(error) => error,
+            };
+            if abort.load(Ordering::SeqCst) || !error.retryable {
+                return Err(error);
+            }
+            if attempt == MAX_ATTEMPTS {
+                return Err(error);
+            }
+            publish(Progress {
+                attempt: attempt + 1,
+                retrying: true,
+                ..progress
+            });
+            let until = Instant::now() + self.timing.retry_delay * attempt;
+            while Instant::now() < until {
+                if abort.load(Ordering::SeqCst) {
+                    return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
+                }
+                thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
+            }
+        }
+        unreachable!("the last attempt returns")
+    }
+
+    /// A HEAD request: a final refusal ends the download before any body; anything else is ignored.
+    fn precheck(
+        &self,
+        code: &'static str,
+        pin: &Pin,
+        abort: &AtomicBool,
+    ) -> Result<(), ModelError> {
+        let (tx, rx) = mpsc::channel();
+        let agent = self.agent.clone();
+        let url = pin.url.clone();
+        thread::spawn(move || {
+            let _ = tx.send(
+                agent
+                    .head(&url)
+                    .call()
+                    .map(|response| response.status().as_u16()),
+            );
+        });
+        let until = Instant::now() + self.timing.precheck;
+        loop {
+            if abort.load(Ordering::SeqCst) {
+                return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
+            }
+            match rx.recv_timeout(POLL) {
+                Ok(Ok(status)) if NON_RETRYABLE.contains(&status) => {
+                    return Err(ModelError::new(code, format!("HTTP_{status}"), false));
+                }
+                Ok(_) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => {}
+                Err(_) => return Ok(()),
+            }
+        }
+    }
+
+    fn attempt(
+        &self,
+        code: &'static str,
+        pin: &Pin,
+        abort: &AtomicBool,
+        received: &mut dyn FnMut(u64),
+    ) -> Result<(), ModelError> {
+        let target = self.path(code);
+        let temp = self.dir.join(format!(
+            "{code}.traineddata.download-{}",
+            fsio::random_hex(8)
+        ));
+        let result = self
+            .fetch(code, pin, abort, received, &temp)
+            .and_then(|()| {
+                if abort.load(Ordering::SeqCst) {
+                    return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
+                }
+                if !valid_traineddata(&temp) {
+                    return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
+                }
+                // A model is a cache, not a document: no durability barrier.
+                replace::atomic_replace(&temp, &target, None, &mut || Ok(()))
+                    .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+                self.lock().verified.remove(&target);
+                if self.verify(code, &Cancel::default())? {
+                    Ok(())
+                } else {
+                    Err(ModelError::new(code, "CHECKSUM_MISMATCH", false))
+                }
+            });
+        let _ = fs::remove_file(&temp);
+        result
+    }
+
+    /// Streams the body into `temp`, hashing it, and refuses bytes that are not the pinned ones.
+    fn fetch(
+        &self,
+        code: &'static str,
+        pin: &Pin,
+        abort: &AtomicBool,
+        received: &mut dyn FnMut(u64),
+        temp: &Path,
+    ) -> Result<(), ModelError> {
+        let network = |error: ureq::Error| match error {
+            ureq::Error::Timeout(_) => ModelError::new(code, "DOWNLOAD_TIMEOUT", true),
+            ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
+                ModelError::new(code, "NETWORK_UNREACHABLE", true)
+            }
+            _ => ModelError::new(code, "DOWNLOAD_FAILED", true),
+        };
+        let (tx, rx) = mpsc::sync_channel::<Chunk>(4);
+        let (head_tx, head_rx) = mpsc::channel();
+        let agent = self.agent.clone();
+        let url = pin.url.clone();
+        // The body is read on its own thread, so a stall or a stop never waits on the socket.
+        thread::spawn(move || {
+            let response = match agent.get(&url).call() {
+                Ok(response) => response,
+                Err(error) => {
+                    let _ = head_tx.send(Err(error));
+                    return;
+                }
+            };
+            let status = response.status().as_u16();
+            let _ = head_tx.send(Ok(status));
+            if !(200..300).contains(&status) {
+                return;
+            }
+            let mut reader = response.into_body().into_reader();
+            loop {
+                let mut buffer = vec![0; CHUNK];
+                let chunk = match reader.read(&mut buffer) {
+                    Ok(0) => Chunk::End,
+                    Ok(n) => {
+                        buffer.truncate(n);
+                        Chunk::Bytes(buffer)
+                    }
+                    Err(error) => Chunk::Failed(error),
+                };
+                let last = !matches!(chunk, Chunk::Bytes(_));
+                if tx.send(chunk).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let stall = self.timing.stall;
+        let aborted = || ModelError::new(code, "DOWNLOAD_ABORTED", false);
+        let mut waited = Instant::now();
+        let status = loop {
+            if abort.load(Ordering::SeqCst) {
+                return Err(aborted());
+            }
+            match head_rx.recv_timeout(POLL) {
+                Ok(Ok(status)) => break status,
+                Ok(Err(error)) => return Err(network(error)),
+                Err(mpsc::RecvTimeoutError::Timeout) if waited.elapsed() < stall => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(ModelError::new(code, "DOWNLOAD_TIMEOUT", true));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
+                }
+            }
+        };
+        if !(200..300).contains(&status) {
+            return Err(ModelError::new(
+                code,
+                format!("HTTP_{status}"),
+                !NON_RETRYABLE.contains(&status),
+            ));
+        }
+        fsio::ensure_dir(&self.dir).map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(temp)
+            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        waited = Instant::now();
+        loop {
+            if abort.load(Ordering::SeqCst) {
+                return Err(aborted());
+            }
+            match rx.recv_timeout(POLL) {
+                Ok(Chunk::Bytes(bytes)) => {
+                    waited = Instant::now();
+                    // A disk that is full fails the attempt; the installed model, if any, stays.
+                    file.write_all(&bytes)
+                        .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+                    hasher.update(&bytes);
+                    total += bytes.len() as u64;
+                    received(total);
+                }
+                Ok(Chunk::End) => break,
+                Ok(Chunk::Failed(error)) => {
+                    let kind = if error.kind() == io::ErrorKind::TimedOut {
+                        "DOWNLOAD_TIMEOUT"
+                    } else {
+                        "NETWORK_UNREACHABLE"
+                    };
+                    return Err(ModelError::new(code, kind, true));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if waited.elapsed() < stall => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(ModelError::new(code, "DOWNLOAD_TIMEOUT", true));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
+                }
+            }
+        }
+        file.flush()
+            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+        drop(file);
+        if crate::store::witness::hex(&hasher.finalize()) != pin.sha256 {
+            return Err(ModelError::new(code, "CHECKSUM_MISMATCH", false));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "models_tests.rs"]
+mod tests;

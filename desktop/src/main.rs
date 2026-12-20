@@ -40,6 +40,11 @@ mod job_check;
 mod jobs;
 mod layout;
 mod ledger;
+#[allow(
+    dead_code,
+    reason = "the OCR dialog and job (M20) call the registry, model store and chooser next"
+)]
+mod ocr;
 mod page_labels;
 mod pilot_edit;
 #[cfg(test)]
