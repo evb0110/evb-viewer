@@ -678,7 +678,6 @@ impl Viewer {
                 self.show_panel(Panel::Commands { actions, target }, window, cx);
             }
             Close => cx.emit(super::TabEvent::CloseRequested),
-            Reader(_) => return,
         }
         cx.notify();
     }

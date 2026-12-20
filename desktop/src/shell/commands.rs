@@ -401,9 +401,6 @@ impl Action {
             // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
             MoveTabToNewWindow => (true, open && focus.tabs > 1 && !focus.moving),
             MergeWindows => (true, focus.other_windows > 0 && !focus.moving),
-            // Later stages own the remaining reader effects. No placeholder
-            // dispatch may claim success for a command that has no effect yet.
-            Reader(_) => (false, false),
         };
         State {
             target: focus.document,
