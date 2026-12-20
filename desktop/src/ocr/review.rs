@@ -1,0 +1,670 @@
+//! The text review's model (A25), ported from `app/utils/textReview.ts` and `useTextReview.ts`: a
+//! page's paragraphs in its regions, a draft of edits per page with its own undo, the word corrections
+//! a draft can apply to the OCR layer, and the page as copied or exported from the draft.
+//!
+//! Edits stay a draft for copying and DOCX until Apply. Only a correction that keeps every word in
+//! place (same count, same spacing) can change the PDF; the engine replaces those words in the layer.
+use super::layout::{self, Direction, Kind, Layout, Region};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// `DOCUMENT_TEXT_CATALOG` page, as the review reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub number: u32,
+    pub text: String,
+    pub layout: Option<Layout>,
+    /// The page text changes with every new reading of it; drafts are kept per digest.
+    pub digest: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Auto,
+    Ltr,
+    Rtl,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paragraph {
+    pub id: usize,
+    pub source: String,
+    pub text: String,
+    pub direction: Choice,
+    pub kind: Option<Kind>,
+}
+
+/// A table cell's place in the grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellPlace {
+    pub row: u32,
+    pub col: u32,
+    pub row_span: u32,
+    pub col_span: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub paragraphs: Vec<usize>,
+    pub cell: Option<CellPlace>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewRegion {
+    pub direction: Direction,
+    pub kind: Option<Kind>,
+    pub columns: usize,
+    pub groups: Vec<Group>,
+}
+
+fn is_space(c: char) -> bool {
+    // JavaScript's `\s`: Unicode White_Space without NEL, plus the byte order mark.
+    (c.is_whitespace() && c != '\u{0085}') || c == '\u{FEFF}'
+}
+
+/// `/\S+/gu`
+fn words(text: &str) -> Vec<&str> {
+    text.split(is_space)
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// `text.replace(/\S+/gu, '#')`
+fn shape(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_word = false;
+    for c in text.chars() {
+        if is_space(c) {
+            out.push(c);
+            in_word = false;
+        } else if !in_word {
+            out.push('#');
+            in_word = true;
+        }
+    }
+    out
+}
+
+/// `joinTextLines`: lines of a paragraph as one, a line-end hyphen joining its word.
+pub fn join_lines(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // `(\p{L})[-\u00ad][ \t]*\n[ \t]*(?=\p{Ll})` -> the letter
+        if (c == '-' || c == '\u{00ad}') && out.chars().last().is_some_and(layout::is_letter_char) {
+            let mut j = i + 1;
+            while j < chars.len() && matches!(chars[j], ' ' | '\t') {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '\n' {
+                let mut k = j + 1;
+                while k < chars.len() && matches!(chars[k], ' ' | '\t') {
+                    k += 1;
+                }
+                if k < chars.len() && layout::starts_lowercase(&chars[k].to_string()) {
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    // `([^\n])[ \t]*\n(?![ \t]*\n)[ \t]*` -> `$1 `
+    let chars: Vec<char> = out.chars().collect();
+    let mut joined = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '\n' {
+            let mut j = i + 1;
+            while j < chars.len() && matches!(chars[j], ' ' | '\t') {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '\n' {
+                let mut k = j + 1;
+                while k < chars.len() && matches!(chars[k], ' ' | '\t') {
+                    k += 1;
+                }
+                let blank_next = k < chars.len() && chars[k] == '\n';
+                if !blank_next {
+                    joined.push(c);
+                    joined.push(' ');
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        joined.push(c);
+        i += 1;
+    }
+    joined.trim().to_owned()
+}
+
+fn is_syriac(c: char) -> bool {
+    matches!(c, '\u{0700}'..='\u{074F}' | '\u{0860}'..='\u{086F}')
+}
+
+fn is_latin(c: char) -> bool {
+    layout::is_letter_char(c)
+        && matches!(c, 'A'..='Z' | 'a'..='z' | 'ª' | 'º' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}'
+            | '\u{2C60}'..='\u{2C7F}' | '\u{A720}'..='\u{A7FF}' | '\u{AB30}'..='\u{AB6F}' | '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}')
+}
+
+/// `resolveDocxParagraphDirection`: whether a paragraph reads right to left. Short Latin sigla before
+/// Syriac, and a short upper-case label before Semitic text, do not make it left to right.
+/// D28: the Latin and Syriac scripts are read by their Unicode blocks, without the script property.
+pub fn paragraph_rtl(text: &str, fallback_rtl: bool) -> bool {
+    let direction = layout::strong_direction(text);
+    let trimmed = text.trim_start_matches(is_space);
+    if direction == Some(Direction::Ltr) {
+        let sigla: String = trimmed.chars().take_while(|c| is_latin(*c)).collect();
+        let after = &trimmed[sigla.len()..];
+        let rest = after.trim_start_matches(is_space);
+        if (1..=3).contains(&sigla.chars().count())
+            && rest.len() < after.len()
+            && rest.chars().next().is_some_and(is_syriac)
+        {
+            let syriac = text
+                .chars()
+                .filter(|c| layout::is_letter_char(*c) && is_syriac(*c))
+                .count();
+            let latin = text.chars().filter(|c| is_latin(*c)).count();
+            if syriac >= 12 && syriac > 3 * latin {
+                return true;
+            }
+        }
+        if text.chars().any(layout::is_rtl_strong) {
+            let upper: String = trimmed
+                .chars()
+                .take_while(|c| c.is_uppercase() && layout::is_letter_char(*c))
+                .collect();
+            let n = upper.chars().count();
+            let mut after = &trimmed[upper.len()..];
+            if let Some(stripped) = after.strip_prefix(['.', ')', ']', ':']) {
+                after = stripped;
+            }
+            let spaced = after.trim_start_matches(is_space).len() < after.len();
+            if (1..=4).contains(&n) && spaced {
+                let balance: i64 = text
+                    .chars()
+                    .map(|c| {
+                        if layout::is_rtl_strong(c) {
+                            1
+                        } else if layout::is_ltr_strong(c) {
+                            -1
+                        } else {
+                            0
+                        }
+                    })
+                    .sum();
+                return balance > 0;
+            }
+        }
+    }
+    match direction {
+        None => fallback_rtl && text.chars().any(layout::is_letter_char),
+        Some(direction) => direction == Direction::Rtl,
+    }
+}
+
+/// `paragraphDirection`.
+pub fn direction_of(paragraph: &Paragraph) -> Direction {
+    match paragraph.direction {
+        Choice::Ltr => Direction::Ltr,
+        Choice::Rtl => Direction::Rtl,
+        Choice::Auto if paragraph_rtl(&paragraph.text, false) => Direction::Rtl,
+        Choice::Auto => Direction::Ltr,
+    }
+}
+
+/// `pageLayout`: the layer's layout, or the page text as one column of blank-line paragraphs.
+pub fn page_layout(page: &Page) -> Layout {
+    if let Some(layout) = page
+        .layout
+        .as_ref()
+        .filter(|layout| !layout.regions.is_empty())
+    {
+        return layout.clone();
+    }
+    let paragraphs = split_blank_lines(page.text.trim());
+    Layout {
+        regions: vec![Region {
+            columns: vec![paragraphs],
+            direction: Direction::Ltr,
+            kind: None,
+            heading_level: None,
+            table: None,
+        }],
+    }
+}
+
+/// `text.split(/\r?\n\s*\r?\n/gu)`: a separator runs from a line break through the last line break
+/// of the white space after it, when that space holds another.
+fn split_blank_lines(text: &str) -> Vec<String> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].1 != '\n' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut last_break = None;
+        while j < chars.len() && is_space(chars[j].1) {
+            if chars[j].1 == '\n' {
+                last_break = Some(j);
+            }
+            j += 1;
+        }
+        let Some(last) = last_break else {
+            i += 1;
+            continue;
+        };
+        let mut cut = chars[i].0;
+        if i > 0 && chars[i - 1].1 == '\r' {
+            cut = chars[i - 1].0;
+        }
+        out.push(text[from..cut].to_owned());
+        from = chars[last].0 + 1;
+        i = last + 1;
+    }
+    out.push(text[from..].to_owned());
+    out
+}
+
+/// `createReviewLayout`: the page's paragraphs, each once, in the regions and cells that hold them.
+pub fn review_layout(page: &Page) -> (Vec<Paragraph>, Vec<ReviewRegion>) {
+    let mut paragraphs = Vec::new();
+    let regions = page_layout(page)
+        .regions
+        .iter()
+        .map(|region| {
+            let mut group = |texts: &[String], cell: Option<CellPlace>| Group {
+                paragraphs: texts
+                    .iter()
+                    .map(|source| {
+                        let id = paragraphs.len();
+                        paragraphs.push(Paragraph {
+                            id,
+                            source: source.clone(),
+                            text: source.clone(),
+                            direction: Choice::Auto,
+                            kind: region.kind,
+                        });
+                        id
+                    })
+                    .collect(),
+                cell,
+            };
+            let groups = match &region.table {
+                Some(table) => table
+                    .cells
+                    .iter()
+                    .map(|cell| {
+                        group(
+                            &cell.paragraphs,
+                            Some(CellPlace {
+                                row: cell.row,
+                                col: cell.col,
+                                row_span: cell.row_span.unwrap_or(1),
+                                col_span: cell.col_span.unwrap_or(1),
+                            }),
+                        )
+                    })
+                    .collect(),
+                None => region
+                    .columns
+                    .iter()
+                    .map(|texts| group(texts, None))
+                    .collect(),
+            };
+            ReviewRegion {
+                direction: region.direction,
+                kind: region.kind,
+                columns: region
+                    .table
+                    .as_ref()
+                    .map_or(region.columns.len(), |t| t.cols as usize),
+                groups,
+            }
+        })
+        .collect();
+    (paragraphs, regions)
+}
+
+/// `ocrCorrection`: the words of a page whose edits keep every word in place, as the engine's
+/// `ocrCorrection` mutation; none when any edit adds, removes or moves a word.
+pub fn correction(page: &Page, paragraphs: &[Paragraph]) -> Option<Value> {
+    page.layout.as_ref()?;
+    let original = words(&page.text);
+    let mut changes = Vec::new();
+    let mut offset = 0;
+    for paragraph in paragraphs {
+        let before = words(&paragraph.source);
+        let after = words(&paragraph.text);
+        if before.len() != after.len() || shape(&paragraph.source) != shape(&paragraph.text) {
+            return None;
+        }
+        for (word, replacement) in before.iter().zip(&after) {
+            if original.get(offset) != Some(word) {
+                return None;
+            }
+            if word != replacement {
+                if replacement.encode_utf16().count() > 4096
+                    || replacement
+                        .chars()
+                        .any(|c| c.is_control() || c as u32 > 0xFFFF)
+                {
+                    return None;
+                }
+                changes.push(json!({"index": offset, "before": word, "after": replacement}));
+            }
+            offset += 1;
+        }
+    }
+    (!changes.is_empty() && offset == original.len())
+        .then(|| json!({"pageIndex": page.number - 1, "words": changes}))
+}
+
+/// The reviewed page, as copied with line breaks (`reviewLines`): the page text with each edited
+/// paragraph's words put in place, or the paragraphs when they no longer line up with the page.
+pub fn lines(page: &Page, paragraphs: &[Paragraph]) -> String {
+    if paragraphs.iter().all(|p| p.source == p.text) {
+        return page.text.clone();
+    }
+    // Tokens of the page text with their byte spans.
+    let mut tokens: Vec<(&str, usize, usize)> = Vec::new();
+    let mut start = None;
+    for (index, c) in page.text.char_indices() {
+        match (is_space(c), start) {
+            (false, None) => start = Some(index),
+            (true, Some(s)) => {
+                tokens.push((&page.text[s..index], s, index));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        tokens.push((&page.text[s..], s, page.text.len()));
+    }
+    let mut cursor = 0;
+    let mut spans = Vec::new();
+    for paragraph in paragraphs {
+        let ws = words(&paragraph.source);
+        if cursor + ws.len() > tokens.len()
+            || ws
+                .iter()
+                .enumerate()
+                .any(|(i, w)| tokens[cursor + i].0 != *w)
+        {
+            return paragraphs
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+        }
+        spans.push((paragraph, cursor, cursor + ws.len()));
+        cursor += ws.len();
+    }
+    if cursor != tokens.len() {
+        return paragraphs
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    for (paragraph, from, to) in spans {
+        if paragraph.source == paragraph.text || to <= from {
+            continue;
+        }
+        let (span_start, span_end) = (tokens[from].1, tokens[to - 1].2);
+        out.push_str(&page.text[at..span_start]);
+        let before = words(&paragraph.source);
+        let after = words(&paragraph.text);
+        if before.len() == after.len() && shape(&paragraph.source) == shape(&paragraph.text) {
+            // Word for word: keep the page's own line breaks between the words.
+            let mut inner = span_start;
+            for (i, token) in tokens[from..to].iter().enumerate() {
+                out.push_str(&page.text[inner..token.1]);
+                out.push_str(after[i]);
+                inner = token.2;
+            }
+        } else {
+            out.push_str(&paragraph.text);
+        }
+        at = span_end;
+    }
+    out.push_str(&page.text[at..]);
+    out
+}
+
+/// The draft of one page: its paragraphs and an undo of at most 100 changes (`useTextReview`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub paragraphs: Vec<Paragraph>,
+    pub regions: Vec<ReviewRegion>,
+    pub undo: Vec<(usize, String, Choice)>,
+    pub redo: Vec<(usize, String, Choice)>,
+}
+
+impl Draft {
+    pub fn new(page: &Page) -> Self {
+        let (paragraphs, regions) = review_layout(page);
+        Self {
+            paragraphs,
+            regions,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    fn set(&mut self, (index, text, direction): (usize, String, Choice), back: bool) {
+        let Some(paragraph) = self.paragraphs.get_mut(index) else {
+            return;
+        };
+        if paragraph.text == text && paragraph.direction == direction {
+            return;
+        }
+        let stack = if back { &mut self.redo } else { &mut self.undo };
+        stack.push((index, paragraph.text.clone(), paragraph.direction));
+        if stack.len() > 100 {
+            stack.remove(0);
+        }
+        paragraph.text = text;
+        paragraph.direction = direction;
+    }
+
+    pub fn edit(&mut self, index: usize, text: String, direction: Choice) {
+        self.set((index, text, direction), false);
+        self.redo.clear();
+    }
+
+    /// Undo (`back`) or Redo of the draft.
+    pub fn step(&mut self, back: bool) {
+        let next = if back {
+            self.undo.pop()
+        } else {
+            self.redo.pop()
+        };
+        if let Some(next) = next {
+            self.set(next, back);
+        }
+    }
+
+    pub fn edited(&self) -> bool {
+        self.paragraphs.iter().any(|p| p.source != p.text)
+    }
+}
+
+/// The document's review drafts, by page digest; each open document has its own.
+#[derive(Default)]
+pub struct Drafts {
+    pages: HashMap<String, Draft>,
+}
+
+impl Drafts {
+    pub fn get(&self, page: &Page) -> Draft {
+        self.pages
+            .get(&page.digest)
+            .cloned()
+            .unwrap_or_else(|| Draft::new(page))
+    }
+
+    pub fn put(&mut self, page: &Page, draft: Draft) {
+        self.pages.insert(page.digest.clone(), draft);
+    }
+
+    /// After Apply: the page reads again, so its draft goes. Directions chosen for paragraphs whose
+    /// corrected text the new reading shows again come across.
+    pub fn committed(&mut self, page: &Page, updated: Option<&Page>) {
+        let previous = self.pages.remove(&page.digest);
+        let (Some(previous), Some(updated)) = (previous, updated) else {
+            return;
+        };
+        if updated.number != page.number
+            || previous
+                .paragraphs
+                .iter()
+                .all(|p| p.direction == Choice::Auto)
+        {
+            return;
+        }
+        let mut next = Draft::new(updated);
+        for paragraph in &mut next.paragraphs {
+            if let Some(edited) = previous.paragraphs.get(paragraph.id)
+                && edited.text == paragraph.source
+            {
+                paragraph.direction = edited.direction;
+            }
+        }
+        self.pages.insert(updated.digest.clone(), next);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(text: &str, layout: Option<Layout>) -> Page {
+        Page {
+            number: 2,
+            text: text.to_owned(),
+            layout,
+            digest: "d".into(),
+        }
+    }
+
+    fn one_column(paragraphs: &[&str]) -> Layout {
+        Layout {
+            regions: vec![Region {
+                columns: vec![paragraphs.iter().map(|p| (*p).to_owned()).collect()],
+                direction: Direction::Ltr,
+                kind: None,
+                heading_level: None,
+                table: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn joins_lines_as_join_text_lines() {
+        assert_eq!(join_lines("a hyph-\n  enated  \nword"), "a hyphenated word");
+        assert_eq!(join_lines("one\n\ntwo"), "one\n\ntwo");
+        // Recorded from the TypeScript regular expressions.
+        assert_eq!(join_lines("x\n \ny"), "x\n  y");
+        assert_eq!(join_lines("a\r\nb"), "a b");
+        assert_eq!(split_blank_lines("a\n \n\n b\nc"), ["a", " b\nc"]);
+        assert_eq!(
+            join_lines(
+                "Up-
+Per"
+            ),
+            "Up- Per",
+            "an upper-case continuation keeps its hyphen"
+        );
+    }
+
+    #[test]
+    fn a_word_for_word_edit_is_a_correction_and_other_edits_are_not() {
+        let text = "Helo World\nEnglish Test 123";
+        let reviewed = page(text, Some(one_column(&["Helo World", "English Test 123"])));
+        let mut draft = Draft::new(&reviewed);
+        draft.edit(0, "Hello World".into(), Choice::Auto);
+        assert_eq!(
+            correction(&reviewed, &draft.paragraphs),
+            Some(
+                json!({"pageIndex": 1, "words": [{"index": 0, "before": "Helo", "after": "Hello"}]})
+            )
+        );
+        assert_eq!(
+            lines(&reviewed, &draft.paragraphs),
+            "Hello World\nEnglish Test 123"
+        );
+        draft.edit(1, "English Test 1 2 3".into(), Choice::Auto);
+        assert_eq!(
+            correction(&reviewed, &draft.paragraphs),
+            None,
+            "words added: export only"
+        );
+        // No layer layout: a page read from born-digital text has nothing to correct.
+        assert_eq!(correction(&page(text, None), &draft.paragraphs), None);
+    }
+
+    #[test]
+    fn drafts_undo_and_carry_directions_across_a_correction() {
+        let reviewed = page("one two", Some(one_column(&["one two"])));
+        let mut drafts = Drafts::default();
+        let mut draft = drafts.get(&reviewed);
+        draft.edit(0, "one too".into(), Choice::Rtl);
+        draft.step(true);
+        assert_eq!(draft.paragraphs[0].text, "one two");
+        draft.step(false);
+        assert_eq!(draft.paragraphs[0].text, "one too");
+        drafts.put(&reviewed, draft);
+        let updated = Page {
+            text: "one too".into(),
+            layout: Some(one_column(&["one too"])),
+            digest: "e".into(),
+            ..reviewed.clone()
+        };
+        drafts.committed(&reviewed, Some(&updated));
+        assert_eq!(drafts.get(&updated).paragraphs[0].direction, Choice::Rtl);
+    }
+
+    #[test]
+    fn paragraph_direction_follows_resolve_docx_paragraph_direction() {
+        assert!(paragraph_rtl("שלום עולם", false));
+        assert!(!paragraph_rtl("hello", false));
+        assert!(
+            paragraph_rtl("AB שלום עולם רב", false),
+            "a short label before Hebrew"
+        );
+        assert!(
+            paragraph_rtl("Ms ܫܠܡܐ ܥܠܝܟܘܢ ܐܚܝ ܚܒܝܒܐ", false),
+            "Latin sigla before Syriac"
+        );
+        assert!(!paragraph_rtl("123", true), "no letters");
+    }
+
+    #[test]
+    fn page_text_without_a_layout_splits_at_blank_lines() {
+        let (paragraphs, regions) = review_layout(&page("first para\nline two\n\n second", None));
+        assert_eq!(
+            paragraphs
+                .iter()
+                .map(|p| p.source.as_str())
+                .collect::<Vec<_>>(),
+            ["first para\nline two", " second"]
+        );
+        assert_eq!(regions.len(), 1);
+    }
+}

@@ -142,6 +142,30 @@ impl PilotEdit {
         }
     }
 
+    /// A25: writes the review's word corrections into the OCR layer of the bytes `basis` read, then
+    /// commits the result as `adopt_ocr` does. Runs the engine and the store: call it on a worker.
+    pub fn correct_ocr(
+        &self,
+        basis: &OcrBasis,
+        revision: &str,
+        correction: &serde_json::Value,
+        notes: &NoteDrafts,
+    ) -> Result<Adopted, Error> {
+        let job = serde_json::json!({"kind": "pdf-operation", "options": {
+            "operation": "saveMutations", "payload": {"ocrCorrection": correction}
+        }});
+        let scratch = engine::Scratch::create()?;
+        let result = engine::run(&[&basis.input], &scratch, job)?;
+        let output = result
+            .output
+            .ok_or_else(|| Error::new("correction", "No corrected PDF was produced"))?;
+        let bytes = std::fs::metadata(&output)?.len();
+        if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
+            return Err(Error::new("protocol", "Incomplete OCR correction result"));
+        }
+        self.adopt_ocr(basis, revision, &output, notes, &|| false)
+    }
+
     /// The UI thread's record of an adopted OCR result: one undoable file entry, and the working
     /// bytes hold what the destination lacks, so the document is unsaved until a Save publishes them.
     pub fn ocr_adopted(&mut self, adopted: Adopted) {

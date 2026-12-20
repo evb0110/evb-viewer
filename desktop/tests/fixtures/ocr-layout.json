@@ -1,0 +1,959 @@
+[
+ {
+  "name": "one column with an indented paragraph and a hyphenated word",
+  "lines": [
+   {
+    "block": 0,
+    "text": "The first paragraph begins here and",
+    "left": 50,
+    "right": 500,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "goes on across the line with a hyphen-",
+    "left": 50,
+    "right": 500,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "ated word joined.",
+    "left": 50,
+    "right": 500,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "A second paragraph starts indented on this line.",
+    "left": 70,
+    "right": 500,
+    "baseline": 658,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "It continues on the next line of the column.",
+    "left": 50,
+    "right": 500,
+    "baseline": 644,
+    "size": 10
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "The first paragraph begins here and goes on across the line with a hyphenated word joined.",
+       "A second paragraph starts indented on this line. It continues on the next line of the column."
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "two columns read left then right",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Body line 1 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 2 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 3 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 4 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 658,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 5 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 6 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 7 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 8 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 658,
+    "size": 10
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Body line 1 of the running text with enough letters Body line 2 of the running text with enough letters Body line 3 of the running text with enough letters Body line 4 of the running text with enough letters"
+      ],
+      [
+       "Body line 5 of the running text with enough letters Body line 6 of the running text with enough letters Body line 7 of the running text with enough letters Body line 8 of the running text with enough letters"
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "two right-to-left columns read right then left",
+  "lines": [
+   {
+    "block": 0,
+    "text": "שלום עולם זה טקסט בעברית ארוך",
+    "left": 550,
+    "right": 320,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "שורה שנייה של העמודה הימנית",
+    "left": 550,
+    "right": 320,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "ועוד שורה שלישית בעמודה",
+    "left": 550,
+    "right": 320,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "עמודה שמאלית בעברית ארוכה מאוד",
+    "left": 280,
+    "right": 50,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "שורה שנייה בעמודה השמאלית",
+    "left": 280,
+    "right": 50,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "שורה שלישית בעמודה השמאלית",
+    "left": 280,
+    "right": 50,
+    "baseline": 672,
+    "size": 10
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "שלום עולם זה טקסט בעברית ארוך שורה שנייה של העמודה הימנית ועוד שורה שלישית בעמודה"
+      ],
+      [
+       "עמודה שמאלית בעברית ארוכה מאוד שורה שנייה בעמודה השמאלית שורה שלישית בעמודה השמאלית"
+      ]
+     ],
+     "direction": "rtl"
+    }
+   ]
+  }
+ },
+ {
+  "name": "a tagged heading over a column",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Chapter One",
+    "left": 200,
+    "right": 400,
+    "baseline": 740,
+    "size": 18,
+    "role": "heading",
+    "headingLevel": 1
+   },
+   {
+    "block": 1,
+    "text": "Body line 1 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 700,
+    "size": 10,
+    "role": "body"
+   },
+   {
+    "block": 1,
+    "text": "Body line 2 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 686,
+    "size": 10,
+    "role": "body"
+   },
+   {
+    "block": 1,
+    "text": "Body line 3 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 672,
+    "size": 10,
+    "role": "body"
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Chapter One"
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "heading",
+     "headingLevel": 1
+    },
+    {
+     "columns": [
+      [
+       "Body line 1 of the running text with enough letters Body line 2 of the running text with enough letters Body line 3 of the running text with enough letters"
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "an untagged large line reads as a heading",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Introduction",
+    "left": 200,
+    "right": 400,
+    "baseline": 740,
+    "size": 16
+   },
+   {
+    "block": 1,
+    "text": "Body line 1 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 2 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 3 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 672,
+    "size": 10
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Introduction"
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "heading",
+     "headingLevel": 1
+    },
+    {
+     "columns": [
+      [
+       "Body line 1 of the running text with enough letters Body line 2 of the running text with enough letters Body line 3 of the running text with enough letters"
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "a table of two cells in one row after a heading",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Chapter",
+    "left": 70,
+    "right": 200,
+    "baseline": 600,
+    "size": 14,
+    "role": "heading",
+    "headingLevel": 1
+   },
+   {
+    "block": 1,
+    "text": "Alpha",
+    "left": 70,
+    "right": 150,
+    "baseline": 520,
+    "size": 10,
+    "role": "table",
+    "tableCell": {
+     "tableId": 0,
+     "row": 0,
+     "col": 0
+    }
+   },
+   {
+    "block": 2,
+    "text": "Bravo",
+    "left": 300,
+    "right": 380,
+    "baseline": 520,
+    "size": 10,
+    "role": "table",
+    "tableCell": {
+     "tableId": 0,
+     "row": 0,
+     "col": 1
+    }
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Chapter"
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "heading",
+     "headingLevel": 1
+    },
+    {
+     "columns": [
+      [
+       "Alpha\tBravo"
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "table",
+     "table": {
+      "rows": 1,
+      "cols": 2,
+      "cells": [
+       {
+        "row": 0,
+        "col": 0,
+        "paragraphs": [
+         "Alpha"
+        ],
+        "direction": "ltr"
+       },
+       {
+        "row": 0,
+        "col": 1,
+        "paragraphs": [
+         "Bravo"
+        ],
+        "direction": "ltr"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "a table with a spanning cell and two rows",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Name",
+    "left": 70,
+    "right": 150,
+    "baseline": 520,
+    "size": 10,
+    "role": "table",
+    "tableCell": {
+     "tableId": 3,
+     "row": 0,
+     "col": 0,
+     "colSpan": 2
+    }
+   },
+   {
+    "block": 1,
+    "text": "Left",
+    "left": 70,
+    "right": 150,
+    "baseline": 500,
+    "size": 10,
+    "role": "table",
+    "tableCell": {
+     "tableId": 3,
+     "row": 1,
+     "col": 0
+    }
+   },
+   {
+    "block": 2,
+    "text": "Right",
+    "left": 300,
+    "right": 380,
+    "baseline": 500,
+    "size": 10,
+    "role": "table",
+    "tableCell": {
+     "tableId": 3,
+     "row": 1,
+     "col": 1
+    }
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Name",
+       "Left\tRight"
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "table",
+     "table": {
+      "rows": 2,
+      "cols": 2,
+      "cells": [
+       {
+        "row": 0,
+        "col": 0,
+        "colSpan": 2,
+        "paragraphs": [
+         "Name"
+        ],
+        "direction": "ltr"
+       },
+       {
+        "row": 1,
+        "col": 0,
+        "paragraphs": [
+         "Left"
+        ],
+        "direction": "ltr"
+       },
+       {
+        "row": 1,
+        "col": 1,
+        "paragraphs": [
+         "Right"
+        ],
+        "direction": "ltr"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "notes and a caption keep their kind and consecutive notes merge",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Body line 1 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 2 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 3 of the running text with enough letters",
+    "left": 50,
+    "right": 550,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Figure 1. A caption under a plate.",
+    "left": 100,
+    "right": 450,
+    "baseline": 600,
+    "size": 9,
+    "role": "caption"
+   },
+   {
+    "block": 2,
+    "text": "1 A first note at the foot of the page.",
+    "left": 50,
+    "right": 550,
+    "baseline": 120,
+    "size": 8,
+    "role": "note"
+   },
+   {
+    "block": 3,
+    "text": "2 A second note follows it here.",
+    "left": 50,
+    "right": 550,
+    "baseline": 108,
+    "size": 8,
+    "role": "note"
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Body line 1 of the running text with enough letters Body line 2 of the running text with enough letters Body line 3 of the running text with enough letters"
+      ]
+     ],
+     "direction": "ltr"
+    },
+    {
+     "columns": [
+      [
+       "Figure 1. A caption under a plate."
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "caption"
+    },
+    {
+     "columns": [
+      [
+       "1 A first note at the foot of the page.",
+       "2 A second note follows it here."
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "note"
+    }
+   ]
+  }
+ },
+ {
+  "name": "a running title split into the header and the first body line",
+  "lines": [
+   {
+    "block": 0,
+    "text": "RUNNING",
+    "left": 50,
+    "right": 150,
+    "baseline": 760,
+    "size": 10,
+    "role": "header"
+   },
+   {
+    "block": 1,
+    "text": "TITLE",
+    "left": 450,
+    "right": 550,
+    "baseline": 760,
+    "size": 10,
+    "role": "body"
+   },
+   {
+    "block": 1,
+    "text": "Then the body starts well below the running title.",
+    "left": 50,
+    "right": 550,
+    "baseline": 730,
+    "size": 10,
+    "role": "body"
+   },
+   {
+    "block": 1,
+    "text": "And continues on its next line here.",
+    "left": 50,
+    "right": 550,
+    "baseline": 716,
+    "size": 10,
+    "role": "body"
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "RUNNING TITLE"
+      ]
+     ],
+     "direction": "ltr",
+     "kind": "header"
+    },
+    {
+     "columns": [
+      [
+       "Then the body starts well below the running title. And continues on its next line here."
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "a narrow margin note becomes an aside region",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Body line 1 of the running text with enough letters",
+    "left": 100,
+    "right": 500,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 2 of the running text with enough letters",
+    "left": 100,
+    "right": 500,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 3 of the running text with enough letters",
+    "left": 100,
+    "right": 500,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 4 of the running text with enough letters",
+    "left": 100,
+    "right": 500,
+    "baseline": 658,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "marg",
+    "left": 10,
+    "right": 40,
+    "baseline": 680,
+    "size": 8
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Body line 1 of the running text with enough letters Body line 2 of the running text with enough letters Body line 3 of the running text with enough letters Body line 4 of the running text with enough letters",
+       "marg"
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "explicit paragraph breaks start paragraphs",
+  "lines": [
+   {
+    "block": 0,
+    "text": "First paragraph line one",
+    "left": 50,
+    "right": 500,
+    "baseline": 700,
+    "size": 10,
+    "paragraphBreak": true
+   },
+   {
+    "block": 0,
+    "text": "continues here",
+    "left": 50,
+    "right": 500,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Second paragraph by an explicit break",
+    "left": 50,
+    "right": 500,
+    "baseline": 672,
+    "size": 10,
+    "paragraphBreak": true
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "First paragraph line one continues here",
+       "Second paragraph by an explicit break"
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "a full-width title between two column stretches",
+  "lines": [
+   {
+    "block": 0,
+    "text": "Body line 1 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 2 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 0,
+    "text": "Body line 3 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 4 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 5 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 686,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "Body line 6 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 672,
+    "size": 10
+   },
+   {
+    "block": 2,
+    "text": "A centered line that spans the whole width of the page",
+    "left": 50,
+    "right": 550,
+    "baseline": 600,
+    "size": 10
+   },
+   {
+    "block": 3,
+    "text": "Body line 7 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 560,
+    "size": 10
+   },
+   {
+    "block": 3,
+    "text": "Body line 8 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 546,
+    "size": 10
+   },
+   {
+    "block": 3,
+    "text": "Body line 9 of the running text with enough letters",
+    "left": 50,
+    "right": 280,
+    "baseline": 532,
+    "size": 10
+   },
+   {
+    "block": 4,
+    "text": "Body line 10 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 560,
+    "size": 10
+   },
+   {
+    "block": 4,
+    "text": "Body line 11 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 546,
+    "size": 10
+   },
+   {
+    "block": 4,
+    "text": "Body line 12 of the running text with enough letters",
+    "left": 320,
+    "right": 550,
+    "baseline": 532,
+    "size": 10
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "Body line 1 of the running text with enough letters Body line 2 of the running text with enough letters Body line 3 of the running text with enough letters"
+      ],
+      [
+       "Body line 4 of the running text with enough letters Body line 5 of the running text with enough letters Body line 6 of the running text with enough letters"
+      ]
+     ],
+     "direction": "ltr"
+    },
+    {
+     "columns": [
+      [
+       "A centered line that spans the whole width of the page"
+      ]
+     ],
+     "direction": "ltr"
+    },
+    {
+     "columns": [
+      [
+       "Body line 7 of the running text with enough letters Body line 8 of the running text with enough letters Body line 9 of the running text with enough letters"
+      ],
+      [
+       "Body line 10 of the running text with enough letters Body line 11 of the running text with enough letters Body line 12 of the running text with enough letters"
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ },
+ {
+  "name": "an empty layer",
+  "lines": [],
+  "layout": {
+   "regions": []
+  }
+ },
+ {
+  "name": "one-word lines take the direction of their letters",
+  "lines": [
+   {
+    "block": 0,
+    "text": "שלום",
+    "left": 300,
+    "right": 300,
+    "baseline": 700,
+    "size": 10
+   },
+   {
+    "block": 1,
+    "text": "hello",
+    "left": 300,
+    "right": 300,
+    "baseline": 680,
+    "size": 10
+   },
+   {
+    "block": 2,
+    "text": "123",
+    "left": 300,
+    "right": 300,
+    "baseline": 660,
+    "size": 10
+   }
+  ],
+  "layout": {
+   "regions": [
+    {
+     "columns": [
+      [
+       "שלום hello",
+       "123"
+      ]
+     ],
+     "direction": "ltr"
+    }
+   ]
+  }
+ }
+]

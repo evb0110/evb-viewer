@@ -18,6 +18,7 @@ mod editor;
 mod find;
 mod health;
 mod reader;
+mod review;
 pub(crate) use reader::Readers;
 mod tab;
 pub use tab::{TabEvent, TabSeed, ViewState, WorkspaceContext};
@@ -399,6 +400,8 @@ pub struct Viewer {
     /// Zoom to Area is armed for the next drag.
     area_armed: bool,
     rail: thumbnails::Rail,
+    /// The text review beside the pages (A25).
+    review: review::Review,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
     /// G08: whether the pages on screen came to rest, and why not.
@@ -455,6 +458,7 @@ impl Viewer {
             drag: None,
             area_armed: false,
             rail: thumbnails::Rail::default(),
+            review: Default::default(),
         };
         viewer.tab.id = tab_id;
         // Another window's share shrank or grew: let every window replan.
@@ -1272,6 +1276,14 @@ impl Viewer {
             }
             return;
         }
+        // Keys in the text review are its own (A25).
+        if self.review_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.review_focused(window, cx) {
+            return;
+        }
         // Keys on the sidebar's buttons and result list are theirs (M16).
         if self.sidebar_focused(window, cx) {
             return;
@@ -2014,6 +2026,7 @@ impl Render for Viewer {
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
         let sidebar = self.sidebar_element(cx);
+        let review = self.review_element(window, cx);
         let update = self.update_notice(cx);
         let ocr = self.ocr_notice(cx);
         let modal = self.overlay(window, cx);
@@ -2343,7 +2356,8 @@ impl Render for Viewer {
                     .flex_1()
                     .min_h_0()
                     .children(sidebar)
-                    .child(area),
+                    .child(area)
+                    .children(review),
             )
             .children(hint)
             .children(modal)

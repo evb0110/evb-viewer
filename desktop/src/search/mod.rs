@@ -761,7 +761,7 @@ impl Worker {
 }
 
 /// One line of the `text` job: `[page, text, structure]`.
-fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
+pub(crate) fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Geometry {

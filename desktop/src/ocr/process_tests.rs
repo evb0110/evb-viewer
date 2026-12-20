@@ -402,3 +402,65 @@ fn policies_follow_the_existing_text() {
     assert!(page_text(candidate.path(), 2).contains("Page number 2"));
     assert_eq!(outline.kept_pages(), 1, "{outline:?}");
 }
+
+/// A25: the review reads an OCR page with its layout, and a word correction becomes one undoable revision.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn review_corrections_apply_to_the_layer_and_undo() {
+    use crate::ocr::{
+        catalog::{Read, read_page},
+        review::{Choice, Draft, correction},
+    };
+    let check = check("review");
+    let revision = crate::engine::file_revision(&check.source).unwrap();
+    let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
+    let basis = edits.ocr_basis().unwrap();
+    let Finish::Written(candidate, _) = recognize(&check, &edits, |_, _| {}).0 else {
+        panic!("OCR wrote nothing");
+    };
+    let adopted = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            candidate.path(),
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap();
+    drop(candidate);
+    edits.ocr_adopted(adopted);
+    let working = edits.working().unwrap().path.clone();
+    let Read::Page(page) = read_page(&working, 1).unwrap() else {
+        panic!("the OCR page reads as text");
+    };
+    assert!(page.layout.is_some(), "an EVB layer has a layout");
+    assert!(page.text.contains("Hello World"), "{}", page.text);
+    let mut draft = Draft::new(&page);
+    let index = draft
+        .paragraphs
+        .iter()
+        .position(|p| p.source.contains("Hello"))
+        .unwrap();
+    let corrected = draft.paragraphs[index].source.replace("Hello", "Hallo");
+    draft.edit(index, corrected, Choice::Auto);
+    let words = correction(&page, &draft.paragraphs).expect("a word-for-word edit");
+    let basis = edits.ocr_basis().unwrap();
+    let applied = edits
+        .correct_ocr(&basis, &revision, &words, &Default::default())
+        .unwrap();
+    edits.ocr_adopted(applied);
+    let after = edits.working().unwrap().path.clone();
+    let read = text_of(&after);
+    assert!(
+        read.contains("Hallo World") && !read.contains("Hello"),
+        "{read}"
+    );
+    let Read::Page(again) = read_page(&after, 1).unwrap() else {
+        panic!("the corrected page reads as text");
+    };
+    assert_ne!(again.digest, page.digest);
+    // Undo returns to the OCR result as recognized.
+    assert!(edits.undo());
+    let back = text_of(&edits.working().unwrap().path);
+    assert!(back.contains("Hello World"), "{back}");
+}

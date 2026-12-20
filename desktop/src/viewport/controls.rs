@@ -147,7 +147,8 @@ impl Viewer {
             dirty: edits.is_some_and(PilotEdit::dirty),
             undo: edits.is_some_and(PilotEdit::can_undo),
             redo: edits.is_some_and(PilotEdit::can_redo),
-            composing: self.editor.composing(),
+            composing: self.editor.composing() || self.review_typing(window, cx),
+            review: self.review_open(),
             busy: self.editor.busy()
                 || self.controls.picker
                 || matches!(self.status, Status::Opening),
@@ -411,6 +412,7 @@ impl Viewer {
             }
             Reader(ToggleSidebar) => self.toggle_sidebar(window, cx),
             Reader(Ocr) => self.open_ocr(window, cx),
+            Reader(ToggleTextReview) => self.toggle_review(window, cx),
             NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
             | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
@@ -567,7 +569,9 @@ impl Viewer {
         if let Some(action) = Action::shortcut(event) {
             // Keep text editing with the field. Workspace shortcuts that
             // preserve its draft use the same availability as the menu.
-            if self.editor.composing() && !action.state(self.focus_state(window, cx)).enabled {
+            if (self.editor.composing() || self.review_typing(window, cx))
+                && !action.state(self.focus_state(window, cx)).enabled
+            {
                 return false;
             }
             let target = self.document.as_ref().map(|doc| doc.id);
