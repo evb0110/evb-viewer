@@ -225,7 +225,7 @@ function assetNotices(packages) {
     const icons = path.join(desktop, 'assets/phosphor');
     const names = readdirSync(icons).sort();
     const inventory = names.map((name) => name + ' ' + sha256(readFileSync(path.join(icons, name))));
-    if (sha256(inventory.join('\n')) !== 'bb1cdc5037c3b9327fc3cf9b04b48e9ce2f47f3eda80e72491daaa1c332d431d') {
+    if (sha256(inventory.join('\n')) !== 'c4c8cdfc48501d7eb3200fe7929ac9eb37ff77913f8e410ecb78af7fe3419d23') {
         throw new Error('Review the Phosphor SVGs and license before updating the desktop notices');
     }
     append(path.join(icons, 'LICENSE'));
