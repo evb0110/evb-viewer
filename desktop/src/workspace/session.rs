@@ -62,7 +62,6 @@ impl Writer {
     fn start(checkpoints: Checkpoints) -> Self {
         let (sender, receiver) = mpsc::channel::<Job>();
         let closed = Arc::new(Mutex::new(HashSet::new()));
-        let fault = std::env::var("EVB_NEXT_FAULT").ok();
         let (store, shut) = (checkpoints.clone(), closed.clone());
         let _ = thread::Builder::new()
             .name("evb-checkpoints".into())
@@ -88,11 +87,8 @@ impl Writer {
                         }
                     };
                     // Crash drills (BGK only): end the process the moment this write is durable.
-                    if let Some(tag) = tag
-                        && fault.as_deref() == Some(tag)
-                    {
-                        eprintln!("evb-viewer-next: fault {tag}");
-                        std::process::abort();
+                    if let Some(tag) = tag {
+                        crate::store::drill::crash_at(&format!("workspace:{tag}"));
                     }
                 }
             });
@@ -130,7 +126,9 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
         .and_then(|_| crate::store::native_root().ok())
         .filter(|root| Store::open(root).is_ok())
         .map(|root| Writer::start(Checkpoints::new(&root)));
-    let log = std::env::var_os("EVB_NEXT_WORKSPACE_LOG")
+    let log = (crate::version::product_name() == crate::version::NEXT_NAME)
+        .then(|| std::env::var_os("EVB_NEXT_WORKSPACE_LOG"))
+        .flatten()
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .and_then(|path| File::create(path).ok())

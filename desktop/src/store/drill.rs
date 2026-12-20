@@ -1,4 +1,6 @@
-//! Named crash points of the save transaction (section 10.2). Outside tests they do nothing.
+//! Named crash points of the save transaction (section 10.2). Outside tests they do nothing, except in
+//! a real-app crash drill of EVB Viewer Next: `EVB_NEXT_FAULT=store:<point>` ends the process at that
+//! point (M14, P11), and `EVB_NEXT_FAULT=delay:<point>:<ms>` holds it there.
 //!
 //! In tests a point can run a hook on the calling thread (an external writer racing the save, an injected
 //! failure), or, in a child process the interruption drills start, stop the process there: the child
@@ -23,8 +25,43 @@ pub fn is_forced(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<Forced>())
 }
 
+/// The drill a Next build was started with; never set for the released app.
+pub fn fault() -> Option<&'static str> {
+    static FAULT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FAULT
+        .get_or_init(|| {
+            (crate::version::product_name() == crate::version::NEXT_NAME)
+                .then(|| std::env::var("EVB_NEXT_FAULT").ok())
+                .flatten()
+        })
+        .as_deref()
+}
+
+/// Ends the process at `point` when the drill names it: a crash, with no cleanup.
+pub fn crash_at(point: &str) {
+    if fault() == Some(point) {
+        eprintln!("evb-viewer-next: fault {point}");
+        std::process::abort();
+    }
+}
+
+/// Holds the calling thread at `point` for the drill's milliseconds.
+pub fn delay_at(point: &str) {
+    if let Some(ms) = fault()
+        .and_then(|fault| fault.strip_prefix("delay:"))
+        .and_then(|rest| rest.strip_prefix(point))
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|ms| ms.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
 #[cfg(not(test))]
-pub fn point(_name: &str) -> io::Result<()> {
+pub fn point(name: &str) -> io::Result<()> {
+    if fault().is_some_and(|fault| fault.strip_prefix("store:") == Some(name)) {
+        crash_at(fault().unwrap());
+    }
     Ok(())
 }
 

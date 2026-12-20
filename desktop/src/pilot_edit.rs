@@ -700,6 +700,7 @@ impl SaveTicket {
             written,
         } = self;
         let mut slot = document.lock().unwrap();
+        crate::store::drill::delay_at("save-run");
         let (outcome, result) = match ensure_directory(&mut slot, &source, &revision) {
             Ok(document) => publish(document, save_as.as_deref(), &deletes, &written),
             Err(error) => (Outcome::Unwritten, Err(error)),
