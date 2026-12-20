@@ -76,6 +76,51 @@ it('keeps tab labels stationary when switching between short and long titles', a
     expect(await tabLayout()).toEqual(before);
 });
 
+it('keeps print dialog option labels stationary without font-weight switching when selection changes', async () => {
+    const session = sessions.getSession();
+    const { page } = session;
+    await openPdfInApp(page, await createMultiPageTextFixturePdf(`print-stationary-${Date.now()}.pdf`, 2));
+    await waitForPdfLoaded(page);
+    await clickAsUser(page, 'button[aria-label="Print"]');
+    await page.waitForSelector('.print-option', { visible: true });
+    await page.evaluate(() =>
+        Promise.all(
+            (document.querySelector('[role="dialog"]')?.getAnimations({ subtree: true }) ?? []).map((animation) =>
+                animation.finished.catch(() => undefined),
+            ),
+        ),
+    );
+
+    const measure = () =>
+        page.$$eval('.print-option, .print-layout .app-radio-group__label', (nodes) =>
+            nodes.map((node) => {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const { left, width } = range.getBoundingClientRect();
+                return { left, width, fontWeight: getComputedStyle(node).fontWeight };
+            }),
+        );
+
+    const before = await measure();
+    expect(before.length).toBeGreaterThanOrEqual(8);
+
+    const options = await page.$$('.print-option');
+    expect(options.length).toBeGreaterThanOrEqual(6);
+    for (const option of options) {
+        await clickAsUser(page, option);
+        await expect.poll(() => option.evaluate((node) => node.getAttribute('aria-pressed'))).toBe('true');
+        expect(await measure()).toEqual(before);
+    }
+
+    const radios = await page.$$('.print-layout [role="radio"]');
+    expect(radios.length).toBeGreaterThanOrEqual(2);
+    await clickAsUser(page, radios[1]!);
+    await expect.poll(() => radios[1]!.evaluate((node) => node.getAttribute('aria-checked'))).toBe('true');
+    expect(await measure()).toEqual(before);
+
+    await page.keyboard.press('Escape');
+});
+
 it('shares the first row with window controls and keeps split-pane tools below them', async () => {
     const session = sessions.getSession();
     const { page } = session;

@@ -1736,7 +1736,6 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
 
 .scan-cleanup-value-readout.is-changed {
     color: var(--app-text-highlighted);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 /* The scale under the slider: its ends, and a tick under the default. */
@@ -2013,7 +2012,6 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
 .scan-cleanup-placement-ink.is-selected {
     background: var(--app-choice-selected-bg);
     color: var(--app-text-highlighted);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-cleanup-placement-ink.is-selected .scan-cleanup-placement-ink-icon,
@@ -2132,7 +2130,6 @@ html[data-shell-layout='compact'] .scan-cleanup-settings-body {
 
 .scan-cleanup-placement-caption.is-hint {
     color: var(--app-text-dimmed);
-    font-weight: inherit;
 }
 
 /* One track as wide as the rail: a long translated label wraps inside it

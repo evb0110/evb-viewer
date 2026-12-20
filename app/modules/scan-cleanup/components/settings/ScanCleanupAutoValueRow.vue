@@ -113,7 +113,7 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     padding-inline: var(--app-space-3xl);
     color: var(--app-primary);
     font-size: var(--app-text-size-caption);
-    font-weight: var(--app-font-weight-semibold);
+    font-weight: var(--app-font-weight-medium);
     font-variant-numeric: tabular-nums;
 }
 
@@ -122,7 +122,6 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     background: transparent;
     padding-inline: 0;
     color: var(--app-text-dimmed);
-    font-weight: var(--app-font-weight-medium);
 }
 
 .scan-cleanup-auto-value-state.is-mixed {

@@ -102,6 +102,53 @@ describe('browser document lifecycle UI', () => {
         }
     });
 
+    it('keeps print dialog option labels stationary without font-weight switching when selection changes', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 800 } });
+        try {
+            await openPdfFromChooser(page, 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf');
+            await settleActiveOpen(page);
+            await page.getByRole('button', { name: 'Print', exact: true }).click();
+            const dialog = page.getByRole('dialog', { name: 'Print', exact: true });
+            await dialog.waitFor();
+            await dialog.evaluate((root) =>
+                Promise.all(root.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined))),
+            );
+
+            const measure = () =>
+                dialog.evaluate((root) => {
+                    const labels = [...root.querySelectorAll<HTMLElement>('.print-option, .app-radio-group__label')];
+                    return labels.map((node) => {
+                        const range = document.createRange();
+                        range.selectNodeContents(node);
+                        const { left, width } = range.getBoundingClientRect();
+                        return {
+                            text: node.textContent?.trim() ?? '',
+                            left,
+                            width,
+                            fontWeight: getComputedStyle(node).fontWeight,
+                        };
+                    });
+                });
+
+            const initial = await measure();
+            expect(initial.length).toBeGreaterThanOrEqual(8);
+
+            for (const label of ['Facing pages', 'Facing with first page single', 'Single pages', 'Portrait', 'Landscape', 'Auto']) {
+                const button = dialog.getByRole('button', { name: label, exact: true });
+                await button.click();
+                await expect.poll(() => button.getAttribute('aria-pressed')).toBe('true');
+                expect(await measure()).toEqual(initial);
+            }
+
+            const currentPageRadio = dialog.getByRole('radio', { name: /^Current page/u });
+            await currentPageRadio.click();
+            expect(await currentPageRadio.isChecked()).toBe(true);
+            expect(await measure()).toEqual(initial);
+        } finally {
+            await page.close();
+        }
+    });
+
     it('paints both sides of a print transfer boundary on a poster at its original size', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 800 } });
         const problems = collectConsoleProblems(page);

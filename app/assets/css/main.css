@@ -940,7 +940,6 @@ html[data-toast-dismiss-all] .app-toast-viewport {
 
 .app-choice[data-state='checked'] .app-radio-group__label {
     color: var(--app-text-highlighted);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 /* Flat grouped choices (`AppRadioGroup variant="table"`): one contiguous hairline
@@ -974,7 +973,6 @@ html[data-toast-dismiss-all] .app-toast-viewport {
 .app-choice--table[data-state='checked'] .app-radio-group__label,
 .app-choice--table[data-state='checked'] .app-radio-group__icon {
     color: var(--app-text-highlighted);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .app-choice--table:has(:focus-visible) {
@@ -1054,7 +1052,6 @@ html[data-toast-dismiss-all] .app-toast-viewport {
 .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']) {
     background: var(--app-choice-selected-bg);
     color: var(--app-text-highlighted);
-    font-weight: var(--app-font-weight-semibold);
 }
 
 .app-segmented-option:focus-visible {

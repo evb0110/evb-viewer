@@ -133,10 +133,6 @@ const {
     color: var(--app-text);
 }
 
-.document-thumbnail-item.is-current .document-thumbnail-item__label {
-    font-weight: 600;
-}
-
 /* The reader places metadata alongside the page. Only the measured frame and
    a three-line minimum determine its stride, including before labels arrive. */
 .document-thumbnail-item.is-inline {
