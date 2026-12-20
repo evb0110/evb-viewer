@@ -130,3 +130,139 @@ fn optimize_fixtures() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn parallel_raster_replace_matches_sequential_bytes_and_keeps_progress_monotonic() -> Result<()> {
+    struct CountingHost {
+        bytes: Vec<u8>,
+        root: PathBuf,
+        workers: usize,
+        progress_log: std::cell::RefCell<Vec<u32>>,
+    }
+    impl Host for CountingHost {
+        fn input_len(&self, _: usize) -> io::Result<u64> {
+            Ok(self.bytes.len() as u64)
+        }
+        fn read_at(&self, _: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.bytes.as_slice().read_at(offset, buffer)
+        }
+        fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(File::create(self.root.join(name))?))
+        }
+        fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+            let file = self.root.join(name);
+            file.exists().then(|| fs::read(file)).transpose()
+        }
+        fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            fs::rename(self.root.join(from), self.root.join(to))
+        }
+        fn remove(&self, name: &str) -> io::Result<()> {
+            fs::remove_file(self.root.join(name))
+        }
+        fn progress(&self, completed: u32, _: u32) -> io::Result<()> {
+            self.progress_log.borrow_mut().push(completed);
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            self.workers
+        }
+    }
+
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let mut kids = Vec::new();
+    for p in 0..4u32 {
+        let mut rgb = vec![0u8; 400 * 500 * 3];
+        for (idx, px) in rgb.chunks_exact_mut(3).enumerate() {
+            let x = (idx % 400) as u32;
+            let y = (idx / 400) as u32;
+            let ink = if (y % 20) < 8 && ((x + p * 7) % 15) < 5 {
+                160
+            } else {
+                0
+            };
+            px[0] = 230u8.saturating_sub(ink);
+            px[1] = 225u8.saturating_sub(ink / 2);
+            px[2] = 220u8.saturating_sub(ink);
+        }
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 95)
+            .encode(&rgb, 400, 500, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let mut img = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 400,
+                "Height" => 500,
+                "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceRGB",
+                "Filter" => "DCTDecode",
+            },
+            jpeg,
+        );
+        img.allows_compression = false;
+        let img_id = doc.add_object(img);
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 96 0 0 120 0 0 cm /Im0 Do Q\n".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 96.into(), 120.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+            "Contents" => content_id,
+        });
+        kids.push(Object::Reference(page_id));
+    }
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Count" => 4, "Kids" => kids },
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+    let mut input = Vec::new();
+    doc.save_to(&mut input)?;
+
+    let options = OptimizeOptions {
+        preset: OptimizePreset::BalancedScanned,
+        settings: Some(OptimizeOverrides {
+            max_dpi: Some(Some(150.0)),
+            jpeg_quality: Some(72.0),
+            ..Default::default()
+        }),
+        remove_pdfa: None,
+    };
+
+    let mut outputs = Vec::new();
+    for workers in [1usize, 4usize] {
+        let root =
+            std::env::temp_dir().join(format!("optimize-par-{}-{workers}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir(&root)?;
+        let host = CountingHost {
+            bytes: input.clone(),
+            root: root.clone(),
+            workers,
+            progress_log: std::cell::RefCell::new(Vec::new()),
+        };
+        let report = optimize(&host, &options)?;
+        let bytes = host.scratch("output")?.expect("optimized output written");
+        let log = host.progress_log.into_inner();
+        fs::remove_dir_all(&root)?;
+        assert_eq!(report.outcome, OptimizeOutcome::Ready);
+        assert!(
+            log.windows(2).all(|w| w[0] <= w[1]),
+            "progress went backwards with workers={workers}: {log:?}"
+        );
+        outputs.push((report, bytes));
+    }
+
+    assert_eq!(
+        json!(outputs[0].0.diagnostics),
+        json!(outputs[1].0.diagnostics)
+    );
+    assert_pdf_eq(&outputs[0].1, &outputs[1].1);
+    Ok(())
+}

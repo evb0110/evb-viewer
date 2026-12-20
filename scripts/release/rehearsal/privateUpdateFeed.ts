@@ -273,8 +273,28 @@ async function createLoopbackTls(dir: string) {
     await mkdir(dir, { mode: 0o700 });
     const path = (name: string) => join(dir, name);
     const run = (args: string[]) => execFileSync('openssl', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    const ec = ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes'];
+    const config = path('requests.cnf');
+    // Set the digest and named-curve encoding explicitly. LibreSSL defaults
+    // to SHA-1 and explicit curve parameters that current TLS clients refuse.
+    const ec = [
+        '-config',
+        config,
+        '-sha256',
+        '-newkey',
+        'ec',
+        '-pkeyopt',
+        'ec_paramgen_curve:prime256v1',
+        '-pkeyopt',
+        'ec_param_enc:named_curve',
+        '-nodes',
+    ];
     try {
+        // LibreSSL appends -addext to the host's x509_extensions, which can
+        // duplicate basicConstraints. Give both requests their own configuration.
+        await writeFile(
+            config,
+            '[req]\ndistinguished_name=dn\n[dn]\nCN=Common Name\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n',
+        );
         run([
             'req',
             '-x509',
@@ -283,10 +303,8 @@ async function createLoopbackTls(dir: string) {
             '2',
             '-subj',
             '/CN=EVB private update rehearsal CA',
-            '-addext',
-            'basicConstraints=critical,CA:TRUE',
-            '-addext',
-            'keyUsage=critical,keyCertSign,cRLSign',
+            '-extensions',
+            'ca',
             '-keyout',
             path('ca.key'),
             '-out',
@@ -299,6 +317,7 @@ async function createLoopbackTls(dir: string) {
         );
         run([
             'x509',
+            '-sha256',
             '-req',
             '-in',
             path('leaf.csr'),
@@ -325,7 +344,7 @@ async function createLoopbackTls(dir: string) {
             cert: await readFile(path('leaf.pem')),
         };
     } finally {
-        await Promise.all(['ca.key', 'leaf.key', 'leaf.csr', 'leaf.ext'].map((name) => rm(path(name), { force: true })));
+        await Promise.all(['ca.key', 'leaf.key', 'leaf.csr', 'leaf.ext', 'requests.cnf'].map((name) => rm(path(name), { force: true })));
     }
 }
 
