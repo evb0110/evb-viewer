@@ -137,6 +137,8 @@ enum Work {
     Pdf(TileRequest, Option<Arc<Appearance>>),
     Djvu,
     Text(Value),
+    /// A `djvu-read` task on the open DjVu document (M16 search zones).
+    DjvuText(Value),
     Release,
 }
 
@@ -290,6 +292,10 @@ impl Client {
 
     pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
         self.submit(Work::Text(query), None, generation)
+    }
+
+    pub fn read_djvu(&self, generation: u64, task: Value) -> Result<(), Error> {
+        self.submit(Work::DjvuText(task), None, generation)
     }
 
     pub fn release(&self) -> Result<(), Error> {
@@ -450,12 +456,15 @@ fn execute(
             session.render_djvu(viewport_djvu::request(demand.key.as_ref().unwrap(), serial))?
         }
         Work::Text(query) => session.read_viewer_data(serial, query.clone())?,
+        Work::DjvuText(task) => session.read_djvu(serial, task.clone())?,
         Work::Release => session.release()?,
     }
     let reply = next(session)?;
     let matches = match (&demand.work, &reply) {
         (_, Reply::Failed { .. }) | (Work::Release, Reply::Released) => true,
-        (Work::Text(_), Reply::Data { generation, .. }) => *generation == serial,
+        (Work::Text(_) | Work::DjvuText(_), Reply::Data { generation, .. }) => {
+            *generation == serial
+        }
         (Work::Pdf(tile, _), Reply::Tile(answer)) => {
             answer.generation == serial
                 && (answer.width, answer.height) == (tile.width, tile.height)
