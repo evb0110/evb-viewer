@@ -11,7 +11,8 @@ use std::time::Duration;
 use evb_updater::windows::{
     APP_EXECUTABLE, AppExit, AuthenticodeVerifier, HANDOFF_FILE, Handoff, HandoffChannel,
     InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck,
-    StagedInstaller, Timeouts, installer_directory, nsis_arguments, path_is_inside, run_handoff,
+    StagedInstaller, Timeouts, installation_image, installer_directory, nsis_arguments,
+    run_handoff,
 };
 use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
@@ -955,6 +956,7 @@ fn nsis_directory_argument_is_last_unquoted_and_local() {
 
 #[test]
 fn installation_containment_ignores_case_separators_and_prefixes() {
+    let path_is_inside = |path: &str, dir: &str| installation_image(path.into(), dir).is_some();
     let dir = r"\\?\C:\Users\Тест\AppData\Local\Programs\EVB Viewer";
     assert!(path_is_inside(
         r"c:\users\тест\appdata\local\programs\evb viewer\resources\evb-engine.exe",
@@ -973,6 +975,26 @@ fn installation_containment_ignores_case_separators_and_prefixes() {
         dir
     ));
     assert!(!path_is_inside(dir, dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn installation_containment_resolves_an_alias_in_the_reported_image() {
+    // Model the two spellings returned by Windows for a process started
+    // under an 8.3 temp path. The installation is already canonical.
+    let fixture = Fixture::new();
+    let dir = fixture.canonical_install();
+    let alias = fixture._root.path().join("PROGRA~1");
+    std::os::unix::fs::symlink(dir.parent().unwrap(), &alias).unwrap();
+    let image = alias.join("EVB Viewer").join(APP_EXECUTABLE);
+    assert_eq!(
+        installation_image(image, dir.to_str().unwrap()),
+        Some(dir.join(APP_EXECUTABLE))
+    );
+    let other = alias.join("EVB Viewer Next");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join(APP_EXECUTABLE), b"another app").unwrap();
+    assert!(installation_image(other.join(APP_EXECUTABLE), dir.to_str().unwrap()).is_none());
 }
 
 #[test]

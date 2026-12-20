@@ -134,7 +134,7 @@ extension Viewer {
     _ = try await capture("live")
   }
 
-  func save(_ url: URL, history: [Bool]) async throws {
+  func save(_ url: URL, from source: URL, history: [Bool]) async throws {
     for redo in history {
       let start = try records().count
       try await key(kVK_ANSI_Z, shift: redo)
@@ -143,18 +143,34 @@ extension Viewer {
     }
     let start = try records().count
     try require(!FileManager.default.fileExists(atPath: url.path), "save destination exists")
-    try await key(kVK_ANSI_S)
-    let save = try await ready("native save panel") {
-      descendant(self.app) { element in
-        attribute(element, "AXRole") as? String == "AXButton"
-          && attribute(element, "AXTitle") as? String == "Save"
-          && attribute(element, "AXEnabled") as? Bool == true
-      }
+    // Cmd+S publishes in place from M13 on. Only Save As may write this fixture.
+    try await key(kVK_ANSI_S, shift: true)
+    let name = try await ready("Save As filename") {
+      field(self.app).flatMap { copyName(shown: $0, source: source, target: url) }
+    }
+    if field(app) != name {
+      try await key(kVK_ANSI_A)
+      try await paste(name)
+    }
+    let save = try await ready("native Save As button") { () -> AXUIElement? in
+      guard field(self.app) == name,
+        let window = attribute(self.app, "AXFocusedWindow"),
+        CFGetTypeID(window) == AXUIElementGetTypeID(),
+        let button = attribute(window as! AXUIElement, "AXDefaultButton"),
+        CFGetTypeID(button) == AXUIElementGetTypeID()
+      else { return nil }
+      let buttonElement = button as! AXUIElement
+      guard attribute(buttonElement, "AXTitle") as? String == "Save",
+        attribute(buttonElement, "AXEnabled") as? Bool == true
+      else { return nil }
+      return buttonElement
     }
     try require(
       AXUIElementPerformAction(save, kAXPressAction as CFString) == .success, "save panel action")
-    let saved = try await event("saved-copy", after: start)
-    try await event("rest", after: saved.end)
+    let end = try await ready("Save As result") {
+      try copyResult(self.records(), after: start)
+    }
+    try await event("rest", after: end)
     let opened = try records().dropFirst(start).last { $0["event"] as? String == "opened" }
     try require(opened?["name"] as? String == url.lastPathComponent, "wrong copy reopened")
   }
@@ -179,7 +195,7 @@ extension Milestone {
         let (label, history, expected) = step
         let url = fixture(index == 0 ? "text - edited.pdf" : "text - edited \(index+1).pdf")
         let previous = try Data(contentsOf: current)
-        try await viewer.save(url, history: history)
+        try await viewer.save(url, from: current, history: history)
         try require(
           try Data(contentsOf: current) == previous && Data(contentsOf: source) == bytes,
           "source changed")

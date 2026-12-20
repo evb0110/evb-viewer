@@ -1,0 +1,552 @@
+//! Replays `goldens/scenarios.json` and compares every step with `goldens/traces.json`, which the
+//! TypeScript ledger, annotation store and annotation history wrote for the same steps (`.devkit` keeps
+//! the driver, `m13Goldens.test.ts`).
+
+use super::annotations::{Binding, Entity, Identity, Kind};
+use super::document::{DocumentHistory, PendingSave, Settled};
+use super::ledger::{Direction, Ledger, Outcome, Registration, Source, Ticket};
+use super::plan::{self, Scope};
+use serde_json::{Map, Value, json};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+fn goldens() -> (Value, Value) {
+    let scenarios = serde_json::from_str(include_str!("goldens/scenarios.json")).unwrap();
+    let traces = serde_json::from_str(include_str!("goldens/traces.json")).unwrap();
+    (scenarios, traces)
+}
+
+fn source(name: &str) -> Source {
+    match name {
+        "file" => Source::File,
+        "metadata" => Source::Metadata,
+        "annotation" => Source::Annotation,
+        "scan-cleanup" => Source::ScanCleanup,
+        other => panic!("source {other}"),
+    }
+}
+
+fn compare(kind: &str, name: &str, steps: &[Value], actual: Vec<Value>, traces: &Value) {
+    let expected = traces[kind][name]
+        .as_array()
+        .unwrap_or_else(|| panic!("no golden for {name}"));
+    assert_eq!(actual.len(), expected.len(), "{name}");
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            actual, expected,
+            "{kind} scenario {name:?}, step {index} {}",
+            steps[index]
+        );
+    }
+}
+
+struct Named {
+    name: String,
+    undo: RefCell<VecDeque<Value>>,
+    redo: RefCell<VecDeque<Value>>,
+}
+
+fn ledger_state<C>(ledger: &Ledger<C>) -> Map<String, Value> {
+    let mut state = Map::new();
+    state.insert("canUndo".into(), ledger.can_undo().into());
+    state.insert("canRedo".into(), ledger.can_redo().into());
+    state.insert(
+        "nextUndo".into(),
+        ledger.next_undo_source().map(Source::name).into(),
+    );
+    state.insert(
+        "nextRedo".into(),
+        ledger.next_redo_source().map(Source::name).into(),
+    );
+    state
+}
+
+fn run_ledger(steps: &[Value]) -> Vec<Value> {
+    let mut ledger: Ledger<Named> = Ledger::default();
+    let mut events: Vec<String> = Vec::new();
+    let mut pending: Option<Ticket> = None;
+    let discard = |events: &mut Vec<String>, discarded: Vec<Named>| {
+        events.extend(discarded.into_iter().map(|c| format!("discard:{}", c.name)));
+    };
+    let register = |ledger: &mut Ledger<Named>,
+                    events: &mut Vec<String>,
+                    name: String,
+                    source_name: &str,
+                    step: &Value| {
+        let queue = |key: &str| {
+            RefCell::new(
+                step[key]
+                    .as_array()
+                    .map(|list| list.iter().cloned().collect())
+                    .unwrap_or_default(),
+            )
+        };
+        let mut registration = Registration::new(
+            source(source_name),
+            Named {
+                name,
+                undo: queue("undo"),
+                redo: queue("redo"),
+            },
+        );
+        registration.bytes = step["bytes"].as_u64();
+        registration.entities = step["entities"].as_array().map(|ids| {
+            ids.iter()
+                .map(|id| id.as_str().unwrap().to_owned())
+                .collect()
+        });
+        discard(events, ledger.register(registration));
+    };
+    // Runs one Undo or Redo: `Some(result)` when it settled at once, `None` when it is pending.
+    let step_once = |ledger: &mut Ledger<Named>,
+                     events: &mut Vec<String>,
+                     pending: &mut Option<Ticket>,
+                     direction: Direction|
+     -> Value {
+        let begun = match direction {
+            Direction::Undo => ledger.begin_undo(),
+            Direction::Redo => ledger.begin_redo(),
+        };
+        let Some((ticket, command)) = begun else {
+            return false.into();
+        };
+        let (label, queue) = match direction {
+            Direction::Undo => ("undo", &command.undo),
+            Direction::Redo => ("redo", &command.redo),
+        };
+        events.push(format!("{label}:{}", command.name));
+        let next = queue.borrow_mut().pop_front().unwrap_or(Value::Bool(true));
+        if next == "defer" {
+            *pending = Some(ticket);
+            return "pending".into();
+        }
+        let outcome = if next == true {
+            Outcome::Done
+        } else {
+            Outcome::NoWork
+        };
+        let (moved, retired) = ledger.finish(ticket, outcome);
+        discard(events, retired.into_iter().collect());
+        moved.into()
+    };
+    let mut trace = Vec::new();
+    for step in steps {
+        let op = step["op"].as_str().unwrap();
+        let mut result = Value::Null;
+        match op {
+            "register" => register(
+                &mut ledger,
+                &mut events,
+                step["name"].as_str().unwrap().to_owned(),
+                step["source"].as_str().unwrap(),
+                step,
+            ),
+            "registerMany" => {
+                let sources = step["sources"].as_array().unwrap();
+                for index in 0..step["count"].as_u64().unwrap() as usize {
+                    let name = format!("{}{index}", step["prefix"].as_str().unwrap());
+                    let source_name = sources[index % sources.len()].as_str().unwrap();
+                    register(&mut ledger, &mut events, name, source_name, step);
+                }
+            }
+            "undo" | "redo" => {
+                let direction = if op == "undo" {
+                    Direction::Undo
+                } else {
+                    Direction::Redo
+                };
+                result = step_once(&mut ledger, &mut events, &mut pending, direction);
+            }
+            "undoMany" | "redoMany" => {
+                let direction = if op == "undoMany" {
+                    Direction::Undo
+                } else {
+                    Direction::Redo
+                };
+                let mut moved = 0;
+                for _ in 0..step["count"].as_u64().unwrap() {
+                    if step_once(&mut ledger, &mut events, &mut pending, direction) == true {
+                        moved += 1;
+                    }
+                }
+                result = moved.into();
+            }
+            "forget" => {
+                let ids: BTreeSet<String> = step["ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| id.as_str().unwrap().to_owned())
+                    .collect();
+                let discarded = ledger.forget(source(step["source"].as_str().unwrap()), &ids);
+                discard(&mut events, discarded);
+            }
+            "reset" => {
+                let discarded = ledger.reset_source(step["source"].as_str().map(source));
+                discard(&mut events, discarded);
+            }
+            "settle" => {
+                let ticket = pending.take().expect("a pending inverse");
+                let outcome = &step["outcome"];
+                let (value, outcome) = if outcome == "reject" {
+                    (None, Outcome::Failed)
+                } else if outcome == true {
+                    (Some(()), Outcome::Done)
+                } else {
+                    (Some(()), Outcome::NoWork)
+                };
+                let (moved, retired) = ledger.finish(ticket, outcome);
+                discard(&mut events, retired.into_iter().collect());
+                result = match value {
+                    None => "rejected".into(),
+                    Some(()) => moved.into(),
+                };
+            }
+            other => panic!("op {other}"),
+        }
+        let mut observation = ledger_state(&ledger);
+        observation.insert("op".into(), op.into());
+        observation.insert("result".into(), result);
+        observation.insert(
+            "events".into(),
+            std::mem::take(&mut events)
+                .into_iter()
+                .map(Value::from)
+                .collect(),
+        );
+        trace.push(Value::Object(observation));
+    }
+    trace
+}
+
+fn note(input: &Value, persisted: bool) -> Entity {
+    let mut fields = Map::new();
+    fields.insert("createdAt".into(), Value::Null);
+    fields.insert("modifiedAt".into(), Value::Null);
+    fields.insert("contents".into(), input["contents"].clone());
+    fields.insert(
+        "position".into(),
+        json!({ "left": 0.1, "top": 0.2, "width": 0.02, "height": 0.02 }),
+    );
+    fields.insert("color".into(), "#ffcc00".into());
+    fields.insert("open".into(), false.into());
+    if let Some(data) = input.get("recoveryData") {
+        fields.insert("recoveryData".into(), data.clone());
+    }
+    Entity {
+        kind: Kind::Note,
+        identity: Identity {
+            id: input["id"].as_str().unwrap().to_owned(),
+            pdf_ref: input["pdfRef"].as_str().map(str::to_owned),
+        },
+        page_index: 0,
+        revision: 0,
+        persisted_revision: if persisted { 0 } else { -1 },
+        deleted: false,
+        author: None,
+        materialized: false,
+        fields,
+    }
+}
+
+fn plan_observation(save: &PendingSave) -> Value {
+    let plan = &save.plan;
+    json!({
+        "steps": plan.steps.iter().map(|step| json!({
+            "id": step.id,
+            "operation": step.operation.name(),
+            "dependsOn": step.depends_on,
+            "pdfRef": step.fields.get("identity").and_then(|identity| identity.get("pdfRef")).cloned().unwrap_or(Value::Null),
+            "knownPdfRefs": step.fields.get("knownPdfRefs").cloned().unwrap_or(Value::Null),
+        })).collect::<Vec<_>>(),
+        "expected": plan.expected.iter().map(|entity| json!({
+            "id": entity.identity.id,
+            "deleted": entity.deleted,
+            "persistedRevision": entity.persisted_revision,
+            "pdfRef": entity.identity.pdf_ref,
+        })).collect::<Vec<_>>(),
+        "changedObjectRefs": plan.changed_object_refs,
+    })
+}
+
+fn store_observation(history: &DocumentHistory, op: &str, result: Value) -> Value {
+    let store = history.annotations();
+    let mut observation = ledger_state(history.ledger());
+    observation.insert("op".into(), op.into());
+    observation.insert("result".into(), result);
+    observation.insert(
+        "entities".into(),
+        store
+            .list()
+            .map(|entity| {
+                json!({
+                    "id": entity.identity.id,
+                    "pdfRef": entity.identity.pdf_ref,
+                    "revision": entity.revision,
+                    "persistedRevision": entity.persisted_revision,
+                    "deleted": entity.deleted,
+                    "contents": entity.fields.get("contents"),
+                })
+            })
+            .collect(),
+    );
+    observation.insert(
+        "dirty".into(),
+        store
+            .dirty_entities()
+            .iter()
+            .map(|entity| Value::from(entity.identity.id.clone()))
+            .collect(),
+    );
+    observation.insert(
+        "changed".into(),
+        store.has_changes_since_saved_baseline().into(),
+    );
+    Value::Object(observation)
+}
+
+fn run_store(steps: &[Value]) -> Vec<Value> {
+    let mut history = DocumentHistory::default();
+    let mut saves: HashMap<String, PendingSave> = HashMap::new();
+    let mut trace = Vec::new();
+    let error = |error: super::annotations::Error| json!({ "error": error.to_string().split(':').next().unwrap() });
+    for step in steps {
+        let op = step["op"].as_str().unwrap();
+        let id = step["id"].as_str().unwrap_or_default();
+        let token = step["token"].as_str().map(str::to_owned);
+        let result = match op {
+            "import" => {
+                history
+                    .annotations_mut()
+                    .import(note(step, step["persisted"] == true), false);
+                Value::Null
+            }
+            "read" => {
+                let entities = step["entities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entity| note(entity, true))
+                    .collect();
+                match history.read(entities, step["preserve"] == true, token) {
+                    Ok(()) => true.into(),
+                    Err(e) => error(e),
+                }
+            }
+            "create" => history
+                .create(note(step, false))
+                .map_or_else(error, |()| Value::Null),
+            "update" => {
+                let mut patch = Map::new();
+                patch.insert("contents".into(), step["contents"].clone());
+                history
+                    .update(id, patch, 1)
+                    .map_or_else(error, |()| Value::Null)
+            }
+            "delete" => history.delete(id, 1).map_or_else(error, |()| Value::Null),
+            "undo" => history.undo().into(),
+            "redo" => history.redo().into(),
+            "resetTimeline" => {
+                history.reset();
+                Value::Null
+            }
+            "save" => {
+                let save = history.begin_save(token);
+                let observation = plan_observation(&save);
+                saves.insert(step["frontier"].as_str().unwrap().to_owned(), save);
+                observation
+            }
+            "ack" => {
+                let save = &saves[step["frontier"].as_str().unwrap()];
+                let bindings: Vec<Binding> = step["bindings"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .map(|pair| Binding {
+                                annotation_id: pair[0].as_str().unwrap().to_owned(),
+                                pdf_ref: pair[1].as_str().unwrap().to_owned(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                history
+                    .annotations_mut()
+                    .mark_persisted(
+                        save.frontier(),
+                        &bindings,
+                        token.as_deref(),
+                        step["preserve"] == true,
+                    )
+                    .map_or_else(error, |()| Value::Null)
+            }
+            other => panic!("op {other}"),
+        };
+        trace.push(store_observation(&history, op, result));
+    }
+    trace
+}
+
+#[test]
+fn the_ledger_reproduces_the_typescript_goldens() {
+    let (scenarios, traces) = goldens();
+    for scenario in scenarios["ledger"].as_array().unwrap() {
+        let steps = scenario["steps"].as_array().unwrap();
+        let name = scenario["name"].as_str().unwrap();
+        compare("ledger", name, steps, run_ledger(steps), &traces);
+    }
+}
+
+#[test]
+fn the_annotation_history_reproduces_the_typescript_goldens() {
+    let (scenarios, traces) = goldens();
+    for scenario in scenarios["store"].as_array().unwrap() {
+        let steps = scenario["steps"].as_array().unwrap();
+        let name = scenario["name"].as_str().unwrap();
+        compare("store", name, steps, run_store(steps), &traces);
+    }
+}
+
+fn saved_note(contents: &str) -> Entity {
+    note(
+        &json!({ "id": "n", "pdfRef": "16 0 R", "contents": contents }),
+        true,
+    )
+}
+
+fn contents(history: &DocumentHistory) -> Value {
+    history.annotations().get("n").unwrap().fields["contents"].clone()
+}
+
+#[test]
+fn a27_undo_after_save_reverses_the_saved_edit_and_needs_a_new_write() {
+    let mut history = DocumentHistory::default();
+    history
+        .read(vec![saved_note("before")], false, None)
+        .unwrap();
+    let mut patch = Map::new();
+    patch.insert("contents".into(), "after".into());
+    history.update("n", patch, 1).unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(!history.dirty());
+    assert!(history.undo());
+    assert_eq!(contents(&history), "before");
+    assert!(history.dirty());
+    let save = history.begin_save(None);
+    assert!(
+        save.plan
+            .steps
+            .iter()
+            .any(|step| step.operation == plan::Operation::WriteFreeTextContents),
+        "undo after a save writes the inverse, never truncates the file"
+    );
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(!history.dirty());
+    assert!(history.redo());
+    assert_eq!(contents(&history), "after");
+    assert!(history.dirty());
+}
+
+#[test]
+fn a19_linked_views_replay_one_semantic_edit_once() {
+    // Two views of one document hold the same history; each Redo replays the next edit, never one twice.
+    let history = RefCell::new(DocumentHistory::default());
+    history
+        .borrow_mut()
+        .read(vec![saved_note("one")], false, None)
+        .unwrap();
+    for text in ["two", "three"] {
+        let mut patch = Map::new();
+        patch.insert("contents".into(), text.into());
+        history.borrow_mut().update("n", patch, 1).unwrap();
+    }
+    let (left, right) = (&history, &history);
+    assert!(left.borrow_mut().undo());
+    assert!(right.borrow_mut().undo());
+    assert_eq!(contents(&history.borrow()), "one");
+    assert!(!right.borrow_mut().undo());
+    assert!(left.borrow_mut().redo());
+    assert_eq!(contents(&history.borrow()), "two");
+    assert!(right.borrow_mut().redo());
+    assert_eq!(contents(&history.borrow()), "three");
+    assert!(!left.borrow_mut().redo());
+    let revision = history.borrow().annotations().get("n").unwrap().revision;
+    assert_eq!(
+        revision, 6,
+        "two edits, two undos and two redos: six revisions"
+    );
+}
+
+#[test]
+fn object_references_normalize_as_the_typescript_patterns_find_them() {
+    let cases = [
+        (Some("12 0 R"), Some("12 0 R")),
+        (Some("12R"), Some("12 0 R")),
+        (Some("12R3"), Some("12 3 R")),
+        (Some(" 007 2 r "), Some("7 2 R")),
+        (Some("annot-24R"), Some("24 0 R")),
+        (Some("0 0 R"), None),
+        (Some("0R"), None),
+        (Some("12 0 R5"), None),
+        (Some("pdf"), None),
+        (Some(""), None),
+        (None, None),
+        (Some("99999999999999999 0 R"), None),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            plan::normalize_object_ref(input).as_deref(),
+            expected,
+            "{input:?}"
+        );
+    }
+}
+
+#[test]
+fn identity_reports_are_validated_at_the_engine_boundary() {
+    let ok = json!([{ "annotationId": " a ", "pdfRef": "12 0 R" }, { "annotationId": "b", "pdfRef": " 13 1 R" }]);
+    assert_eq!(
+        plan::normalize_bindings(Some(&ok), Scope::Save).unwrap(),
+        vec![
+            Binding {
+                annotation_id: "a".into(),
+                pdf_ref: "12 0 R".into()
+            },
+            Binding {
+                annotation_id: "b".into(),
+                pdf_ref: "13 1 R".into()
+            },
+        ]
+    );
+    assert_eq!(plan::normalize_bindings(None, Scope::Chunk), Ok(vec![]));
+    let refused = [
+        json!({}),
+        json!([1]),
+        json!([{ "annotationId": "a" }]),
+        json!([{ "annotationId": "a", "pdfRef": "12 0 R", "extra": 1 }]),
+        json!([{ "annotationId": " ", "pdfRef": "12 0 R" }]),
+        json!([{ "annotationId": "a", "pdfRef": "12R" }]),
+        json!([{ "annotationId": "a", "pdfRef": "012 0 R" }]),
+        json!([{ "annotationId": "a", "pdfRef": 12 }]),
+        json!([{ "annotationId": "a", "pdfRef": "12 0 R" }, { "annotationId": "a", "pdfRef": "13 0 R" }]),
+        json!([{ "annotationId": "a", "pdfRef": "12 0 R" }, { "annotationId": "b", "pdfRef": "12 0 R" }]),
+        json!([{ "annotationId": "x".repeat(plan::ANNOTATION_ID_BYTES + 1), "pdfRef": "12 0 R" }]),
+    ];
+    for value in refused {
+        assert!(
+            plan::normalize_bindings(Some(&value), Scope::Save).is_err(),
+            "{value}"
+        );
+    }
+    let many: Vec<Value> = (1..=plan::CHUNK_ITEMS + 1)
+        .map(|n| json!({ "annotationId": format!("a{n}"), "pdfRef": format!("{n} 0 R") }))
+        .collect();
+    let many = Value::Array(many);
+    assert!(plan::normalize_bindings(Some(&many), Scope::Chunk).is_err());
+    assert_eq!(
+        plan::normalize_bindings(Some(&many), Scope::Save)
+            .unwrap()
+            .len(),
+        plan::CHUNK_ITEMS + 1
+    );
+}

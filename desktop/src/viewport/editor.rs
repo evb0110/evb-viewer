@@ -3,6 +3,7 @@
 use super::{Document, Error, Opened, PageBox, PilotEdit, TOOLBAR, Viewer};
 use crate::{
     field::Field,
+    pilot_edit::Saved,
     shell::{
         catalog::Command,
         commands::{Action, Focus},
@@ -69,21 +70,6 @@ fn note_rect(page: PageBox, [x, y]: [f64; 2]) -> [f64; 4] {
     let x = x.clamp(left, (right - w).max(left));
     let y = y.clamp((bottom + h).min(top), top);
     [x, (y - h).max(bottom), (x + w).min(right), y]
-}
-
-fn copy_name(source: &Path) -> String {
-    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    if let Some((base, number)) = stem.rsplit_once(" - edited") {
-        let previous = if number.is_empty() {
-            Some(1)
-        } else {
-            number.strip_prefix(' ').and_then(|n| n.parse::<u32>().ok())
-        };
-        if let Some(next) = previous.and_then(|n| n.checked_add(1)) {
-            return format!("{base} - edited {next}.pdf");
-        }
-    }
-    format!("{stem} - edited.pdf")
 }
 
 impl Viewer {
@@ -271,7 +257,70 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn save_copy(&mut self, cx: &mut Context<Self>) {
+    /// The `save` command: the edits into the current destination through the store. A document with no
+    /// destination a plain Save may write (a protected signed original) goes to Save As.
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) {
+        self.publish(None, cx);
+    }
+
+    /// The `save-as` command: a destination from the picker, which proposes the current name.
+    pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
+        if self.editor.blocked() {
+            return;
+        }
+        let Some((_, edits)) = self.edit_snapshot() else {
+            return;
+        };
+        if !edits.dirty() {
+            self.editor.feedback("There are no pending edits to save.");
+            cx.notify();
+            return;
+        }
+        let source = edits.source();
+        let directory = source
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_owned();
+        let name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let destination = cx.prompt_for_new_path(&directory, name.as_deref());
+        self.editor.busy = true;
+        self.editor.feedback("Choose where to save");
+        let id = self.document.as_ref().map(|doc| doc.id);
+        cx.spawn(async move |this, cx| {
+            let choice = destination
+                .await
+                .map_err(|e| Error::new("dialog", e))
+                .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                    return;
+                }
+                viewer.editor.busy = false;
+                match choice {
+                    Ok(Some(path)) => viewer.publish(Some(path), cx),
+                    Ok(None) => {
+                        viewer
+                            .editor
+                            .feedback("Save cancelled. Your edits are still open.");
+                        viewer.record(json!({"event":"save-cancelled"}));
+                    }
+                    Err(error) => {
+                        viewer.editor.feedback(error.message);
+                        viewer.record(json!({"event":"save-refused","code":error.code}));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Saves on a worker, then reopens the destination with the same edit session.
+    fn publish(&mut self, target: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
@@ -284,35 +333,61 @@ impl Viewer {
             return;
         }
         let (id, revision) = (doc.id, doc.revision.clone());
-        let grant = doc.grant.clone();
-        let directory = edits
-            .source()
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let destination = cx.prompt_for_new_path(directory, Some(&copy_name(edits.source())));
         self.editor.busy = true;
-        self.editor.feedback("Choose a new file name");
-        let executor = cx.background_executor().clone();
+        self.editor.feedback("Saving");
+        let save_as = target.is_some();
+        // The session comes back either way: a refused publication can still have settled the edits
+        // into the working revision (S2a), and the next Save must start from there.
+        let work = cx.background_executor().spawn(async move {
+            let result = edits.save(target.as_deref(), &revision).and_then(|saved| {
+                let opened = Opened::open(edits.source(), None).map_err(|error| {
+                    Error::new(
+                        "reopen",
+                        format!("The file was saved but could not reopen. Your edits are still open. {error}"),
+                    )
+                })?;
+                Ok((opened, saved))
+            });
+            // A refusal after the working commit: show the working revision, which holds the edits.
+            let working = result.is_err().then(|| edits.working()).flatten().and_then(|lease| {
+                Opened::open(lease.path.clone(), None)
+                    .ok()
+                    .map(|opened| (opened, lease))
+            });
+            (edits, result, working)
+        });
         cx.spawn(async move |this, cx| {
-            let choice = destination.await.map_err(|e| Error::new("dialog", e))
-                .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
-            let result = match choice {
-                Ok(Some(path)) => executor.spawn(async move {
-                    grant.recheck()?;
-                    edits.save_copy(&path, &revision)?;
-                    let opened = Opened::open(path, None).map_err(|error| Error::new("reopen",
-                        format!("The copy was saved but could not reopen. Your edits are still open. {error}")))?;
-                    Ok(Some((edits, opened)))
-                }).await,
-                Ok(None) => Ok(None),
-                Err(error) => Err(error),
-            };
+            let (edits, result, working) = work.await;
             let _ = this.update(cx, |viewer, cx| {
-                if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) { return; }
+                if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
+                    return;
+                }
                 viewer.editor.busy = false;
+                let result = match result {
+                    Ok(done) => Ok((edits, done)),
+                    Err(error) => {
+                        if let Some((opened, lease)) = working {
+                            let page = viewer.page;
+                            viewer.close(cx);
+                            viewer.next_document += 1;
+                            viewer.opened(viewer.next_document, Ok(opened), cx);
+                            viewer.page = page;
+                            if let Some(doc) = &mut viewer.document {
+                                doc.working = Some(lease);
+                                // The view reads the store's bytes; the document keeps its own name.
+                                if let Some(name) = edits.source().file_name() {
+                                    doc.name = name.to_string_lossy().into_owned();
+                                }
+                            }
+                        }
+                        if let Some(doc) = &mut viewer.document {
+                            doc.set_edits(edits);
+                        }
+                        Err(error)
+                    }
+                };
                 match result {
-                    Ok(Some((edits, opened))) => {
+                    Ok((edits, (opened, saved))) => {
                         let page = viewer.page;
                         viewer.close(cx);
                         viewer.next_document += 1;
@@ -321,10 +396,21 @@ impl Viewer {
                             doc.set_edits(edits);
                             viewer.page = page;
                         }
-                        viewer.editor.feedback("Saved copy reopened");
-                        viewer.record(json!({"event":"saved-copy","page":page}));
+                        viewer.editor.feedback(match &saved {
+                            Saved::Done => "Saved".to_owned(),
+                            Saved::KeptOriginal(kept) => format!(
+                                "Saved. Another program changed the file meanwhile; its version was kept as {}",
+                                kept.file_name().unwrap_or_default().to_string_lossy()
+                            ),
+                            Saved::Unacknowledged => "Saved. Recording the save failed; it is checked again on the next start.".to_owned(),
+                        });
+                        viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,
+                            "kept": matches!(saved, Saved::KeptOriginal(_))}));
                     }
-                    Ok(None) => viewer.editor.feedback("Save cancelled"),
+                    Err(error) if error.code == "save-as" && !save_as => {
+                        viewer.record(json!({"event":"save-refused","code":error.code}));
+                        viewer.save_as(cx);
+                    }
                     Err(error) => {
                         viewer.editor.feedback(error.message);
                         viewer.record(json!({"event":"save-refused","code":error.code}));
@@ -332,7 +418,8 @@ impl Viewer {
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -470,17 +557,5 @@ mod tests {
         };
         assert_eq!(note_rect(page, [480., -46.]), [365., -47., 500., 1.]);
         assert_eq!(note_rect(page, [15., 460.]), [15., 412., 150., 460.]);
-    }
-
-    #[test]
-    fn repeated_copies_keep_a_short_name() {
-        for (source, next) in [
-            ("book.pdf", "book - edited.pdf"),
-            ("book - edited.pdf", "book - edited 2.pdf"),
-            ("ܟܬܒܐ - edited 12.pdf", "ܟܬܒܐ - edited 13.pdf"),
-            ("A - edited draft.pdf", "A - edited draft - edited.pdf"),
-        ] {
-            assert_eq!(copy_name(Path::new(source)), next);
-        }
     }
 }

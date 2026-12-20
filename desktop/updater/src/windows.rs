@@ -298,21 +298,29 @@ pub fn installer_directory(canonical: &Path) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-/// Case-insensitive containment test for Windows image paths that may not be
-/// canonical (mixed separators, verbatim prefix, trailing separator).
-pub fn path_is_inside(child: &str, dir: &str) -> bool {
+/// Return the process image if it belongs to the canonical installation.
+/// QueryFullProcessImageNameW can retain 8.3 names from the launch path.
+/// Resolve those before both the directory check and the app-name check,
+/// without opening every unrelated executable in the process snapshot.
+pub fn installation_image(image: PathBuf, dir: &str) -> Option<PathBuf> {
     fn normalize(path: &str) -> String {
         let path = path.strip_prefix(r"\\?\").unwrap_or(path);
         path.replace('/', "\\")
             .trim_end_matches('\\')
             .to_lowercase()
     }
-    let child = normalize(child);
+    let image = if image.to_str()?.contains('~') {
+        fs::canonicalize(&image).unwrap_or(image)
+    } else {
+        image
+    };
+    let child = normalize(image.to_str()?);
     let dir = normalize(dir);
-    !dir.is_empty()
+    (!dir.is_empty()
         && child.len() > dir.len()
         && child.starts_with(&dir)
-        && child.as_bytes()[dir.len()] == b'\\'
+        && child.as_bytes()[dir.len()] == b'\\')
+        .then_some(image)
 }
 
 #[derive(Serialize)]

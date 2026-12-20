@@ -171,7 +171,9 @@ impl Action {
             (true, false, "c") => Copy,
             (true, false, "w") => Close,
             (true, false, "z") => Reader(Undo),
-            (true, true, "z") | (true, false, "y") => Reader(Redo),
+            // Ctrl+Y as well, never Cmd+Y (`useTabsShellBindings.ts`).
+            (true, true, "z") => Reader(Redo),
+            (true, false, "y") if m.control => Reader(Redo),
             (true, _, "=" | "+") => Reader(Zoom),
             (true, false, "-") => ZoomOut,
             (true, false, "0") => Reader(ActualSize),

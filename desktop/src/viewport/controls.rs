@@ -309,7 +309,8 @@ impl Viewer {
             Reader(QuickNote) => self.place_note(cx),
             Highlight => self.highlight(cx),
             Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
-            Reader(Save | SaveAs) => self.save_copy(cx),
+            Reader(Save) => self.save(cx),
+            Reader(SaveAs) => self.save_as(cx),
             Edit => self.editor.show(),
             Copy => {
                 if let Some(document) = &self.document {

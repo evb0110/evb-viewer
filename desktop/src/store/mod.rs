@@ -53,6 +53,10 @@ pub enum StoreError {
 pub struct PublicationFailure {
     pub cause: StoreError,
     pub external_write_committed: Option<bool>,
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     pub pending_publish: Option<PendingPublish>,
 }
 
@@ -126,6 +130,10 @@ impl Store {
     }
 
     /// The ids of the document directories under `documents/`.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     pub fn document_ids(&self) -> io::Result<Vec<String>> {
         let mut ids: Vec<_> = fsio::list(&self.root.join(manifest::DOCUMENTS_DIR))?
             .into_iter()
@@ -134,6 +142,19 @@ impl Store {
         ids.sort();
         Ok(ids)
     }
+}
+
+/// The native profile's `document-store` folder. On Next, an absolute `EVB_NEXT_STORE_DIR` replaces it for
+/// tests and rehearsals.
+pub fn native_root() -> io::Result<PathBuf> {
+    if crate::version::product_name() == crate::version::NEXT_NAME
+        && let Some(dir) = std::env::var_os("EVB_NEXT_STORE_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+    {
+        return Ok(dir);
+    }
+    Ok(crate::application::profile_root()?.join("document-store"))
 }
 
 #[cfg(test)]

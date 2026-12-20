@@ -13,7 +13,8 @@
 //! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
 //! job supervisor's lifecycle checks against the real engine. M11 queues
 //! file activations before opening the workspace and uses the M12 store's
-//! witnesses to track which revision the user granted.
+//! witnesses to track which revision the user granted. M13: `history` is the
+//! document's semantic history and Save frontier. Save publishes through the store.
 //! M26: `--version` and `--build-info` inspect the compiled package before
 //! opening a profile, launching a helper or starting the window system.
 mod application;
@@ -21,6 +22,10 @@ mod djvu;
 mod djvu_check;
 mod engine;
 pub mod field;
+// The goldens drive the whole model; the editor calls the pilot's subset until
+// the annotation tools (M17) and page operations (M18) arrive.
+#[cfg_attr(not(test), allow(dead_code))]
+mod history;
 mod job_check;
 // The windows start submitting jobs with M20 to M22; `--job-check` drives
 // the supervisor until then, and its lifecycle tests run on Unix.
@@ -41,7 +46,8 @@ mod roundtrip;
 pub mod selection;
 mod session;
 mod shell;
-#[allow(dead_code)]
+// Save calls the store; reopening and recovery (M14) call the rest. Tests use all of it.
+#[cfg_attr(not(test), allow(dead_code))]
 mod store;
 mod text_layout;
 mod tiles;
