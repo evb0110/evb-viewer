@@ -1,0 +1,170 @@
+{
+  "annotationRecovery": {
+    "artifactId": "document-drafts",
+    "documentInstanceId": "document-independent-instance",
+    "workingCopyRef": "/tmp/copied/document-store/documents/book/document.pdf",
+    "workingByteRevision": "2",
+    "annotationMutationGeneration": 3,
+    "payload": {
+      "version": 3,
+      "annotationReadRevision": "2",
+      "changedFields": {
+        "sticky": ["kind", "pageIndex", "deleted", "author", "contents", "position", "color", "open"],
+        "evb-shape:stroke": [
+          "kind",
+          "pageIndex",
+          "deleted",
+          "author",
+          "tool",
+          "pdfSubtype",
+          "lineStartStyle",
+          "lineEndStyle",
+          "rect",
+          "points",
+          "strokes",
+          "strokeColor",
+          "strokeWidth",
+          "fill",
+          "opacity"
+        ]
+      },
+      "heldFields": {},
+      "annotationMutationGeneration": 3,
+      "entities": [
+        {
+          "pageIndex": 0,
+          "revision": 0,
+          "persistedRevision": -1,
+          "deleted": false,
+          "createdAt": 1780000000000,
+          "modifiedAt": null,
+          "author": null,
+          "kind": "note",
+          "identity": {
+            "id": "sticky"
+          },
+          "contents": "שלום",
+          "position": {
+            "left": 0.3,
+            "top": 0.3,
+            "width": 0.1,
+            "height": 0.1
+          },
+          "color": "#f59e0b",
+          "open": false
+        },
+        {
+          "pageIndex": 0,
+          "revision": 0,
+          "persistedRevision": -1,
+          "deleted": false,
+          "createdAt": 1780000000000,
+          "modifiedAt": null,
+          "author": null,
+          "kind": "shape",
+          "identity": {
+            "id": "evb-shape:stroke"
+          },
+          "tool": "draw",
+          "rect": {
+            "left": 0.2,
+            "top": 0.7,
+            "width": 0.3,
+            "height": 0.05
+          },
+          "strokes": [
+            [
+              {
+                "x": 0.2,
+                "y": 0.7
+              },
+              {
+                "x": 0.35,
+                "y": 0.75
+              },
+              {
+                "x": 0.5,
+                "y": 0.7
+              }
+            ]
+          ],
+          "strokeColor": "#e11d48",
+          "strokeWidth": 1,
+          "fill": null,
+          "opacity": 0.9
+        },
+        {
+          "identity": {
+            "id": "anno_n1",
+            "pdfRef": "5 0 R"
+          },
+          "pageIndex": 0,
+          "revision": 0,
+          "persistedRevision": 0,
+          "deleted": false,
+          "createdAt": 1780000000000,
+          "modifiedAt": 0,
+          "author": null,
+          "replies": [],
+          "kind": "note",
+          "contents": "hello note",
+          "position": {
+            "left": 0.775,
+            "top": 0.07499999999999996,
+            "width": 0.1,
+            "height": 0.1
+          },
+          "color": "#ffcc00",
+          "open": false
+        },
+        {
+          "identity": {
+            "id": "anno_t1",
+            "pdfRef": "9 0 R"
+          },
+          "pageIndex": 0,
+          "revision": 0,
+          "persistedRevision": 0,
+          "deleted": false,
+          "createdAt": 0,
+          "modifiedAt": 0,
+          "author": null,
+          "replies": [],
+          "kind": "text-box",
+          "text": "box",
+          "rect": {
+            "left": 0.1,
+            "top": 0.7,
+            "width": 0.5,
+            "height": 0.2
+          },
+          "rotation": 0,
+          "fontSize": 12,
+          "color": "#111827"
+        }
+      ],
+      "drafts": [
+        {
+          "annotationId": "anno_n1",
+          "kind": "note",
+          "canonicalRevision": 0,
+          "text": "typing ܫܠܡܐ",
+          "generation": 4
+        },
+        {
+          "annotationId": "anno_t1",
+          "kind": "text-box",
+          "canonicalRevision": 0,
+          "text": "box edited",
+          "geometry": {
+            "left": 0.1,
+            "top": 0.7,
+            "width": 0.5,
+            "height": 0.2
+          },
+          "generation": 4
+        }
+      ]
+    }
+  }
+}

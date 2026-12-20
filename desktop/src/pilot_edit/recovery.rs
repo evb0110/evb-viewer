@@ -162,21 +162,28 @@ pub(super) fn encode(
         if note.text.encode_utf16().count() > MAX_TEXT {
             return Err(Error::new("drafts", "The open note is too long to recover"));
         }
-        let entity = portable((*note.base).clone());
-        drafts.push(json!({
-            "kind": "text-box", "annotationId": entity.identity.id,
+        let id = note.base.identity.id.clone();
+        // An editor reopened on an annotation the history holds edits its current revision.
+        let held = edits.get(&id);
+        let entity = portable(held.cloned().unwrap_or_else(|| (*note.base).clone()));
+        let mut draft = json!({
+            "kind": entity.kind, "annotationId": id,
             "canonicalRevision": entity.revision, "text": note.text,
-            "geometry": entity.fields["rect"], "generation": note.generation,
-            "ownerTabId": tab,
-        }));
-        if changes
-            .insert(
-                entity.identity.id.clone(),
-                json!(entity.changed_since(None)),
-            )
-            .is_some()
+            "generation": note.generation, "ownerTabId": tab,
+        });
+        if entity.kind == Kind::TextBox {
+            draft["geometry"] = entity.fields["rect"].clone();
+        }
+        drafts.push(draft);
+        if entities
+            .iter()
+            .any(|known: &Entity| known.identity.id == id)
         {
-            return Err(Error::new("drafts", "Duplicate annotation identity"));
+            continue;
+        }
+        // A new annotation lists every field; a saved one the editor reopened lists none.
+        if held.is_none() {
+            changes.insert(id, json!(entity.changed_since(None)));
         }
         entities.push(entity);
     }
@@ -240,12 +247,13 @@ fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str
         return Err(UNSUPPORTED);
     }
     let text = |key| fields.get(key).and_then(Value::as_str);
+    let fresh = entity.identity.pdf_ref.is_none();
     let valid = match entity.kind {
         Kind::TextBox => {
-            // Cancel of a new editor discards the proposal. Reopening an
-            // existing label for editing needs a baseline to return to.
+            // Cancel of a new editor discards the proposal; a saved label's
+            // text is the baseline a reopened editor returns to.
             text("text").is_some()
-                && (editor.is_none() || fields["text"] == "")
+                && (editor.is_none() || !fresh || fields["text"] == "")
                 && matches!(
                     fields.get("rotation").and_then(Value::as_u64),
                     Some(0 | 90 | 180 | 270)
@@ -259,6 +267,8 @@ fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str
         }
         Kind::Note => {
             text("contents").is_some_and(|t| t.encode_utf16().count() <= MAX_TEXT)
+                && (editor.is_none() || !fresh || fields["contents"] == "")
+                && editor.is_none_or(|draft| draft.geometry.is_none())
                 && rect(fields.get("position")).is_some()
                 && hex(fields.get("color"))
                 && fields.get("open").is_some_and(Value::is_boolean)
@@ -414,7 +424,7 @@ pub(crate) fn decode(
     };
     let mut editors = BTreeMap::new();
     for draft in payload.drafts {
-        if draft.kind != Kind::TextBox
+        if !matches!(draft.kind, Kind::TextBox | Kind::Note)
             || draft.generation > MAX_SAFE
             || draft.text.encode_utf16().count() > MAX_TEXT
             || editors.insert(draft.annotation_id.clone(), draft).is_some()
@@ -424,23 +434,31 @@ pub(crate) fn decode(
     }
     for mut entity in payload.entities {
         let id = &entity.identity.id;
-        // Consuming each entry also rejects duplicate and dangling ids.
-        let fields = payload.changed_fields.remove(id).ok_or(UNSUPPORTED)?;
+        let editor = editors.remove(id);
+        // Consuming each entry also rejects duplicate and dangling ids. An entity without one is a
+        // saved annotation an open editor names, unchanged.
+        let valid_changes = match payload.changed_fields.remove(id) {
+            Some(fields) => entity.is_dirty() && changes_valid(&entity, &fields),
+            None => {
+                editor.is_some()
+                    && !entity.is_dirty()
+                    && !entity.deleted
+                    && entity.identity.pdf_ref.is_some()
+            }
+        };
         if id.trim().is_empty()
             || id.encode_utf16().count() > 2_048
             || entity.materialized
             || !(0..=MAX_SAFE as i64).contains(&entity.revision)
             || entity.persisted_revision < -1
-            || !entity.is_dirty()
-            || !changes_valid(&entity, &fields)
+            || !valid_changes
         {
             return Err(UNSUPPORTED.into());
         }
-        let editor = editors.remove(id);
         match entity.identity.pdf_ref.as_deref() {
             // A saved annotation, changed or deleted: it binds to the read of these working bytes.
             Some(reference) => {
-                if editor.is_some()
+                if (editor.is_some() && entity.deleted)
                     || entity.persisted_revision < 0
                     || normalize_object_ref(Some(reference)).as_deref() != Some(reference)
                 {
@@ -464,7 +482,7 @@ pub(crate) fn decode(
             {
                 return Err(UNSUPPORTED.into());
             }
-            if let Some(marker) = editor.geometry {
+            if let Some(marker) = editor.geometry.filter(|_| entity.kind == Kind::TextBox) {
                 entity.fields.insert("rect".into(), json!(marker));
             }
             recovered.notes.insert(

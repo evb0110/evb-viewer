@@ -139,6 +139,9 @@ pub struct PilotEdit {
     unpublished: bool,
     /// Display previews of FreeText notes by annotation id; the saved note is generated from its text.
     appearances: HashMap<String, Arc<Appearance>>,
+    /// The fingerprint each preview was shaped for: a label changed since shows no stale preview, and an
+    /// undo back to that state shows it again.
+    shaped: HashMap<String, String>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
     /// The bytes' annotations are in the history; editing waits for them.
@@ -221,6 +224,52 @@ impl NoteDraft {
         })
     }
 
+    /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
+    pub fn sticky(
+        page_index: u32,
+        page: PageBox,
+        at: [f64; 2],
+        color: &str,
+    ) -> Result<Self, Error> {
+        // The writer draws a 20-point icon; keep it on the page.
+        let size = 20. / page.user_unit;
+        let [left, bottom, right, top] = page.view_box;
+        let x = at[0].clamp(left, (right - size).max(left));
+        let y = at[1].clamp((bottom + size).min(top), top);
+        let rect = [x, (y - size).max(bottom), (x + size).min(right), y];
+        Ok(Self {
+            base: Arc::new(entity(
+                Kind::Note,
+                page_index,
+                json!({
+                    "contents": "", "position": geometry::Rect::from_pdf(page, rect)?,
+                    "color": color, "open": false,
+                }),
+            )),
+            generation: 0,
+            text: String::new(),
+        })
+    }
+
+    /// The text of a saved or pending note or label, opened again for editing.
+    pub fn editing(entity: &Entity) -> Option<Self> {
+        let key = match entity.kind {
+            Kind::TextBox if entity.fields.get("readOnly") != Some(&Value::Bool(true)) => "text",
+            Kind::Note => "contents",
+            _ => return None,
+        };
+        Some(Self {
+            text: entity.fields.get(key)?.as_str()?.to_owned(),
+            base: Arc::new(entity.clone()),
+            generation: 0,
+        })
+    }
+
+    /// Whether this draft writes a sticky note's contents rather than a FreeText label.
+    pub fn sticky_note(&self) -> bool {
+        self.base.kind == Kind::Note
+    }
+
     pub fn page(&self) -> usize {
         self.base.page_index as usize + 1
     }
@@ -267,6 +316,7 @@ impl PilotEdit {
             history: DocumentHistory::default(),
             unpublished: false,
             appearances: HashMap::new(),
+            shaped: HashMap::new(),
             generation: 0,
             imported: false,
             bytes: 0,
@@ -334,13 +384,19 @@ impl PilotEdit {
         let notes: Vec<Entity> = self
             .pending()
             .filter(|entity| entity.kind == Kind::TextBox)
-            .filter(|entity| !self.appearances.contains_key(&entity.identity.id))
+            .filter(|entity| self.preview(entity).is_none())
+            .filter(|entity| {
+                self.shaped.get(&entity.identity.id)
+                    != Some(&format!("refused:{}", entity.fingerprint()))
+            })
             .cloned()
             .collect();
         for note in notes {
             if let Some(page) = page(note.page_index)
                 && let Ok((appearance, _)) = preview(&note, page)
             {
+                self.shaped
+                    .insert(note.identity.id.clone(), note.fingerprint());
                 self.appearances
                     .insert(note.identity.id.clone(), appearance);
             }
@@ -397,6 +453,7 @@ impl PilotEdit {
     }
 
     /// Zero-based page. Quads are in PDF user space, TL TR BL BR.
+    #[cfg(test)]
     pub fn highlight(
         &mut self,
         page_index: u32,
@@ -468,6 +525,31 @@ impl PilotEdit {
         }
     }
 
+    /// Moves a resizable annotation's bottom right corner to marker point `corner`, as one command.
+    pub fn resize(&mut self, id: &str, corner: [f64; 2]) -> Result<bool, Error> {
+        let entity = self.editable_entity(id)?;
+        match kinds::resized(entity, corner) {
+            Some(patch) => self.update(id, patch).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Recolours a live annotation: a shape's stroke, every other kind's colour.
+    pub fn recolor(&mut self, id: &str, color: &str) -> Result<bool, Error> {
+        let entity = self.editable_entity(id)?;
+        let key = if entity.kind == Kind::Shape {
+            "strokeColor"
+        } else {
+            "color"
+        };
+        if entity.kind == Kind::PlacedImage || entity.fields.get(key) == Some(&json!(color)) {
+            return Ok(false);
+        }
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.into(), json!(color));
+        self.update(id, patch).map(|()| true)
+    }
+
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
         self.editable_entity(id)?;
@@ -534,9 +616,8 @@ impl PilotEdit {
     /// The pending annotations the view paints itself: every changed annotation but a FreeText note whose
     /// engine preview shows it. The engine's slice hides what they replace.
     pub fn overlays(&self) -> impl Iterator<Item = &Entity> {
-        self.pending().filter(|entity| {
-            entity.kind != Kind::TextBox || !self.appearances.contains_key(&entity.identity.id)
-        })
+        self.pending()
+            .filter(|entity| entity.kind != Kind::TextBox || self.preview(entity).is_none())
     }
 
     /// Checks a committed field value, never preedit, against the engine's font shaper; runs the engine,
@@ -555,11 +636,67 @@ impl PilotEdit {
         })
     }
 
-    /// Adds a checked note to the history the document holds now.
+    /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
-        self.appearances
-            .insert(note.entity.identity.id.clone(), note.appearance);
-        self.push(note.entity)
+        let id = note.entity.identity.id.clone();
+        if self.get(&id).is_some() {
+            let mut patch = serde_json::Map::new();
+            patch.insert("text".into(), note.entity.fields["text"].clone());
+            self.update(&id, patch)?;
+        } else {
+            self.push(note.entity)?;
+        }
+        if let Some(entity) = self.get(&id) {
+            self.shaped.insert(id.clone(), entity.fingerprint());
+        }
+        self.appearances.insert(id, note.appearance);
+        Ok(())
+    }
+
+    /// A sticky note's contents: a new note joins the history, an existing one changes. No engine runs.
+    pub fn accept_sticky(&mut self, draft: NoteDraft) -> Result<(), Error> {
+        let id = draft.base.identity.id.clone();
+        if self.get(&id).is_some() {
+            let mut patch = serde_json::Map::new();
+            patch.insert("contents".into(), draft.text.into());
+            return self.update(&id, patch);
+        }
+        let mut note = Arc::unwrap_or_clone(draft.base);
+        note.fields.insert("contents".into(), draft.text.into());
+        self.push(note)
+    }
+
+    /// One freehand stroke on `page_index` as an ink annotation, in marker space.
+    pub fn ink(
+        &mut self,
+        page_index: u32,
+        points: &[[f64; 2]],
+        color: &str,
+        width: f64,
+        opacity: f64,
+    ) -> Result<String, Error> {
+        if points.len() < 2 || points.len() > 100_000 {
+            return Err(Error::new("ink", "Draw a longer stroke"));
+        }
+        let (mut left, mut top, mut right, mut bottom) = (1f64, 1f64, 0f64, 0f64);
+        for &[x, y] in points {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        let stroke: Vec<Value> = points
+            .iter()
+            .map(|&[x, y]| json!({"x": x.clamp(0., 1.), "y": y.clamp(0., 1.)}))
+            .collect();
+        self.create(
+            Kind::Shape,
+            page_index,
+            json!({"tool": "draw", "strokes": [stroke], "strokeColor": color, "strokeWidth": width,
+                "fill": null, "opacity": opacity,
+                "rect": {"left": left.max(0.), "top": top.max(0.),
+                    "width": (right.min(1.) - left.max(0.)).max(0.), "height": (bottom.min(1.) - top.max(0.)).max(0.)}}),
+        )
     }
 
     /// `prepare_note` then `accept_note`, for one owner of the history.
@@ -682,7 +819,7 @@ impl PilotEdit {
     pub fn appearances(&self) -> Vec<Arc<Appearance>> {
         let mut previews: Vec<Arc<Appearance>> = Vec::new();
         for entity in self.pending().filter(|entity| entity.kind == Kind::TextBox) {
-            if let Some(pdf) = self.appearances.get(&entity.identity.id)
+            if let Some(pdf) = self.preview(entity)
                 && !previews.iter().any(|known| known.digest == pdf.digest)
             {
                 previews.push(pdf.clone());
@@ -691,12 +828,54 @@ impl PilotEdit {
         previews
     }
 
+    /// A label's preview, while it shows the label as it is.
+    fn preview(&self, entity: &Entity) -> Option<&Arc<Appearance>> {
+        let shaped = self.shaped.get(&entity.identity.id)?;
+        (*shaped == entity.fingerprint())
+            .then(|| self.appearances.get(&entity.identity.id))
+            .flatten()
+    }
+
+    /// Whether a pending label has no current preview, so a worker should shape one.
+    pub fn stale_previews(&self) -> bool {
+        self.pending().any(|entity| {
+            entity.kind == Kind::TextBox
+                && self.preview(entity).is_none()
+                && self.shaped.get(&entity.identity.id)
+                    != Some(&format!("refused:{}", entity.fingerprint()))
+        })
+    }
+
+    /// Takes the previews `shaped` made, on a worker, for labels that still look as they did then.
+    pub fn adopt_previews(&mut self, shaped: &PilotEdit) {
+        for (id, pdf) in &shaped.appearances {
+            if let (Some(print), Some(entity)) = (shaped.shaped.get(id), self.get(id))
+                && *print == entity.fingerprint()
+            {
+                self.shaped.insert(id.clone(), print.clone());
+                self.appearances.insert(id.clone(), pdf.clone());
+            }
+        }
+    }
+
     /// The saved annotation is generated from its text, independently of
     /// the display PDF. Keep the command and its history on a preview failure.
     pub fn discard_preview(&mut self, rejected: &str) -> bool {
-        let before = self.appearances.len();
-        self.appearances.retain(|_, pdf| pdf.digest != rejected);
-        self.appearances.len() != before
+        let ids: Vec<String> = self
+            .appearances
+            .iter()
+            .filter(|(_, pdf)| pdf.digest == rejected)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ids {
+            self.appearances.remove(id);
+            // Not shaped again until the label changes: the engine refused this one.
+            if let Some(entity) = self.history.annotations().get(id) {
+                self.shaped
+                    .insert(id.clone(), format!("refused:{}", entity.fingerprint()));
+            }
+        }
+        !ids.is_empty()
     }
 
     /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
@@ -718,7 +897,7 @@ impl PilotEdit {
                 .as_deref()
                 .and_then(compact_reference);
             let preview = (entity.kind == Kind::TextBox)
-                .then(|| self.appearances.get(&entity.identity.id))
+                .then(|| self.preview(entity))
                 .flatten();
             let Some(pdf) = preview else {
                 if let Some(reference) = saved {

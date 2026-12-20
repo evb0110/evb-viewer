@@ -244,6 +244,14 @@ impl SharedDocument {
         cx.notify();
     }
 
+    /// Takes FreeText previews a view shaped on a worker; the labels they show have not changed since.
+    pub fn adopt_previews(&mut self, shaped: &PilotEdit, cx: &mut Context<Self>) {
+        if let Some(edits) = &mut self.edits {
+            edits.adopt_previews(shaped);
+            cx.notify();
+        }
+    }
+
     /// A view can only change its own composition. An idle linked view,
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {

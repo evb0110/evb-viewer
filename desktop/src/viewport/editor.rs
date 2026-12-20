@@ -25,13 +25,66 @@ struct Draft {
     note: NoteDraft,
 }
 
+/// A creation tool armed for the next press on a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Tool {
+    /// A sticky note (`quick-note`, Electron's note tool).
+    Note,
+    /// A FreeText label.
+    Text,
+    /// Freehand ink; stays armed for the next stroke.
+    Draw,
+}
+
+impl Tool {
+    pub(super) fn action(self) -> Action {
+        match self {
+            Self::Note => Action::Reader(Command::QuickNote),
+            Self::Text => Action::TextBox,
+            Self::Draw => Action::Draw,
+        }
+    }
+}
+
+/// A freehand stroke being drawn, in marker space of its page.
+pub(super) struct Stroke {
+    pub page_index: u32,
+    pub points: Vec<[f64; 2]>,
+}
+
+/// The predecessor's default style of each tool (`annotationDefaults.ts`): colour and opacity.
+pub(super) fn style(action: Action) -> (&'static str, f64) {
+    match action {
+        Action::Highlight => ("#ffd400", 0.35),
+        Action::Underline => ("#2563eb", 0.8),
+        Action::StrikeOut => ("#dc2626", 0.7),
+        Action::Squiggly => ("#16a34a", 0.7),
+        Action::Draw => ("#e11d48", 0.9),
+        Action::TextBox => ("#111827", 1.),
+        _ => ("#f59e0b", 1.),
+    }
+}
+
+/// The predecessor's colour swatches (`ANNOTATION_COLOR_SWATCHES`).
+const SWATCHES: [&str; 9] = [
+    "#111827", "#ef4444", "#f59e0b", "#ffd400", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6",
+    "#ec4899",
+];
+
 #[derive(Default)]
 pub(super) struct Editor {
     tools: bool,
-    placing: bool,
+    /// A swatch picked for the next creations, over each tool's default colour.
+    pub(super) color: Option<&'static str>,
+    /// A worker shapes FreeText previews the history lacks.
+    shaping: bool,
+    pub(super) tool: Option<Tool>,
+    pub(super) stroke: Option<Stroke>,
     draft: Option<Draft>,
     busy: bool,
     message: String,
+    /// A notice from the locale catalogue, shown in place of `message`.
+    notice: Option<&'static str>,
     /// The annotation the next Delete, arrow key or carry acts on.
     selected: Option<String>,
     /// A pointer carrying the selected annotation.
@@ -66,8 +119,24 @@ impl Editor {
 
     pub(super) fn feedback(&mut self, message: impl Into<String>) {
         self.tools = true;
-        self.placing = false;
+        self.notice = None;
         self.message = message.into();
+    }
+
+    /// The notice shown, for the diagnostic log: its catalogue key, or that a runtime message shows.
+    pub(super) fn notice_json(&self) -> serde_json::Value {
+        match (self.notice, self.message.is_empty()) {
+            (Some(key), _) => json!({"key": key}),
+            (None, false) => json!({"message": true}),
+            (None, true) => serde_json::Value::Null,
+        }
+    }
+
+    /// A notice by its catalogue key, read in the user's language; `""` clears the notice.
+    pub(super) fn feedback_key(&mut self, key: &'static str) {
+        self.tools = true;
+        self.message.clear();
+        self.notice = (!key.is_empty()).then_some(key);
     }
 
     pub(super) fn blocked(&self) -> bool {
@@ -110,6 +179,15 @@ impl Draft {
     }
 }
 
+/// A short digest of a draft's text for the diagnostic log, which never holds the text itself.
+fn digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn note_rect(page: PageBox, [x, y]: [f64; 2]) -> [f64; 4] {
     let [left, bottom, right, top] = page.view_box;
     let w = (270. / page.user_unit).min(right - left);
@@ -133,6 +211,67 @@ impl Viewer {
         Some((document, document.edits.clone()?))
     }
 
+    /// A tool's colour, the picked swatch first, and its default opacity.
+    fn tool_style(&self, action: Action) -> (&'static str, f64) {
+        let (color, opacity) = style(action);
+        (self.editor.color.unwrap_or(color), opacity)
+    }
+
+    /// A swatch: recolours the selected annotation, else colours the next creations.
+    pub(super) fn pick_color(&mut self, color: &'static str, cx: &mut Context<Self>) {
+        if self.editor.blocked() {
+            return;
+        }
+        match self.editor.selected().map(str::to_owned) {
+            Some(id) => {
+                let Some((_, mut edits)) = self.edit_snapshot() else {
+                    return;
+                };
+                match edits.recolor(&id, color) {
+                    Ok(true) => {
+                        self.commit_edits(edits, cx);
+                        self.record(json!({"event":"annotation-recolored","color":color}));
+                    }
+                    Ok(false) => {}
+                    Err(error) => self.editor.feedback(error.message),
+                }
+            }
+            None => self.editor.color = Some(color),
+        }
+        cx.notify();
+    }
+
+    /// Shapes, on a worker, the FreeText previews of labels changed since theirs (a recolour, a resize,
+    /// an undo); the shared document takes them if the labels still look the same.
+    fn refresh_previews(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        let Some(mut edits) = doc.edits.clone().filter(PilotEdit::stale_previews) else {
+            return;
+        };
+        if self.editor.shaping {
+            return;
+        }
+        self.editor.shaping = true;
+        let pages = doc.pages.clone();
+        let task = cx.background_executor().spawn(async move {
+            edits.regenerate_previews(|index| pages.get(index as usize).copied());
+            edits
+        });
+        cx.spawn(async move |this, cx| {
+            let shaped = task.await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.editor.shaping = false;
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |shared, cx| shared.adopt_previews(&shaped, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
     pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
         // What the view shows changes: the next settled frame is a new rest.
@@ -143,32 +282,52 @@ impl Viewer {
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
         }
+        self.refresh_previews(cx);
     }
 
     pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
+        self.markup(Action::Highlight, cx)
+    }
+
+    /// A text markup of the tool `action` (Highlight, Underline, StrikeOut, Squiggly) over the selection.
+    pub(super) fn markup(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
+        let subtype = match action {
+            Action::Underline => "Underline",
+            Action::StrikeOut => "StrikeOut",
+            Action::Squiggly => "Squiggly",
+            _ => "Highlight",
+        };
+        let (color, opacity) = self.tool_style(action);
         let Some((doc, mut edits)) = self.edit_snapshot() else {
             return;
         };
         let selection = doc.text.selected();
         let result = match selection.as_slice() {
-            [(number, selected)] => {
-                edits.highlight(*number as u32 - 1, doc.pages[*number - 1], &selected.quads)
-            }
-            _ => Err(Error::new(
-                "selection",
-                "Select text on one page to highlight it.",
-            )),
+            [(number, selected)] => edits
+                .markup(
+                    subtype,
+                    *number as u32 - 1,
+                    doc.pages[*number - 1],
+                    &selected.quads,
+                    color,
+                    opacity,
+                )
+                .map(drop),
+            _ => Err(Error::new("selection", "")),
         };
         match result {
             Ok(()) => {
                 self.commit_edits(edits, cx);
                 self.document.as_mut().unwrap().text.clear();
-                self.editor.feedback("Highlight added");
-                self.record(json!({"event":"highlight"}));
+                self.editor.feedback_key("");
+                self.record(json!({"event":"highlight","subtype":subtype}));
             }
+            Err(error) if error.code == "selection" => self
+                .editor
+                .feedback_key("errors.annotation.selectionSpansPages"),
             Err(error) => self.editor.feedback(error.message),
         }
         cx.notify();
@@ -184,26 +343,125 @@ impl Viewer {
         let changed = if redo { edits.redo() } else { edits.undo() };
         if changed {
             self.commit_edits(edits, cx);
-            self.editor
-                .feedback(if redo { "Edit restored" } else { "Edit undone" });
+            self.editor.feedback_key("");
             self.record(json!({"event": if redo { "redo" } else { "undo" }}));
         } else {
-            self.editor.feedback(if redo {
-                "Nothing to redo"
-            } else {
-                "Nothing to undo"
-            });
+            self.editor.feedback_key("");
         }
         cx.notify();
     }
 
+    /// The `quick-note` command: the sticky-note tool, as Electron's note tool.
     pub(super) fn place_note(&mut self, cx: &mut Context<Self>) {
+        self.arm(Tool::Note, cx)
+    }
+
+    /// Arms `tool` for the next press on a page, or disarms it when it is armed.
+    pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.editor.blocked() || !self.editable() {
             return;
         }
-        self.editor.feedback("Click the page to place a note");
-        self.editor.placing = true;
+        if self.editor.tool == Some(tool) {
+            self.editor.tool = None;
+            self.editor.feedback("");
+        } else {
+            self.editor.tool = Some(tool);
+            self.editor.select(None);
+            self.editor.feedback_key(match tool {
+                Tool::Note => "annotations.placeHint",
+                Tool::Text | Tool::Draw => "",
+            });
+        }
+        self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
         cx.notify();
+    }
+
+    /// Opens the selected note or label for editing: its text in the field, written back on commit.
+    pub(super) fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editor.blocked() {
+            return false;
+        }
+        let Some(note) = self
+            .editor
+            .selected()
+            .and_then(|id| self.document.as_ref()?.edits.as_ref()?.get(id))
+            .and_then(NoteDraft::editing)
+        else {
+            return false;
+        };
+        let text = note.text.clone();
+        let field = cx.new(|cx| Field::note_with(&text, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        let page = note.page();
+        self.editor.draft = Some(Draft::new(field, note, cx));
+        self.editor.carry = None;
+        self.sync_note(cx);
+        self.editor.feedback("");
+        self.record(json!({"event":"note-edit","page":page}));
+        cx.notify();
+        true
+    }
+
+    /// A press with the draw tool starts a stroke on the page under it.
+    pub(super) fn stroke_from(&mut self, position: Point<Pixels>) -> bool {
+        if self.editor.tool != Some(Tool::Draw) || self.editor.busy {
+            return false;
+        }
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        if let Some((number, pdf)) = doc.text.pdf_point(position) {
+            let page = doc.pages[number - 1];
+            self.editor.stroke = Some(Stroke {
+                page_index: number as u32 - 1,
+                points: vec![crate::pilot_edit::geometry::marker_point(page, pdf)],
+            });
+        }
+        true
+    }
+
+    /// The pointer extends the stroke, on its own page, a point at a time once it moved far enough.
+    pub(super) fn stroke_to(&mut self, position: Point<Pixels>) -> bool {
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let Some(stroke) = self.editor.stroke.as_mut() else {
+            return false;
+        };
+        let page = doc.pages[stroke.page_index as usize];
+        if let Some(pdf) = doc
+            .text
+            .pdf_point_on(stroke.page_index as usize + 1, position)
+        {
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, pdf);
+            let point = [x.clamp(0., 1.), y.clamp(0., 1.)];
+            let last = *stroke.points.last().unwrap();
+            if (point[0] - last[0]).hypot(point[1] - last[1]) >= 0.0015 {
+                stroke.points.push(point);
+            }
+        }
+        true
+    }
+
+    /// The pointer lifts: the stroke joins the history as one ink annotation.
+    pub(super) fn stroke_end(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(stroke) = self.editor.stroke.take() else {
+            return self.editor.tool == Some(Tool::Draw);
+        };
+        let Some((_, mut edits)) = self.edit_snapshot() else {
+            return true;
+        };
+        let (color, opacity) = self.tool_style(Action::Draw);
+        match edits.ink(stroke.page_index, &stroke.points, color, 1., opacity) {
+            Ok(_) => {
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"ink-added","page":stroke.page_index + 1,
+                    "points":stroke.points.len()}));
+            }
+            Err(error) => self.editor.feedback(error.message),
+        }
+        cx.notify();
+        true
     }
 
     pub(super) fn note_pointer(
@@ -216,9 +474,10 @@ impl Viewer {
             window.focus(&draft.field.focus_handle(cx), cx);
             return true;
         }
-        if !self.editor.placing || self.editor.busy {
-            return false;
-        }
+        let tool = match self.editor.tool {
+            Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy => tool,
+            _ => return false,
+        };
         let Some(doc) = &mut self.document else {
             return false;
         };
@@ -226,7 +485,19 @@ impl Viewer {
             return true;
         };
         let page = doc.pages[number - 1];
-        let note = match NoteDraft::new(number as u32 - 1, page, note_rect(page, point), 14.) {
+        self.editor.tool = None;
+        let placed = match tool {
+            Tool::Note => NoteDraft::sticky(
+                number as u32 - 1,
+                page,
+                point,
+                self.editor
+                    .color
+                    .unwrap_or(style(Action::Reader(Command::QuickNote)).0),
+            ),
+            _ => NoteDraft::new(number as u32 - 1, page, note_rect(page, point), 14.),
+        };
+        let note = match placed {
             Ok(note) => note,
             Err(error) => {
                 self.editor.feedback(error.message);
@@ -258,7 +529,7 @@ impl Viewer {
         }
         if self.editor.draft.take().is_some() {
             self.sync_note(cx);
-            self.editor.feedback("Note cancelled");
+            self.editor.feedback_key("");
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -279,14 +550,43 @@ impl Viewer {
         let page = doc.pages[number - 1];
         let field = draft.field.clone();
         let Some(text) = field.update(cx, Field::begin_commit) else {
-            self.editor
-                .feedback("Enter text and finish composing before adding the note.");
+            self.editor.feedback_key("noteWindow.writeNote");
+            self.record(json!({"event":"note-incomplete"}));
             window.focus(&field.focus_handle(cx), cx);
             cx.notify();
             return;
         };
+        // A sticky note's contents need no appearance: it joins the history now.
+        if note.sticky_note() {
+            let committed = text.clone();
+            note.text = text;
+            let mut edits = doc.edits.clone().expect("an editable document");
+            let result = edits.accept_sticky(note).map(|()| edits);
+            field.update(cx, |field, cx| field.finish_commit(result.is_ok(), cx));
+            match result {
+                Ok(edits) => {
+                    self.commit_edits(edits, cx);
+                    self.editor.draft = None;
+                    self.sync_note(cx);
+                    self.editor.feedback_key("");
+                    window.focus(&self.focus, cx);
+                    self.record(json!({"event":"note-added","page":number,"kind":"note",
+                        "draft":digest(&committed)}));
+                }
+                Err(error) => {
+                    self.editor.feedback(error.message);
+                    window.focus(&field.focus_handle(cx), cx);
+                    let kept = field.read(cx).text().to_owned();
+                    self.record(
+                        json!({"event":"note-refused","code":error.code,"draft":digest(&kept)}),
+                    );
+                }
+            }
+            cx.notify();
+            return;
+        }
         self.editor.busy = true;
-        self.editor.feedback("Checking note…");
+        self.editor.feedback_key("noteWindow.saving");
         let worker = cx.background_executor().spawn(async move {
             note.text = text;
             PilotEdit::prepare_note(note, page)
@@ -308,14 +608,17 @@ impl Viewer {
                     Ok(edits) => {
                         viewer.commit_edits(edits, cx);
                         viewer.editor.draft = None;
-                        viewer.editor.feedback("Note added");
+                        viewer.editor.feedback_key("");
                         window.focus(&viewer.focus, cx);
                         viewer.record(json!({"event":"note-added","page":number}));
                     }
                     Err(error) => {
                         viewer.editor.feedback(error.message);
                         window.focus(&field.focus_handle(cx), cx);
-                        viewer.record(json!({"event":"note-refused","code":error.code}));
+                        let kept = field.read(cx).text().to_owned();
+                        viewer.record(
+                            json!({"event":"note-refused","code":error.code,"draft":digest(&kept)}),
+                        );
                     }
                 }
                 cx.notify();
@@ -323,6 +626,18 @@ impl Viewer {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Ends a close that waited on a Save: on with it once the edits are published, else abandoned with
+    /// the edits kept.
+    fn settle_close(&mut self, published: bool, cx: &mut Context<Self>) {
+        if let Some((scope, changes)) = self.controls.closing.take() {
+            cx.emit(if published {
+                super::TabEvent::Discarded { scope, changes }
+            } else {
+                super::TabEvent::Cancelled(scope)
+            });
+        }
     }
 
     /// The `save` command: the edits into the current destination through the store. A document with no
@@ -334,13 +649,16 @@ impl Viewer {
     /// The `save-as` command: a destination from the picker, which proposes the current name.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         if self.editor.blocked() {
+            self.settle_close(false, cx);
             return;
         }
         let Some((_, edits)) = self.edit_snapshot() else {
+            self.settle_close(false, cx);
             return;
         };
         if !edits.dirty() {
-            self.editor.feedback("There are no pending edits to save.");
+            self.editor.feedback_key("status.allSaved");
+            self.settle_close(true, cx);
             cx.notify();
             return;
         }
@@ -355,7 +673,7 @@ impl Viewer {
             .map(|name| name.to_string_lossy().into_owned());
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
         self.editor.busy = true;
-        self.editor.feedback("Choose where to save");
+        self.editor.feedback_key("");
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
             let choice = destination
@@ -370,12 +688,12 @@ impl Viewer {
                 match choice {
                     Ok(Some(path)) => viewer.publish(Some(path), cx),
                     Ok(None) => {
-                        viewer
-                            .editor
-                            .feedback("Save cancelled. Your edits are still open.");
+                        viewer.settle_close(false, cx);
+                        viewer.editor.feedback_key("status.unsavedChanges");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
                     Err(error) => {
+                        viewer.settle_close(false, cx);
                         viewer.editor.feedback(error.message);
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                     }
@@ -392,17 +710,21 @@ impl Viewer {
     /// hold the edits, at the place it shows.
     fn publish(&mut self, target: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         if self.editor.blocked() {
+            self.settle_close(false, cx);
             return;
         }
         let Some((doc, edits)) = self.edit_snapshot() else {
+            self.settle_close(false, cx);
             return;
         };
         if !edits.dirty() {
-            self.editor.feedback("There are no pending edits to save.");
+            self.editor.feedback_key("status.allSaved");
+            self.settle_close(true, cx);
             cx.notify();
             return;
         }
         let Some(shared) = self.shared().cloned() else {
+            self.settle_close(false, cx);
             return;
         };
         let (id, revision) = (doc.id, doc.revision.clone());
@@ -413,11 +735,14 @@ impl Viewer {
         });
         let ticket = match ticket {
             None => {
-                self.editor.feedback("Saving");
+                // Another view's Save runs: this close does not wait on it.
+                self.settle_close(false, cx);
+                self.editor.feedback_key("status.savingChanges");
                 cx.notify();
                 return;
             }
             Some(Err(error)) => {
+                self.settle_close(false, cx);
                 self.editor.feedback(error.message);
                 cx.notify();
                 return;
@@ -425,7 +750,7 @@ impl Viewer {
             Some(Ok(ticket)) => ticket,
         };
         self.editor.busy = true;
-        self.editor.feedback("Saving");
+        self.editor.feedback_key("status.savingChanges");
         let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
             let done = work.await;
@@ -433,6 +758,7 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = false;
                 if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
+                    viewer.settle_close(false, cx);
                     return;
                 }
                 let page = viewer.page;
@@ -440,13 +766,20 @@ impl Viewer {
                     Ok(message) => {
                         viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,
                             "kept": message.contains("was kept")}));
-                        viewer.editor.feedback(message);
+                        if message == "Saved" {
+                            viewer.editor.feedback_key("status.saved");
+                        } else {
+                            viewer.editor.feedback(message);
+                        }
+                        viewer.settle_close(true, cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
                     }
                     Err(error) => {
+                        // The close is abandoned: the edits and the document stay open.
+                        viewer.settle_close(false, cx);
                         viewer.editor.feedback(error.message);
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                     }
@@ -465,7 +798,9 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let labels = active.strings.clone();
-        let message = if self.editor.composing() && self.editor.message.is_empty() {
+        let message = if let Some(key) = self.editor.notice {
+            SharedString::from(labels.text(key).to_owned())
+        } else if self.editor.composing() && self.editor.message.is_empty() {
             SharedString::from(labels.text("noteWindow.writeNote").to_owned())
         } else {
             SharedString::from(self.editor.message.clone())
@@ -541,8 +876,32 @@ impl Viewer {
                     .into_any_element(),
             );
         }
+        let tools = [
+            Action::Highlight,
+            Action::Underline,
+            Action::StrikeOut,
+            Action::Squiggly,
+            Action::Reader(Command::QuickNote),
+            Action::TextBox,
+            Action::Draw,
+            Action::DeleteAnnotation,
+            Action::Reader(Command::Undo),
+            Action::Reader(Command::Redo),
+            Action::Reader(Command::SaveAs),
+        ];
+        // The diagnostic log names each edit control with its bounds, as the toolbar's.
+        let ids: Vec<&'static str> = std::iter::once("return-reader")
+            .chain(tools.iter().map(|action| action.descriptor().0))
+            .chain(std::iter::once(""))
+            .collect();
+        let entity = cx.entity();
         Some(
             base.min_h(px(TOOLBAR))
+                .on_children_prepainted(move |bounds, _, cx| {
+                    entity.update(cx, |viewer, _| {
+                        viewer.edit_buttons = ids.iter().copied().zip(bounds).collect()
+                    });
+                })
                 .child(
                     div()
                         .id("return-reader")
@@ -557,17 +916,32 @@ impl Viewer {
                         })),
                 )
                 .children(
-                    [
-                        Action::Highlight,
-                        Action::Reader(Command::QuickNote),
-                        Action::DeleteAnnotation,
-                        Action::Reader(Command::Undo),
-                        Action::Reader(Command::Redo),
-                        Action::Reader(Command::SaveAs),
-                    ]
-                    .into_iter()
-                    .map(|action| self.edit_control(action, focus, cx)),
+                    tools
+                        .into_iter()
+                        .map(|action| self.edit_control(action, focus, cx)),
                 )
+                .children(SWATCHES.into_iter().map(|color| {
+                    let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
+                    let picked = self.editor.color == Some(color);
+                    div()
+                        .id(color)
+                        .role(Role::Button)
+                        .aria_label(format!("{} {color}", labels.text("annotations.style")))
+                        .aria_selected(picked)
+                        .flex_none()
+                        .size(px(16.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(if picked { theme.text } else { theme.border })
+                        .bg(gpui::rgb(rgb))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.pick_color(color, cx)
+                        }))
+                }))
                 .child(feedback)
                 .into_any_element(),
         )

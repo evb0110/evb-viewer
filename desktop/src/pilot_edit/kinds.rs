@@ -516,6 +516,55 @@ pub(crate) fn moved(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Val
     Some(patch)
 }
 
+/// Whether a corner handle can resize the annotation: a label, an image or a shape.
+pub(crate) fn resizable(entity: &Entity) -> bool {
+    movable(entity) && matches!(entity.kind, Kind::TextBox | Kind::PlacedImage | Kind::Shape)
+}
+
+fn scale(value: &Value, from: Rect, to: Rect) -> Value {
+    let along = |v: f64, start: f64, old: f64, new_start: f64, new: f64| {
+        if old.abs() < 1e-12 {
+            new_start + (v - start)
+        } else {
+            new_start + (v - start) * new / old
+        }
+    };
+    match value {
+        Value::Object(point) if point.contains_key("x") => json!({
+            "x": along(point["x"].as_f64().unwrap_or_default(), from.left, from.width, to.left, to.width),
+            "y": along(point["y"].as_f64().unwrap_or_default(), from.top, from.height, to.top, to.height),
+        }),
+        Value::Array(items) => items.iter().map(|item| scale(item, from, to)).collect(),
+        other => other.clone(),
+    }
+}
+
+/// The fields that give a resizable annotation its bottom right corner at marker point `corner`; its
+/// top left stays, and it keeps a minimum size on the page. A shape's points scale with it.
+pub(crate) fn resized(entity: &Entity, [right, bottom]: [f64; 2]) -> Option<Map<String, Value>> {
+    if !resizable(entity) {
+        return None;
+    }
+    let from = bounds(entity)?;
+    const MIN: f64 = 0.01;
+    let to = Rect {
+        width: (right.min(1.) - from.left).max(MIN),
+        height: (bottom.min(1.) - from.top).max(MIN),
+        ..from
+    };
+    if (to.width - from.width).abs() < 1e-9 && (to.height - from.height).abs() < 1e-9 {
+        return None;
+    }
+    let mut patch = Map::new();
+    patch.insert("rect".into(), json!(to));
+    for key in ["points", "strokes"] {
+        if let Some(value) = entity.fields.get(key).filter(|v| v.is_array()) {
+            patch.insert(key.into(), scale(value, from, to));
+        }
+    }
+    Some(patch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

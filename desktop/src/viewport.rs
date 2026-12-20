@@ -390,6 +390,8 @@ pub struct Viewer {
     stepping: bool,
     /// Toolbar controls in window logical pixels, for the lanes' pointer.
     buttons: Vec<(&'static str, Bounds<Pixels>)>,
+    /// The edit bar's controls, logged with the toolbar's (M17).
+    edit_buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// Sidebar search controls in window logical pixels, for the lanes (M16).
     sidebar_bounds: std::collections::BTreeMap<&'static str, Bounds<Pixels>>,
     /// The last frame gave bytes back: refused tiles may fit now.
@@ -452,6 +454,7 @@ impl Viewer {
             script: options.script.iter().copied().collect(),
             stepping: false,
             buttons: Vec::new(),
+            edit_buttons: Vec::new(),
             sidebar_bounds: Default::default(),
             health: Default::default(),
             released: false,
@@ -1248,7 +1251,7 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drop_carry(cx) {
+        if self.stroke_end(cx) || self.drop_carry(cx) {
             cx.notify();
             return;
         }
@@ -1308,7 +1311,7 @@ impl Viewer {
             "key",
             json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
-        if self.annotation_key(key, modifiers.shift, cx) {
+        if self.annotation_key(key, modifiers.shift, window, cx) {
             return;
         }
         match key {
@@ -1885,7 +1888,7 @@ impl Viewer {
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
-            "buttons": self.buttons.iter()
+            "buttons": self.buttons.iter().chain(self.edit_buttons.iter())
                 .chain(self.sidebar_bounds.iter().map(|(name, bounds)| (*name, *bounds)).collect::<Vec<_>>().iter())
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, bounds)| {
@@ -1895,6 +1898,7 @@ impl Viewer {
                 })
                 .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
+            "notice": self.editor.notice_json(),
         });
         if let Some(Document {
             source: Source::Djvu(view),
@@ -2029,6 +2033,7 @@ impl Render for Viewer {
         let hint_text = settings.strings.text("zoom.zoomToAreaHint").to_owned();
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
+        let text_status = self.text_status(cx);
         let sidebar = self.sidebar_element(cx);
         let review = self.review_element(window, cx);
         let update = self.update_notice(cx);
@@ -2100,7 +2105,14 @@ impl Render for Viewer {
                     } else if viewer.hand {
                         viewer.input("pan-start", json!({}));
                         viewer.drag = Some(Drag::Pan(event.position));
-                    } else if viewer.annotation_pointer(event.position) {
+                    } else if viewer.stroke_from(event.position) {
+                        viewer.input("stroke-start", json!({}));
+                    } else if viewer.annotation_pointer(
+                        event.position,
+                        event.click_count,
+                        window,
+                        cx,
+                    ) {
                         viewer.input("annotation-carry", json!({}));
                     } else if let Some(target) = (event.click_count == 1)
                         .then(|| viewer.document.as_ref()?.text.link_at(event.position))
@@ -2122,7 +2134,9 @@ impl Render for Viewer {
                 }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                if event.dragging() && viewer.carry_to(event.position) {
+                if event.dragging()
+                    && (viewer.stroke_to(event.position) || viewer.carry_to(event.position))
+                {
                     cx.notify();
                     return;
                 }
@@ -2153,6 +2167,7 @@ impl Render for Viewer {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2295,7 +2310,8 @@ impl Render for Viewer {
                     },
                 )
                 .size_full(),
-            );
+            )
+            .children(text_status);
         div()
             .id("viewer")
             .track_focus(&self.focus)
