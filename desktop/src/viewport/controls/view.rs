@@ -807,6 +807,14 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
             return Some(self.protected_overlay(dialog, window, cx));
         }
+        if let Panel::Combine(combine) = &dialog.panel {
+            let sheet = self.combine_sheet(combine, cx);
+            return Some(self.sheet_overlay(dialog, sheet, window, cx));
+        }
+        if let Panel::Optimize(optimize) = &dialog.panel {
+            let sheet = self.optimize_sheet(optimize, cx);
+            return Some(self.sheet_overlay(dialog, sheet, window, cx));
+        }
         let (title, rows) = match &dialog.panel {
             Panel::Settings => {
                 let mut rows = LABELS
@@ -882,7 +890,9 @@ impl Viewer {
             | Panel::Numbering(_)
             | Panel::Output(_)
             | Panel::Password(_)
-            | Panel::Unprotected(_) => {
+            | Panel::Unprotected(_)
+            | Panel::Combine(_)
+            | Panel::Optimize(_) => {
                 unreachable!("rendered above")
             }
         };

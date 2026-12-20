@@ -550,6 +550,21 @@ impl WorkspaceWindow {
         self.activate(&id, window, cx);
     }
 
+    /// A document the application made opens in a new tab in front.
+    pub fn open_shared(
+        &mut self,
+        document: Entity<crate::workspace::document::SharedDocument>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let seed = Seed::of(TabSeed {
+            shared: Some(document),
+            ..TabSeed::default()
+        });
+        let id = self.add(seed, false, window, cx);
+        self.activate(&id, window, cx);
+    }
+
     /// An activation: the tab in front takes it when it is empty, otherwise a new tab does.
     pub fn open_document(
         &mut self,
@@ -625,14 +640,7 @@ impl WorkspaceWindow {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
-            TabEvent::OpenDocument(document) => {
-                let seed = Seed::of(TabSeed {
-                    shared: Some(document.clone()),
-                    ..TabSeed::default()
-                });
-                let id = self.add(seed, false, window, cx);
-                self.activate(&id, window, cx);
-            }
+            TabEvent::OpenDocument(document) => self.open_shared(document.clone(), window, cx),
         }
     }
 

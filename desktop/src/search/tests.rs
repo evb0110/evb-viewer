@@ -142,6 +142,428 @@ fn ocr_lines_and_djvu_zones_join_as_electron_does() {
     assert_eq!(text::djvu_text(&[], "plain text  \n").0, "plain text");
 }
 
+#[test]
+fn pdf_batch_schedule_preserves_early_provisional_and_ramps() {
+    assert_eq!(super::pdf_batch_size(0, true), 8);
+    assert_eq!(super::pdf_batch_size(1, true), 256);
+    assert_eq!(super::pdf_batch_size(2, true), 256);
+    assert_eq!(super::pdf_batch_size(3, true), 512);
+    assert_eq!(super::pdf_batch_size(4, true), 1024);
+    assert_eq!(super::pdf_batch_size(1, false), 1024);
+    assert_eq!(super::pdf_batch_size(2, false), 1024);
+}
+
+#[test]
+fn collect_chunked_pages_continues_past_output_cap_and_clamps_real_page_count() {
+    // 1. Multi-chunk split (simulating the engine's 16 MiB output cap mid-batch).
+    let mut calls = Vec::new();
+    let (pages, count) = super::collect_chunked_pages(&[1, 2, 3, 4, 5], |chunk| {
+        calls.push(chunk.to_vec());
+        let batch: Vec<_> = chunk
+            .iter()
+            .take(2)
+            .map(|&p| {
+                (
+                    p,
+                    PageText::Text {
+                        text: format!("p{p}"),
+                        incomplete: false,
+                    },
+                )
+            })
+            .collect();
+        Ok((batch, Some(5)))
+    })
+    .unwrap();
+    assert_eq!(calls, vec![vec![1, 2, 3, 4, 5], vec![3, 4, 5], vec![5]]);
+    assert_eq!(count, Some(5));
+    assert_eq!(pages.len(), 5);
+    for p in 1..=5 {
+        assert_eq!(
+            pages[&p],
+            PageText::Text {
+                text: format!("p{p}"),
+                incomplete: false,
+            }
+        );
+    }
+
+    // 2. Clamping when requested pages exceed the document's actual page count.
+    let mut clamp_calls = 0usize;
+    let (clamped, real_count) = super::collect_chunked_pages(&[1, 2, 3, 4], |chunk| {
+        clamp_calls += 1;
+        let batch: Vec<_> = chunk
+            .iter()
+            .copied()
+            .filter(|&p| p <= 2)
+            .map(|p| {
+                (
+                    p,
+                    PageText::Text {
+                        text: format!("p{p}"),
+                        incomplete: false,
+                    },
+                )
+            })
+            .collect();
+        Ok((batch, Some(2)))
+    })
+    .unwrap();
+    assert_eq!(clamp_calls, 1);
+    assert_eq!(real_count, Some(2));
+    assert_eq!(clamped.len(), 2);
+}
+
+#[test]
+fn write_record_and_pdf_line_match_expected_format_and_ignore_structure() {
+    let mut buf = Vec::new();
+    let sample = PageText::Text {
+        text: "alpha".into(),
+        incomplete: false,
+    };
+    super::write_record(&mut buf, 7, &sample).unwrap();
+    let mut expected = Vec::new();
+    expected.extend_from_slice(&7u32.to_le_bytes());
+    expected.extend_from_slice(&0u32.to_le_bytes());
+    expected.extend_from_slice(&5u32.to_le_bytes());
+    expected.extend_from_slice(b"alpha");
+    assert_eq!(buf, expected);
+
+    let line_null = br#"[{"pageNumber":3,"view":[0,0,600,800]},{"content":{"items":[{"str":"hello","transform":[12,0,0,12,10,700],"width":30,"height":12,"hasEOL":true}],"styles":{}}},null]"#;
+    let line_struct = br#"[{"pageNumber":3,"view":[0,0,600,800]},{"content":{"items":[{"str":"hello","transform":[12,0,0,12,10,700],"width":30,"height":12,"hasEOL":true}],"styles":{}}},{"role":"Document","children":[{"role":"P","mcids":[0,1,2]}]}]"#;
+    assert_eq!(
+        super::pdf_line(line_null).unwrap(),
+        super::pdf_line(line_struct).unwrap()
+    );
+}
+
+#[test]
+fn ocr_visibility_filtering_keeps_only_pure_uncropped_evb_ocr_pages() {
+    let raw = serde_json::json!([
+        {
+            "pageNumber": 1,
+            "evbOcrLayer": true,
+            "paintedText": false,
+            "hiddenText": false,
+            "uncertain": null,
+            "unsupported": null,
+            "evbOcrLines": [{"text": "pure ocr"}]
+        },
+        {
+            "pageNumber": 2,
+            "evbOcrLayer": true,
+            "paintedText": true,
+            "hiddenText": false,
+            "uncertain": null,
+            "unsupported": null,
+            "evbOcrLines": [{"text": "mixed"}]
+        },
+        {
+            "pageNumber": 3,
+            "evbOcrLayer": false,
+            "paintedText": true,
+            "hiddenText": false,
+            "uncertain": null,
+            "unsupported": null,
+            "evbOcrLines": null
+        }
+    ]);
+    let pages: Vec<super::Visibility> = serde_json::from_value(raw).unwrap();
+    assert_eq!(
+        pages[0]
+            .pure_lines()
+            .map(|l| l.iter().map(|x| x.text.as_str()).collect::<Vec<_>>()),
+        Some(vec!["pure ocr"])
+    );
+    assert!(pages[1].pure_lines().is_none());
+    assert!(pages[2].pure_lines().is_none());
+}
+
+/// Builds a valid minimal PDF containing pure EVB OCR, plain non-OCR, mixed
+/// EVB+painted, and multi-batch pages for real-engine search parity checks.
+fn build_mixed_ocr_fixture_pdf() -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = Vec::new();
+    let mut add = |body: Vec<u8>| -> usize {
+        objs.push(body);
+        objs.len()
+    };
+    let font_id = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    let pages_placeholder = add(Vec::new());
+    let mut page_ids = Vec::new();
+    let total_pages = 14usize;
+
+    let utf16be_hex = |text: &str| -> String {
+        let mut hex = String::with_capacity(text.len() * 4 + 2);
+        hex.push('<');
+        for unit in text.encode_utf16() {
+            use std::fmt::Write;
+            let _ = write!(hex, "{unit:04X}");
+        }
+        hex.push('>');
+        hex
+    };
+    for p in 1..=total_pages {
+        let contents_spec = if p == 1 {
+            let hex = utf16be_hex("evbocr-alpha provisional-needle");
+            let s = format!(
+                "% EVB_VIEWER_OCR_LAYER_BEGIN\nq\n1 0 0 1 0 0 cm\nBT\n3 Tr\n/F1 12 Tf\n1 0 0 1 10 700 Tm\n{hex} Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER_END\n"
+            );
+            let id = add(format!("<< /Length {} >>\nstream\n{s}endstream", s.len()).into_bytes());
+            format!("{id} 0 R")
+        } else if p == 2 {
+            let s = b"BT /F1 12 Tf 10 700 Td (plain-beta provisional-needle) Tj ET\n";
+            let id = add(format!(
+                "<< /Length {} >>\nstream\n{}endstream",
+                s.len(),
+                std::str::from_utf8(s).unwrap()
+            )
+            .into_bytes());
+            format!("{id} 0 R")
+        } else if p == 3 {
+            let s1 = b"BT /F1 12 Tf 10 700 Td (mixed-gamma) Tj ET\n";
+            let s2 = b"% EVB_VIEWER_OCR_LAYER_BEGIN\nq\n1 0 0 1 0 0 cm\nBT\n3 Tr\n/F1 12 Tf\n1 0 0 1 10 680 Tm\n(mixed-ocr-shadow) Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER_END\n";
+            let id1 = add(format!(
+                "<< /Length {} >>\nstream\n{}endstream",
+                s1.len(),
+                std::str::from_utf8(s1).unwrap()
+            )
+            .into_bytes());
+            let id2 = add(format!(
+                "<< /Length {} >>\nstream\n{}endstream",
+                s2.len(),
+                std::str::from_utf8(s2).unwrap()
+            )
+            .into_bytes());
+            format!("[{id1} 0 R {id2} 0 R]")
+        } else {
+            let text = if p == 4 || p == 12 {
+                format!("page-{p} provisional-needle")
+            } else {
+                format!("page-{p} filler")
+            };
+            let s = format!("BT /F1 12 Tf 10 700 Td ({text}) Tj ET\n");
+            let id = add(format!("<< /Length {} >>\nstream\n{s}endstream", s.len()).into_bytes());
+            format!("{id} 0 R")
+        };
+        let pid = add(format!(
+            "<< /Type /Page /Parent {pages_placeholder} 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {contents_spec} >>"
+        )
+        .into_bytes());
+        page_ids.push(pid);
+    }
+
+    let catalog_id =
+        add(format!("<< /Type /Catalog /Pages {pages_placeholder} 0 R >>").into_bytes());
+    let kids: String = page_ids
+        .iter()
+        .map(|id| format!("{id} 0 R"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    objs[pages_placeholder - 1] =
+        format!("<< /Type /Pages /Kids [{kids}] /Count {total_pages} >>").into_bytes();
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = vec![0usize];
+    for (idx, body) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_offset = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for &off in &offsets[1..] {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root {catalog_id} 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// Verifies `evb-ocr-text-only` equals `with-evb-ocr-text` on pure EVB OCR,
+/// plain non-OCR, and mixed pages, and confirms provisional-then-final ordering.
+/// Run with `EVB_ENGINE_PATH=/path/to/evb-engine cargo test -- --ignored real_engine_search_preserves_ocr_plain_mixed_and_provisional_order`.
+#[test]
+#[ignore = "needs evb-engine via EVB_ENGINE_PATH or next to the test binary"]
+fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
+    use super::{Event, Offset, Query, Request, Search, Source, Worker};
+    use futures::StreamExt;
+    use std::collections::HashMap;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let engine = std::env::var_os("EVB_ENGINE_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::engine::engine_path().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_path = dir.path().join("mixed-ocr-search.pdf");
+    std::fs::write(&pdf_path, build_mixed_ocr_fixture_pdf()).unwrap();
+    let pages: Vec<u32> = (1..=14).collect();
+
+    // 1. Direct payload parity: `evb-ocr-text-only` == `with-evb-ocr-text`.
+    let (events_tx, _events_rx) = futures::channel::mpsc::unbounded();
+    let probe_worker = Worker {
+        source: Source::Pdf {
+            path: pdf_path.clone(),
+            pages: 14,
+        },
+        revision: "text-10:rev:parity".into(),
+        scratch: crate::engine::Scratch::create().unwrap(),
+        index: None,
+        stop: Arc::new(AtomicBool::new(false)),
+        events: events_tx,
+        engine: engine.clone(),
+    };
+    let mut sidecar_a: Option<HashMap<u32, bool>> = None;
+    let mut sidecar_b: Option<HashMap<u32, bool>> = None;
+    let fast_subs = probe_worker.ocr_substitutions_with_payload(
+        &pdf_path,
+        &pages,
+        "evb-ocr-text-only",
+        &mut sidecar_a,
+    );
+    let full_subs = probe_worker.ocr_substitutions_with_payload(
+        &pdf_path,
+        &pages,
+        "with-evb-ocr-text",
+        &mut sidecar_b,
+    );
+    assert_eq!(fast_subs, full_subs);
+    assert_eq!(
+        fast_subs.keys().copied().collect::<Vec<_>>(),
+        vec![1],
+        "only uncropped pure EVB OCR page 1 should substitute"
+    );
+    assert_eq!(
+        fast_subs[&1],
+        PageText::Text {
+            text: "evbocr-alpha provisional-needle".into(),
+            incomplete: false,
+        }
+    );
+
+    // 2. End-to-end Search worker: OCR-text hit, plain hit, mixed hit, and provisional->final order.
+    let (requests, inbox) = std::sync::mpsc::channel();
+    let (events, mut receiver) = futures::channel::mpsc::unbounded();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = Worker {
+        source: Source::Pdf {
+            path: pdf_path.clone(),
+            pages: 14,
+        },
+        revision: "text-10:rev:e2e".into(),
+        scratch: crate::engine::Scratch::create().unwrap(),
+        index: None,
+        stop: stop.clone(),
+        events,
+        engine,
+    };
+    std::thread::spawn(move || worker.run(inbox));
+    let search = Search {
+        requests: Some(requests),
+        stop,
+    };
+
+    // First query triggers cold build -> must emit provisional batches before final indexed window.
+    search.query(Request {
+        generation: 1,
+        query: Query {
+            text: "provisional-needle".into(),
+            ..Query::default()
+        },
+        offset: Offset::At(0),
+    });
+    let mut provisional_pages: Vec<Vec<u32>> = Vec::new();
+    let final_window = loop {
+        match futures::executor::block_on(receiver.next()).unwrap() {
+            Event::Progress { .. } => continue,
+            Event::Results {
+                generation,
+                window,
+                provisional: true,
+                ..
+            } => {
+                assert_eq!(generation, 1);
+                provisional_pages.push(window.results.iter().map(|h| h.page_number).collect());
+            }
+            Event::Results {
+                generation,
+                window,
+                provisional: false,
+                ..
+            } => {
+                assert_eq!(generation, 1);
+                break window;
+            }
+            Event::Failed { message, .. } => panic!("search failed: {message}"),
+        }
+    };
+    assert!(
+        !provisional_pages.is_empty(),
+        "cold build must emit provisional results before final indexed results"
+    );
+    assert_eq!(
+        provisional_pages[0],
+        vec![1, 2, 4],
+        "first 8-page batch must yield OCR page 1, plain page 2, and page 4 in order"
+    );
+    assert_eq!(
+        final_window
+            .results
+            .iter()
+            .map(|h| (h.match_index, h.page_number))
+            .collect::<Vec<_>>(),
+        vec![(0, 1), (1, 2), (2, 4), (3, 12)]
+    );
+
+    // Subsequent indexed queries verify pure OCR, plain non-OCR, and mixed EVB+painted hits.
+    for (generation, needle, expected_page) in [
+        (2u64, "evbocr-alpha", 1u32),
+        (3u64, "plain-beta", 2u32),
+        (4u64, "mixed-gamma", 3u32),
+    ] {
+        search.query(Request {
+            generation,
+            query: Query {
+                text: needle.into(),
+                ..Query::default()
+            },
+            offset: Offset::At(0),
+        });
+        let win = loop {
+            match futures::executor::block_on(receiver.next()).unwrap() {
+                Event::Progress { .. } => continue,
+                Event::Results {
+                    generation: g,
+                    window,
+                    provisional: false,
+                    ..
+                } => {
+                    assert_eq!(g, generation);
+                    break window;
+                }
+                Event::Results {
+                    provisional: true, ..
+                } => panic!("indexed query should not emit provisional results"),
+                Event::Failed { message, .. } => panic!("query {needle} failed: {message}"),
+            }
+        };
+        assert_eq!(
+            win.results
+                .iter()
+                .map(|h| h.page_number)
+                .collect::<Vec<_>>(),
+            vec![expected_page],
+            "expected hit for {needle} on page {expected_page}"
+        );
+    }
+}
+
 /// The worker against the real engine next to the test binary:
 /// `M16_PDF=book.pdf M16_QUERY=valve cargo test -- --ignored worker_answers`.
 #[test]

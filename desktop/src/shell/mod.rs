@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod commands;
 pub mod icons;
+mod menus;
 pub mod settings;
 pub mod theme;
 
@@ -67,7 +68,12 @@ pub fn menus(cx: &mut App) {
         ),
     ];
     menus.extend(window);
-    cx.set_menus(menus);
+    if !cx
+        .get_menus()
+        .is_some_and(|current| menus::matches(&current, &menus))
+    {
+        cx.set_menus(menus);
+    }
 }
 
 pub fn fullscreen(window: &Window) -> bool {

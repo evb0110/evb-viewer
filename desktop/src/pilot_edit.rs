@@ -34,16 +34,20 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub mod combine;
 mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
+pub mod optimize;
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
 pub use pages::{Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name};
 mod protected;
 pub use protected::{Secret, Unlock, opens_prepared};
+#[cfg(test)]
+mod combine_process_tests;
 #[cfg(test)]
 mod page_process_tests;
 #[cfg(test)]

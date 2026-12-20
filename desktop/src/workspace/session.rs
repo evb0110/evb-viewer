@@ -489,6 +489,60 @@ pub fn open_prepared(path: PathBuf, cx: &mut App) {
     }
 }
 
+/// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
+/// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
+pub fn open_image(path: PathBuf, cx: &mut App) {
+    let Some(store) = cx.global::<Session>().store.clone() else {
+        show_error("errors.file.open", Some(path), cx);
+        return;
+    };
+    let image = path.clone();
+    let task = cx.background_executor().spawn(async move {
+        let (_scratch, pdf) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
+        let name = crate::pilot_edit::combine::combined_name(std::slice::from_ref(&image));
+        crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &pdf)
+            .map(|edits| (edits, name))
+    });
+    cx.spawn(async move |cx| {
+        let made = task.await;
+        cx.update(|cx| match made {
+            Ok((edits, name)) => {
+                log(
+                    json!({"event": "image-opened", "name": name.file_name().unwrap_or_default().to_string_lossy()}),
+                    cx,
+                );
+                let document = super::document::recovered(name, edits, Default::default(), cx);
+                open_shared(document, cx);
+            }
+            Err(error) => {
+                log(json!({"event": "open-failed", "error": error.code}), cx);
+                show_error("errors.file.open", Some(path), cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// A document the application made opens in a new tab of the window in front, else in a new window.
+fn open_shared(document: Entity<SharedDocument>, cx: &mut App) {
+    match front(cx) {
+        Some(handle) => {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.open_shared(document, window, cx);
+                window.activate_window();
+            });
+        }
+        None => {
+            let options = cx.global::<Session>().options.clone();
+            let seed = Seed::of(crate::viewport::TabSeed {
+                shared: Some(document),
+                ..Default::default()
+            });
+            window::open(options, vec![seed], None, cx);
+        }
+    }
+}
+
 pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.open_error(key, path, cx));
@@ -677,6 +731,11 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         cx.update(|cx| inspected(0, cx));
     }
     match initial {
+        // M18: an image given at start opens as a new PDF of its pages.
+        Some(Err(error)) if error.code == "image" && options.file.is_some() => {
+            let path = options.file.clone().unwrap_or_default();
+            cx.update(|cx| open_image(path, cx));
+        }
         Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, cx)),
         Some(Err(error))
             if restored > 0

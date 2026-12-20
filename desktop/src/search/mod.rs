@@ -17,12 +17,12 @@ use crate::{
     engine::{self, Error, Reply, RunEvent, RunProcess, Scratch},
 };
 use futures::channel::mpsc as channel;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{BufRead, BufReader, Seek, Write},
+    io::{self, BufRead, BufReader, BufWriter, Seek, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -42,10 +42,24 @@ const MAX_TOTAL_TEXT_BYTES: usize = 256 << 20;
 /// `SEARCH_QUERY_MAX_LENGTH` and `SEARCH_REGEX_QUERY_MAX_LENGTH`, in UTF-16.
 const MAX_QUERY: usize = 2048;
 const MAX_REGEX_QUERY: usize = 512;
-/// Electron reads the first eight pages alone so that early matches show.
+/// Electron reads the first eight pages alone so that early matches show,
+/// then ramps batch size to avoid per-subprocess PDF re-open overhead.
 const FIRST_BATCH: usize = 8;
-const BATCH: usize = 256;
+const SECOND_BATCH: usize = 256;
+const MAX_BATCH: usize = 1024;
+const PROGRESS_STRIDE: u32 = 64;
+const RECORD_WRITER_CAPACITY: usize = 64 * 1024;
 const DJVU_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn pdf_batch_size(batch_index: usize, following: bool) -> u32 {
+    match batch_index {
+        0 => FIRST_BATCH as u32,
+        _ if !following => MAX_BATCH as u32,
+        1 | 2 => SECOND_BATCH as u32,
+        3 => (SECOND_BATCH * 2) as u32,
+        _ => MAX_BATCH as u32,
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Query {
@@ -208,19 +222,50 @@ struct Worker {
     engine: PathBuf,
 }
 
-/// The page record `encodePdfSearchPageRecord` writes.
-fn record(page: u32, text: &PageText) -> Vec<u8> {
+/// Writes one `encodePdfSearchPageRecord` frame directly into a buffered writer.
+fn write_record(writer: &mut impl Write, page: u32, text: &PageText) -> io::Result<()> {
     let (flags, bytes): (u32, &[u8]) = match text {
         PageText::Text { text, incomplete } => (if *incomplete { 2 } else { 0 }, text.as_bytes()),
         PageText::Unavailable => (2, b""),
         PageText::OverBudget => (1, b""),
     };
-    let mut out = Vec::with_capacity(12 + bytes.len());
-    out.extend_from_slice(&page.to_le_bytes());
-    out.extend_from_slice(&flags.to_le_bytes());
-    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(bytes);
-    out
+    let mut header = [0u8; 12];
+    header[0..4].copy_from_slice(&page.to_le_bytes());
+    header[4..8].copy_from_slice(&flags.to_le_bytes());
+    header[8..12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(bytes)
+}
+
+/// Extracts `wanted` pages in one or more `search text` chunks so a large batch
+/// that hits the engine's 16 MiB per-job output cap continues cleanly on the
+/// remaining pages rather than truncating the document.
+fn collect_chunked_pages<F>(
+    wanted: &[u32],
+    mut fetch: F,
+) -> Result<(HashMap<u32, PageText>, Option<u32>), Error>
+where
+    F: FnMut(&[u32]) -> Result<(Vec<(u32, PageText)>, Option<u32>), Error>,
+{
+    let mut texts = HashMap::with_capacity(wanted.len());
+    let mut remaining: Vec<u32> = wanted.to_vec();
+    let mut reported_page_count: Option<u32> = None;
+    while !remaining.is_empty() {
+        let (chunk, page_count) = fetch(&remaining)?;
+        if let Some(count) = page_count {
+            reported_page_count = Some(reported_page_count.map_or(count, |prev| prev.min(count)));
+        }
+        let before = texts.len();
+        for (number, text) in chunk {
+            texts.insert(number, text);
+        }
+        if texts.len() == before {
+            break;
+        }
+        let limit = reported_page_count.unwrap_or(u32::MAX);
+        remaining.retain(|page| *page <= limit && !texts.contains_key(page));
+    }
+    Ok((texts, reported_page_count))
 }
 
 /// One OCR visibility entry, for Electron's pure EVB OCR substitution.
@@ -441,13 +486,21 @@ impl Worker {
 
     /// Searches the page records written since the last pass (`pages` op)
     /// and reports the first window so far, until a match past it exists.
-    fn follow(&self, follow: &mut Follow, records: &Path, file: &mut File) -> Result<(), Error> {
+    fn follow(
+        &self,
+        follow: &mut Follow,
+        records: &Path,
+        file: &mut BufWriter<File>,
+    ) -> Result<(), Error> {
         follow.refresh();
-        let committed = file.stream_position()?;
-        if !follow.wanted() || committed <= follow.searched {
+        if !follow.wanted() {
             return Ok(());
         }
         file.flush()?;
+        let committed = file.stream_position()?;
+        if committed <= follow.searched {
+            return Ok(());
+        }
         let remaining = RESULT_LIMIT.saturating_sub(follow.results.len());
         let probing = remaining == 0;
         let result = self.job(
@@ -511,11 +564,12 @@ impl Worker {
 
     fn build(&self, follow: &mut Follow) -> Result<PathBuf, Error> {
         let records = self.scratch.path().join("pages");
-        let mut file = File::options()
+        let raw_file = File::options()
             .create_new(true)
             .read(true)
             .write(true)
             .open(&records)?;
+        let mut file = BufWriter::with_capacity(RECORD_WRITER_CAPACITY, raw_file);
         let page_count = match &self.source {
             Source::Pdf { path, pages } => {
                 self.read_pdf(path, *pages, &mut file, &records, follow)?;
@@ -551,18 +605,21 @@ impl Worker {
         &self,
         path: &Path,
         pages: u32,
-        file: &mut File,
+        file: &mut BufWriter<File>,
         records: &Path,
         follow: &mut Follow,
     ) -> Result<(), Error> {
         let mut total_bytes = 0usize;
         let mut sidecar: Option<HashMap<u32, bool>> = None;
+        let mut effective_pages = pages;
         let mut next = 1u32;
-        let mut first = true;
-        while next <= pages {
-            let size = if first { FIRST_BATCH } else { BATCH } as u32;
-            first = false;
-            let batch: Vec<u32> = (next..=pages.min(next + size - 1)).collect();
+        let mut batch_index = 0usize;
+        while next <= effective_pages {
+            follow.refresh();
+            let size = pdf_batch_size(batch_index, follow.wanted());
+            batch_index += 1;
+            let batch: Vec<u32> =
+                (next..=effective_pages.min(next.saturating_add(size - 1))).collect();
             next = batch.last().unwrap() + 1;
             let mut decoded = self.ocr_substitutions(path, &batch, &mut sidecar);
             let wanted: Vec<u32> = batch
@@ -570,25 +627,41 @@ impl Worker {
                 .copied()
                 .filter(|p| !decoded.contains_key(p))
                 .collect();
-            let mut texts = HashMap::new();
-            if !wanted.is_empty() {
-                let result = self.job(
-                    &[path],
-                    json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search",
-                        "pages": wanted}}),
-                    &mut |_, _| {},
-                )?;
-                let output = result
-                    .output
-                    .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
-                for line in BufReader::new(File::open(&output)?).split(b'\n') {
-                    let (number, text) = pdf_line(&line?)?;
-                    texts.insert(number, text);
+            let mut texts = if wanted.is_empty() {
+                HashMap::new()
+            } else {
+                let (extracted, reported_count) = collect_chunked_pages(&wanted, |chunk_pages| {
+                    let result = self.job(
+                        &[path],
+                        json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search",
+                            "pages": chunk_pages}}),
+                        &mut |_, _| {},
+                    )?;
+                    let page_count = result.report["value"]
+                        .as_u64()
+                        .and_then(|value| u32::try_from(value).ok());
+                    let output = result
+                        .output
+                        .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
+                    let mut parsed = Vec::with_capacity(chunk_pages.len());
+                    for line in BufReader::new(File::open(&output)?).split(b'\n') {
+                        parsed.push(pdf_line(&line?)?);
+                    }
+                    fs::remove_file(output)?;
+                    Ok((parsed, page_count))
+                })?;
+                if let Some(count) = reported_count {
+                    effective_pages = effective_pages.min(count);
                 }
-                fs::remove_file(output)?;
-            }
+                extracted
+            };
+            let mut last_reported = 0u32;
+            let batch_last = *batch.last().unwrap();
             for page in batch {
                 let Some(text) = decoded.remove(&page).or_else(|| texts.remove(&page)) else {
+                    if last_reported > 0 {
+                        self.progress(last_reported, pages);
+                    }
                     // The engine stops at the document's real page count.
                     return Ok(());
                 };
@@ -603,8 +676,14 @@ impl Worker {
                 if let PageText::Text { text, .. } = &text {
                     total_bytes += text.len();
                 }
-                file.write_all(&record(page, &text))?;
-                self.progress(page, pages);
+                write_record(file, page, &text)?;
+                let at_stride = page % PROGRESS_STRIDE == 0 || page == batch_last;
+                if at_stride || text == PageText::OverBudget {
+                    self.progress(page, pages);
+                    last_reported = 0;
+                } else {
+                    last_reported = page;
+                }
                 if text == PageText::OverBudget {
                     return Ok(());
                 }
@@ -622,17 +701,27 @@ impl Worker {
         pages: &[u32],
         sidecar: &mut Option<HashMap<u32, bool>>,
     ) -> HashMap<u32, PageText> {
+        self.ocr_substitutions_with_payload(path, pages, "evb-ocr-text-only", sidecar)
+    }
+
+    fn ocr_substitutions_with_payload(
+        &self,
+        path: &Path,
+        pages: &[u32],
+        payload: &str,
+        sidecar: &mut Option<HashMap<u32, bool>>,
+    ) -> HashMap<u32, PageText> {
         let mut decoded = HashMap::new();
-        let Ok(result) = self.job(
+        let Ok(mut result) = self.job(
             &[path],
             json!({"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
-                "afterPage": 0, "pages": pages, "payload": "with-evb-ocr-text"}}),
+                "afterPage": 0, "pages": pages, "payload": payload}}),
             &mut |_, _| {},
         ) else {
             return decoded;
         };
         let Ok(visibility) =
-            serde_json::from_value::<Vec<Visibility>>(result.report["data"]["pages"].clone())
+            serde_json::from_value::<Vec<Visibility>>(result.report["data"]["pages"].take())
         else {
             return decoded;
         };
@@ -699,7 +788,7 @@ impl Worker {
         &self,
         path: &Path,
         revision: &str,
-        file: &mut File,
+        file: &mut BufWriter<File>,
         records: &Path,
         follow: &mut Follow,
     ) -> Result<(), Error> {
@@ -721,13 +810,14 @@ impl Worker {
                 } => djvu_page(&data["value"]),
                 _ => String::new(),
             };
-            file.write_all(&record(
+            write_record(
+                file,
                 page,
                 &PageText::Text {
                     text,
                     incomplete: false,
                 },
-            ))?;
+            )?;
             self.progress(page, total);
             if (page as usize).is_multiple_of(FIRST_BATCH) || page == total {
                 self.follow(follow, records, file)?;
@@ -773,7 +863,7 @@ pub(crate) fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
         content: Option<Content>,
         error: Option<String>,
     }
-    let (geometry, text, _): (Geometry, Text, Value) =
+    let (geometry, text, _): (Geometry, Text, IgnoredAny) =
         serde_json::from_slice(line).map_err(|error| Error::new("protocol", error))?;
     if let Some(error) = text.error {
         return Err(Error::new("text", error));

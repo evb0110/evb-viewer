@@ -63,6 +63,8 @@ pub enum Action {
     ResetOpeningPage,
     /// Rebuilds the PDF's structure, validates it and saves it to its file (M18).
     RepairAndSave,
+    /// Combine Files to PDF (M18): files and images into one new PDF.
+    CombineFiles,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
     NextTab,
@@ -212,6 +214,7 @@ impl Action {
             Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", ""),
             Self::ResetOpeningPage => ("reset-opening-page", "pageOps.resetOpeningPage", ""),
             Self::RepairAndSave => ("repair-and-save", "menu.repairAndSave", ""),
+            Self::CombineFiles => ("combine-files", "menu.combineFiles", ""),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
             Self::NextTab => ("next-tab", "menu.newTab", ""),
             Self::PreviousTab => ("previous-tab", "menu.newTab", ""),
@@ -370,6 +373,10 @@ impl Action {
             ResetOpeningPage => (focus.pdf, editing && matches!(focus.opening, Some(Some(_)))),
             // Unlike Save it runs on a clean document too (`canRepairSave`).
             RepairAndSave => (focus.pdf, editing && !focus.saving),
+            // M18: neither needs a document open, as BASE's Combine page.
+            CombineFiles => (true, true),
+            // A14: the copy is made from the saved bytes, after a Save of any edits.
+            Reader(OptimizePdfForInteraction) => (focus.pdf, editing && !focus.saving),
             Reader(NavigateBack) => (open, focus.back && !focus.composing),
             Reader(NavigateForward) => (open, focus.forward && !focus.composing),
             Reader(ToggleSidebar) => (open, true),
