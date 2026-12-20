@@ -54,6 +54,7 @@ mod profile_inspect;
 #[cfg(test)]
 #[path = "../tests/roundtrip/adapter.rs"]
 mod roundtrip;
+mod scan;
 mod search;
 pub mod selection;
 mod session;

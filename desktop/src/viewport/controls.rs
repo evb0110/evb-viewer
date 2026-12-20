@@ -187,6 +187,7 @@ impl Viewer {
             redo: edits.is_some_and(PilotEdit::can_redo),
             composing: self.editor.composing() || self.review_typing(window, cx),
             review: self.review_open(),
+            scan: self.scan_open(),
             exporting: self.exporting(),
             opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
             here: self.page.saturating_sub(1) as u32,
@@ -511,6 +512,7 @@ impl Viewer {
             Reader(ToggleSidebar) => self.toggle_sidebar(window, cx),
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
+            Reader(ScanCleanup) => self.toggle_scan(window, cx),
             Reader(ExportDocx) => self.export_docx(cx),
             Reader(Crop) => {
                 let dialog = crop::CropDialog::new(self.page_targets(), self.page, self.pages());
@@ -594,7 +596,10 @@ impl Viewer {
                         Quit,
                     ])
                     .filter(|item| item.state(focus).enabled)
-                    .collect();
+                    .collect::<Vec<_>>();
+                // The list's order, for lanes that walk it with the keyboard.
+                self.record(serde_json::json!({"event": "commands",
+                    "actions": actions.iter().map(|action| action.descriptor().0).collect::<Vec<_>>()}));
                 self.show_panel(Panel::Commands { actions, target }, window, cx);
             }
             Close => cx.emit(super::TabEvent::CloseRequested),

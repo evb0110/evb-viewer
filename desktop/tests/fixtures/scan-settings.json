@@ -1,0 +1,245 @@
+[
+  {
+    "name": "defaults",
+    "settings": {
+      "preserveOriginalQuality": false,
+      "layoutMode": "auto",
+      "outputMode": "auto",
+      "binarization": "auto",
+      "normalizeIllumination": true,
+      "thickness": 0,
+      "crop": true,
+      "matchPageSize": true,
+      "pageAlignment": "ink",
+      "marginsMm": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "despeckleLevel": "normal",
+      "autoDewarp": false,
+      "readingOrder": "ltr",
+      "skipBlankPages": false,
+      "pageOverrides": {}
+    },
+    "sameDetection": true,
+    "sameCalibration": true
+  },
+  {
+    "name": "wolf",
+    "settings": {
+      "preserveOriginalQuality": false,
+      "layoutMode": "auto",
+      "outputMode": "auto",
+      "binarization": "wolf",
+      "normalizeIllumination": true,
+      "thickness": 0,
+      "crop": true,
+      "matchPageSize": true,
+      "pageAlignment": "ink",
+      "marginsMm": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "despeckleLevel": "normal",
+      "autoDewarp": false,
+      "readingOrder": "ltr",
+      "skipBlankPages": false,
+      "pageOverrides": {}
+    },
+    "sameDetection": true,
+    "sameCalibration": true
+  },
+  {
+    "name": "sauvola-bw",
+    "settings": {
+      "preserveOriginalQuality": false,
+      "layoutMode": "auto",
+      "outputMode": "bw",
+      "binarization": "sauvola",
+      "normalizeIllumination": true,
+      "thickness": 0,
+      "crop": true,
+      "matchPageSize": true,
+      "pageAlignment": "ink",
+      "marginsMm": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "despeckleLevel": "normal",
+      "autoDewarp": false,
+      "readingOrder": "ltr",
+      "skipBlankPages": false,
+      "pageOverrides": {}
+    },
+    "sameDetection": true,
+    "sameCalibration": true
+  },
+  {
+    "name": "mixed",
+    "settings": {
+      "preserveOriginalQuality": false,
+      "layoutMode": "auto",
+      "outputMode": "mixed",
+      "binarization": "auto",
+      "normalizeIllumination": true,
+      "thickness": 0,
+      "crop": true,
+      "matchPageSize": true,
+      "pageAlignment": "ink",
+      "marginsMm": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "despeckleLevel": "normal",
+      "autoDewarp": false,
+      "readingOrder": "ltr",
+      "skipBlankPages": false,
+      "pageOverrides": {}
+    },
+    "sameDetection": true,
+    "sameCalibration": true
+  },
+  {
+    "name": "manual-crop",
+    "settings": {
+      "preserveOriginalQuality": false,
+      "layoutMode": "auto",
+      "outputMode": "auto",
+      "binarization": "auto",
+      "normalizeIllumination": true,
+      "thickness": 0,
+      "crop": true,
+      "matchPageSize": true,
+      "pageAlignment": "ink",
+      "marginsMm": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "despeckleLevel": "normal",
+      "autoDewarp": false,
+      "readingOrder": "ltr",
+      "skipBlankPages": false,
+      "pageOverrides": {
+        "2": {
+          "rotationDegrees": 0,
+          "layoutOverride": "auto",
+          "excluded": false,
+          "manualSplit": null,
+          "manualContentBoxes": {
+            "full": {
+              "xNormalized": 0.1,
+              "yNormalized": 0.125,
+              "widthNormalized": 0.75,
+              "heightNormalized": 0.5,
+              "rotationDegrees": 0
+            }
+          }
+        }
+      }
+    },
+    "sameDetection": true,
+    "sameCalibration": false
+  },
+  {
+    "name": "turned-spread",
+    "settings": {
+      "preserveOriginalQuality": false,
+      "layoutMode": "auto",
+      "outputMode": "auto",
+      "binarization": "auto",
+      "normalizeIllumination": true,
+      "thickness": 0,
+      "crop": true,
+      "matchPageSize": true,
+      "pageAlignment": "ink",
+      "marginsMm": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "despeckleLevel": "normal",
+      "autoDewarp": false,
+      "readingOrder": "ltr",
+      "skipBlankPages": false,
+      "pageOverrides": {
+        "3": {
+          "rotationDegrees": 90,
+          "layoutOverride": "spread",
+          "excluded": false,
+          "manualSplit": {
+            "xNormalized": 0.5,
+            "rotationDegrees": 90
+          },
+          "outputModeOverride": "grayscale"
+        }
+      }
+    },
+    "sameDetection": false,
+    "sameCalibration": true
+  },
+  {
+    "name": "redundant-page",
+    "settings": {
+      "preserveOriginalQuality": false,
+      "layoutMode": "auto",
+      "outputMode": "auto",
+      "binarization": "auto",
+      "normalizeIllumination": true,
+      "thickness": 0,
+      "crop": true,
+      "matchPageSize": true,
+      "pageAlignment": "ink",
+      "marginsMm": {
+        "leftMm": 5,
+        "topMm": 5,
+        "rightMm": 5,
+        "bottomMm": 5
+      },
+      "despeckleLevel": "normal",
+      "autoDewarp": false,
+      "readingOrder": "ltr",
+      "skipBlankPages": false,
+      "pageOverrides": {}
+    },
+    "sameDetection": true,
+    "sameCalibration": true
+  },
+  {
+    "name": "document",
+    "settings": {
+      "preserveOriginalQuality": true,
+      "layoutMode": "force-two-page",
+      "outputMode": "auto",
+      "binarization": "auto",
+      "normalizeIllumination": true,
+      "thickness": -2,
+      "crop": true,
+      "matchPageSize": false,
+      "pageAlignment": "center",
+      "marginsMm": {
+        "leftMm": 8,
+        "topMm": 8,
+        "rightMm": 8,
+        "bottomMm": 8
+      },
+      "despeckleLevel": "aggressive",
+      "autoDewarp": false,
+      "readingOrder": "rtl",
+      "skipBlankPages": true,
+      "pageOverrides": {}
+    },
+    "sameDetection": false,
+    "sameCalibration": false
+  }
+]

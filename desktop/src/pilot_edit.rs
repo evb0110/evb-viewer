@@ -37,7 +37,7 @@ use std::{
 pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
-pub use ocr::Adopted;
+pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
 pub use pages::{Margins, PageOp, Paged, PagesDone, extract_name};

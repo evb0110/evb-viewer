@@ -20,13 +20,12 @@ use super::{
 };
 use crate::{
     engine,
-    jobs::{self, JobId, Report, Spec, Supervisor},
+    jobs::{self, Spec, Supervisor},
     store::drill,
 };
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
     thread,
 };
 
@@ -161,15 +160,13 @@ pub struct Request {
 #[derive(Clone)]
 pub struct Handle {
     cancel: Cancel,
-    job: Arc<Mutex<Option<(Supervisor, JobId)>>>,
+    job: jobs::Stop,
 }
 
 impl Handle {
     pub fn cancel(&self) {
         self.cancel.cancel();
-        if let Some((supervisor, job)) = &*self.job.lock().unwrap() {
-            supervisor.cancel(*job);
-        }
+        self.job.stop();
     }
 
     pub fn cancelled(&self) -> bool {
@@ -233,7 +230,7 @@ pub fn start(
 ) -> Handle {
     let handle = Handle {
         cancel: Cancel::default(),
-        job: Arc::new(Mutex::new(None)),
+        job: jobs::Stop::default(),
     };
     let run = handle.clone();
     thread::spawn(move || {
@@ -273,28 +270,7 @@ fn engine_run(
     spec: Spec,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
-    let (tx, rx) = mpsc::channel();
-    let id = supervisor.submit(spec, tx).map_err(Some)?;
-    *handle.job.lock().unwrap() = Some((supervisor.clone(), id));
-    // A stop that came while the job was being admitted.
-    if handle.cancelled() {
-        supervisor.cancel(id);
-    }
-    let result = loop {
-        let Ok(update) = rx.recv() else {
-            break Err(None);
-        };
-        match update.report {
-            Report::Started { .. } => {}
-            Report::Progress { completed, total } => progress(completed, total),
-            Report::Completed { output, report } => break Ok((output, report)),
-            Report::Failed { error, .. } => break Err(Some(error)),
-            Report::Cancelled => break Err(None),
-        }
-    };
-    *handle.job.lock().unwrap() = None;
-    supervisor.forget(id);
-    result
+    supervisor.run(spec, &handle.job, progress)
 }
 
 fn recognize(
