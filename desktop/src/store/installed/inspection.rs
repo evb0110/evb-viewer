@@ -1,7 +1,7 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
 //! append, retire an orphan, or settle an interrupted publication.
 use crate::{
-    pilot_edit::PilotEdit,
+    pilot_edit::recovery,
     store::{
         fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, PendingPublish},
@@ -156,7 +156,12 @@ fn document(dir: &Path) -> io::Result<()> {
                 return Err(fsio::invalid("draft source has changed"));
             }
         }
-        PilotEdit::decode_drafts(&drafts, current.map_or(1, |r| r.id), "unclaimed")
+        let view = current.map(|revision| dir.join(&revision.file));
+        let view = view
+            .as_deref()
+            .or(destination)
+            .ok_or_else(|| fsio::invalid("draft has no working copy"))?;
+        recovery::decode(&drafts, dir, &manifest, "unclaimed", recovery::pages(view))
             .map_err(fsio::invalid)?;
     }
     Ok(())

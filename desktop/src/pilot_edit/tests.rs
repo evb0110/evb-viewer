@@ -119,9 +119,10 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     drop(directory);
     let directory = DocumentDirectory::open(&store, "work").unwrap();
     let (mut recovered, drafts) =
-        PilotEdit::recover(source.clone(), &store, directory, "tab").unwrap();
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
     assert!(recovered.dirty());
-    assert!(recovered.drafts(&drafts).is_none());
+    assert!(drafts.is_empty());
+    assert!(!recovered.history.dirty());
     assert_eq!(fs::read(&source).unwrap(), original);
     assert_eq!(recovered.save(None, "").unwrap(), Saved::Done);
     assert_eq!(
@@ -141,8 +142,10 @@ fn a_cancelled_draft_worker_does_not_reopen_a_retired_document() {
     let pending = Arc::downgrade(&permit);
     drop(permit);
     edits.retire(true).unwrap();
-    edits
-        .store_drafts("", Some(json!({"old": true})), &pending)
-        .unwrap();
+    let notes = NoteDrafts::from([(
+        "tab".to_owned(),
+        NoteDraft::new(0, page(), [30., 90., 110., 100.], 14.).unwrap(),
+    )]);
+    edits.store_drafts("", &notes, &pending).unwrap();
     assert!(edits.directory_id().is_none());
 }

@@ -20,7 +20,7 @@ use crate::{
     },
 };
 use base64::Engine as _;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,6 +33,7 @@ use std::{
 };
 
 mod geometry;
+pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
 
@@ -54,18 +55,26 @@ fn now() -> i64 {
 fn mutation(entity: &Entity) -> Value {
     let name = &entity.identity.id;
     let page_index = entity.page_index;
-    let created = &entity.fields["createdAt"];
+    let created = entity.fields.get("createdAt");
+    let modified = entity
+        .fields
+        .get("modifiedAt")
+        .filter(|v| !v.is_null())
+        .or(created);
     let field = |key: &str| entity.fields.get(key).cloned().unwrap_or(Value::Null);
     match entity.kind {
         Kind::TextMarkup => json!({
             "source": "editor", "appAnnotationId": name, "subtype": "Highlight",
-            "pageIndex": page_index, "markerRect": field("bounds"), "markupGeometry": field("lines"),
-            "color": "#ffdf40", "opacity": 0.5, "createdAt": created, "modifiedAt": created
+            "contents": field("contents"), "pageIndex": page_index, "markerRect": field("bounds"), "markupGeometry": field("lines"),
+            "color": entity.fields.get("color").cloned().unwrap_or(json!("#ffdf40")),
+            "opacity": entity.fields.get("opacity").cloned().unwrap_or(json!(0.5)),
+            "author": entity.author, "createdAt": created, "modifiedAt": modified
         }),
         _ => json!({
             "stableKey": name, "pageIndex": page_index, "text": field("text"), "rect": field("rect"),
-            "rotation": 0, "fontSize": field("fontSize"), "color": [17, 24, 39],
-            "createdAt": created, "modifiedAt": created
+            "rotation": entity.fields.get("rotation").and_then(Value::as_u64).unwrap_or(0), "fontSize": field("fontSize"),
+            "color": recovery::rgb(entity.fields.get("color")).unwrap_or([17, 24, 39]),
+            "author": entity.author, "createdAt": created, "modifiedAt": modified
         }),
     }
 }
@@ -197,11 +206,40 @@ pub struct SaveDone {
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NoteDraft {
-    pub page: usize,
-    pub rect: [f64; 4],
+    // The entity is only a proposal until the user accepts the field.
+    // Its identity and appearance survive typing, transfer and recovery.
+    base: Arc<Entity>,
+    generation: u64,
     pub text: String,
+}
+
+impl NoteDraft {
+    pub fn new(
+        page_index: u32,
+        page: PageBox,
+        rect: [f64; 4],
+        font_size: f64,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            base: Arc::new(entity(
+                Kind::TextBox,
+                page_index,
+                json!({
+                    "text": "", "rect": rect, "fontSize": font_size,
+                    "markerRect": geometry::Rect::from_pdf(page, rect)?,
+                    "color": "#111827", "rotation": 0,
+                }),
+            )),
+            generation: 0,
+            text: String::new(),
+        })
+    }
+
+    pub fn page(&self) -> usize {
+        self.base.page_index as usize + 1
+    }
 }
 
 /// Compositions belong to the stable tab, including through a transfer.
@@ -256,48 +294,31 @@ impl PilotEdit {
         store: &Store,
         directory: DocumentDirectory,
         tab: &str,
+        page: impl Fn(u32) -> Option<PageBox>,
     ) -> Result<(Self, NoteDrafts), String> {
-        let drafts = directory.state().drafts;
-        let revision = directory.snapshot().current.as_ref().map_or(1, |r| r.id);
         let mut edits = Self::new(source, Some(store.clone()));
         edits.unpublished = directory.snapshot().needs_publication();
-        *edits.document.directory.lock().unwrap() = Some(directory);
-        let Some(drafts) = drafts else {
-            return Ok((edits, NoteDrafts::new()));
-        };
-        let (entities, notes) = Self::decode_drafts(&drafts, revision, tab)?;
-        edits.history.recover(entities);
-        Ok((edits, notes))
-    }
-
-    pub(crate) fn decode_drafts(
-        drafts: &Value,
-        revision: u64,
-        tab: &str,
-    ) -> Result<(Vec<Entity>, NoteDrafts), String> {
-        let envelope = &drafts["annotationRecovery"];
-        let payload = &envelope["payload"];
-        let expected = revision.to_string();
-        if envelope["workingByteRevision"] != "native"
-            && envelope["workingByteRevision"].as_str() != Some(expected.as_str())
-        {
-            return Err("Drafts belong to a different working revision".to_owned());
-        }
-        if payload["native"] != 1 {
-            return Err("Unsupported annotation recovery data".to_owned());
-        }
-        let entities = serde_json::from_value(payload["entities"].clone())
-            .map_err(|error| error.to_string())?;
         let mut notes = NoteDrafts::new();
-        if let Some(value) = payload.get("noteDrafts") {
-            notes = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-        } else if !payload["noteDraft"].is_null() {
-            // The first native drafts predate linked views.
-            let note = serde_json::from_value(payload["noteDraft"].clone())
-                .map_err(|error| error.to_string())?;
-            notes.insert(tab.to_owned(), note);
+        if let Some(drafts) = directory.state().drafts {
+            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
+                && drafts["annotationRecovery"]["payload"]["native"] == 1
+            {
+                recovery::legacy(&drafts, tab, &page)?
+            } else {
+                recovery::decode(
+                    &drafts,
+                    &directory.path(""),
+                    directory.snapshot(),
+                    tab,
+                    &page,
+                )?
+            };
+            edits.generation = recovered.generation;
+            edits.history.recover(recovered.entities);
+            notes = recovered.notes;
         }
-        Ok((entities, notes))
+        *edits.document.directory.lock().unwrap() = Some(directory);
+        Ok((edits, notes))
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
@@ -375,28 +396,19 @@ impl PilotEdit {
         quads: &[[f64; 8]],
     ) -> Result<(), Error> {
         let (bounds, lines) = geometry::markers(page, quads)?;
-        let fields =
-            json!({ "subtype": "Highlight", "bounds": bounds, "lines": lines, "quads": quads });
+        let fields = json!({ "subtype": "Highlight", "bounds": bounds, "lines": lines, "quads": quads,
+                "contents": "", "color": "#ffdf40", "opacity": 0.5 });
         self.push(entity(Kind::TextMarkup, page_index, fields))
     }
 
     /// Checks a committed field value, never preedit, against the engine's font shaper; runs the engine,
     /// so call it on a worker. Rect is [left, bottom, right, top] in PDF user space.
-    pub fn prepare_note(
-        page_index: u32,
-        page: PageBox,
-        rect: [f64; 4],
-        font_size: f64,
-        draft: &str,
-    ) -> Result<PreparedNote, Error> {
-        if draft.trim().is_empty() {
+    pub fn prepare_note(draft: NoteDraft, page: PageBox) -> Result<PreparedNote, Error> {
+        if draft.text.trim().is_empty() {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
-        let note = entity(
-            Kind::TextBox,
-            page_index,
-            json!({ "text": draft, "rect": rect, "fontSize": font_size }),
-        );
+        let mut note = Arc::unwrap_or_clone(draft.base);
+        note.fields.insert("text".into(), draft.text.into());
         let (appearance, bytes) = preview(&note, page)?;
         Ok(PreparedNote {
             entity: note,
@@ -424,7 +436,9 @@ impl PilotEdit {
         draft: &str,
     ) -> Result<Vec<u8>, Error> {
         self.admit_kind(Kind::TextBox)?;
-        let note = Self::prepare_note(page_index, page, rect, font_size, draft)?;
+        let mut proposal = NoteDraft::new(page_index, page, rect, font_size)?;
+        proposal.text = draft.into();
+        let note = Self::prepare_note(proposal, page)?;
         let bytes = note.bytes.clone();
         self.accept_note(note)?;
         Ok(bytes)
@@ -591,34 +605,12 @@ impl PilotEdit {
         })
     }
 
-    /// What a crash checkpoint keeps of this document: the annotations that differ from the saved file,
-    /// and the note being written. `None` when nothing is unsaved.
-    pub fn drafts(&self, notes: &NoteDrafts) -> Option<Value> {
-        let entities: Vec<&Entity> = self
-            .history
-            .annotations()
-            .list()
-            .filter(|entity| entity.is_dirty() || entity.deleted)
-            .collect();
-        if !self.history.dirty() && notes.is_empty() {
-            return None;
-        }
-        Some(json!({"annotationRecovery": {
-            "artifactId": format!("native-{}", self.generation),
-            "documentInstanceId": self.directory_id().unwrap_or_default(),
-            "workingCopyRef": null,
-            "workingByteRevision": "native",
-            "annotationMutationGeneration": self.generation,
-            "payload": {"native": 1, "entities": entities, "noteDrafts": notes},
-        }}))
-    }
-
-    /// Stores `drafts` in the document's directory, creating it for the first unsaved edit; `None` clears
-    /// them. Opening a file leaves nothing in the profile; editing it does, as in the old app.
+    /// Bind the snapshot to the directory and its byte revision under the Save
+    /// lock, including the very first edit, when the directory does not exist yet.
     pub fn store_drafts(
         &self,
         revision: &str,
-        drafts: Option<Value>,
+        notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> Result<(), Error> {
         let mut slot = self.document.directory.lock().unwrap();
@@ -627,7 +619,8 @@ impl PilotEdit {
         if permit.strong_count() == 0 {
             return Ok(());
         }
-        if slot.is_none() && drafts.is_none() {
+        let pending = self.history.dirty() || !notes.is_empty();
+        if slot.is_none() && !pending {
             return Ok(());
         }
         let document = ensure_directory(
@@ -636,10 +629,17 @@ impl PilotEdit {
             &self.source,
             revision,
         )?;
-        if document.state().drafts.is_none() && drafts.is_none() {
+        if document.snapshot().drafts.is_none() && !pending {
             return Ok(());
         }
-        let expected = document.state().current.map(|current| current.id);
+        let expected = document
+            .snapshot()
+            .current
+            .as_ref()
+            .map(|current| current.id);
+        let drafts = pending
+            .then(|| recovery::encode(self, notes, document.id(), expected.unwrap_or(1)))
+            .transpose()?;
         match document
             .set_drafts(expected, drafts, DraftGuard::default())
             .map_err(store_error)?

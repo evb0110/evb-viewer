@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     engine::Error,
-    pilot_edit::PilotEdit,
+    pilot_edit::{PilotEdit, recovery},
     store::{Store, directory::DocumentDirectory},
     viewport::{Opened, Options},
 };
@@ -577,18 +577,7 @@ struct Restore {
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    let found = checkpoints.read_all()?;
-    let named: BTreeSet<String> = found
-        .iter()
-        .filter_map(|(_, read)| read.as_ref().ok()?.as_ref())
-        .flat_map(|stored| stored.directories.values().cloned())
-        .collect();
-    let unshown = checkpoints.unshown(&named);
-    let claim = checkpoint::plan(
-        found,
-        &|dir| checkpoint::holds_unsaved_work(root, dir),
-        unshown,
-    );
+    let claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
     for stored in &claim.windows {
         for tab in &stored.workspace.tabs {
@@ -612,8 +601,11 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .map(PathBuf::from)
                         .or_else(|| tab.source_ref.clone().map(PathBuf::from))
                         .ok_or("no destination")?;
+                    let lease = document.lease_current();
+                    let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
+                    let page = recovery::pages(view);
                     let (mut edits, mut notes) =
-                        PilotEdit::recover(source.clone(), store, document, &tab.tab_id)?;
+                        PilotEdit::recover(source.clone(), store, document, &tab.tab_id, &page)?;
                     // An orphan directory may have been offered under a fresh tab id.
                     let owners = claim
                         .windows
@@ -626,31 +618,10 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         let (_, draft) = notes.pop_first().unwrap();
                         notes.insert(tab.tab_id.clone(), draft);
                     }
-                    let view = edits
-                        .working()
-                        .map_or(source.clone(), |lease| lease.path.clone());
-                    let sizes = crate::engine::read_page_sizes(&view).ok();
-                    if notes.values().any(|draft| {
-                        draft.page == 0
-                            || sizes
-                                .as_ref()
-                                .is_none_or(|pages| draft.page > pages.pages.len())
-                    }) {
-                        return Err("Cannot locate the draft in the recovered document".into());
+                    if notes.keys().any(|id| !owners.contains(&id)) {
+                        return Err("Cannot locate a tab owning an open note".into());
                     }
-                    edits.regenerate_previews(|index| {
-                        let page = sizes.as_ref()?.pages.get(index as usize)?;
-                        Some(crate::layout::PageBox {
-                            view_box: [
-                                page.x_points,
-                                page.y_points,
-                                page.x_points + page.width_points,
-                                page.y_points + page.height_points,
-                            ],
-                            rotation: crate::layout::quarter(page.rotation),
-                            user_unit: page.user_unit,
-                        })
-                    });
+                    edits.regenerate_previews(page);
                     Ok(Recovered {
                         edits,
                         notes,
