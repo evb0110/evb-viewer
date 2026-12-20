@@ -222,8 +222,10 @@ impl Viewer {
         viewer
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+    pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+        self.editor
+            .draft_focus(cx)
+            .unwrap_or_else(|| self.focus.clone())
     }
 
     pub fn shared(&self) -> Option<&Entity<SharedDocument>> {
@@ -233,6 +235,21 @@ impl Viewer {
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
     pub fn owner(&self) -> Option<&Entity<SharedDocument>> {
         self.tab.shared.as_ref()
+    }
+
+    pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {
+        if let Some(shared) = self.owner() {
+            return shared.read(cx).shows(grant);
+        }
+        !self.tab.settled
+            && self
+                .tab
+                .restoring
+                .as_ref()
+                .and_then(|tab| tab.source_ref.as_deref())
+                .is_some_and(|path| {
+                    crate::store::fsio::same_file(std::path::Path::new(path), &grant.path)
+                })
     }
 
     pub fn settled(&self) -> bool {
@@ -508,7 +525,9 @@ impl Viewer {
     /// keeps them (`survives`); a note being written is this view's alone.
     pub(super) fn discard(&mut self, survives: bool, cx: &mut Context<Self>) {
         self.editor = super::editor::Editor::default();
-        if !survives && let Some(shared) = self.shared().cloned() {
+        if survives {
+            self.sync_note(cx);
+        } else if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |shared, _| shared.discarded = true);
         }
     }

@@ -197,6 +197,9 @@ pub struct NoteDraft {
     pub text: String,
 }
 
+/// Compositions belong to the stable tab, including through a transfer.
+pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
+
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,
     source: &Path,
@@ -236,20 +239,34 @@ impl PilotEdit {
 
     /// A document reopened from its store directory after a crash: recovery has run, and its drafts come
     /// back into the history once (no double replay). The note being written, if any, is returned.
-    pub fn recover(source: PathBuf, directory: DocumentDirectory) -> (Self, Option<NoteDraft>) {
+    pub fn recover(
+        source: PathBuf,
+        directory: DocumentDirectory,
+        tab: &str,
+    ) -> Result<(Self, NoteDrafts), String> {
         let drafts = directory.state().drafts;
         let mut edits = Self::new(source);
         *edits.document.lock().unwrap() = Some(directory);
-        let payload = drafts
-            .as_ref()
-            .map(|drafts| &drafts["annotationRecovery"]["payload"]);
-        let entities: Vec<Entity> = payload
-            .and_then(|payload| serde_json::from_value(payload["entities"].clone()).ok())
-            .unwrap_or_default();
+        let Some(drafts) = drafts else {
+            return Ok((edits, NoteDrafts::new()));
+        };
+        let payload = &drafts["annotationRecovery"]["payload"];
+        if payload["native"] != 1 {
+            return Err("Unsupported annotation recovery data".to_owned());
+        }
+        let entities = serde_json::from_value(payload["entities"].clone())
+            .map_err(|error| error.to_string())?;
         edits.history.recover(entities);
-        let note =
-            payload.and_then(|payload| serde_json::from_value(payload["noteDraft"].clone()).ok());
-        (edits, note)
+        let mut notes = NoteDrafts::new();
+        if let Some(value) = payload.get("noteDrafts") {
+            notes = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+        } else if !payload["noteDraft"].is_null() {
+            // The first native drafts predate linked views.
+            let note = serde_json::from_value(payload["noteDraft"].clone())
+                .map_err(|error| error.to_string())?;
+            notes.insert(tab.to_owned(), note);
+        }
+        Ok((edits, notes))
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
@@ -543,14 +560,14 @@ impl PilotEdit {
 
     /// What a crash checkpoint keeps of this document: the annotations that differ from the saved file,
     /// and the note being written. `None` when nothing is unsaved.
-    pub fn drafts(&self, note: Option<&NoteDraft>) -> Option<Value> {
+    pub fn drafts(&self, notes: &NoteDrafts) -> Option<Value> {
         let entities: Vec<&Entity> = self
             .history
             .annotations()
             .list()
             .filter(|entity| entity.is_dirty() || entity.deleted)
             .collect();
-        if !self.dirty() && note.is_none() {
+        if !self.dirty() && notes.is_empty() {
             return None;
         }
         Some(json!({"annotationRecovery": {
@@ -559,7 +576,7 @@ impl PilotEdit {
             "workingCopyRef": null,
             "workingByteRevision": "native",
             "annotationMutationGeneration": self.generation,
-            "payload": {"native": 1, "entities": entities, "noteDraft": note},
+            "payload": {"native": 1, "entities": entities, "noteDrafts": notes},
         }}))
     }
 

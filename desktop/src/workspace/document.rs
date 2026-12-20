@@ -10,7 +10,7 @@ use super::session;
 use crate::{
     application::grant::Grant,
     engine::Error,
-    pilot_edit::{NoteDraft, PilotEdit, SaveDone, SaveTicket},
+    pilot_edit::{NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
     store::{fsio, lease::ReadLease},
 };
 use gpui::{App, AppContext, Context, Entity};
@@ -38,7 +38,7 @@ pub struct SharedDocument {
     /// The reader discarded the unsaved work: the last view's close removes it.
     pub discarded: bool,
     views: usize,
-    note: Option<NoteDraft>,
+    notes: NoteDrafts,
     drafts: Drafts,
     persist: bool,
 }
@@ -48,7 +48,7 @@ struct Drafts {
     writing: bool,
     again: bool,
     /// What the directory holds: the history generation and the note.
-    stored: Option<(u64, Option<NoteDraft>)>,
+    stored: Option<(u64, NoteDrafts)>,
 }
 
 impl SharedDocument {
@@ -69,7 +69,7 @@ impl SharedDocument {
             saving: false,
             discarded: false,
             views: 0,
-            note: None,
+            notes: NoteDrafts::new(),
             drafts: Drafts::default(),
             persist: session::persists(cx),
         }
@@ -137,7 +137,7 @@ impl SharedDocument {
         if self.views > 0 || self.saving {
             return;
         }
-        if !discarded && (self.dirty() || self.note.is_some()) {
+        if !discarded && (self.dirty() || !self.notes.is_empty()) {
             return;
         }
         // Now, not on a worker: a quit that follows must not leave discarded work to come back.
@@ -153,22 +153,30 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
+        // Commit an admitted composition and its edit in one draft write.
+        self.notes.remove(tab);
         self.edits = Some(edits);
         self.persist_drafts(cx);
         cx.notify();
     }
 
-    /// The note a view is writing, kept with the drafts.
-    pub fn set_note(&mut self, note: Option<NoteDraft>, cx: &mut Context<Self>) {
-        if self.note != note {
-            self.note = note;
-            self.persist_drafts(cx);
+    /// A view can only change its own composition. An idle linked view,
+    /// including a view in another window, cannot erase a different draft.
+    pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
+        if self.notes.get(tab) == note.as_ref() {
+            return;
         }
+        if let Some(note) = note {
+            self.notes.insert(tab.to_owned(), note);
+        } else {
+            self.notes.remove(tab);
+        }
+        self.persist_drafts(cx);
     }
 
-    pub fn note(&self) -> Option<&NoteDraft> {
-        self.note.as_ref()
+    pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
+        self.notes.get(tab)
     }
 
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
@@ -186,16 +194,16 @@ impl SharedDocument {
             self.drafts.again = true;
             return;
         }
-        let wanted = (edits.generation(), self.note.clone());
+        let wanted = (edits.generation(), self.notes.clone());
         if self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
         self.drafts.writing = true;
         let edits = edits.clone();
         let revision = self.revision.clone();
-        let note = self.note.clone();
+        let notes = self.notes.clone();
         let task = cx.background_executor().spawn(async move {
-            edits.store_drafts(&revision, edits.drafts(note.as_ref()))?;
+            edits.store_drafts(&revision, edits.drafts(&notes))?;
             Ok::<_, Error>(edits.directory_id())
         });
         cx.spawn(async move |this, cx| {
@@ -278,15 +286,15 @@ pub fn find(grant: &Grant, cx: &App) -> Option<Entity<SharedDocument>> {
 pub fn recovered(
     source: PathBuf,
     edits: PilotEdit,
-    note: Option<NoteDraft>,
+    notes: NoteDrafts,
     cx: &mut App,
 ) -> Entity<SharedDocument> {
     let revision = String::new();
     let entity = cx.new(|cx| {
         let mut document = SharedDocument::new(source, revision, Some(edits), cx);
-        document.note = note.clone();
+        document.notes = notes.clone();
         let generation = document.edits.as_ref().map_or(0, PilotEdit::generation);
-        document.drafts.stored = Some((generation, note));
+        document.drafts.stored = Some((generation, notes));
         document
     });
     session::register(&entity, cx);

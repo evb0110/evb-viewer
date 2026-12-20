@@ -76,6 +76,7 @@ pub fn seeds(
     stored: &Stored,
     shared: &BTreeMap<String, Entity<SharedDocument>>,
     lost: &BTreeSet<String>,
+    cx: &App,
 ) -> Vec<Seed> {
     stored
         .workspace
@@ -90,6 +91,9 @@ pub fn seeds(
                 tab: TabSeed {
                     tab_id: Some(tab.tab_id.clone()),
                     path: if document.is_some() { None } else { path },
+                    note: document
+                        .as_ref()
+                        .and_then(|d| d.read(cx).note(&tab.tab_id).cloned()),
                     shared: document,
                     view,
                     ..TabSeed::default()
@@ -194,7 +198,13 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
 }
 
 /// Opens a claimed window under `id`, whose checkpoint the claim already wrote marked restoring.
-pub fn open_restored(options: Options, id: String, stored: Stored, seeds: Vec<Seed>, cx: &mut App) {
+pub fn open_restored(
+    options: Options,
+    id: String,
+    stored: Stored,
+    seeds: Vec<Seed>,
+    cx: &mut App,
+) -> oneshot::Receiver<()> {
     let workspace = &stored.workspace;
     let panes = workspace
         .panes
@@ -221,12 +231,17 @@ pub fn open_restored(options: Options, id: String, stored: Stored, seeds: Vec<Se
             workspace
         })
     });
-    cx.spawn(async move |_| {
-        if let Err(error) = task.await {
-            eprintln!("evb-viewer-next: cannot open a restored window: {error}");
+    // Do not route a file association until the restored windows are
+    // addressable. A slow document inside one does not delay other files.
+    let (ready, mapped) = oneshot::channel();
+    cx.spawn(async move |_| match task.await {
+        Ok(_) => {
+            let _ = ready.send(());
         }
+        Err(error) => eprintln!("evb-viewer-next: cannot open a restored window: {error}"),
     })
     .detach();
+    mapped
 }
 
 impl WorkspaceWindow {
@@ -355,7 +370,7 @@ impl WorkspaceWindow {
 
     fn focus_active(&self, window: &mut Window, cx: &mut App) {
         if let Some(viewer) = self.active_viewer() {
-            let focus = viewer.read(cx).focus_handle();
+            let focus = viewer.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         }
     }
@@ -409,20 +424,15 @@ impl WorkspaceWindow {
         }
     }
 
-    /// Brings the tab that shows `shared` to the front; `false` when no tab here shows it.
+    /// Brings an already open or restoring file to the front.
     pub fn reveal(
         &mut self,
-        shared: &Entity<SharedDocument>,
+        grant: &crate::application::grant::Grant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let active = self.model.active_tab().cloned();
-        let shows = |tab: &String| {
-            self.tabs[tab]
-                .read(cx)
-                .shared()
-                .is_some_and(|own| own == shared)
-        };
+        let shows = |tab: &String| self.tabs[tab].read(cx).shows(grant, cx);
         let tab = active
             .filter(shows)
             .or_else(|| self.model.tabs().into_iter().find(shows));
@@ -469,7 +479,17 @@ impl WorkspaceWindow {
             TabEvent::Cancelled => session::cancel_quit(cx),
             TabEvent::Ready { ok } => {
                 let ok = *ok;
-                if self.restoring.remove(tab) && self.restoring.is_empty() {
+                if ok
+                    && self.model.active_tab().is_some_and(|active| active == tab)
+                    && self.tabs[tab].read(cx).note_draft(cx).is_some()
+                {
+                    self.focus_active(window, cx);
+                }
+                let restoring = self.restoring.remove(tab);
+                if restoring {
+                    session::restored_tab(tab, ok, cx);
+                }
+                if restoring && self.restoring.is_empty() {
                     session::log(json!({"event": "restored", "window": self.id}), cx);
                     self.checkpoint_due = true;
                     self.write_checkpoint_now(cx);
@@ -937,24 +957,11 @@ impl WorkspaceWindow {
         let mut directories = BTreeMap::new();
         let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
-        let mut notes: HashMap<
-            u64,
-            (Entity<SharedDocument>, Option<crate::pilot_edit::NoteDraft>),
-        > = HashMap::new();
         for pane in &self.model.panes {
             for tab in &pane.tabs {
                 let Some(viewer) = self.tabs.get(tab) else {
                     continue;
                 };
-                // The note being written goes with its document's drafts.
-                let note = viewer.read(cx).note_draft(cx);
-                if let Some(shared) = viewer.read(cx).owner().cloned() {
-                    let key = shared.read(cx).key;
-                    let entry = notes.entry(key).or_insert((shared, None));
-                    if entry.1.is_none() {
-                        entry.1 = note;
-                    }
-                }
                 let mut state = viewer.read(cx).checkpoint_tab(tab, &pane.id, cx);
                 if let Some(shared) = viewer.read(cx).owner() {
                     let shared = shared.read(cx);
@@ -972,11 +979,6 @@ impl WorkspaceWindow {
                     state.transfer_from = Some(incoming.from.clone());
                 }
                 tabs.push(state);
-            }
-        }
-        for (shared, note) in notes.into_values() {
-            if note.is_some() || shared.read(cx).note().is_some() {
-                shared.update(cx, |shared, cx| shared.set_note(note, cx));
             }
         }
         Stored {
@@ -1013,14 +1015,6 @@ impl WorkspaceWindow {
         }
         self.checkpoint_due = false;
         let stored = self.capture(cx);
-        // While a note is being written, its text keeps reaching the drafts.
-        if self
-            .tabs
-            .values()
-            .any(|viewer| viewer.read(cx).note_draft(cx).is_some())
-        {
-            self.schedule_checkpoint(cx);
-        }
         // Unchanged apart from its time: nothing to write.
         let mut key = stored.clone();
         key.workspace.captured_at = 0;

@@ -21,6 +21,7 @@ use std::path::Path;
 
 struct Draft {
     field: Entity<Field>,
+    _changes: gpui::Subscription,
     number: usize,
     rect: [f64; 4],
 }
@@ -73,14 +74,28 @@ impl Editor {
         })
     }
 
-    /// Brings back a note being written, with its text.
-    pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut gpui::App) {
+    pub(super) fn draft_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
+        self.draft
+            .as_ref()
+            .map(|draft| draft.field.focus_handle(cx))
+    }
+
+    pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
         self.tools = true;
-        self.draft = Some(Draft {
-            field: cx.new(|cx| Field::note_with(&note.text, cx)),
-            number: note.page,
-            rect: note.rect,
-        });
+        let field = cx.new(|cx| Field::note_with(&note.text, cx));
+        self.draft = Some(Draft::new(field, note.page, note.rect, cx));
+    }
+}
+
+impl Draft {
+    fn new(field: Entity<Field>, number: usize, rect: [f64; 4], cx: &mut Context<Viewer>) -> Self {
+        let changes = cx.observe(&field, |viewer, _, cx| viewer.sync_note(cx));
+        Self {
+            field,
+            number,
+            rect,
+            _changes: changes,
+        }
     }
 }
 
@@ -111,7 +126,7 @@ impl Viewer {
             document.set_edits(edits.clone());
         }
         if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, cx| shared.set_edits(edits, cx));
+            shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
         }
     }
 
@@ -209,15 +224,24 @@ impl Viewer {
         doc.text.clear();
         let field = cx.new(Field::note);
         window.focus(&field.focus_handle(cx), cx);
-        self.editor.draft = Some(Draft {
+        self.editor.draft = Some(Draft::new(
             field,
             number,
-            rect: note_rect(doc.pages[number - 1], point),
-        });
+            note_rect(doc.pages[number - 1], point),
+            cx,
+        ));
+        self.sync_note(cx);
         self.editor.feedback("");
         self.record(json!({"event":"note-draft","page":number}));
         cx.notify();
         true
+    }
+
+    pub(super) fn sync_note(&self, cx: &mut Context<Self>) {
+        if let Some(shared) = self.shared() {
+            let note = self.editor.note_draft(cx);
+            shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
+        }
     }
 
     pub(super) fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,6 +249,7 @@ impl Viewer {
             return;
         }
         if self.editor.draft.take().is_some() {
+            self.sync_note(cx);
             self.editor.feedback("Note cancelled");
             window.focus(&self.focus, cx);
             cx.notify();

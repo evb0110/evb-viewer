@@ -108,6 +108,14 @@ impl Writer {
     }
 }
 
+/// Only a complete claim can certify an update. Window creation and
+/// document opening finish separately, and either can fail.
+struct Inspection {
+    documents: usize,
+    pending: BTreeSet<String>,
+    windows_ready: bool,
+}
+
 pub struct Session {
     writer: Option<Writer>,
     profile: Option<PathBuf>,
@@ -115,6 +123,7 @@ pub struct Session {
     next_key: u64,
     recent: Arc<Mutex<Recent>>,
     inspected: Option<SessionInspected>,
+    inspection: Option<Inspection>,
     waiting: Vec<Inspected>,
     log: Option<Arc<Mutex<File>>>,
     started: Instant,
@@ -148,6 +157,7 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
         documents: Vec::new(),
         next_key: 0,
         inspected: None,
+        inspection: None,
         waiting: Vec::new(),
         log,
         started: Instant::now(),
@@ -168,6 +178,30 @@ pub fn on_session_inspected(
     match session.inspected {
         Some(inspected) => cx.defer(move |cx| callback(inspected, cx)),
         None => session.waiting.push(Box::new(callback)),
+    }
+}
+
+pub fn restored_tab(tab: &str, ok: bool, cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    if !ok {
+        session.inspection = None;
+        return;
+    }
+    if let Some(inspection) = &mut session.inspection {
+        inspection.pending.remove(tab);
+    }
+    finish_inspection(cx);
+}
+
+fn finish_inspection(cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    if session
+        .inspection
+        .as_ref()
+        .is_some_and(|inspection| inspection.windows_ready && inspection.pending.is_empty())
+    {
+        let count = session.inspection.take().unwrap().documents;
+        inspected(count, cx);
     }
 }
 
@@ -375,16 +409,14 @@ pub fn remember_view(path: &Path, view: ReadingView, cx: &App) {
 /// Routes an opened document: a view that shows it already comes to the front (a duplicate focuses its
 /// document), otherwise it opens in a tab of the window in front.
 pub fn present(opened: Opened, cx: &mut App) {
-    if let Some(shared) = document::find(opened.grant(), cx) {
-        for handle in workspaces(cx) {
-            let shown = handle
-                .update(cx, |workspace, window, cx| {
-                    workspace.reveal(&shared, window, cx)
-                })
-                .unwrap_or(false);
-            if shown {
-                return;
-            }
+    for handle in workspaces(cx) {
+        let shown = handle
+            .update(cx, |workspace, window, cx| {
+                workspace.reveal(opened.grant(), window, cx)
+            })
+            .unwrap_or(false);
+        if shown {
+            return;
         }
     }
     match front(cx) {
@@ -449,7 +481,7 @@ pub fn cancel_quit(cx: &mut App) {
 /// A document directory reopened at start-up, its recovery run.
 struct Recovered {
     edits: PilotEdit,
-    note: Option<crate::pilot_edit::NoteDraft>,
+    notes: crate::pilot_edit::NoteDrafts,
     source: PathBuf,
 }
 
@@ -497,11 +529,32 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .map(PathBuf::from)
                         .or_else(|| tab.source_ref.clone().map(PathBuf::from))
                         .ok_or("no destination")?;
-                    let (mut edits, note) = PilotEdit::recover(source.clone(), document);
+                    let (mut edits, mut notes) =
+                        PilotEdit::recover(source.clone(), document, &tab.tab_id)?;
+                    // An orphan directory may have been offered under a fresh tab id.
+                    let owners = claim
+                        .windows
+                        .iter()
+                        .flat_map(|window| &window.directories)
+                        .filter(|(_, found)| *found == directory)
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>();
+                    if notes.len() == 1 && !owners.iter().any(|id| notes.contains_key(*id)) {
+                        let (_, draft) = notes.pop_first().unwrap();
+                        notes.insert(tab.tab_id.clone(), draft);
+                    }
                     let view = edits
                         .working()
                         .map_or(source.clone(), |lease| lease.path.clone());
                     let sizes = crate::engine::read_page_sizes(&view).ok();
+                    if notes.values().any(|draft| {
+                        draft.page == 0
+                            || sizes
+                                .as_ref()
+                                .is_none_or(|pages| draft.page > pages.pages.len())
+                    }) {
+                        return Err("Cannot locate the draft in the recovered document".into());
+                    }
                     edits.regenerate_previews(|index| {
                         let page = sizes.as_ref()?.pages.get(index as usize)?;
                         Some(crate::layout::PageBox {
@@ -517,7 +570,7 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                     });
                     Ok(Recovered {
                         edits,
-                        note,
+                        notes,
                         source,
                     })
                 });
@@ -543,9 +596,21 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
         match task.await {
             Ok((restore, checkpoints)) => {
-                let documents = restore.claim.documents();
-                restored = cx.update(|cx| restore_windows(restore, &checkpoints, &options, cx));
-                cx.update(|cx| inspected(documents, cx));
+                let windows = cx.update(|cx| restore_windows(restore, &checkpoints, &options, cx));
+                let expected = windows.len();
+                for mapped in windows {
+                    if mapped.await.is_ok() {
+                        restored += 1;
+                    }
+                }
+                cx.update(|cx| {
+                    if restored != expected {
+                        cx.global_mut::<Session>().inspection = None;
+                    } else if let Some(inspection) = &mut cx.global_mut::<Session>().inspection {
+                        inspection.windows_ready = true;
+                    }
+                    finish_inspection(cx);
+                });
             }
             Err(error) => {
                 eprintln!("evb-viewer-next: the previous session cannot be read: {error}");
@@ -592,7 +657,7 @@ fn restore_windows(
     checkpoints: &Checkpoints,
     options: &Options,
     cx: &mut App,
-) -> usize {
+) -> Vec<oneshot::Receiver<()>> {
     let Restore { claim, recovered } = restore;
     let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
     let mut lost = BTreeSet::new();
@@ -600,7 +665,7 @@ fn restore_windows(
         match result {
             Ok(recovered) => {
                 let document =
-                    document::recovered(recovered.source, recovered.edits, recovered.note, cx);
+                    document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
                 shared.insert(directory, document);
             }
             Err(error) => {
@@ -612,9 +677,23 @@ fn restore_windows(
             }
         }
     }
-    let count = claim.windows.len();
+    let mut windows = Vec::with_capacity(claim.windows.len());
+    let mut durable = true;
+    if lost.is_empty() && claim.unreadable.is_empty() {
+        cx.global_mut::<Session>().inspection = Some(Inspection {
+            documents: claim.documents(),
+            pending: claim
+                .windows
+                .iter()
+                .flat_map(|stored| &stored.workspace.tabs)
+                .filter(|tab| tab.has_document())
+                .map(|tab| tab.tab_id.clone())
+                .collect(),
+            windows_ready: false,
+        });
+    }
     for stored in claim.windows {
-        let seeds = window::seeds(&stored, &shared, &lost);
+        let seeds = window::seeds(&stored, &shared, &lost, cx);
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),
@@ -625,14 +704,26 @@ fn restore_windows(
         let mut marked = stored.clone();
         marked.workspace.restoring = true;
         if let Err(error) = checkpoints.write(&id, &marked) {
+            durable = false;
             eprintln!("evb-viewer-next: cannot write a restored window's checkpoint: {error}");
         }
-        window::open_restored(options.clone(), id, stored, seeds, cx);
+        windows.push(window::open_restored(
+            options.clone(),
+            id,
+            stored,
+            seeds,
+            cx,
+        ));
+    }
+    if !durable {
+        // Do not consume the last durable copy if any replacement failed.
+        cx.global_mut::<Session>().inspection = None;
+        return windows;
     }
     for owner in claim.taken {
         if let Err(error) = checkpoints.remove(&owner) {
             eprintln!("evb-viewer-next: cannot remove a claimed checkpoint: {error}");
         }
     }
-    count
+    windows
 }
