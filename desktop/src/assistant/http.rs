@@ -333,6 +333,37 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
     }
 }
 
+/// Darwin can finish a TCP handshake while a concurrent posix_spawn still
+/// holds the listening socket. Probe the stopped server with one real request.
+/// Even one response byte counts as serving. A timeout is a test failure.
+#[cfg(test)]
+pub fn serves_http(port: u16) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset};
+
+    fn probe(port: u16) -> io::Result<bool> {
+        let timeout = Duration::from_secs(5);
+        let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout)?;
+        stream.set_write_timeout(Some(timeout))?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+        Ok(stream.read(&mut [0])? != 0)
+    }
+
+    match probe(port) {
+        Ok(served) => served,
+        Err(e)
+            if matches!(
+                e.kind(),
+                ConnectionRefused | ConnectionReset | ConnectionAborted | BrokenPipe
+            ) =>
+        {
+            false
+        }
+        Err(e) => panic!("could not check the listener on port {port}: {e}"),
+    }
+}
+
 /// A blocking loopback client for the checks.
 #[cfg(test)]
 pub fn post(
@@ -505,7 +536,7 @@ mod tests {
         assert_eq!(next(), Wait::Started);
         server.stop();
         assert_eq!(next(), Wait::Cancelled(true));
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(!serves_http(port));
         let _ = held.flush();
     }
 }
