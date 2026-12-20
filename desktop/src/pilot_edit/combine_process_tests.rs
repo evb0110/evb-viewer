@@ -11,7 +11,10 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 fn root(name: &str) -> (PathBuf, Store) {
@@ -109,12 +112,49 @@ fn widths(pdf: &Path) -> Vec<f64> {
 }
 
 fn qpdf_check(pdf: &Path) -> bool {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let has_pdf_ext = pdf
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    let staged = if has_pdf_ext {
+        None
+    } else {
+        // Strict qpdf AppArmor profiles (e.g. Ubuntu 26.04 / qpdf 12.3.2) permit
+        // reads only for recognized extensions (.pdf/.qdf/.json) and deny
+        // extensionless engine scratch outputs named `output`. Stage an exact
+        // byte copy with a `.pdf` suffix in the test check directory.
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("qpdf-check-{}-{id}.pdf", std::process::id());
+        let copy = env::var_os("EVB_PAGES_CHECK_DIR")
+            .map(PathBuf::from)
+            .map_or_else(
+                || pdf.with_extension("qpdf-check.pdf"),
+                |dir| dir.join(name),
+            );
+        fs::copy(pdf, &copy).unwrap();
+        Some(copy)
+    };
+    let target = staged.as_deref().unwrap_or(pdf);
     let out = Command::new("qpdf")
         .arg("--check")
-        .arg(pdf)
+        .arg(target)
         .output()
         .unwrap();
-    out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("WARNING")
+    if let Some(copy) = staged {
+        let _ = fs::remove_file(copy);
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let ok = out.status.success() && !stdout.contains("WARNING") && !stderr.contains("WARNING");
+    if !ok {
+        eprintln!(
+            "qpdf --check {} failed (status {:?}):\nstdout: {stdout}\nstderr: {stderr}",
+            pdf.display(),
+            out.status.code()
+        );
+    }
+    ok
 }
 
 #[test]

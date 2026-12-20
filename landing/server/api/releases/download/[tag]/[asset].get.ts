@@ -1,4 +1,5 @@
 import { isInstallerAsset } from '@releaseSelection';
+import { isNextReleaseAssetName, NEXT_RELEASE_TAG_PREFIX, parseNextReleaseVersion } from '../../../../../shared/nextRelease';
 import { isValidReleasePathSegment, parseAllowedReleaseRedirectUrl } from '../../../../../shared/releaseDownloadRoute';
 
 const DEFAULT_GITHUB_DOWNLOAD_BASE = 'https://github.com';
@@ -30,7 +31,15 @@ export default defineEventHandler(async (event) => {
         });
     }
 
-    if (!isValidReleasePathSegment(tag) || !isValidReleasePathSegment(asset) || !isInstallerAsset(asset)) {
+    // EVB Viewer Next and Electron releases never serve each other's installers.
+    const isNextTag = tag.startsWith(NEXT_RELEASE_TAG_PREFIX);
+    if (
+        !isValidReleasePathSegment(tag) ||
+        !isValidReleasePathSegment(asset) ||
+        !isInstallerAsset(asset) ||
+        (isNextTag && parseNextReleaseVersion(tag) === null) ||
+        isNextTag !== isNextReleaseAssetName(asset)
+    ) {
         throw createError({
             statusCode: 400,
             statusMessage: 'Invalid release asset path',

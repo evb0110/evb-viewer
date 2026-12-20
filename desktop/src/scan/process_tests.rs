@@ -434,6 +434,10 @@ fn navigation_survives_cleanup() {
     let cleaned = cleanup(&basis, &options, &records, None, &Stop::default())
         .unwrap_or_else(|error| panic!("cleanup failed: {error:?}"));
     assert_eq!(cleaned.summary.excluded_pages, 1, "{:?}", cleaned.summary);
+    // Stage an exact `.pdf` copy for strict qpdf AppArmor profiles that deny extensionless `output`.
+    let qpdf_input = PathBuf::from(env::var_os("EVB_SCAN_CHECK_DIR").unwrap())
+        .join(format!("qpdf-navigation-{}.pdf", std::process::id()));
+    std::fs::copy(&cleaned.output.path, &qpdf_input).unwrap();
     let json = std::process::Command::new("qpdf")
         .args([
             "--json=2",
@@ -441,9 +445,15 @@ fn navigation_survives_cleanup() {
             "--json-key=pagelabels",
             "--json-key=pages",
         ])
-        .arg(&cleaned.output.path)
+        .arg(&qpdf_input)
         .output()
         .unwrap();
+    let _ = std::fs::remove_file(&qpdf_input);
+    assert!(
+        json.status.success(),
+        "qpdf --json failed: {}",
+        String::from_utf8_lossy(&json.stderr)
+    );
     let read: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     let pages = read["pages"].as_array().unwrap().len();
     assert_eq!(pages, 2, "three pages, one excluded");
