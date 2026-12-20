@@ -858,7 +858,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         options.active,
         (active) => {
             if (active) {
-                schedule(true);
+                schedule();
             }
             // An inactive tab still owns its document. Stop only renderer-visible
             // preview work here: detection and a Run waiting on it share the raw
@@ -921,13 +921,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         }
         return cacheKey(options.previewPage.value, resolvedOptions.value, options.sourcePath.value, true);
     });
-    watch(
-        [requestTrigger, () => options.placementAnchorCalibrationPending?.value, options.layoutDetectionComplete],
-        ([, , detectionComplete], previous) => {
-            const justSettled = detectionComplete && previous?.[2] === false;
-            schedule(justSettled);
-        },
-    );
+    watch([requestTrigger, () => options.placementAnchorCalibrationPending?.value], () => schedule());
     onBeforeUnmount(() => {
         stopRawStream?.();
         cancel();

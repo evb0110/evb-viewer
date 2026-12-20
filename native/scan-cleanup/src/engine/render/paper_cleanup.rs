@@ -52,39 +52,7 @@ pub(crate) fn paint_owned_as_paper(
             let (left, right) = match (left, right) {
                 (Some(left), Some(right)) => (left, right),
                 (Some(only), None) | (None, Some(only)) => (only, only),
-                (None, None) => {
-                    // Full-width horizontal owned bar: sample vertically from
-                    // the nearest unmasked row above or below each column.
-                    const VERTICAL_REACH: usize = 48;
-                    for column in start..end {
-                        let above = (1..=VERTICAL_REACH)
-                            .filter_map(|d| y.checked_sub(d))
-                            .find(|&ry| !owned.get(column, ry));
-                        let below = (1..=VERTICAL_REACH)
-                            .map(|d| y + d)
-                            .take_while(|&ry| ry < height)
-                            .find(|&ry| !owned.get(column, ry));
-                        let sample_y = match (above, below) {
-                            (Some(a), Some(b)) => {
-                                if gray.get(column, a) >= gray.get(column, b) {
-                                    a
-                                } else {
-                                    b
-                                }
-                            }
-                            (Some(only), None) | (None, Some(only)) => only,
-                            (None, None) => continue,
-                        };
-                        gray.set(column, y, gray.get(column, sample_y));
-                        if color_matches {
-                            if let Some(color) = color.as_deref_mut() {
-                                let rgb = color.get(column, sample_y);
-                                color.set(column, y, rgb);
-                            }
-                        }
-                    }
-                    continue;
-                }
+                (None, None) => continue,
             };
             let span = (end - start + 1) as f64;
             let left_value = f64::from(gray.get(left, y));

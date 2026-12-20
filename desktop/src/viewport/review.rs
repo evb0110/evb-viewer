@@ -37,6 +37,7 @@ enum Tool {
     CopyLines,
     CopyParagraphs,
     Apply,
+    ExportDocx,
     Close,
 }
 
@@ -292,6 +293,11 @@ impl Viewer {
         if review::correction(page, &draft.paragraphs).is_some() {
             tools.push((Tool::Apply, text(cx, "textReview.apply"), !locked));
         }
+        tools.push((
+            Tool::ExportDocx,
+            text(cx, "toolbar.exportDocx"),
+            !locked && !self.exporting(),
+        ));
         tools.push((Tool::Close, text(cx, "common.close"), true));
         tools
     }
@@ -355,6 +361,7 @@ impl Viewer {
                 self.review.message = Some(("errors.runtime.copied", false));
             }
             Tool::Apply => self.review_apply(page, cx),
+            Tool::ExportDocx => self.export_docx(cx),
             Tool::Close => self.toggle_review(window, cx),
             _ => {}
         }

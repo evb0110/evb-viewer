@@ -211,7 +211,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
             if (!running) {
                 runPreviewRefreshPages.clear();
                 if (wasRunning) {
-                    previewResult.schedule(true);
+                    previewResult.schedule();
                 }
                 return;
             }
@@ -220,7 +220,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
             }
             runPreviewRefreshPages.add(pageNumber);
             if (!previewResult.resultCurrent.value) {
-                previewResult.schedule(true);
+                previewResult.schedule();
             }
         },
     );

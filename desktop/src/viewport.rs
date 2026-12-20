@@ -15,6 +15,7 @@ pub(crate) mod agent;
 mod annotations;
 mod controls;
 mod editor;
+mod export;
 mod find;
 mod health;
 mod reader;
@@ -402,6 +403,8 @@ pub struct Viewer {
     rail: thumbnails::Rail,
     /// The text review beside the pages (A25).
     review: review::Review,
+    /// A DOCX export of this view's document (A05).
+    docx: export::Export,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
     /// G08: whether the pages on screen came to rest, and why not.
@@ -459,6 +462,7 @@ impl Viewer {
             area_armed: false,
             rail: thumbnails::Rail::default(),
             review: Default::default(),
+            docx: Default::default(),
         };
         viewer.tab.id = tab_id;
         // Another window's share shrank or grew: let every window replan.
@@ -2029,6 +2033,7 @@ impl Render for Viewer {
         let review = self.review_element(window, cx);
         let update = self.update_notice(cx);
         let ocr = self.ocr_notice(cx);
+        let docx = self.docx_notice(cx);
         let modal = self.overlay(window, cx);
         let hint = self.area_armed.then(|| {
             div()
@@ -2354,6 +2359,7 @@ impl Render for Viewer {
             .children(status)
             .children(update)
             .children(ocr)
+            .children(docx)
             .child(
                 div()
                     .flex()

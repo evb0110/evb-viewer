@@ -464,3 +464,226 @@ fn review_corrections_apply_to_the_layer_and_undo() {
     let back = text_of(&edits.working().unwrap().path);
     assert!(back.contains("Hello World"), "{back}");
 }
+
+/// Writes `layer` (an `OcrStructuredPageLayer`) onto page 1 of `pdf` with the engine's `ocrTextLayer`.
+fn with_layer(pdf: &Path, layer: &serde_json::Value, out: &Path) {
+    let dir = out.parent().unwrap();
+    let json = dir.join(format!(
+        "{}.layer.json",
+        out.file_stem().unwrap().to_string_lossy()
+    ));
+    fs::write(&json, layer.to_string()).unwrap();
+    let scratch = crate::engine::Scratch::create().unwrap();
+    let result = crate::engine::run(
+        &[pdf, &json],
+        &scratch,
+        serde_json::json!({"kind": "pdf-operation", "options": {"operation": "ocrTextLayer",
+            "payload": {"pages": [{"pageNumber": 1, "source": 0}]}}}),
+    )
+    .unwrap();
+    fs::copy(result.output.unwrap(), out).unwrap();
+    fs::remove_file(json).unwrap();
+}
+
+fn word(text: &str, bbox: [f64; 4], direction: &str) -> serde_json::Value {
+    serde_json::json!({"text": text, "bbox": bbox, "direction": direction, "spaceAfter": false})
+}
+
+fn line_of(words: Vec<serde_json::Value>, bbox: [f64; 4], direction: &str) -> serde_json::Value {
+    serde_json::json!({"bbox": bbox, "direction": direction, "words": words})
+}
+
+fn export_docx(input: &Path, out: &Path) -> (crate::ocr::export::Outcome, Option<String>) {
+    use crate::ocr::export::{Cancel, Request, run};
+    let outcome = run(
+        &Request {
+            input: input.to_owned(),
+            pages: 1,
+            destination: out.to_owned(),
+            reviewed: Default::default(),
+            fallback_rtl: false,
+        },
+        &Cancel::default(),
+        &|_, _| {},
+    )
+    .unwrap();
+    let xml = out.exists().then(|| {
+        let bytes = fs::read(out).unwrap();
+        crate::ocr::docx::tests::unzip(&bytes)
+            .into_iter()
+            .find(|(name, _)| name == "word/document.xml")
+            .unwrap()
+            .1
+    });
+    (outcome, xml)
+}
+
+/// Section 11.1, the required R15 counterexample: identical pixels and words, a structure only one
+/// layer stores, and DOCX from the read-back of each.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn r15_structure_reaches_docx_only_from_a_structured_layer() {
+    let root = PathBuf::from(env::var_os("EVB_OCR_CHECK_DIR").unwrap());
+    let raster = root.join("r15.pdf");
+    // 540 × 700 pt at 300 dpi: Chapter at (70, 120), A at (70, 220) and B at (300, 220), 34 pt type.
+    let s = 300.0 / 72.0;
+    let chapter = [70.0 * s, 86.0 * s, 210.0 * s, 128.0 * s];
+    let a = [70.0 * s, 186.0 * s, 95.0 * s, 228.0 * s];
+    let b = [300.0 * s, 186.0 * s, 325.0 * s, 228.0 * s];
+    let lines = [
+        line_of(vec![word("Chapter", chapter, "ltr")], chapter, "ltr"),
+        line_of(vec![word("A", a, "ltr")], a, "ltr"),
+        line_of(vec![word("B", b, "ltr")], b, "ltr"),
+    ];
+    let size = (540.0 * s, 700.0 * s);
+    let body = serde_json::json!({"rasterWidthPx": size.0, "rasterHeightPx": size.1, "blocks": [
+        {"lines": [lines[0]]}, {"lines": [lines[1]]}, {"lines": [lines[2]]},
+    ]});
+    let structured = serde_json::json!({"rasterWidthPx": size.0, "rasterHeightPx": size.1, "blocks": [
+        {"role": "heading", "headingLevel": 1, "lines": [lines[0]]},
+        {"role": "table", "tableCell": {"tableId": 0, "row": 0, "col": 0}, "lines": [lines[1]]},
+        {"role": "table", "tableCell": {"tableId": 0, "row": 0, "col": 1}, "lines": [lines[2]]},
+    ]});
+    let plain_pdf = root.join("r15-body.pdf");
+    let tagged_pdf = root.join("r15-structured.pdf");
+    with_layer(&raster, &body, &plain_pdf);
+    with_layer(&raster, &structured, &tagged_pdf);
+    // The control without OCR has no text to export.
+    let (control, _) = export_docx(&raster, &root.join("r15-control.docx"));
+    assert_eq!(control, crate::ocr::export::Outcome::NoText);
+    assert!(!root.join("r15-control.docx").exists());
+    // Identical pages and identical plain text, read by independent readers.
+    let render = |pdf: &Path| {
+        let out = Command::new("pdftoppm")
+            .args(["-r", "72", "-f", "1", "-l", "1"])
+            .arg(pdf)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    assert_eq!(
+        render(&plain_pdf),
+        render(&tagged_pdf),
+        "visually identical pages"
+    );
+    let plain_text = text_of(&plain_pdf);
+    assert_eq!(plain_text, text_of(&tagged_pdf));
+    assert!(plain_text.contains("Chapter") && plain_text.contains('A') && plain_text.contains('B'));
+    // Only the structured layer's DOCX has a level-1 heading, one table and two cells.
+    let (_, plain) = export_docx(&plain_pdf, &root.join("r15-body.docx"));
+    let (_, tagged) = export_docx(&tagged_pdf, &root.join("r15-structured.docx"));
+    let (plain, tagged) = (plain.unwrap(), tagged.unwrap());
+    let count = |xml: &str, needle: &str| xml.matches(needle).count();
+    assert_eq!(
+        count(&tagged, "<w:pStyle w:val=\"Heading1\"/>"),
+        1,
+        "{tagged}"
+    );
+    assert_eq!(count(&tagged, "<w:tbl>"), 1, "{tagged}");
+    assert_eq!(count(&tagged, "<w:tc>"), 2, "{tagged}");
+    assert_eq!(count(&plain, "Heading"), 0, "{plain}");
+    assert_eq!(count(&plain, "<w:tbl>"), 0, "{plain}");
+    for word in ["Chapter", ">A<", ">B<"] {
+        assert!(plain.contains(word) && tagged.contains(word), "{word}");
+    }
+}
+
+/// A05: two columns and mixed right-to-left text in a real package, and a stop before publication.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
+fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
+    use crate::ocr::export::{Cancel, Outcome, Request, run};
+    let root = PathBuf::from(env::var_os("EVB_OCR_CHECK_DIR").unwrap());
+    let s = 300.0 / 72.0;
+    let column = |left: f64, texts: &[&str], direction: &str| -> serde_json::Value {
+        let lines: Vec<serde_json::Value> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let top = (100.0 + 20.0 * i as f64) * s;
+                let count = text.split(' ').count();
+                let words: Vec<serde_json::Value> = text
+                    .split(' ')
+                    .enumerate()
+                    .map(|(j, w)| {
+                        let x = (left + 45.0 * j as f64) * s;
+                        let mut w = word(w, [x, top, x + 40.0 * s, top + 14.0 * s], direction);
+                        w["spaceAfter"] = serde_json::json!(j + 1 < count);
+                        w
+                    })
+                    .collect();
+                line_of(
+                    words,
+                    [left * s, top, (left + 230.0) * s, top + 14.0 * s],
+                    direction,
+                )
+            })
+            .collect();
+        serde_json::json!({"lines": lines})
+    };
+    let layer = serde_json::json!({"rasterWidthPx": 612.0 * s, "rasterHeightPx": 792.0 * s, "blocks": [
+        column(60.0, &["The left column", "of English text", "with ABC-123 codes"], "ltr"),
+        column(330.0, &["שלום עולם", "טקסט בעברית", "עם 42 מספרים"], "rtl"),
+    ]});
+    let pdf = root.join("a05.pdf");
+    with_layer(&root.join("blank.pdf"), &layer, &pdf);
+    let docx = root.join("a05.docx");
+    let _ = fs::remove_file(&docx);
+    let (outcome, xml) = export_docx(&pdf, &docx);
+    assert_eq!(
+        outcome,
+        Outcome::Saved {
+            unavailable: vec![]
+        }
+    );
+    let xml = xml.unwrap();
+    assert_eq!(
+        xml.matches("<w:tbl>").count(),
+        1,
+        "the columns sit side by side: {xml}"
+    );
+    assert!(
+        xml.contains("<w:bidi/>") && xml.contains("<w:rtl/>"),
+        "right-to-left paragraphs: {xml}"
+    );
+    assert!(
+        xml.contains("שלום עולם") && xml.contains("The left column"),
+        "{xml}"
+    );
+    // An independent ZIP reader accepts the package.
+    let test = Command::new("unzip")
+        .arg("-tq")
+        .arg(&docx)
+        .output()
+        .unwrap();
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stdout)
+    );
+    // A stop before publication leaves no file and no private copy.
+    let stopped = root.join("a05-stopped.docx");
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    let outcome = run(
+        &Request {
+            input: pdf.clone(),
+            pages: 1,
+            destination: stopped.clone(),
+            reviewed: Default::default(),
+            fallback_rtl: false,
+        },
+        &cancel,
+        &move |_, _| stop.cancel(),
+    )
+    .unwrap();
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert!(!stopped.exists());
+    let leftovers: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
