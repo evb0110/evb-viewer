@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Seek, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -124,6 +124,9 @@ pub enum Event {
         window: Window,
         /// Time from the request to its answer.
         elapsed: Duration,
+        /// Matches in the pages read so far while the index is built; the
+        /// indexed answer replaces them.
+        provisional: bool,
     },
     Failed {
         generation: u64,
@@ -305,6 +308,37 @@ impl SidecarPage {
     }
 }
 
+/// The first window of a literal query over the pages read so far, as
+/// Electron's `followProvisionalMatches` shows it while the index is built.
+struct Follow<'a> {
+    inbox: &'a mpsc::Receiver<Request>,
+    request: Request,
+    started: Instant,
+    /// Bytes of the page records already searched.
+    searched: u64,
+    results: Vec<Hit>,
+    finished: bool,
+}
+
+impl Follow<'_> {
+    /// Takes the newest waiting query; a new one starts over.
+    fn refresh(&mut self) {
+        while let Ok(newer) = self.inbox.try_recv() {
+            if newer.generation != self.request.generation {
+                self.searched = 0;
+                self.results.clear();
+                self.finished = false;
+                self.started = Instant::now();
+            }
+            self.request = newer;
+        }
+    }
+
+    fn wanted(&self) -> bool {
+        !self.finished && !self.request.query.use_regex && self.request.offset == Offset::At(0)
+    }
+}
+
 impl Worker {
     fn run(mut self, inbox: mpsc::Receiver<Request>) {
         while let Ok(mut request) = inbox.recv() {
@@ -312,16 +346,23 @@ impl Worker {
             while let Ok(newer) = inbox.try_recv() {
                 request = newer;
             }
-            let started = Instant::now();
+            let mut started = Instant::now();
             if self.index.is_none() {
-                let built = self.build();
+                let mut follow = Follow {
+                    inbox: &inbox,
+                    request,
+                    started,
+                    searched: 0,
+                    results: Vec::new(),
+                    finished: false,
+                };
+                let built = self.build(&mut follow);
                 if self.stop.load(Ordering::Relaxed) {
                     return;
                 }
                 self.index = Some(built.map_err(|error| error.message));
-                while let Ok(newer) = inbox.try_recv() {
-                    request = newer;
-                }
+                follow.refresh();
+                (request, started) = (follow.request, follow.started);
             }
             let event = match &self.index {
                 Some(Ok(index)) => match self.lookup(index, &request) {
@@ -329,6 +370,7 @@ impl Worker {
                         generation: request.generation,
                         window,
                         elapsed: started.elapsed(),
+                        provisional: false,
                     },
                     Err(error) => Event::Failed {
                         generation: request.generation,
@@ -397,16 +439,90 @@ impl Worker {
             .unbounded_send(Event::Progress { scanned, total });
     }
 
-    fn build(&self) -> Result<PathBuf, Error> {
+    /// Searches the page records written since the last pass (`pages` op)
+    /// and reports the first window so far, until a match past it exists.
+    fn follow(&self, follow: &mut Follow, records: &Path, file: &mut File) -> Result<(), Error> {
+        follow.refresh();
+        let committed = file.stream_position()?;
+        if !follow.wanted() || committed <= follow.searched {
+            return Ok(());
+        }
+        file.flush()?;
+        let remaining = RESULT_LIMIT.saturating_sub(follow.results.len());
+        let probing = remaining == 0;
+        let result = self.job(
+            &[records],
+            json!({"kind": "search", "options": {"op": "pages", "revision": self.revision,
+                "offset": follow.searched, "length": committed - follow.searched,
+                "query": {"query": follow.request.query.text,
+                    "limit": if probing { 1 } else { remaining }, "contextChars": CONTEXT_CHARS,
+                    "resultOffset": 0, "matchCase": follow.request.query.match_case,
+                    "wholeWord": follow.request.query.whole_word, "useRegex": false,
+                    "pages": null}}}),
+            &mut |_, _| {},
+        );
+        follow.searched = committed;
+        // A failure only ends the provisional matches: the index answers.
+        let Ok(result) = result else {
+            follow.finished = true;
+            return Ok(());
+        };
+        let Ok(window) = serde_json::from_value::<Window>(result.report["value"].clone()) else {
+            follow.finished = true;
+            return Ok(());
+        };
+        let more = !window.results.is_empty() || window.truncated;
+        if probing {
+            if more {
+                follow.finished = true;
+                self.provisional(follow, true);
+            }
+            return Ok(());
+        }
+        let base = follow.results.len();
+        follow
+            .results
+            .extend(window.results.into_iter().map(|mut hit| {
+                hit.match_index += base;
+                hit
+            }));
+        // Only a pass that adds matches, or finds one past the window, reports.
+        if more {
+            self.provisional(follow, window.truncated);
+        }
+        // The window holds the first matches in page order: once a match
+        // past it exists, later pages cannot change it.
+        follow.finished |= window.truncated;
+        Ok(())
+    }
+
+    fn provisional(&self, follow: &Follow, truncated: bool) {
+        let _ = self.events.unbounded_send(Event::Results {
+            generation: follow.request.generation,
+            window: Window {
+                results: follow.results.clone(),
+                truncated,
+                page_count: 0,
+            },
+            elapsed: follow.started.elapsed(),
+            provisional: true,
+        });
+    }
+
+    fn build(&self, follow: &mut Follow) -> Result<PathBuf, Error> {
         let records = self.scratch.path().join("pages");
-        let mut file = File::create(&records)?;
+        let mut file = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&records)?;
         let page_count = match &self.source {
             Source::Pdf { path, pages } => {
-                self.read_pdf(path, *pages, &mut file)?;
+                self.read_pdf(path, *pages, &mut file, &records, follow)?;
                 Some(*pages)
             }
             Source::Djvu { path, revision } => {
-                self.read_djvu(path, revision, &mut file)?;
+                self.read_djvu(path, revision, &mut file, &records, follow)?;
                 None
             }
         };
@@ -431,7 +547,14 @@ impl Worker {
     }
 
     /// Electron's `streamPdfPageTexts` with the `visible-search` purpose.
-    fn read_pdf(&self, path: &Path, pages: u32, file: &mut File) -> Result<(), Error> {
+    fn read_pdf(
+        &self,
+        path: &Path,
+        pages: u32,
+        file: &mut File,
+        records: &Path,
+        follow: &mut Follow,
+    ) -> Result<(), Error> {
         let mut total_bytes = 0usize;
         let mut sidecar: Option<HashMap<u32, bool>> = None;
         let mut next = 1u32;
@@ -486,6 +609,7 @@ impl Worker {
                     return Ok(());
                 }
             }
+            self.follow(follow, records, file)?;
         }
         Ok(())
     }
@@ -571,7 +695,14 @@ impl Worker {
     }
 
     /// Electron's `djvuSearchDocument`: every page's zones, in order.
-    fn read_djvu(&self, path: &Path, revision: &str, file: &mut File) -> Result<(), Error> {
+    fn read_djvu(
+        &self,
+        path: &Path,
+        revision: &str,
+        file: &mut File,
+        records: &Path,
+        follow: &mut Follow,
+    ) -> Result<(), Error> {
         let mut opened = djvu::open(path.to_owned(), revision.to_owned(), DJVU_TIMEOUT)?;
         let total = opened.document.page_count;
         let mut result = Ok(());
@@ -598,6 +729,9 @@ impl Worker {
                 },
             ))?;
             self.progress(page, total);
+            if (page as usize).is_multiple_of(FIRST_BATCH) || page == total {
+                self.follow(follow, records, file)?;
+            }
         }
         let _ = opened.session.close();
         result

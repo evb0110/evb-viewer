@@ -228,10 +228,16 @@ impl Viewer {
                 generation,
                 window,
                 elapsed,
+                provisional,
             } if generation == found.generation => {
-                found.searching = false;
+                found.searching = provisional;
                 found.truncated = window.truncated;
                 found.results = window.results;
+                // Matches shown while the index was built stay current when
+                // the indexed answer replaces them.
+                let kept = found
+                    .current
+                    .filter(|&i| found.want == Want::First && i < found.results.len());
                 let current = match found.want {
                     Want::First => (!found.results.is_empty()).then_some(0),
                     Want::Last => found.results.len().checked_sub(1),
@@ -241,7 +247,17 @@ impl Viewer {
                         .position(|hit| hit.match_index == ordinal)
                         .or(found.results.len().checked_sub(1)),
                 };
-                let line = json!({"event": "search-results", "query": found.query.text,
+                let current = if kept.is_some() || (provisional && found.current.is_some()) {
+                    None
+                } else {
+                    current
+                };
+                let event = if provisional {
+                    "search-provisional"
+                } else {
+                    "search-results"
+                };
+                let line = json!({"event": event, "query": found.query.text,
                     "generation": generation, "results": found.results.len(),
                     "truncated": found.truncated, "firstOrdinal":
                     found.results.first().map(|hit| hit.match_index),

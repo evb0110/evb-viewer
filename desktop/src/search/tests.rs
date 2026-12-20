@@ -170,7 +170,20 @@ fn worker_answers_windows_from_the_real_engine() {
                     generation: g,
                     window,
                     elapsed,
+                    provisional,
                 } => {
+                    if provisional {
+                        let first = window
+                            .results
+                            .first()
+                            .map(|hit| (hit.match_index, hit.page_number));
+                        println!(
+                            "  provisional: {} results, first {first:?}, truncated {}, {elapsed:?}",
+                            window.results.len(),
+                            window.truncated
+                        );
+                        continue;
+                    }
                     assert_eq!(g, generation);
                     let first = window
                         .results
