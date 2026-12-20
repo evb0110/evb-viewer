@@ -523,7 +523,6 @@ impl Viewer {
                         Action::Reader(Command::QuickNote),
                         Action::Reader(Command::Undo),
                         Action::Reader(Command::Redo),
-                        Action::Reader(Command::Save),
                         Action::Reader(Command::SaveAs),
                     ]
                     .into_iter()
