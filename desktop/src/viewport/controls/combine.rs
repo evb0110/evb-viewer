@@ -295,9 +295,15 @@ impl Viewer {
                     }
                     Err(None) => self.record(json!({"event": "combine-cancelled"})),
                     Err(Some(error)) => {
-                        self.record(json!({"event": "combine-failed", "code": error.code}));
+                        // A file the engine could not read is named; the list stays as it was.
+                        let file = (error.code == "input").then(|| error.message.clone());
+                        self.record(
+                            json!({"event": "combine-failed", "code": error.code, "file": file}),
+                        );
                         if let Some((_, dialog)) = self.combine_dialog() {
-                            dialog.status = Some((failed, true));
+                            let line =
+                                file.map_or(failed.clone(), |file| format!("{failed} {file}"));
+                            dialog.status = Some((line, true));
                         }
                     }
                 }
@@ -359,6 +365,8 @@ impl Viewer {
             description: text(cx, "combinePdf.dropDescription"),
             rows,
             status,
+            extra: None,
+            width: 480.,
         }
     }
 }

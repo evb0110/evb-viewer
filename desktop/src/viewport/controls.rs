@@ -60,7 +60,7 @@ enum Panel {
     /// M18: Combine Files to PDF.
     Combine(combine::CombineDialog),
     /// A14 (M18): Optimize PDF.
-    Optimize(optimize::OptimizeDialog),
+    Optimize(Box<optimize::OptimizeDialog>),
 }
 
 struct Dialog {
@@ -539,12 +539,7 @@ impl Viewer {
             CombineFiles => {
                 self.show_panel(Panel::Combine(combine::CombineDialog::new()), window, cx)
             }
-            Reader(OptimizePdfForInteraction) => {
-                self.show_panel(Panel::Optimize(optimize::OptimizeDialog::new()), window, cx);
-                if let Some(dialog) = &mut self.controls.dialog {
-                    dialog.selected = 2;
-                }
-            }
+            Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 let dialog = crop::CropDialog::new(self.page_targets(), self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);

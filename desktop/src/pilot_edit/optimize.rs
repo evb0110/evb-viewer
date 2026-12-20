@@ -1,14 +1,19 @@
-//! Optimize PDF (A14, M18 piece 3b), after `useDocumentWorkspaceOptimizeDialog.ts` and
-//! `optimizePdfCandidates.ts`. The engine's `optimize` job writes a candidate from the document's saved
-//! bytes with a preset; a candidate is offered only when it is valid and smaller. Save Copy writes it to
-//! a new file the reader names, and the source file is never written. A signed, encrypted or XFA PDF is
-//! refused, and a PDF/A one until the reader accepts that the copy loses its conformance.
+//! Optimize PDF (A14, M18 pieces 3b and 3c), after `useDocumentWorkspaceOptimizeDialog.ts`,
+//! `PdfOptimizeDialog.vue` and `optimizePdfCandidates.ts`. The dialog first inspects the document
+//! (`inspectPdfOptimize`): its size, pages, image share and resolution, the preset it recommends, and
+//! whether Optimize may rewrite it at all. The engine's `optimize` job then writes a candidate from the
+//! saved bytes with a preset or the reader's own settings (`PDF_OPTIMIZE_PRESET_SETTINGS`); a candidate is
+//! offered only when it is valid and smaller, and a page of it can be compared with the source
+//! (`renderPageTile`). Save Copy writes it to a new file the reader names, and the source file is never
+//! written. A signed, encrypted or XFA PDF is refused, and a PDF/A one until the reader accepts that the
+//! copy loses its conformance.
 use super::Error;
 use crate::{
+    engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
     store::fsio,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs,
     io::Write,
@@ -27,6 +32,327 @@ pub const PRESETS: [(&str, &str); 5] = [
     ("blackAndWhite", "optimizePdf.presets.blackAndWhite.label"),
 ];
 
+/// `PDF_OPTIMIZE_DPI_BOUNDS` and `PDF_OPTIMIZE_QUALITY_BOUNDS`.
+pub const DPI_BOUNDS: (u32, u32) = (72, 600);
+pub const QUALITY_BOUNDS: (u8, u8) = (30, 95);
+/// The resolutions and scales the custom settings offer (`DPI_PRESET_CHOICES`, `SCALE_PRESET_CHOICES`).
+pub const DPI_CHOICES: [u32; 3] = [300, 200, 150];
+pub const SCALE_CHOICES: [f64; 3] = [1., 0.75, 0.5];
+
+/// Colour of the recompressed images (`TPdfOptimizeColorMode`), by engine id.
+pub const COLORS: [&str; 3] = ["original", "grayscale", "blackAndWhite"];
+
+/// Every setting a run takes (`IPdfOptimizeSettings`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub lossy: bool,
+    /// `None` keeps the source resolution.
+    pub max_dpi: Option<u32>,
+    pub jpeg_quality: u8,
+    pub image_scale: f64,
+    /// An index into `COLORS`.
+    pub color: usize,
+    /// All pages and images, or embedded images only.
+    pub all: bool,
+    pub recompress_flate: bool,
+    pub lossless_images: bool,
+    pub strip_thumbnails: bool,
+}
+
+impl Settings {
+    /// `PDF_OPTIMIZE_PRESET_SETTINGS` for the preset at `PRESETS[index]`.
+    pub fn of_preset(index: usize) -> Self {
+        let high = Self {
+            lossy: true,
+            max_dpi: Some(300),
+            jpeg_quality: 78,
+            image_scale: 1.,
+            color: 0,
+            all: true,
+            recompress_flate: true,
+            lossless_images: true,
+            strip_thumbnails: false,
+        };
+        match PRESETS.get(index).map(|preset| preset.0) {
+            Some("lossless") => Self {
+                lossy: false,
+                max_dpi: None,
+                recompress_flate: false,
+                ..high
+            },
+            Some("balancedScanned") => Self {
+                max_dpi: Some(200),
+                jpeg_quality: 72,
+                ..high
+            },
+            Some("smallScanned") => Self {
+                max_dpi: Some(150),
+                jpeg_quality: 58,
+                color: 1,
+                ..high
+            },
+            Some("blackAndWhite") => Self {
+                jpeg_quality: 65,
+                color: 2,
+                ..high
+            },
+            _ => high,
+        }
+    }
+
+    /// The engine's overrides for a `custom` run (`IPdfOptimizeSettings`, camelCase).
+    pub fn overrides(&self) -> Value {
+        json!({
+            "mode": if self.lossy { "lossy" } else { "lossless" },
+            "maxDpi": self.max_dpi,
+            "jpegQuality": self.jpeg_quality,
+            "imageScale": self.image_scale,
+            "colorMode": COLORS[self.color],
+            "scope": if self.all { "all" } else { "embeddedImagesOnly" },
+            "recompressFlateImages": self.recompress_flate,
+            "losslessImageOptimization": self.lossless_images,
+            "stripThumbnails": self.strip_thumbnails,
+        })
+    }
+}
+
+/// What a run uses: a named preset, or the reader's own settings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice {
+    Preset(usize),
+    Custom(Settings),
+}
+
+impl Choice {
+    pub fn settings(&self) -> Settings {
+        match self {
+            Self::Preset(index) => Settings::of_preset(*index),
+            Self::Custom(settings) => settings.clone(),
+        }
+    }
+
+    fn options(&self, remove_pdfa: bool) -> Value {
+        let mut options = match self {
+            Self::Preset(index) => json!({"preset": PRESETS[*index].0}),
+            Self::Custom(settings) => json!({"preset": "custom", "settings": settings.overrides()}),
+        };
+        if remove_pdfa {
+            options["removePdfa"] = json!(true);
+        }
+        options
+    }
+}
+
+/// What the dialog knows before a run (`IPdfOptimizeInspection`, with the conformance facts that make
+/// Optimize refuse).
+#[derive(Clone, Debug, Default)]
+pub struct Inspection {
+    pub file_bytes: u64,
+    pub page_count: u32,
+    /// An index into `PRESETS`.
+    pub recommended: Option<usize>,
+    pub image_bytes: u64,
+    pub total_bytes: u64,
+    pub image_count: u32,
+    pub jpeg_count: u32,
+    pub flate_count: u32,
+    pub monochrome_count: u32,
+    pub median_dpi: Option<f64>,
+    pub max_dpi: Option<f64>,
+    pub scanned_pages: u32,
+    pub partial: bool,
+    pub sample_page: Option<u32>,
+    /// `signed`, `encrypted` or `xfa`: Optimize does not rewrite it.
+    pub ineligible: Option<&'static str>,
+    pub pdfa: Option<String>,
+}
+
+impl Inspection {
+    /// The share of the bytes that are images, 0 to 1 (`imageByteShare`).
+    pub fn image_share(&self) -> f64 {
+        if self.total_bytes == 0 {
+            0.
+        } else {
+            self.image_bytes as f64 / self.total_bytes as f64
+        }
+    }
+}
+
+/// Inspects the PDF at `path`: its conformance facts first, as `assertPdfOptimizationEligible` does,
+/// then `inspectPdfOptimize`. On a worker.
+pub fn inspect(path: &Path) -> Result<Inspection, Error> {
+    let scratch = Scratch::create()?;
+    let facts = engine::run(
+        &[path],
+        &scratch,
+        json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}}),
+    )?
+    .report["data"]
+        .clone();
+    let ineligible = if facts["isSigned"] == true {
+        Some("signed")
+    } else if facts["isEncrypted"] == true {
+        Some("encrypted")
+    } else if facts["hasXfa"] == true {
+        Some("xfa")
+    } else {
+        None
+    };
+    let mut inspection = Inspection {
+        file_bytes: fs::metadata(path)?.len(),
+        ineligible,
+        pdfa: facts["pdfaLevel"].as_str().map(str::to_owned),
+        ..Inspection::default()
+    };
+    if ineligible.is_some() {
+        return Ok(inspection);
+    }
+    let report = engine::run(
+        &[path],
+        &scratch,
+        json!({"kind": "pdf-operation", "options": {"operation": "inspectPdfOptimize"}}),
+    )?
+    .report["data"]
+        .clone();
+    if report["format"] != "evb-pdf-inspect-optimize" {
+        return Err(Error::new("protocol", "Unknown optimize inspection"));
+    }
+    let n = |value: &Value| value.as_u64().unwrap_or_default();
+    let bytes = &report["bytesBreakdown"];
+    let images = &report["imageSummary"];
+    inspection.page_count = n(&report["pageCount"]) as u32;
+    inspection.recommended = report["recommendedPreset"]
+        .as_str()
+        .and_then(|preset| PRESETS.iter().position(|(id, _)| *id == preset));
+    inspection.image_bytes = [
+        "jpegImages",
+        "flateOrRawImages",
+        "monochromeImages",
+        "otherImages",
+    ]
+    .iter()
+    .map(|key| n(&bytes[*key]))
+    .sum();
+    inspection.total_bytes = inspection.image_bytes
+        + ["fonts", "contentStreams", "thumbnails", "other"]
+            .iter()
+            .map(|key| n(&bytes[*key]))
+            .sum::<u64>();
+    inspection.image_count = n(&images["imageCount"]) as u32;
+    inspection.jpeg_count = n(&images["jpegCount"]) as u32;
+    inspection.flate_count = n(&images["flateOrRawCount"]) as u32;
+    inspection.monochrome_count = n(&images["monochromeCount"]) as u32;
+    inspection.median_dpi = images["medianDpi"].as_f64();
+    inspection.max_dpi = images["maxDpi"].as_f64();
+    inspection.scanned_pages = n(&report["pageSummary"]["scannedEligiblePages"]) as u32;
+    inspection.partial = report["isPartial"] == true;
+    inspection.sample_page = report["samplePageNumber"].as_u64().map(|page| page as u32);
+    Ok(inspection)
+}
+
+/// Why a run made no candidate (`describeDeclined`), as a message key with what to try instead.
+pub fn declined(
+    outcome: &Optimized,
+    choice: &Choice,
+    inspection: Option<&Inspection>,
+) -> (&'static str, Option<&'static str>) {
+    if matches!(outcome, Optimized::Invalid) {
+        return ("optimizePdf.notice.invalid", None);
+    }
+    let settings = choice.settings();
+    if !settings.lossy {
+        return if inspection.is_none_or(|inspection| inspection.image_count > 0) {
+            (
+                "optimizePdf.notice.losslessNothing",
+                Some("switchToHighQuality"),
+            )
+        } else {
+            ("optimizePdf.notice.alreadyCompact", None)
+        };
+    }
+    if inspection.is_some_and(|inspection| inspection.image_share() < 0.4) {
+        return ("optimizePdf.notice.mostlyText", None);
+    }
+    if let (Some(max), Some(limit)) = (
+        inspection.and_then(|inspection| inspection.max_dpi),
+        settings.max_dpi,
+    ) && max <= f64::from(limit)
+    {
+        return ("optimizePdf.notice.imagesAlreadyLow", Some("openCustom"));
+    }
+    ("optimizePdf.notice.notSmallerSizes", Some("openCustom"))
+}
+
+/// The next stronger named preset after `index`, when the document has images (`nextStrongerPreset`).
+pub fn stronger(index: usize, inspection: Option<&Inspection>) -> Option<usize> {
+    if inspection.is_some_and(|inspection| inspection.image_count == 0) {
+        return None;
+    }
+    match PRESETS[index].0 {
+        "highQuality" => Some(2),
+        "balancedScanned" => Some(3),
+        _ => None,
+    }
+}
+
+/// The longest side of a preview raster (`PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION`).
+const PREVIEW_MAX: f64 = 1200.;
+
+/// Page `page` (1-based) of `source` and of `candidate`, rendered at the same size for comparison
+/// (`renderOptimizedPdfPreviewPair`). On a worker.
+pub fn render_pair(
+    source: &Path,
+    candidate: &Path,
+    page: u32,
+) -> Result<(image::RgbaImage, image::RgbaImage), Error> {
+    let sizes = engine::read_page_sizes(source)?;
+    let info = sizes
+        .pages
+        .get(page.saturating_sub(1) as usize)
+        .ok_or_else(|| Error::new("page", "No such page"))?;
+    let view_box = [
+        info.x_points,
+        info.y_points,
+        info.x_points + info.width_points,
+        info.y_points + info.height_points,
+    ];
+    let rotation = crate::layout::quarter(info.rotation);
+    let (_, width, height) = crate::layout::page_transform(view_box, info.user_unit, 1., rotation);
+    let scale = (PREVIEW_MAX / width.max(height)).min(2.);
+    let (matrix, width, height) =
+        crate::layout::page_transform(view_box, info.user_unit, scale, rotation);
+    let (width, height) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
+    let render = |path: &Path| -> Result<image::RgbaImage, Error> {
+        let scratch = Scratch::create()?;
+        let job = json!({"kind": "pdf-operation", "options": {
+            "operation": "renderPageTile", "pages": [page],
+            "payload": {"width": width, "height": height, "matrix": matrix, "opaque": true,
+                "slice": {"intent": "none"}}
+        }});
+        let output = engine::run(&[path], &scratch, job)?
+            .output
+            .ok_or_else(|| Error::new("protocol", "No preview raster"))?;
+        let bytes = fs::read(output)?;
+        image::RgbaImage::from_raw(width, height, bytes)
+            .ok_or_else(|| Error::new("protocol", "A preview raster of the wrong size"))
+    };
+    Ok((render(source)?, render(candidate)?))
+}
+
+/// The mean absolute difference of two rasters' colour channels, 0 to 255: 0 when every decoded pixel
+/// is the same.
+pub fn difference(a: &image::RgbaImage, b: &image::RgbaImage) -> Option<f64> {
+    if a.dimensions() != b.dimensions() {
+        return None;
+    }
+    let total: u64 = a
+        .pixels()
+        .zip(b.pixels())
+        .map(|(p, q)| (0..3).map(|c| u64::from(p[c].abs_diff(q[c]))).sum::<u64>())
+        .sum();
+    Some(total as f64 / (u64::from(a.width()) * u64::from(a.height()) * 3) as f64)
+}
+
 /// A valid copy smaller than its input, in scratch until it is saved or dropped.
 pub struct Candidate {
     pub output: jobs::Output,
@@ -34,6 +360,37 @@ pub struct Candidate {
     pub optimized: u64,
     pub optimized_pages: u32,
     pub pages: u32,
+    /// What made it.
+    pub choice: Choice,
+    /// Pages were replaced or images recompressed (`lossyWorkDone`).
+    pub lossy_work: bool,
+    /// The pages the run changed (`changedPageNumbers`), 1-based.
+    pub changed_pages: Vec<u32>,
+}
+
+impl Candidate {
+    /// A lossy run that changed no image and saved under 2% (`minimalLossySavings`).
+    pub fn minimal_savings(&self) -> bool {
+        self.choice.settings().lossy
+            && !self.lossy_work
+            && self.original > 0
+            && self.optimized as f64 / self.original as f64 > 0.98
+    }
+
+    /// The pages a comparison offers: the sample page first, then the changed ones, else every page up to
+    /// 500 (`previewPageNumbers`).
+    pub fn preview_pages(&self, sample: Option<u32>) -> Vec<u32> {
+        let mut pages = if self.changed_pages.is_empty() {
+            (1..=self.pages.min(500)).collect()
+        } else {
+            self.changed_pages.clone()
+        };
+        if let Some(sample) = sample.filter(|page| (1..=self.pages).contains(page)) {
+            pages.retain(|page| *page != sample);
+            pages.insert(0, sample);
+        }
+        pages
+    }
 }
 
 /// What a run found.
@@ -79,15 +436,12 @@ pub fn optimize(
     supervisor: &Supervisor,
     owner: OwnerId,
     input: &Path,
-    preset: &str,
+    choice: &Choice,
     remove_pdfa: bool,
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<Optimized, Option<Error>> {
-    let mut options = json!({"preset": preset});
-    if remove_pdfa {
-        options["removePdfa"] = json!(true);
-    }
+    let options = choice.options(remove_pdfa);
     let spec = Spec {
         owner,
         job: json!({"kind": "optimize", "options": options}),
@@ -109,7 +463,7 @@ pub fn optimize(
                 .map_err(|error| Some(error.into()))?
                 .len();
             let pages = number("pageCount").unwrap_or_default() as u32;
-            let read = crate::engine::read_page_sizes(&output.path)
+            let read = engine::read_page_sizes(&output.path)
                 .map(|sizes| sizes.pages.len() as u32)
                 .unwrap_or_default();
             if bytes != optimized || bytes >= original || read != pages || pages == 0 {
@@ -121,6 +475,24 @@ pub fn optimize(
                 optimized,
                 optimized_pages: number("optimizedPages").unwrap_or_default() as u32,
                 pages,
+                choice: choice.clone(),
+                lossy_work: [
+                    "replacedPages",
+                    "recompressedImages",
+                    "flateConvertedImages",
+                ]
+                .iter()
+                .any(|key| report["diagnostics"][*key].as_u64().unwrap_or_default() > 0),
+                changed_pages: report["diagnostics"]["changedPageNumbers"]
+                    .as_array()
+                    .map(|pages| {
+                        pages
+                            .iter()
+                            .filter_map(Value::as_u64)
+                            .map(|page| page as u32)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }))
         }
         (Some("not-smaller"), _) => Ok(Optimized::NotSmaller {
