@@ -387,6 +387,7 @@ impl Render for Probe {
                             .id("samples")
                             .role(Role::List)
                             .aria_label("Samples")
+                            .aria_size_of_set(SAMPLES.len())
                             .flex()
                             .flex_col()
                             .children(SAMPLES.iter().enumerate().map(|(index, (name, _))| {
@@ -396,8 +397,7 @@ impl Render for Probe {
                                     .role(Role::ListItem)
                                     .aria_label(*name)
                                     .aria_selected(selected)
-                                    .aria_position_in_set(index + 1)
-                                    .aria_size_of_set(SAMPLES.len())
+                                    .aria_position_in_set(index)
                                     .focusable()
                                     .tab_stop(true)
                                     .px_2()

@@ -1505,7 +1505,7 @@ impl Viewer {
                         label.clone()
                     }))
                     .aria_selected(selected)
-                    .aria_position_in_set(page as usize)
+                    .aria_position_in_set(page as usize - 1)
                     .px_2()
                     .py_1()
                     .rounded_md()
