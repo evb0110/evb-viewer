@@ -128,7 +128,8 @@ fn fast() -> Timing {
     Timing {
         stall: Duration::from_millis(300),
         precheck: Duration::from_millis(300),
-        retry_delay: Duration::from_millis(120),
+        // No wait between attempts: a waiter hears every retry however briefly it lasts.
+        retry_delay: Duration::ZERO,
     }
 }
 
