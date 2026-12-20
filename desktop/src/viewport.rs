@@ -25,6 +25,7 @@ mod health;
 mod pages;
 mod reader;
 mod review;
+mod scan;
 mod styles;
 pub(crate) use reader::Readers;
 mod tab;
@@ -431,6 +432,8 @@ pub struct Viewer {
     rail: thumbnails::Rail,
     /// The text review beside the pages (A25).
     review: review::Review,
+    /// The scan cleanup workspace in place of the pages (A22).
+    scan: scan::Workspace,
     /// The active export of this view and its result.
     export: export::Export,
     /// This reader as a tab of its window (M14).
@@ -494,6 +497,7 @@ impl Viewer {
             capture: Default::default(),
             rail: thumbnails::Rail::default(),
             review: Default::default(),
+            scan: Default::default(),
             export: Default::default(),
         };
         viewer.tab.id = tab_id;
@@ -1350,12 +1354,20 @@ impl Viewer {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
+        if self.accepts_input() && self.scan_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.shell_key(event, window, cx) {
             // Enter and Escape are field actions. Leave character input
             // to the OS without forwarding it to the reader shortcuts.
             if !self.controls.entering_page() {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.scan_focused(window) {
             return;
         }
         // Keys in the text review are its own (A25).
@@ -2158,6 +2170,7 @@ impl Render for Viewer {
         let style_strip = self.style_strip(cx);
         let sidebar = self.sidebar_element(cx);
         let review = self.review_element(window, cx);
+        let scan = self.scan_element(window, cx);
         let update = self.update_notice(cx);
         let ocr = self.ocr_notice(cx);
         let export = self.export_notice(cx);
@@ -2524,8 +2537,9 @@ impl Render for Viewer {
             .children(update)
             .children(ocr)
             .children(export)
-            .child(
-                div()
+            .child(match scan {
+                Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
+                None => div()
                     .flex()
                     .flex_row()
                     .flex_1()
@@ -2533,7 +2547,7 @@ impl Render for Viewer {
                     .children(sidebar)
                     .child(area)
                     .children(review),
-            )
+            })
             .children(hint)
             .children(modal)
     }

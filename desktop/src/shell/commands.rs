@@ -123,6 +123,8 @@ pub struct Focus {
     pub saving: bool,
     /// The text review is open (A25).
     pub review: bool,
+    /// The scan cleanup workspace stands in for the pages (A22): reader commands wait.
+    pub scan: bool,
     /// One export or print job is running in this view.
     pub exporting: bool,
     /// The page the document opens on, zero-based, `None` for the default; `None` outside when the
@@ -273,6 +275,29 @@ impl Action {
         format!("{prefix}{key}")
     }
 
+    /// What stays available while the scan cleanup workspace stands in for the pages: leaving it,
+    /// the application, windows and tabs.
+    fn beside_scan(self) -> bool {
+        use Action::*;
+        use Command::*;
+        matches!(
+            self,
+            Reader(ScanCleanup | OpenFile | Settings | Fullscreen)
+                | Menu
+                | Close
+                | OpenRecent
+                | ClearRecent
+                | NewTab
+                | NextTab
+                | PreviousTab
+                | NewPaneRight
+                | NewPaneDown
+                | MoveTabToNewWindow
+                | MergeWindows
+                | Quit
+        )
+    }
+
     pub fn state(self, focus: Focus) -> State {
         use Action::*;
         use Command::*;
@@ -289,6 +314,7 @@ impl Action {
             ZoomToArea => focus.zoom_area,
             Reader(ToggleSidebar) => focus.sidebar,
             Reader(ToggleTextReview) => focus.review,
+            Reader(ScanCleanup) => focus.scan,
             Reader(QuickNote) | TextBox | Draw | Rectangle | Circle | Line | Arrow => {
                 focus.tool == Some(self)
             }
@@ -354,6 +380,8 @@ impl Action {
                 open && (self != ConvertDjvu || !focus.pdf),
                 !focus.composing && !focus.exporting && !focus.saving,
             ),
+            // A22 (M21): its output is a new document; the source stays as it is.
+            Reader(ScanCleanup) => (focus.pdf, !focus.composing || focus.scan),
             NewTab | Quit => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
@@ -369,7 +397,11 @@ impl Action {
             target: focus.document,
             visible,
             selected,
-            enabled: visible && available && !focus.modal && !focus.busy,
+            enabled: visible
+                && available
+                && !focus.modal
+                && !focus.busy
+                && (!focus.scan || self.beside_scan()),
         }
     }
 

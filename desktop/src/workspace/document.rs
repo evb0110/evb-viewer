@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 mod ocr;
 #[path = "document_pages.rs"]
 mod pages;
+#[path = "document_scan.rs"]
+mod scan;
 
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
@@ -52,6 +54,8 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
+    /// The scan cleanup review and its detection (M21).
+    pub scan: crate::scan::review::Review,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
@@ -95,6 +99,7 @@ impl SharedDocument {
             ocr: Default::default(),
             review: Default::default(),
             correcting: false,
+            scan: Default::default(),
             paging: false,
             moves: Vec::new(),
         }
@@ -228,6 +233,7 @@ impl SharedDocument {
         self.views = self.views.saturating_sub(1);
         if self.views == 0 {
             self.ocr.cancel();
+            self.scan.stop();
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
