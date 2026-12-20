@@ -1,0 +1,299 @@
+//! A single settings writer for every window. The reader projects only the
+//! preferences it implements, retaining the rest of the Electron object intact.
+use super::catalog::{LANGUAGES, Strings, language};
+use crate::store::fsio;
+use gpui::{App, Global};
+use serde_json::{Value, json};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const VERSION: u64 = 2;
+const MAX_SETTINGS: u64 = 4 << 20;
+pub const LABELS: &[&str] = &[
+    "settings.language",
+    "settings.theme",
+    "settings.uiScale",
+    "settings.defaultZoom",
+    "settings.defaultScrollMode",
+    "common.close",
+];
+const SCALES: &[(&str, &str, f32)] = &[
+    ("auto", "settings.uiScaleAuto", 1.0),
+    ("compact", "settings.uiScaleCompact", 0.9),
+    ("default", "settings.uiScaleDefault", 1.0),
+    ("comfortable", "settings.uiScaleComfortable", 1.1),
+    ("large", "settings.uiScaleLarge", 1.25),
+];
+pub const ZOOMS: &[&str] = &["fit-width", "fit-height", "100", "125", "150"];
+
+#[derive(Clone)]
+pub struct Preferences {
+    pub strings: Strings,
+    pub dark: bool,
+    pub continuous: bool,
+    pub zoom: usize,
+    scale: usize,
+}
+
+fn next(value: usize, delta: isize, len: usize) -> usize {
+    (value as isize + delta).rem_euclid(len as isize) as usize
+}
+
+impl Preferences {
+    fn from_json(data: &Value) -> Self {
+        Self {
+            strings: Strings::new(language(data["locale"].as_str().unwrap_or_default())),
+            dark: data["theme"] == "dark",
+            continuous: data["defaultContinuousScroll"].as_bool().unwrap_or(true),
+            zoom: ZOOMS
+                .iter()
+                .position(|&id| data["defaultZoomPreset"] == id)
+                .unwrap_or(0),
+            scale: SCALES
+                .iter()
+                .position(|(id, _, _)| data["uiScale"] == *id)
+                .unwrap_or(0),
+        }
+    }
+
+    pub fn scale(&self) -> f32 {
+        SCALES[self.scale].2
+    }
+
+    pub fn value(&self, row: usize) -> &str {
+        let key = match row {
+            0 => return LANGUAGES[self.strings.language].1,
+            1 if self.dark => "settings.themeDark",
+            1 => "settings.themeLight",
+            2 => SCALES[self.scale].1,
+            3 => match self.zoom {
+                0 => "zoom.fitWidth",
+                1 => "zoom.fitHeight",
+                2 => return "100%",
+                3 => return "125%",
+                _ => return "150%",
+            },
+            4 if self.continuous => "settings.scrollContinuous",
+            4 => "settings.scrollPageByPage",
+            _ => return "",
+        };
+        self.strings.text(key)
+    }
+
+    fn change(&mut self, row: usize, delta: isize) {
+        match row {
+            0 => self.strings = Strings::new(next(self.strings.language, delta, LANGUAGES.len())),
+            1 => self.dark = !self.dark,
+            2 => self.scale = next(self.scale, delta, SCALES.len()),
+            3 => self.zoom = next(self.zoom, delta, ZOOMS.len()),
+            4 => self.continuous = !self.continuous,
+            _ => {}
+        }
+    }
+
+    fn patch(&self, data: &mut Value, row: usize) {
+        // The v1 to v2 migration in contracts/settings.ts supplies these
+        // two defaults. Leave a mixed client its other preferences intact.
+        if data["version"].as_u64().unwrap_or(1) == 1 {
+            if data["performanceMode"].is_null() {
+                data["performanceMode"] = "auto".into();
+            }
+            if data["tabMemoryPolicy"].is_null() {
+                data["tabMemoryPolicy"] = "conservative".into();
+            }
+        }
+        data["version"] = VERSION.into();
+        match row {
+            0 => data["locale"] = LANGUAGES[self.strings.language].0.into(),
+            1 => data["theme"] = if self.dark { "dark" } else { "light" }.into(),
+            2 => data["uiScale"] = SCALES[self.scale].0.into(),
+            3 => data["defaultZoomPreset"] = ZOOMS[self.zoom].into(),
+            4 => data["defaultContinuousScroll"] = self.continuous.into(),
+            _ => {}
+        }
+    }
+}
+
+pub struct Settings {
+    pub active: Preferences,
+    pub error: Option<&'static str>,
+    path: Option<PathBuf>,
+    data: Value,
+    saved: Option<Vec<u8>>,
+    writable: bool,
+    // A writer owns exactly one snapshot. Edits during its write are
+    // coalesced into a single follow-up against the resulting bytes.
+    pub saving: bool,
+    pending: bool,
+}
+
+impl Global for Settings {}
+
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    use io::Read;
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_file() || meta.len() > MAX_SETTINGS {
+        return Err(io::Error::other("invalid settings file"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SETTINGS + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SETTINGS {
+        return Err(io::Error::other("settings file grew"));
+    }
+    Ok(Some(bytes))
+}
+
+fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
+    if read(path)?.as_deref() != before {
+        return Err(io::Error::other("settings changed outside this session"));
+    }
+    fsio::write_atomic(path, bytes)
+}
+
+impl Settings {
+    pub fn load(profile: Option<&Path>) -> Self {
+        let path = profile.map(|dir| dir.join("settings.json"));
+        let mut saved = None;
+        let result = (|| {
+            let Some(path) = &path else {
+                return Ok(json!({}));
+            };
+            saved = read(path).map_err(|_| "errors.settings.storageUnavailable")?;
+            let Some(bytes) = &saved else {
+                return Ok(json!({}));
+            };
+            let data: Value = serde_json::from_slice(bytes).map_err(|_| "errors.settings.load")?;
+            if !data.is_object() || (data.get("version").is_some() && !data["version"].is_u64()) {
+                return Err("errors.settings.load");
+            }
+            if data["version"].as_u64().is_some_and(|v| v > VERSION) {
+                return Err("errors.settings.newerVersion");
+            }
+            Ok(data)
+        })();
+        let error = result.as_ref().err().copied();
+        let data = result.unwrap_or_else(|_| json!({}));
+        Self {
+            active: Preferences::from_json(&data),
+            path,
+            data,
+            error,
+            saved,
+            writable: error.is_none(),
+            saving: false,
+            pending: false,
+        }
+    }
+
+    pub fn change(row: usize, delta: isize, cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if !store.writable || row >= LABELS.len() - 1 {
+            return;
+        }
+        store.active.change(row, delta);
+        store.active.patch(&mut store.data, row);
+        store.pending = true;
+        Self::flush(cx);
+        if row == 0 {
+            super::menus(cx);
+        }
+        cx.refresh_windows();
+    }
+
+    pub fn flush(cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if store.saving || !store.pending {
+            return;
+        }
+        let Some(path) = store.path.clone() else {
+            return;
+        };
+        let bytes = serde_json::to_vec_pretty(&store.data).expect("settings object");
+        let before = store.saved.clone();
+        store.saving = true;
+        store.pending = false;
+        let task = cx
+            .background_executor()
+            .spawn(async move { write(&path, before.as_deref(), &bytes).map(|()| bytes) });
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            cx.update(|cx| {
+                let store = cx.global_mut::<Self>();
+                store.saving = false;
+                match result {
+                    Ok(bytes) => {
+                        store.saved = Some(bytes);
+                        store.error = None;
+                        Self::flush(cx);
+                    }
+                    Err(_) => {
+                        store.pending = true;
+                        store.error = Some("errors.settings.save");
+                    }
+                }
+                cx.refresh_windows();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrating_one_preference_retains_the_other_clients_data() {
+        let mut data = json!({"version":1,"theme":"dark","performanceMode":"high",
+            "updateChannel":"nightly","defaultZoomPreset":"125","authorName":"س"});
+        let mut settings = Preferences::from_json(&data);
+        assert_eq!(settings.value(3), "125%");
+        settings.change(3, -1);
+        settings.patch(&mut data, 3);
+        assert_eq!(
+            data,
+            json!({"version":2,"theme":"dark","performanceMode":"high",
+            "tabMemoryPolicy":"conservative","updateChannel":"nightly",
+            "defaultZoomPreset":"100","authorName":"س"})
+        );
+    }
+
+    #[test]
+    fn changed_locale_preserves_foreign_keys_and_never_overwrites_a_newer_file() {
+        let dir = crate::store::testing::scratch("shell-settings");
+        let file = dir.join("settings.json");
+        fs::write(
+            &file,
+            br#"{"version":2,"locale":"pt-BR","theme":"dark","x":{"n":9},"authorName":"A"}"#,
+        )
+        .unwrap();
+        let mut store = Settings::load(Some(&dir));
+        assert!(store.active.dark);
+        assert_eq!(store.active.value(0), "Português (Brasil)");
+        store.active.change(0, 1);
+        store.active.patch(&mut store.data, 0);
+        let bytes = serde_json::to_vec(&store.data).unwrap();
+        write(&file, store.saved.as_deref(), &bytes).unwrap();
+        let reloaded = Settings::load(Some(&dir));
+        assert_eq!(reloaded.active.value(0), "Nederlands");
+        assert_eq!(reloaded.data["x"]["n"], 9);
+        assert_eq!(reloaded.data["authorName"], "A");
+        for bad in [r#"{"version":99}"#, "[]", "broken"] {
+            fs::write(&file, bad).unwrap();
+            assert!(write(&file, Some(&bytes), &bytes).is_err());
+            let rejected = Settings::load(Some(&dir));
+            assert!(!rejected.writable);
+            assert!(rejected.error.is_some());
+            assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

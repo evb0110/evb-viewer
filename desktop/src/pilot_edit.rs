@@ -237,8 +237,16 @@ impl PilotEdit {
         Ok(())
     }
 
+    pub fn can_undo(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.cursor < self.commands.len()
+    }
+
     pub fn undo(&mut self) -> bool {
-        if self.cursor == 0 {
+        if !self.can_undo() {
             return false;
         }
         self.cursor -= 1;
@@ -246,7 +254,7 @@ impl PilotEdit {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.cursor == self.commands.len() {
+        if !self.can_redo() {
             return false;
         }
         self.cursor += 1;

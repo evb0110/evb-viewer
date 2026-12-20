@@ -950,6 +950,15 @@ jobs:
           sparse-checkout: |
             desktop
             public/fonts/annotation
+            packages/i18n-app
+            packages/i18n-core
+            packages/contracts
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
       - name: Install Linux build libraries
         if: ${{ runner.os == 'Linux' }}
