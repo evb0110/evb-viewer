@@ -33,7 +33,7 @@ use crate::{
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
     pilot_edit::PilotEdit,
-    selection::layer::{Layer, PageData, Placement},
+    selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
     session::{Session, TileRequest},
     shell::{self, catalog::Command, commands::Action, settings::Settings, theme::Theme},
     tiles::{self, Delivery, TileKey, Tiles},
@@ -747,6 +747,16 @@ impl Viewer {
                 }
                 Ok(())
             }
+            Ok(Reply::Data { generation, .. }) if matches!(document.source, Source::Djvu(_)) => {
+                if let Source::Djvu(view) = &mut document.source {
+                    let value = match &text {
+                        Some(PageData::DjvuText(value)) => Some(value),
+                        _ => None,
+                    };
+                    view.receive_zones(generation, value);
+                }
+                Ok(())
+            }
             Ok(Reply::Data { generation, .. }) => {
                 if let Some(page) = document.text.receive(generation, self.generation, text) {
                     let status = document.text.status(page);
@@ -761,6 +771,12 @@ impl Viewer {
                     && document.text.reading()
                 {
                     document.text.receive(generation, self.generation, None);
+                } else if let Some(generation) = generation
+                    && let Source::Djvu(view) = &mut document.source
+                    && view.reading()
+                    && document.tiles.pending(generation).is_none()
+                {
+                    view.receive_zones(generation, None);
                 } else if let Some(generation) = generation {
                     if error.code != "cancelled"
                         && let Source::Djvu(view) = &mut document.source
@@ -1327,12 +1343,10 @@ impl Viewer {
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
-        if let Some(document) = &mut self.document
-            && matches!(document.source, Source::Pdf(_))
-        {
+        if let Some(document) = &mut self.document {
             let sf = f64::from(scale_factor);
-            document.text.read_notes = read_notes;
-            document.text.place(placed.iter().map(|page| {
+            let origin = self.origin;
+            let places = placed.iter().map(|page| {
                 let source = document.pages[page.page - 1];
                 let (mut matrix, _, _) = page_transform(
                     source.view_box,
@@ -1340,8 +1354,8 @@ impl Viewer {
                     page.scale / sf,
                     page.rotation,
                 );
-                let x = page.origin.0 as f64 / sf + f64::from(self.origin.0);
-                let y = page.origin.1 as f64 / sf + f64::from(self.origin.1);
+                let x = page.origin.0 as f64 / sf + f64::from(origin.0);
+                let y = page.origin.1 as f64 / sf + f64::from(origin.1);
                 matrix[4] += x;
                 matrix[5] += y;
                 Placement {
@@ -1356,7 +1370,17 @@ impl Viewer {
                         ),
                     ),
                 }
-            }));
+            });
+            match &mut document.source {
+                Source::Pdf(_) => {
+                    document.text.read_notes = read_notes;
+                    document.text.place(places);
+                }
+                // DjVu search matches paint on the same placements (M16).
+                Source::Djvu(view) => {
+                    view.places = places.map(|place| (place.number as u32, place)).collect();
+                }
+            }
         }
         // A search match on a page whose text just arrived comes into view:
         // lay out and plan this frame again from there (once, as the reveal
@@ -1504,7 +1528,9 @@ impl Viewer {
         };
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
-        if document.text.reading() {
+        if document.text.reading()
+            || matches!(&document.source, Source::Djvu(view) if view.reading())
+        {
             return;
         }
         if self
@@ -1569,6 +1595,19 @@ impl Viewer {
             && self.zoom_settles.is_none()
             && let Some(query) = document.text.request(generation, self.page)
             && let Err(error) = document.session.read_viewer_data(generation, query)
+        {
+            failed = Some(error.to_string());
+        }
+        // DjVu zones of pages in view with a match in the result window.
+        let wanted = self.djvu_mark_pages();
+        if failed.is_none()
+            && let Some(document) = self.document.as_mut()
+            && document.tiles.wanted_in_flight() == 0
+            && document.tiles.missing() == 0
+            && self.zoom_settles.is_none()
+            && let Source::Djvu(view) = &mut document.source
+            && let Some(task) = view.zone_request(generation, &wanted)
+            && let Err(error) = document.session.read_djvu(generation, task)
         {
             failed = Some(error.to_string());
         }
@@ -2096,6 +2135,12 @@ impl Render for Viewer {
                                     .map(|(number, quads)| (*number, quads.as_slice())),
                                 &viewer.search_marks(),
                             );
+                            if let Source::Djvu(view) = &document.source {
+                                for (page, quads, current) in viewer.djvu_marks(view) {
+                                    let color = if current { CURRENT_MARK } else { MARK };
+                                    paint_at(window, view.places[&page], &quads, color);
+                                }
+                            }
                         }
                         // The link nodes of the accessible page open their
                         // destination through the same jump as a click.
