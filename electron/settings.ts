@@ -17,6 +17,7 @@ import { getErrorMessage } from '@electron/utils/error';
 import { atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace } from '@electron/utils/atomicReplace';
 import { quarantineCorruptFile } from '@electron/utils/quarantineCorruptFile';
 import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
+import { syncCaptionTheme } from '@electron/window/titleBar';
 import { getAllRegisteredAppWindows } from '@electron/window/registry';
 import { SETTINGS_PLATFORM_FEATURE, type ISettingsEventMap } from '@contracts/settingsPlatformFeature';
 import { setMainDiagnosticsPreference } from '@electron/features/diagnostics/public';
@@ -298,6 +299,7 @@ export function seedSettingsCache(settings: ISettingsData) {
 // edit, and the owner is the only place that writes settings.json.
 function broadcastCommittedSettings(settings: ISettingsData) {
     for (const window of getAllRegisteredAppWindows()) {
+        syncCaptionTheme(window, settings.theme === 'dark');
         sendPlatformEvent<ISettingsEventMap, typeof SETTINGS_PLATFORM_FEATURE.eventChannels.onChanged>(
             window,
             SETTINGS_PLATFORM_FEATURE.eventChannels.onChanged,

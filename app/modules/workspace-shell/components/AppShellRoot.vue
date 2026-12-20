@@ -3,6 +3,7 @@
         class="app-shell-root"
         :class="{ 'is-zen-mode': isFullscreen, 'is-single-pane': panes.length === 1 && !assistantPanelOpen }"
     >
+        <WindowMenuButton v-if="mounted && integratedTitleBar && hostSnapshot.platform !== 'darwin' && !isFullscreen" />
         <!-- Keep the menu mount stable across document and pane changes. A
              wide browser window shares its file row with the tab strip. -->
         <div
@@ -287,6 +288,7 @@ import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
 import { provideBackStack } from '@app/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useElementSize, useEventListener, useMediaQuery, useMounted } from '@vueuse/core';
+import WindowMenuButton from './WindowMenuButton.vue';
 import { useUiScale } from '@app/composables/useUiScale';
 import { guardAsync } from '@app/utils/asyncGuard';
 import { createDisposalFlag } from '@app/utils/createDisposalFlag';
@@ -1061,7 +1063,8 @@ const compactToolPageActive = computed(
 const shellMenusShown = computed(() => showShellMenus.value && !compactToolPageActive.value);
 const menubarHost = useTemplateRef<HTMLElement>('menubarHost');
 const { width: menubarWidth } = useElementSize(menubarHost);
-const { effectiveScale } = useUiScale();
+const { effectiveScale, hostSnapshot, integratedTitleBar } = useUiScale();
+
 const hasMenuSpace = useMediaQuery(() => `(min-width: ${56 * effectiveScale.value}rem) and (pointer: fine)`);
 const mounted = useMounted();
 const wideMenus = computed(

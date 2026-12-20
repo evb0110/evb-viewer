@@ -55,6 +55,7 @@ export const SETTINGS_SAVE_KEYS = [
     'equalizePageWidths',
     'defaultAnnotationColor',
     'uiScale',
+    'systemTitleBar',
     'tabMemoryPolicy',
     'performanceMode',
     'optimizePdfOnSaveAs',
@@ -217,6 +218,9 @@ export function sanitizeSettings(raw: unknown): ISettingsData {
     }
     if (isString(value?.usageCountLastSentMonth) && USAGE_MONTH_KEY_PATTERN.test(value.usageCountLastSentMonth)) {
         settings.usageCountLastSentMonth = value.usageCountLastSentMonth;
+    }
+    if (isBoolean(value?.systemTitleBar)) {
+        settings.systemTitleBar = value.systemTitleBar;
     }
     if (isBoolean(value?.suppressDefaultViewerPrompt)) {
         settings.suppressDefaultViewerPrompt = value.suppressDefaultViewerPrompt;

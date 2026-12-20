@@ -60,6 +60,7 @@ const {
 const {
     effectiveScale: uiEffectiveScale,
     hostSnapshot: uiHostSnapshot,
+    integratedTitleBar,
     attachHostEnvironmentListener,
     refreshHostSnapshot,
     setPreferenceFromSettings,
@@ -337,6 +338,7 @@ useHead(() => ({
         dir: 'ltr',
         'data-shell-runtime': isElectronRoutePath(route.path) ? 'desktop' : 'browser',
         'data-platform': uiHostSnapshot.value.platform,
+        'data-integrated-title-bar': integratedTitleBar ? '' : undefined,
         style: `--app-ui-scale: ${uiEffectiveScale.value};`,
     },
     meta: showStandaloneWebAppMetadata.value

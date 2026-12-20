@@ -244,6 +244,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         getRasterBudget: 'host:getRasterBudget',
         getMemoryPressure: 'host:getMemoryPressure',
         getEnvironment: 'host:getEnvironment',
+        showApplicationMenu: 'host:showApplicationMenu',
         getZenModeState: 'host:getZenModeState',
         setZenMode: 'host:setZenMode',
         restoreNormalWindow: 'host:restoreNormalWindow',

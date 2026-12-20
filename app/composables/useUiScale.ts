@@ -89,6 +89,7 @@ export const useUiScale = () => {
     }
 
     return {
+        integratedTitleBar: getRawElectronPlatformApi()?.integratedTitleBar === true,
         hostSnapshot,
         preference,
         effectiveScale,
