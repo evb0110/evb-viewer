@@ -150,6 +150,14 @@ import ScreenCaptureKit
 func capture() async throws {
     let arguments = CommandLine.arguments
     guard arguments.count == 4, let pid = Int32(arguments[1]), let scale = Double(arguments[2]) else { exit(2) }
+    // Connect this command-line process to WindowServer before ScreenCaptureKit
+    // queries the current windows. It has no NSApplication event loop.
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    guard session?["kCGSSessionOnConsoleKey"] as? Bool == true,
+          session?["kCGSessionLoginDoneKey"] as? Bool == true,
+          session?["CGSSessionScreenIsLocked"] as? Bool != true,
+          CGDisplayIsActive(CGMainDisplayID()) != 0, !NSScreen.screens.isEmpty
+    else { print("No active WindowServer session"); exit(5) }
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.title == "${TITLE}" }
     guard owned.count == 1 else { print("windows=\(owned.count)"); exit(3) }
@@ -157,6 +165,7 @@ func capture() async throws {
     let config = SCStreamConfiguration()
     config.width = Int((window.frame.width * scale).rounded())
     config.height = Int((window.frame.height * scale).rounded())
+    config.colorSpaceName = CGColorSpace.sRGB
     config.showsCursor = false
     config.ignoreShadowsSingleWindow = true
     let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)

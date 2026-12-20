@@ -12,6 +12,10 @@ on:
           - cli
           - gpui-probe
           - gpui-m10
+      paired:
+        description: Include the five paired Electron runs at the performance checkpoints (D27)
+        type: boolean
+        default: false
       source_branch:
         description: Native candidate branch (leave both source fields blank for the workflow revision)
         type: string
@@ -174,7 +178,7 @@ jobs:
           "$RUNNER_TEMP/probe" | tee "$PILOT_OUT/capability.txt"
           test -s "$PILOT_OUT/probe.png"
 
-      - name: Prepare Electron and WASM for the paired comparison
+      - name: Prepare the engine, Electron and WASM
         if: ${{ inputs.acceptance == 'gpui-m10' }}
         uses: ./.github/actions/setup-ci-env
         with:
@@ -219,15 +223,18 @@ jobs:
           "$RUNNER_TEMP/probe" --print 2>&1 | tee "$PILOT_OUT/print.log" || result=1
           exit "$result"
 
-      - name: Measure the paired cases and both memory checks
+      - name: Measure document cycles, both teardown paths and optional paired cases
         if: ${{ !cancelled() && inputs.acceptance == 'gpui-m10' && steps.reader.outcome != 'skipped' }}
         timeout-minutes: 95
         run: |
           pilot=(pnpm diag:desktop-baseline --app evb-viewer-next --binary "$PILOT_BIN")
           result=0
-          "${pilot[@]}" --paired --out "$PILOT_OUT/paired" 2>&1 | tee "$PILOT_OUT/paired.log" || result=1
+          if [[ "${{ inputs.paired }}" == true ]]; then
+            "${pilot[@]}" --paired --out "$PILOT_OUT/paired" 2>&1 | tee "$PILOT_OUT/paired.log" || result=1
+          fi
           "${pilot[@]}" --cycles --out "$PILOT_OUT/checks" 2>&1 | tee "$PILOT_OUT/g09.log" || result=1
           "${pilot[@]}" --teardown --out "$PILOT_OUT/checks" 2>&1 | tee "$PILOT_OUT/teardown.log" || result=1
+          "${pilot[@]}" --reader-teardown --out "$PILOT_OUT/checks" 2>&1 | tee "$PILOT_OUT/reader-teardown.log" || result=1
           exit "$result"
 
       - name: Keep host details and scoped evidence, including failed attempts

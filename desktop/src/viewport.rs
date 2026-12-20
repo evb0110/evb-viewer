@@ -380,6 +380,7 @@ pub struct Viewer {
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
+    painted_frames: u64,
     next_document: u64,
     script: std::collections::VecDeque<Step>,
     /// A script step is pending: wait for its rest or drain.
@@ -439,6 +440,7 @@ impl Viewer {
             log,
             last_input: Instant::now(),
             rested: false,
+            painted_frames: 0,
             next_document: 0,
             script: options.script.iter().copied().collect(),
             stepping: false,
@@ -1715,8 +1717,16 @@ impl Viewer {
 
     /// After the canvas painted: mark painted tiles, drain retired ones,
     /// log a rest, and return the images the window may drop.
-    fn painted(&mut self, mut keys: Vec<TileKey>, cx: &mut Context<Self>) -> Vec<Arc<RenderImage>> {
+    fn painted(
+        &mut self,
+        mut keys: Vec<TileKey>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
+        if !keys.is_empty() {
+            self.painted_frames += 1;
+        }
         keys.extend(self.rail.take_painted());
         if let Some(document) = self.document.as_mut() {
             for key in &keys {
@@ -1735,11 +1745,25 @@ impl Viewer {
             self.advance_script(cx);
         }
         self.released = !dropped.is_empty();
-        self.check_rest(cx);
+        self.check_rest(window, cx);
         if self.rested {
             self.healthy();
         }
         dropped
+    }
+
+    /// For the two-window diagnostic. Count successful page draws, never
+    /// thumbnail-only frames, and wait for outstanding read-ahead too.
+    pub(crate) fn settled_paint(&self) -> Option<(u64, Value)> {
+        let document = self.document.as_ref()?;
+        (self.painted_frames > 0
+            && self.rested
+            && !self.planned.is_empty()
+            && !document.source.unavailable(self.page)
+            && document.tiles.at_rest()
+            && document.tiles.in_flight_len() == 0
+            && document.tiles.draining() == 0)
+            .then(|| (self.painted_frames, self.ledger_json()))
     }
 
     fn ledger_json(&self) -> Value {
@@ -1750,7 +1774,7 @@ impl Viewer {
             "pool": [pool.totals().0, pool.totals().1], "poolPeak": [pool.peak().0, pool.peak().1]})
     }
 
-    fn check_rest(&mut self, cx: &mut Context<Self>) {
+    fn check_rest(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.rested || self.zoom_settles.is_some() {
             return;
         }
@@ -1807,6 +1831,7 @@ impl Viewer {
                 Some(info)
             })
             .collect();
+        let client = window.viewport_size();
         let mut line = json!({
             "event": "rest",
             "document": document.id,
@@ -1821,6 +1846,7 @@ impl Viewer {
             "thumbnails": self.rail.logged(),
             "searchMark": self.current_mark_json(),
             "scaleFactor": self.scale_factor,
+            "clientSize": [f32::from(client.width), f32::from(client.height)],
             "viewport": [self.viewport.0, self.viewport.1],
             "viewportOrigin": [self.origin.0, self.origin.1],
             "scroll": [self.scroll.left, self.scroll.top],
@@ -2229,7 +2255,7 @@ impl Render for Viewer {
                         }
                         let dropped = entity.update(cx, |viewer, cx| {
                             viewer.note_paint(failures);
-                            viewer.painted(keys, cx)
+                            viewer.painted(keys, window, cx)
                         });
                         for image in dropped {
                             let _ = window.drop_image(image);
