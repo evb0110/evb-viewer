@@ -1569,6 +1569,7 @@ Fill this in as stages close. One line per check, with numbers. Raw evidence sta
 | [#2550](https://github.com/evb0110/evb-viewer/pull/2550) Page structure and image recompression | Shared PDF editing engine | M18 and M21. Reopen edited pages and compare optimized copies. |
 | [#2552](https://github.com/evb0110/evb-viewer/pull/2552) JBIG2 and image codec changes | Shared decoding | M05, M07 and M21. Retain the pixel oracles and refresh M01 again after this change. |
 | [#2557](https://github.com/evb0110/evb-viewer/pull/2557) PDF image combination, bilevel and TIFF handling | Shared PDF and image codecs | M18, M21 and M22. Refresh M01, then verify combined pages and multipage TIFF with the new engine. |
+| [#2564](https://github.com/evb0110/evb-viewer/pull/2564) PDF raster and text extraction | Shared PDF renderer and text paths | M01 refreshed below. Recheck search, rotated scans, image export and print on the integrated engine at M25. |
 
 The system requirements in the updated README are unchanged. The affected appendix D tests now reach commands through the revised toolbar, page controls and language picker. The original source links stay pinned. Section 16 retains the earlier observations.
 
@@ -1655,6 +1656,8 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 
 **M10 hosted macOS functional run.** The [follow-up](https://github.com/evb0110/evb-viewer/actions/runs/50592179496) fixed the driver's access to the Save As sheet. All 16 valid and damaged first-frame checks passed. The zoom round trip changed none of 342,108 overlapping pixels, including 2,983 edited pixels. PDFKit independently counted 2, 1, 2, 0 and 2 annotations after save, undo, redo, clear and restore. The original stayed unchanged and a fresh process exposed the note through Accessibility. Print-to-file retained both marks in page order. The separate teardown measurements above made this run red and triggered a longer series.
 
+**Later Mac checks.** In the [wheel and pinch run](https://github.com/evb0110/evb-viewer/actions/runs/50606174254) on `3abaeb63ba`, Command with a line or continuous wheel zoomed. Control scrolled in both cases. Pinch zoomed before and after Escape. The [Open panel run](https://github.com/evb0110/evb-viewer/actions/runs/50609861817) on `c064b87ebd` used a synthetic 116-page, 400 dpi Group 4 scan. It covered one and three tabs at 960 × 1050 points and three at 1900 × 1050, all at 2× backing scale. All nine captures matched the expected page against independent Poppler decodes, on page 30 at 3 s and back on page 1 at 3 s and 16 s. The lowest correct correlation was 0.9926 and the highest other-page correlation was 0.37844. In the wide case the third tab initially lacked 11 tiles. After release of the hidden tab’s tiles, it reached zero missing at 4.59 s from open, before the jumps. No paint failure or persistent stall occurred. Retest that delay under memory pressure at M25.
+
 **M10 window lifetime.** The [50-close Viewer run](https://github.com/evb0110/evb-viewer/actions/runs/50595489096) collected all 101 samples, then its diagnostic compared the pool's historical maximum with idle and failed. Rechecking the raw samples against live charges, shares, leases and paint counters passed. The maximum rose on the first two-window sample. The [control](https://github.com/evb0110/evb-viewer/actions/runs/50601171172) painted the pinned GPUI 0.3.0 `hello_world` scene with the same window geometry and timing. Both used macOS 15.8.3 with Apple Paravirtual graphics. The five successive ten-close medians in bytes were 82,316,480 / 110,832,832 / 139,979,968 / 169,192,640 / 197,274,816 for Viewer and 45,139,904 / 75,515,840 / 104,728,512 / 133,900,224 / 160,147,392 for GPUI alone. Neither levelled off.
 
 **M01 refresh after #2528, superseded by #2529 and #2530.** Linux x64 X11 at `5346f240ca`. Each case used a fresh warm-up and five counted launches. All 24 launches and 36 capture checks passed. The 10 reference images had the original hashes. These unpaired medians do not isolate the effect of a decoder. Evidence in `.devkit/gpui/M01-2528/`.
@@ -1668,20 +1671,20 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 | P05 | Slowest correct jump, ms | 155 (157, 152, 151, 156, 155) |
 | P05 | Longest sampled blank or stale interval, ms | 131 (133, 131, 134, 130, 131) |
 
-**M01 Linux x64 X11 after the codec changes.** #2550 at `120ff63df0` used `38681454003fdb62`. #2552 at `401977c463` used `5a3397a6deb5e535`. #2557 at `2497089349` used `3979395b5c9718ac`. Each revision used a fresh warm-up and five measured launches per case. All 24 launches and 36 page checks passed on each revision. P02 and P05 ran the matching engine binary from the process tree. These unpaired runs refresh the Electron reference under section 14.4. They cannot isolate a codec’s timing effect.
+**M01 Linux x64 X11 after the codec changes.** #2550 at `120ff63df0` used `38681454003fdb62`. #2552 at `401977c463` used `5a3397a6deb5e535`. #2557 at `2497089349` used `3979395b5c9718ac`. #2564 at `a4fe3a613c` used `192fa022617e45e5`. All 13 reference files matched on that run. Each revision used a fresh warm-up and five measured launches per case. All 24 launches and 36 page checks passed on each revision. P02 and P05 ran the matching engine binary from the process tree. These unpaired runs refresh the Electron reference under section 14.4. They cannot isolate a codec’s timing effect.
 
-| Metric | #2550, superseded | #2552, superseded | #2557 |
-|---|---|---|---|
-| P01 idle PSS at 45 s (MiB) | 377.8 (376.4, 379.1, 377.4, 377.8, 380.5) | 383.8 (381.9, 388.8, 384.7, 383.8, 382.2) | 379.6 (379.6, 378.4, 380.1, 376.9, 380.6) |
-| P02 first correct page (ms) | 1168 (1161, 1168, 2028, 1252, 1166) | 1162 (1316, 1270, 1162, 1123, 1138) | 1159 (1171, 1159, 1126, 1169, 1148) |
-| P02 settled PSS at 45 s (MiB) | 457.3 (446.8, 457.3, 449.8, 461.8, 459.3) | 462.3 (462.3, 450.8, 454.0, 462.6, 466.7) | 451.3 (460.6, 451.3, 447.2, 460.3, 447.3) |
-| P02 blank or stale (ms) | 98 (98, 101, 116, 75, 86) | 100 (73, 81, 102, 103, 100) | 100 (98, 103, 69, 105, 100) |
-| P02 blank only (ms) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) |
-| P04 blank or stale (ms) | 758 (756, 758, 834, 754, 758) | 751 (751, 749, 753, 754, 750) | 753 (753, 752, 752, 772, 763) |
-| P04 blank only (ms) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) |
-| P05 blank or stale (ms) | 131 (134, 131, 133, 131, 129) | 134 (133, 134, 134, 134, 132) | 134 (165, 138, 134, 134, 134) |
-| P05 blank only (ms) | 114 (117, 114, 116, 114, 114) | 117 (117, 117, 117, 116, 116) | 118 (149, 121, 117, 118, 116) |
-| P05 slowest correct jump (ms) | 153 (153, 159, 144, 158, 139) | 158 (143, 162, 159, 144, 158) | 159 (196, 154, 159, 159, 150) |
+| Metric | #2550, superseded | #2552, superseded | #2557, superseded | #2564 |
+|---|---|---|---|---|
+| P01 idle PSS at 45 s (MiB) | 377.8 (376.4, 379.1, 377.4, 377.8, 380.5) | 383.8 (381.9, 388.8, 384.7, 383.8, 382.2) | 379.6 (379.6, 378.4, 380.1, 376.9, 380.6) | 407.8 (401.2, 408.0, 407.8, 409.2, 407.5) |
+| P02 first correct page (ms) | 1168 (1161, 1168, 2028, 1252, 1166) | 1162 (1316, 1270, 1162, 1123, 1138) | 1159 (1171, 1159, 1126, 1169, 1148) | 1364 (1628, 1576, 1260, 1342, 1364) |
+| P02 settled PSS at 45 s (MiB) | 457.3 (446.8, 457.3, 449.8, 461.8, 459.3) | 462.3 (462.3, 450.8, 454.0, 462.6, 466.7) | 451.3 (460.6, 451.3, 447.2, 460.3, 447.3) | 481.6 (466.8, 482.7, 483.7, 481.6, 480.5) |
+| P02 blank or stale (ms) | 98 (98, 101, 116, 75, 86) | 100 (73, 81, 102, 103, 100) | 100 (98, 103, 69, 105, 100) | 97 (102, 80, 111, 97, 76) |
+| P02 blank only (ms) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) |
+| P04 blank or stale (ms) | 758 (756, 758, 834, 754, 758) | 751 (751, 749, 753, 754, 750) | 753 (753, 752, 752, 772, 763) | 756 (750, 781, 751, 756, 769) |
+| P04 blank only (ms) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) | 0 (0, 0, 0, 0, 0) |
+| P05 blank or stale (ms) | 131 (134, 131, 133, 131, 129) | 134 (133, 134, 134, 134, 132) | 134 (165, 138, 134, 134, 134) | 134 (134, 133, 260, 134, 201) |
+| P05 blank only (ms) | 114 (117, 114, 116, 114, 114) | 117 (117, 117, 117, 116, 116) | 118 (149, 121, 117, 118, 116) | 118 (117, 117, 243, 118, 182) |
+| P05 slowest correct jump (ms) | 153 (153, 159, 144, 158, 139) | 158 (143, 162, 159, 144, 158) | 159 (196, 154, 159, 159, 150) | 165 (154, 144, 277, 165, 224) |
 
 **Feature-complete size worksheet, M09.** Windows x64 direct download, decimal bytes as packed in the NSIS payload (LZMA2 with a 1 MiB dictionary and BCJ, one block per file, `app-64.7z` inside the installer). Price of the preferred layout E (section 6.3). Reconcile at M14, M19, M23 and M26.
 
