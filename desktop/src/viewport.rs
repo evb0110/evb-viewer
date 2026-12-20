@@ -2089,10 +2089,9 @@ impl Render for Viewer {
         let status = self.notice(cx);
         let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
+        // Each rendered style group contributes its own button bounds.
+        self.style_buttons.clear();
         let style_strip = self.style_strip(cx);
-        if style_strip.is_none() {
-            self.style_buttons.clear();
-        }
         let sidebar = self.sidebar_element(cx);
         let review = self.review_element(window, cx);
         let update = self.update_notice(cx);
