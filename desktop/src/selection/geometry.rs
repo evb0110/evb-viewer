@@ -108,10 +108,26 @@ impl Run {
         Some(if u < 0.0 {
             // The visual start: a left-to-right cluster's start, a right-to-left one's end.
             let end = first.rtl;
-            (-u * length, if end { first.bytes.end } else { first.bytes.start }, end)
+            (
+                -u * length,
+                if end {
+                    first.bytes.end
+                } else {
+                    first.bytes.start
+                },
+                end,
+            )
         } else {
             let end = !last.rtl;
-            ((u - 1.0) * length, if end { last.bytes.end } else { last.bytes.start }, end)
+            (
+                (u - 1.0) * length,
+                if end {
+                    last.bytes.end
+                } else {
+                    last.bytes.start
+                },
+                end,
+            )
         })
     }
 

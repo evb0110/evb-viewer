@@ -593,7 +593,12 @@ impl PilotEdit {
         // `preferredHighlightIdentity`: a saved one first, then the oldest, then by identity.
         connected.sort_by(|a, b| {
             let persisted = |e: &Entity| e.identity.pdf_ref.is_some() || e.persisted_revision >= 0;
-            let created = |e: &Entity| e.fields.get("createdAt").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            let created = |e: &Entity| {
+                e.fields
+                    .get("createdAt")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i64::MAX)
+            };
             persisted(b)
                 .cmp(&persisted(a))
                 .then(created(a).cmp(&created(b)))

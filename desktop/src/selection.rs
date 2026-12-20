@@ -324,13 +324,17 @@ impl Inventory {
     /// Resolve a PDF-space pointer to the nearer logical UTF-16 boundary. Beside a line, in its band,
     /// the nearest run's edge answers; outside all text bands the pointer selects nothing.
     pub fn hit(&self, point: [f64; 2]) -> Option<usize> {
-        let (byte, end) = self.runs.iter().find_map(|run| run.hit(point)).or_else(|| {
-            self.runs
-                .iter()
-                .filter_map(|run| run.beside(point))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, byte, end)| (byte, end))
-        })?;
+        let (byte, end) = self
+            .runs
+            .iter()
+            .find_map(|run| run.hit(point))
+            .or_else(|| {
+                self.runs
+                    .iter()
+                    .filter_map(|run| run.beside(point))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, byte, end)| (byte, end))
+            })?;
         let index = match self.stops.binary_search_by_key(&byte, |s| s.byte) {
             Ok(i) => i,
             Err(i) if end => i,

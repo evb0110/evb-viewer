@@ -212,7 +212,12 @@ mod union_tests {
     use super::{Rect, overlaps, union};
 
     fn r(left: f64, top: f64, width: f64, height: f64) -> Rect {
-        Rect { left, top, width, height }
+        Rect {
+            left,
+            top,
+            width,
+            height,
+        }
     }
 
     #[test]
