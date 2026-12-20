@@ -12,7 +12,7 @@
 //! records these edits in the document's ledger as the `scan-cleanup` source and resets them when the
 //! workspace closes; nobody reaches an annotation's undo from the cleanup workspace).
 use super::{
-    job::{Basis, Records},
+    job::{Basis, Records, Summary},
     settings::Options,
 };
 use crate::jobs::Stop;
@@ -39,6 +39,24 @@ pub enum Ended {
     Failed(String),
 }
 
+/// A cleanup that runs (`scan-convert` of every page, or of the chosen ones).
+pub struct Running {
+    pub serial: u64,
+    pub stop: Stop,
+    pub done: u32,
+    pub total: u32,
+}
+
+/// How the last cleanup ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunEnd {
+    /// Its output opened as a new document.
+    Opened(Summary),
+    Stopped,
+    /// The interface key of why.
+    Failed(&'static str),
+}
+
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
@@ -50,6 +68,12 @@ pub struct Review {
     /// How detection of `(basis, signature)` ended without records.
     ended: Option<(Basis, String, Ended)>,
     serial: u64,
+    pub run: Option<Running>,
+    pub ran: Option<RunEnd>,
+    /// A finished cleanup's output, until a view of this document hands it to its window.
+    pub output: Option<gpui::Entity<crate::workspace::document::SharedDocument>>,
+    /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
+    pub made: Option<Summary>,
 }
 
 impl Review {
@@ -171,6 +195,50 @@ impl Review {
     pub fn stop(&mut self) {
         if let Some(d) = &self.detecting {
             d.stop.stop();
+        }
+    }
+
+    /// Stops detection and any cleanup: the document's last view closed.
+    pub fn stop_all(&mut self) {
+        self.stop();
+        self.stop_run();
+    }
+
+    /// Starts tracking a cleanup of `total` pages; it needs the records of the current choices.
+    pub fn begin_run(&mut self, total: u32) -> &Running {
+        self.serial += 1;
+        self.ran = None;
+        self.run.insert(Running {
+            serial: self.serial,
+            stop: Stop::default(),
+            done: 0,
+            total,
+        })
+    }
+
+    pub fn run_progress(&mut self, serial: u64, done: u32, total: u32) -> bool {
+        match &mut self.run {
+            Some(run) if run.serial == serial => {
+                (run.done, run.total) = (done, total);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Cleanup `serial` ended; only the one running settles.
+    pub fn end_run(&mut self, serial: u64, end: RunEnd) -> bool {
+        if self.run.as_ref().is_none_or(|run| run.serial != serial) {
+            return false;
+        }
+        self.run = None;
+        self.ran = Some(end);
+        true
+    }
+
+    pub fn stop_run(&mut self) {
+        if let Some(run) = &self.run {
+            run.stop.stop();
         }
     }
 

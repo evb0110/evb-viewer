@@ -2133,6 +2133,7 @@ impl Render for Viewer {
         let scan = self.scan_element(window, cx);
         let update = self.update_notice(cx);
         let ocr = self.ocr_notice(cx);
+        let made = self.scan_notice(cx);
         let docx = self.docx_notice(cx);
         let modal = self.overlay(window, cx);
         let hint = self.area_armed.then(|| {
@@ -2476,6 +2477,7 @@ impl Render for Viewer {
             .children(status)
             .children(update)
             .children(ocr)
+            .children(made)
             .children(docx)
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),

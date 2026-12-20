@@ -4,10 +4,11 @@
 use super::{SharedDocument, session};
 use crate::{
     jobs,
-    pilot_edit::OcrBasis,
+    pilot_edit::{OcrBasis, PilotEdit},
     scan::{
         job::{self, Basis},
-        review::Ended,
+        output,
+        review::{Ended, RunEnd},
     },
 };
 use futures::StreamExt;
@@ -19,7 +20,159 @@ enum Event {
     Done(Result<Box<job::Records>, Ended>),
 }
 
+enum Ran {
+    Progress(u32, u32),
+    Done(Box<Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>>),
+}
+
+/// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
+fn failure(error: &crate::engine::Error) -> &'static str {
+    match error.code.as_str() {
+        "stale" => "scanCleanup.errors.detectionResultsUnavailable",
+        "io" => "scanCleanup.errors.io",
+        "exited" | "panic" => "scanCleanup.errors.panic",
+        _ => "scanCleanup.errors.nativeFailure",
+    }
+}
+
 impl SharedDocument {
+    /// Starts cleanup of every page, or of `pages`, with the review's records. Its output opens as a new
+    /// unsaved document (D28: a store document Save As writes, not a file in a generated-output
+    /// folder); this document's bytes are never touched. Returns the error key on refusal.
+    pub fn start_scan_run(
+        &mut self,
+        pages: Option<Vec<u32>>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if self.scan.run.is_some() {
+            return Err("scanCleanup.errors.alreadyRunning");
+        }
+        let records = self
+            .scan
+            .current(self.generation)
+            .cloned()
+            .ok_or("scanCleanup.detectAll.evidenceMissing")?;
+        let (basis, lease) = self.scan_basis().ok_or("scanCleanup.noDocument")?;
+        let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
+        let supervisor = jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
+        let options = self.scan.options.clone();
+        let total = pages
+            .as_ref()
+            .map_or(records.pages.len() as u32, |p| p.len() as u32);
+        let name = output::path(&self.destination(), pages.is_some());
+        let running = self.scan.begin_run(total);
+        let (serial, stop) = (running.serial, running.stop.clone());
+        let owner = self.key;
+        session::log(
+            json!({"event": "scan-run-started", "pages": total, "partial": pages.is_some()}),
+            cx,
+        );
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        std::thread::spawn(move || {
+            crate::store::drill::delay_at("scan-run");
+            let progress = tx.clone();
+            let cleaned = job::convert(
+                &supervisor,
+                owner,
+                job::Cleanup {
+                    basis: &basis,
+                    options: &options,
+                    records: &records,
+                    pages: pages.as_deref(),
+                },
+                &stop,
+                &mut |d, t| {
+                    let _ = progress.unbounded_send(Ran::Progress(d, t));
+                },
+            );
+            drop(lease);
+            let result = match cleaned {
+                Ok(cleaned) if !stop.stopped() => edits
+                    .generated(name.clone(), &cleaned.output.path)
+                    .map(|made| (made, cleaned.summary, name))
+                    .map_err(|_| RunEnd::Failed("scanCleanup.errors.io")),
+                Ok(_) | Err(None) => Err(RunEnd::Stopped),
+                Err(Some(error)) => Err(RunEnd::Failed(failure(&error))),
+            };
+            // A stop that came while the output was being kept still wins: nothing opens.
+            let result = match result {
+                Ok((made, _, _)) if stop.stopped() => {
+                    let _ = made.retire(true);
+                    Err(RunEnd::Stopped)
+                }
+                other => other,
+            };
+            let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                let ended = matches!(event, Ran::Done(_));
+                let _ = this.update(cx, |document, cx| match event {
+                    Ran::Progress(done, total) => {
+                        if document.scan.run_progress(serial, done, total) {
+                            cx.notify();
+                        }
+                    }
+                    Ran::Done(result) => document.end_scan_run(serial, *result, cx),
+                });
+                if ended {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+        Ok(())
+    }
+
+    fn end_scan_run(
+        &mut self,
+        serial: u64,
+        result: Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = match &result {
+            Ok((_, summary, _)) => json!({"outcome": "opened", "input": summary.input_pages,
+                "output": summary.output_pages, "spreads": summary.spreads_split}),
+            Err(RunEnd::Stopped) => json!({"outcome": "stopped"}),
+            Err(RunEnd::Failed(code)) => json!({"outcome": "failed", "code": code}),
+            Err(RunEnd::Opened(_)) => json!({"outcome": "opened"}),
+        };
+        let (end, made) = match result {
+            Ok((made, summary, name)) => (RunEnd::Opened(summary), Some((made, name))),
+            Err(end) => (end, None),
+        };
+        let summary = match &end {
+            RunEnd::Opened(summary) => Some(summary.clone()),
+            _ => None,
+        };
+        if !self.scan.end_run(serial, end) {
+            if let Some((made, _)) = made {
+                let _ = made.retire(true);
+            }
+            return;
+        }
+        let mut line = json!({"event": "scan-run-finished"});
+        if let (Some(line), Some(outcome)) = (line.as_object_mut(), outcome.as_object()) {
+            line.extend(outcome.clone());
+        }
+        session::log(line, cx);
+        if let Some((made, name)) = made {
+            let document = super::recovered(name, made, Default::default(), cx);
+            document.update(cx, |document, _| document.scan.made = summary);
+            self.scan.output = Some(document);
+        }
+        cx.notify();
+    }
+
+    pub fn stop_scan_run(&mut self, cx: &mut Context<Self>) {
+        if self.scan.run.is_some() {
+            self.scan.stop_run();
+            session::log(json!({"event": "scan-run-stop-requested"}), cx);
+            cx.notify();
+        }
+    }
+
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
     pub fn scan_basis(&self) -> Option<(Basis, OcrBasis)> {
         let read = self.edits.as_ref()?.ocr_basis().ok()?;

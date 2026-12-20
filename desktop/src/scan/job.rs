@@ -351,6 +351,107 @@ pub fn preview(
     })
 }
 
+/// `SCAN_CLEANUP_SUMMARY_SCHEMA`: what a run reports about its output.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    pub input_pages: u32,
+    pub output_pages: u32,
+    pub spreads_split: u32,
+    pub offcuts_discarded: u32,
+    pub excluded_pages: u32,
+    pub blank_pages_skipped: u32,
+    #[serde(default)]
+    pub source_text_omission: Option<Omission>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+pub struct Omission {
+    pub count: u32,
+    #[serde(default)]
+    pub pages: Vec<u32>,
+}
+
+/// A cleaned document the engine wrote and the run checked. Its file lives in job scratch until dropped.
+pub struct Cleaned {
+    pub output: jobs::Output,
+    pub summary: Summary,
+}
+
+/// The engine job of a run, as `scanSession.ts` `start` sends it: every page, or the chosen ones.
+pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) -> Value {
+    let mut job = json!({"kind": "scan-convert", "options": {
+        "settings": options.engine_settings(),
+        "detection": true,
+        "review": records.review(options),
+    }});
+    if let Some(pages) = pages {
+        job["options"]["pages"] = json!(pages);
+    }
+    job
+}
+
+/// What a cleanup reads: the bytes, the choices, the detection records that fit them, and the pages
+/// (every page when none).
+pub struct Cleanup<'a> {
+    pub basis: &'a Basis,
+    pub options: &'a Options,
+    pub records: &'a Records,
+    pub pages: Option<&'a [u32]>,
+}
+
+/// Runs `cleanup`. The candidate is checked before it is offered: its page count is the summary's,
+/// read back by a separate engine call.
+pub fn convert(
+    supervisor: &Supervisor,
+    owner: OwnerId,
+    cleanup: Cleanup<'_>,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<Cleaned, Option<engine::Error>> {
+    let Cleanup {
+        basis,
+        options,
+        records,
+        pages,
+    } = cleanup;
+    let protocol = |what: &str| {
+        Some(engine::Error::new(
+            "protocol",
+            format!("scan cleanup: {what}"),
+        ))
+    };
+    if !records.fits(basis, options) {
+        return Err(Some(engine::Error::new(
+            "stale",
+            "the detection no longer fits",
+        )));
+    }
+    let (output, report) = supervisor.run(
+        Spec {
+            owner,
+            job: convert_job(options, records, pages),
+            inputs: vec![basis.input.clone(), records.path().to_path_buf()],
+            resumable: true,
+        },
+        stop,
+        progress,
+    )?;
+    let output = output.ok_or_else(|| protocol("no output"))?;
+    let summary: Summary =
+        serde_json::from_value(report["summary"].clone()).map_err(|_| protocol("summary"))?;
+    let read = engine::read_page_sizes(&output.path).map_err(Some)?;
+    if read.page_count != summary.output_pages || summary.output_pages == 0 {
+        return Err(protocol("page count"));
+    }
+    if stop.stopped() {
+        return Err(None);
+    }
+    Ok(Cleaned { output, summary })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

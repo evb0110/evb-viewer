@@ -3,6 +3,7 @@
 //! jobs own every policy that touches pixels; nothing here changes an engine input, threshold,
 //! model or tonal rule.
 pub mod job;
+pub mod output;
 #[cfg(test)]
 mod process_tests;
 pub mod review;
