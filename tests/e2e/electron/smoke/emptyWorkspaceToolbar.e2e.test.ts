@@ -81,12 +81,19 @@ it('shares the first row with window controls and keeps split-pane tools below t
     const { page } = session;
     await page.waitForSelector('.tab-new', { visible: true });
     const geometry = await page.evaluate(() => {
-        const tab = document.querySelector('.tab')!.getBoundingClientRect();
+        const activeTab = document.querySelector('.tab.is-active')!;
+        const tab = activeTab.getBoundingClientRect();
+        const toolbarStyle = getComputedStyle(document.querySelector('.toolbar')!);
         const bar = document.querySelector('.tab-bar')!;
         const menu = document.querySelector('.window-menu-button')?.getBoundingClientRect();
         const toolbar = document.querySelector('.editor-global-toolbar-shell')!.getBoundingClientRect();
         const strip = document.querySelector('.tab-strip')!.getBoundingClientRect();
         return {
+            tabBottom: tab.bottom,
+            tabBackground: getComputedStyle(activeTab).backgroundColor,
+            toolbarBackground: toolbarStyle.backgroundColor,
+            toolbarBorder: toolbarStyle.borderTopWidth,
+            barBorder: getComputedStyle(bar).borderBottomWidth,
             barTop: bar.getBoundingClientRect().top,
             barBottom: bar.getBoundingClientRect().bottom,
             draggable: getComputedStyle(bar).getPropertyValue('-webkit-app-region'),
@@ -98,6 +105,11 @@ it('shares the first row with window controls and keeps split-pane tools below t
     });
     expect(geometry.barTop).toBeCloseTo(0, 0);
     expect(geometry.toolbarTop).toBeCloseTo(geometry.barBottom, 0);
+    expect(geometry.tabBottom).toBeCloseTo(geometry.toolbarTop, 0);
+    expect(geometry.tabBackground).toBe(geometry.toolbarBackground);
+    expect(geometry.toolbarBorder).toBe('0px');
+    expect(geometry.barBorder).toBe('0px');
+    expect(geometry.barBottom).toBeGreaterThanOrEqual(36);
     expect(geometry.draggable).toBe('drag');
     if (process.platform === 'darwin') {
         expect(geometry.menuRight).toBeNull();
@@ -109,5 +121,5 @@ it('shares the first row with window controls and keeps split-pane tools below t
     expect(geometry.reservedRight).toBeGreaterThanOrEqual(40);
     await createNewWorkspaceTab(session);
     await openNewPane(page, 'right');
-    expect(await page.$eval('.editor-global-toolbar-shell', (node) => node.getBoundingClientRect().top)).toBeGreaterThanOrEqual(38);
+    expect(await page.$eval('.editor-global-toolbar-shell', (node) => node.getBoundingClientRect().top)).toBeCloseTo(geometry.barBottom, 0);
 });

@@ -1,7 +1,7 @@
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
 
 // Match the tab strip's minimum height and its light and dark surfaces.
-export const TITLE_BAR_HEIGHT = 38;
+export const TITLE_BAR_HEIGHT = 36;
 const captionThemes = new WeakMap<BrowserWindow, boolean>();
 
 function captionColors(dark: boolean) {
@@ -15,7 +15,7 @@ export function titleBarOptions(platform: NodeJS.Platform, dark: boolean, system
     if (platform === 'darwin') {
         return {
             titleBarStyle: 'hidden',
-            trafficLightPosition: { x: 12, y: 12 },
+            trafficLightPosition: { x: 12, y: 11 },
             titleBarOverlay: true,
         };
     }

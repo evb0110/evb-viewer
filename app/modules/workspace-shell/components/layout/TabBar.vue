@@ -609,22 +609,18 @@ function runContextCommand(command: TTabContextCommand) {
     --app-tab-action-icon-size: 14px;
     --app-tab-dirty-dot-size: 0.4375rem;
     --app-tab-new-radius: var(--app-control-radius);
-    --app-tab-active-overlap: -1px;
     --app-tab-busy-mark-size: 0.625rem;
     --app-tab-busy-mark-stroke: 0.09375rem;
     --app-tab-list-start-padding: var(--app-space-3xl);
     --app-tab-divider: color-mix(in oklab, var(--app-border) 55%, transparent);
     --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 55%, var(--app-bg) 45%);
-    --app-tab-active-bg: var(--app-bg);
     --app-tab-active-radius: var(--app-control-radius);
     --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 86%, var(--app-text-muted) 14%);
     --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 60%, var(--app-text-muted) 40%);
-    --app-editor-pane-active-tabbar-glow: transparent;
 }
 
 html.dark .tab-bar {
     --app-tab-hover-bg: color-mix(in oklab, var(--app-tabbar-bg) 93%, var(--app-text) 7%);
-    --app-tab-active-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
     --app-editor-pane-active-tabbar-bg: color-mix(in oklab, var(--app-tabbar-bg) 80%, var(--app-text-muted) 20%);
     --app-editor-pane-active-tabbar-divider: color-mix(in oklab, var(--app-border) 50%, var(--app-text-muted) 50%);
 }
@@ -646,22 +642,16 @@ html.dark .tab-bar {
     height: var(--app-tabbar-height);
     min-height: var(--app-tabbar-height);
     background: var(--app-tabbar-bg);
-    border-bottom: 1px solid var(--app-border);
     user-select: none;
     -webkit-app-region: drag;
 }
 
 .tab-bar.is-split-pane {
-    transition:
-        background-color var(--app-transition-quick),
-        border-bottom-color var(--app-transition-quick),
-        box-shadow var(--app-transition-quick);
+    transition: background-color var(--app-transition-quick);
 }
 
 .tab-bar.is-split-active-pane {
     background: var(--app-editor-pane-active-tabbar-bg);
-    border-bottom-color: var(--app-editor-pane-active-tabbar-divider);
-    box-shadow: inset 0 1px 0 var(--app-editor-pane-active-tabbar-glow);
 
     --app-tab-divider: var(--app-editor-pane-active-tabbar-divider);
     --app-tab-hover-bg: color-mix(in oklab, var(--app-editor-pane-active-tabbar-bg) 55%, var(--app-bg) 45%);
@@ -728,29 +718,15 @@ html.dark .tab-bar {
 
 .tab.is-active {
     color: var(--app-text);
-    background: var(--app-tab-active-bg);
+    background: var(--app-toolbar-bg);
     border-top-left-radius: var(--app-tab-active-radius);
     border-top-right-radius: var(--app-tab-active-radius);
-    margin-bottom: var(--app-tab-active-overlap);
     z-index: var(--app-z-local-raised);
 }
 
-.tab.is-active::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-block-start: calc(2 * var(--app-hairline-height)) solid var(--app-primary);
-    border-radius: inherit;
-    pointer-events: none;
-}
-
-.tab-bar.is-split-pane:not(.is-split-active-pane) .tab.is-active::after {
-    border-block-start-color: var(--app-text-dimmed);
-}
-
 @media (forced-colors: active) {
-    .tab.is-active::after {
-        border-block-start-color: Highlight;
+    .tab.is-active {
+        border-block-end: calc(2 * var(--app-hairline-height)) solid Highlight;
     }
 
     .tab:focus-visible,
