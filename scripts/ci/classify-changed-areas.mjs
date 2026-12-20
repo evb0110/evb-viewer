@@ -115,8 +115,14 @@ const DOCS_PATTERNS = Object.freeze(['docs/**', '**/*.md']);
 // The native desktop client is its own Cargo workspace with its own toolchain.
 // Nothing else builds from it, so its changes select desktop_native alone.
 const DESKTOP_NATIVE_PATTERNS = Object.freeze(['desktop/**']);
-// Inputs desktop/ embeds from outside its tree: the FreeText faces.
-const DESKTOP_NATIVE_INPUT_PATTERNS = Object.freeze(['public/fonts/annotation/**']);
+// Inputs desktop/ embeds from outside its tree.
+const DESKTOP_NATIVE_INPUT_PATTERNS = Object.freeze([
+    'public/fonts/annotation/**',
+    'packages/i18n-app/messages/**',
+    'packages/i18n-app/locales.ts',
+    'packages/i18n-core/**',
+    'packages/contracts/readerCommands.ts',
+]);
 
 const LANDING_PATTERNS = Object.freeze([
     'landing/**',

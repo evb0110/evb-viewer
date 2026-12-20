@@ -1,0 +1,58 @@
+pub mod catalog;
+pub mod commands;
+pub mod icons;
+pub mod settings;
+pub mod theme;
+
+use gpui::{App, Menu, MenuItem, Window, actions};
+use settings::Settings;
+
+actions!(workspace, [Open, Preferences, Fullscreen, Close]);
+
+pub fn install(cx: &mut App) {
+    menus(cx);
+    // A native text field handles Escape as an action before key-down
+    // bubbles. In Zen mode the first Escape belongs to the window instead.
+    cx.intercept_keystrokes(|event, window, cx| {
+        let key = &event.keystroke;
+        if key.key == "escape"
+            && !key.modifiers.modified()
+            && fullscreen(window)
+            && window.is_window_active()
+        {
+            cx.stop_propagation();
+            toggle_fullscreen(window);
+        }
+    })
+    .detach();
+}
+
+pub fn menus(cx: &App) {
+    let strings = &cx.global::<Settings>().active.strings;
+    let label = |key| strings.text(key).to_owned();
+    cx.set_menus([
+        Menu::new(crate::version::product_name())
+            .items([MenuItem::action(label("toolbar.settings"), Preferences)]),
+        Menu::new(label("menu.file")).items([
+            MenuItem::action(label("menu.openFile"), Open),
+            MenuItem::action(label("common.close"), Close),
+        ]),
+        Menu::new(label("menu.view"))
+            .items([MenuItem::action(label("toolbar.fullscreen"), Fullscreen)]),
+    ]);
+}
+
+pub fn fullscreen(window: &Window) -> bool {
+    window.is_simple_fullscreen() || window.is_fullscreen()
+}
+
+pub fn toggle_fullscreen(window: &Window) {
+    // GPUI preserves the previous platform frame, including maximized state.
+    // Reader fullscreen on macOS stays in this Space. An existing system
+    // fullscreen leaves through the same system transition that entered it.
+    if cfg!(target_os = "macos") && (window.is_simple_fullscreen() || !window.is_fullscreen()) {
+        window.toggle_simple_fullscreen();
+    } else {
+        window.toggle_fullscreen();
+    }
+}

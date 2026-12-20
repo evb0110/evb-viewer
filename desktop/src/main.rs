@@ -11,11 +11,12 @@
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
 //! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
-//! job supervisor's lifecycle checks against the real engine. M12: `store`
-//! is the document store of D14; the save path wires it in, and until then
-//! only its own checks call it.
+//! job supervisor's lifecycle checks against the real engine. M11 queues
+//! file activations before opening the workspace and uses the M12 store's
+//! witnesses to track which revision the user granted.
 //! M26: `--version` and `--build-info` inspect the compiled package before
 //! opening a profile, launching a helper or starting the window system.
+mod application;
 mod djvu;
 mod djvu_check;
 mod engine;
@@ -39,6 +40,7 @@ mod profile_inspect;
 mod roundtrip;
 pub mod selection;
 mod session;
+mod shell;
 #[allow(dead_code)]
 mod store;
 mod text_layout;
@@ -48,7 +50,6 @@ mod viewport;
 mod viewport_djvu;
 
 use evb_desktop::version;
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use std::path::PathBuf;
 
 fn main() {
@@ -122,6 +123,8 @@ fn main() {
         edits: None,
     };
     let mut window_size = (1000.0, 800.0);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut paths = Vec::new();
     let mut next = first;
     while let Some(arg) = next {
         let mut value = || args.next().and_then(|value| value.into_string().ok());
@@ -154,7 +157,11 @@ fn main() {
                     window_size = (w.parse().unwrap_or(1000.0), h.parse().unwrap_or(800.0));
                 }
             }
-            _ => options.file = Some(PathBuf::from(arg)),
+            Some("--") => {
+                paths.extend(args.map(|value| application::argument(value, &cwd)));
+                break;
+            }
+            _ => paths.push(application::argument(arg, &cwd)),
         }
         next = args.next();
     }
@@ -165,50 +172,8 @@ fn main() {
         default_hook(info);
         std::process::exit(70);
     }));
-    gpui_platform::application().run(move |cx: &mut App| {
-        field::install(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let options_window = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(window_size.0), px(window_size.1)),
-                cx,
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(version::product_name().into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        // Xwayland can keep the loading frame on screen when the open
-        // finishes before the window is first presented and no tile
-        // follows, as after a failed open of a PDF or DjVu file. Resolve
-        // the initial session off the UI thread so the first frame
-        // already knows the outcome.
-        let initial = options.file.as_ref().map(|path| {
-            let path = path.clone();
-            let edits = options.edits.clone();
-            cx.background_executor()
-                .spawn(async move { viewport::Opened::open(path, edits) })
-        });
-        cx.spawn(async move |cx| {
-            let initial = match initial {
-                Some(task) => Some(task.await),
-                None => None,
-            };
-            let opened = cx.open_window(options_window, |window, cx| {
-                cx.new(|cx| viewport::Viewer::new(options, initial, window, cx))
-            });
-            if let Err(error) = opened.await {
-                eprintln!("evb-viewer-next: cannot open a window: {error}");
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-    });
+    if let Err(error) = application::run(options, window_size, paths) {
+        eprintln!("evb-viewer-next: {error}");
+        std::process::exit(1);
+    }
 }

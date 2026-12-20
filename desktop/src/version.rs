@@ -2,10 +2,12 @@
 //! crate version (D12). That fallback is never an updater credential.
 pub use evb_updater::{APP_VERSION, build_info};
 
+pub const NEXT_NAME: &str = "EVB Viewer Next";
+
 pub fn product_name() -> &'static str {
     match option_env!("EVB_APP_DISTRIBUTION") {
         Some("direct" | "store") if evb_updater::ReleaseTag::this_build().is_some() => "EVB Viewer",
-        _ => "EVB Viewer Next",
+        _ => NEXT_NAME,
     }
 }
 

@@ -207,14 +207,31 @@ function assetNotices(packages) {
         ['NotoSansHebrew-Regular.ttf', path.join(fonts, 'NotoSansHebrew-NOTICE.txt')],
         ['NotoSansSyriac-Regular.ttf', path.join(fonts, 'NotoSansSyriac-NOTICE.txt')],
     ]);
+    const reviewed = new Set();
     for (const [name, file] of receipts) {
-        const digest = sha256(readFileSync(path.join(fonts, name)));
+        const font = path.join(fonts, name);
+        const digest = sha256(readFileSync(font));
         if (!read(file).includes(`SHA-256: ${digest}`)) {
             throw new Error(`Font receipt mismatch: ${name}`);
         }
+        reviewed.add(font);
         if (file.endsWith('-NOTICE.txt')) {
             append(file);
             append(file.replace('-NOTICE.txt', '-OFL.txt'));
+        }
+    }
+    // Reviewed against the SVG bodies in @iconify-json/ph 1.2.2. Include
+    // the file names and the license in the digest, using LF on every host.
+    const icons = path.join(desktop, 'assets/phosphor');
+    const names = readdirSync(icons).sort();
+    const inventory = names.map((name) => name + ' ' + sha256(readFileSync(path.join(icons, name))));
+    if (sha256(inventory.join('\n')) !== 'bb1cdc5037c3b9327fc3cf9b04b48e9ce2f47f3eda80e72491daaa1c332d431d') {
+        throw new Error('Review the Phosphor SVGs and license before updating the desktop notices');
+    }
+    append(path.join(icons, 'LICENSE'));
+    for (const name of names) {
+        if (name.endsWith('.svg')) {
+            reviewed.add(path.join(icons, name));
         }
     }
     for (const source of readdirSync(path.join(desktop, 'src'), { recursive: true })) {
@@ -223,7 +240,8 @@ function assetNotices(packages) {
         }
         const contents = read(desktop, 'src', source);
         for (const match of contents.matchAll(/include_bytes!\s*\(\s*([^)]*)\)/gu)) {
-            if (![...receipts.keys()].some((name) => match[1].trim() === `"../../public/fonts/annotation/${name}"`)) {
+            const literal = /^"([^"\\]+)"$/u.exec(match[1].trim());
+            if (!literal || !reviewed.has(path.resolve(desktop, 'src', path.dirname(source), literal[1]))) {
                 throw new Error(`Review embedded asset in ${source}: ${match[1]}`);
             }
         }
