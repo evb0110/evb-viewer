@@ -163,6 +163,16 @@ impl PilotEdit {
             .map_or_else(|| self.source.clone(), PathBuf::from)
     }
 
+    /// The working revision, leased for a view, while it holds edits its destination lacks: after a
+    /// refused publication. The view then shows what the next Save would publish.
+    pub fn working(&self) -> Option<store::lease::ReadLease> {
+        let document = self.document.as_ref()?.lock().unwrap();
+        let state = document.state();
+        (state.dirty && state.current.is_some())
+            .then(|| document.lease_current())
+            .flatten()
+    }
+
     /// The first Save creates the document's directory from the file as opened, after checking that the
     /// file still has the revision the view read.
     fn directory(&mut self, revision: &str) -> Result<Arc<Mutex<DocumentDirectory>>, Error> {

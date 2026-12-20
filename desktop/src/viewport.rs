@@ -113,6 +113,8 @@ struct Document {
     edits: Option<PilotEdit>,
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     _pump: Task<()>,
+    /// Keeps the store's working revision readable while the view shows it.
+    working: Option<crate::store::lease::ReadLease>,
 }
 
 impl Document {
@@ -529,6 +531,7 @@ impl Viewer {
             edits,
             changed_pages: Default::default(),
             _pump: pump,
+            working: None,
         });
         self.status = Status::Open;
         self.page = 1;

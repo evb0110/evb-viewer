@@ -383,10 +383,16 @@ impl Viewer {
                 })?;
                 Ok((opened, saved))
             });
-            (edits, result)
+            // A refusal after the working commit: show the working revision, which holds the edits.
+            let working = result.is_err().then(|| edits.working()).flatten().and_then(|lease| {
+                Opened::open(lease.path.clone(), None)
+                    .ok()
+                    .map(|opened| (opened, lease))
+            });
+            (edits, result, working)
         });
         cx.spawn(async move |this, cx| {
-            let (edits, result) = work.await;
+            let (edits, result, working) = work.await;
             let _ = this.update(cx, |viewer, cx| {
                 if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
                     return;
@@ -395,6 +401,16 @@ impl Viewer {
                 let result = match result {
                     Ok(done) => Ok((edits, done)),
                     Err(error) => {
+                        if let Some((opened, lease)) = working {
+                            let page = viewer.page;
+                            viewer.close(cx);
+                            viewer.next_document += 1;
+                            viewer.opened(viewer.next_document, Ok(opened), cx);
+                            viewer.page = page;
+                        if let Some(doc) = &mut viewer.document {
+                                doc.working = Some(lease);
+                            }
+                        }
                         if let Some(doc) = &mut viewer.document {
                             doc.set_edits(edits);
                         }
