@@ -1,0 +1,267 @@
+#!/usr/bin/env node
+
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+export const CANONICAL_REPOSITORY = 'evb0110/evb-viewer';
+export const MAIN_REF = 'refs/heads/main';
+
+// Strictly anchored Rust dependency caches on refs/heads/main.
+// Intentionally excludes lookup-only / fail-on-cache-miss keys (`wasm-v6-*`,
+// `wasm-simd-oracle-v1-*`) and multi-variant tool caches (`apt-debs-v2-*`,
+// `toolchain-v1-*`, etc.) so active PRs never suffer mid-run cache misses.
+const ANCHORED_MAIN_RUST_CACHE_PATTERNS = Object.freeze([
+    /^v0-rust-desktop-native-(?<target>x86_64-unknown-linux-gnu-Linux-x64|aarch64-unknown-linux-gnu-Linux-arm64|aarch64-apple-darwin-Darwin-arm64|x86_64-pc-windows-msvc-Windows_NT-x64|aarch64-pc-windows-msvc-Windows_NT-arm64)-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-(?<shard>other|pdf-page-ops|scan-cleanup|scan-cleanup-catastrophe)-Linux-x64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+    /^v0-rust-(?<armShard>arm64-other|arm64-scan-cleanup)-Linux-arm64-[0-9a-f]{8}-[0-9a-f]{8}$/u,
+]);
+
+/**
+ * Classifies a cache key into a stable logical family for superseded-entry
+ * pruning, or returns `null` if the key is not an anchored main Rust cache.
+ *
+ * @param {string} key
+ * @returns {string | null}
+ */
+export function classifyMainRustCacheFamily(key) {
+    for (const pattern of ANCHORED_MAIN_RUST_CACHE_PATTERNS) {
+        const match = pattern.exec(key);
+        if (!match?.groups) {
+            continue;
+        }
+        if (match.groups.target) {
+            return `desktop-native:${match.groups.target}`;
+        }
+        if (match.groups.shard) {
+            return `native-x64:${match.groups.shard}`;
+        }
+        if (match.groups.armShard) {
+            return `native-arm64:${match.groups.armShard}`;
+        }
+    }
+    return null;
+}
+
+/**
+ * Parses concatenated JSON objects emitted by `gh api --paginate`.
+ *
+ * @param {string} raw
+ * @returns {unknown[]}
+ */
+export function parsePaginatedJsonObjects(raw) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return [];
+    }
+    try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : [parsed];
+    } catch {
+        // Multi-page `gh api --paginate` concatenates JSON objects across pages.
+    }
+    const objects = [];
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let start = -1;
+    for (let index = 0; index < trimmed.length; index += 1) {
+        const ch = trimmed[index];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '"') {
+                inString = false;
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+            continue;
+        }
+        if (ch === '{') {
+            if (depth === 0) {
+                start = index;
+            }
+            depth += 1;
+        } else if (ch === '}') {
+            depth -= 1;
+            if (depth === 0 && start >= 0) {
+                objects.push(JSON.parse(trimmed.slice(start, index + 1)));
+                start = -1;
+            } else if (depth < 0) {
+                throw new Error('Malformed paginated JSON output from GitHub API.');
+            }
+        }
+    }
+    if (depth !== 0) {
+        throw new Error('Incomplete paginated JSON output from GitHub API.');
+    }
+    return objects;
+}
+
+/**
+ * Selects superseded `refs/heads/main` Rust cache entries to delete, keeping
+ * the newest entry per `(family, version)` bucket.
+ *
+ * @param {ReadonlyArray<{
+ *   id: number,
+ *   ref: string,
+ *   key: string,
+ *   version: string,
+ *   size_in_bytes: number,
+ *   created_at: string,
+ * }>} caches
+ */
+export function planMainCachePrune(caches) {
+    /** @type {Map<string, Array<{id: number, ref: string, key: string, version: string, size_in_bytes: number, created_at: string, createdMs: number, family: string}>>} */
+    const buckets = new Map();
+    const skipped = [];
+
+    for (const entry of caches) {
+        if (
+            !entry ||
+            entry.ref !== MAIN_REF ||
+            !Number.isSafeInteger(entry.id) ||
+            entry.id <= 0 ||
+            typeof entry.key !== 'string' ||
+            typeof entry.version !== 'string' ||
+            !entry.version ||
+            typeof entry.created_at !== 'string'
+        ) {
+            skipped.push(entry?.key ?? '<invalid>');
+            continue;
+        }
+        const createdMs = Date.parse(entry.created_at);
+        if (!Number.isFinite(createdMs)) {
+            skipped.push(entry.key);
+            continue;
+        }
+        const family = classifyMainRustCacheFamily(entry.key);
+        if (!family) {
+            skipped.push(entry.key);
+            continue;
+        }
+        const bucketKey = `${family}@${entry.version}`;
+        const list = buckets.get(bucketKey) ?? [];
+        list.push({ ...entry, createdMs, family });
+        buckets.set(bucketKey, list);
+    }
+
+    const keep = [];
+    const prune = [];
+    for (const entries of buckets.values()) {
+        entries.sort((left, right) => {
+            if (right.createdMs !== left.createdMs) {
+                return right.createdMs - left.createdMs;
+            }
+            return right.id - left.id;
+        });
+        const [newest, ...superseded] = entries;
+        if (newest) {
+            keep.push(newest);
+        }
+        prune.push(...superseded);
+    }
+
+    prune.sort((left, right) => left.family.localeCompare(right.family) || right.size_in_bytes - left.size_in_bytes);
+    const reclaimBytes = prune.reduce((sum, entry) => sum + (Number.isFinite(entry.size_in_bytes) ? entry.size_in_bytes : 0), 0);
+
+    return { keep, prune, skippedCount: skipped.length, reclaimBytes };
+}
+
+/**
+ * @param {string} command
+ * @param {readonly string[]} args
+ */
+function defaultRunCommand(command, args) {
+    const res = spawnSync(command, [...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (res.error) {
+        return { status: 127, stdout: '', stderr: res.error.message };
+    }
+    return {
+        status: res.status ?? 1,
+        stdout: res.stdout ?? '',
+        stderr: res.stderr ?? '',
+    };
+}
+
+/**
+ * @param {{
+ *   repo?: string,
+ *   dryRun?: boolean,
+ *   runCommand?: typeof defaultRunCommand,
+ * }} [options]
+ */
+export function executeMainCachePrune({ repo = CANONICAL_REPOSITORY, dryRun = false, runCommand = defaultRunCommand } = {}) {
+    if (repo !== CANONICAL_REPOSITORY) {
+        throw new Error(`Refusing to prune caches for non-canonical repository: ${repo}`);
+    }
+    const listRes = runCommand('gh', ['api', '--paginate', `repos/${repo}/actions/caches?ref=${MAIN_REF}&per_page=100`]);
+    if (listRes.status !== 0) {
+        throw new Error(`Failed to list main caches: ${listRes.stderr.trim() || `exit ${listRes.status}`}`);
+    }
+
+    const allCaches = [];
+    for (const page of parsePaginatedJsonObjects(listRes.stdout)) {
+        if (page && typeof page === 'object' && 'actions_caches' in page && Array.isArray(page.actions_caches)) {
+            allCaches.push(...page.actions_caches);
+        }
+    }
+
+    const plan = planMainCachePrune(allCaches);
+    const deleted = [];
+    const alreadyGone = [];
+
+    if (!dryRun) {
+        for (const entry of plan.prune) {
+            const delRes = runCommand('gh', ['api', '-X', 'DELETE', `repos/${repo}/actions/caches/${entry.id}`]);
+            if (delRes.status === 0) {
+                deleted.push(entry);
+            } else if (/404|Not Found/iu.test(delRes.stderr)) {
+                alreadyGone.push(entry);
+            } else {
+                throw new Error(`Failed to delete cache ${entry.id} (${entry.key}): ${delRes.stderr.trim() || `exit ${delRes.status}`}`);
+            }
+        }
+    }
+
+    return {
+        repository: repo,
+        dryRun,
+        totalMainCaches: allCaches.length,
+        keptCount: plan.keep.length,
+        prunedCount: dryRun ? plan.prune.length : deleted.length,
+        alreadyGoneCount: alreadyGone.length,
+        reclaimBytes: plan.reclaimBytes,
+        prune: plan.prune,
+    };
+}
+
+const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+    const argv = process.argv.slice(2);
+    const dryRun = argv.includes('--dry-run');
+    const json = argv.includes('--json');
+    const result = executeMainCachePrune({ dryRun });
+    if (json) {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    } else {
+        const reclaimMib = (result.reclaimBytes / 1048576).toFixed(1);
+        process.stdout.write(
+            `prune-main-caches (${result.dryRun ? 'dry-run' : 'applied'}): scanned ${result.totalMainCaches} main cache(s), ` +
+                `kept ${result.keptCount} active Rust cache(s), ${result.dryRun ? 'would delete' : 'deleted'} ${result.prunedCount} ` +
+                `(${reclaimMib} MiB)${result.alreadyGoneCount > 0 ? `, already evicted: ${result.alreadyGoneCount}` : ''}.\n`,
+        );
+        for (const entry of result.prune) {
+            process.stdout.write(`- [${entry.id}] ${(entry.size_in_bytes / 1048576).toFixed(1)} MiB (${entry.created_at}) ${entry.key}\n`);
+        }
+    }
+}
