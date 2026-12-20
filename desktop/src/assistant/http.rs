@@ -140,12 +140,6 @@ impl Server {
         self.address.port()
     }
 
-    /// Requests in flight, for the cancellation checks.
-    #[cfg(test)]
-    pub fn in_flight(&self) -> usize {
-        self.shared.active.lock().map_or(0, |a| a.len())
-    }
-
     /// Stops accepting, cancels every request in flight and releases the port.
     pub fn stop(&mut self) {
         if self.shared.stopping.swap(true, Ordering::SeqCst) {
@@ -432,19 +426,28 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    struct Echo(Mutex<mpsc::Sender<bool>>);
+    /// What a `/wait` request reports: it reached the handler, then whether
+    /// it saw its cancellation within 5 s.
+    #[derive(Debug, PartialEq)]
+    enum Wait {
+        Started,
+        Cancelled(bool),
+    }
+
+    struct Echo(Mutex<mpsc::Sender<Wait>>);
 
     impl Handler for Echo {
         fn handle(&self, request: Request, cancel: &Cancel) -> Response {
             if request.path == "/wait" {
+                let _ = self.0.lock().unwrap().send(Wait::Started);
                 for _ in 0..500 {
                     if cancel.is_cancelled() {
-                        let _ = self.0.lock().unwrap().send(true);
+                        let _ = self.0.lock().unwrap().send(Wait::Cancelled(true));
                         return Response::accepted();
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
-                let _ = self.0.lock().unwrap().send(false);
+                let _ = self.0.lock().unwrap().send(Wait::Cancelled(false));
             }
             Response {
                 status: 200,
@@ -487,25 +490,21 @@ mod tests {
         let mut gone = TcpStream::connect(("127.0.0.1", port)).unwrap();
         gone.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
             .unwrap();
-        thread::sleep(Duration::from_millis(100));
+        let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next(), Wait::Started);
         drop(gone);
-        assert!(receive.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(next(), Wait::Cancelled(true));
 
-        // The server stops while a request runs.
+        // The server stops while a request runs. Stop only once this request
+        // is in the handler: a connection still queued when the server stops
+        // is closed unserved, and in-flight counts can still include the
+        // previous request, which reports before it deregisters.
         let mut held = TcpStream::connect(("127.0.0.1", port)).unwrap();
         held.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while server.in_flight() != 1 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "in flight: {}",
-                server.in_flight()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(next(), Wait::Started);
         server.stop();
-        assert!(receive.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(next(), Wait::Cancelled(true));
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
         let _ = held.flush();
     }
