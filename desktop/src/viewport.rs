@@ -485,7 +485,7 @@ impl Viewer {
                         viewer.record(line);
                         cx.notify();
                     }
-                    if viewer.check_health() {
+                    if viewer.check_health(cx) {
                         cx.notify();
                     }
                 });
@@ -1891,6 +1891,8 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only shown tabs render (`health.rs`).
+        self.health.last_render = Some(Instant::now());
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let theme = Theme::new(settings.dark);

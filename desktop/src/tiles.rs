@@ -563,6 +563,26 @@ impl<I> Tiles<I> {
         }
     }
 
+    /// A view that is not on screen gives back every settled tile and its
+    /// lease at once: the renderer holds none of its images. Requests in
+    /// flight keep their slots. Returns the images to let go.
+    pub fn release_hidden(&mut self, ledger: &mut Ledger) -> Vec<I> {
+        self.discard_settled(ledger);
+        self.plan.clear();
+        self.ahead.clear();
+        // An owed reply retires on arrival instead of being kept.
+        for entry in self.entries.values_mut() {
+            entry.wanted = false;
+        }
+        self.draining
+            .drain(..)
+            .filter_map(|(image, lease, _)| {
+                ledger.release(lease);
+                image
+            })
+            .collect()
+    }
+
     /// Wanted keys that could not be reserved.
     pub fn missing(&self) -> usize {
         self.plan
@@ -882,5 +902,34 @@ mod tests {
         tiles.plan(wanted, &mut ledger);
         settle(&mut tiles, &mut ledger, 3);
         assert!(tiles.at_rest());
+    }
+
+    /// A hidden view gives back what it holds at once, without a frame,
+    /// except a request whose reply is still owed.
+    #[test]
+    fn a_hidden_view_returns_its_leases_without_painting() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 8 << 20,
+            gpu_bytes: 8 << 20,
+            in_flight: 1,
+            read_ahead: false,
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        tiles.plan(wanted, &mut ledger);
+        for _ in 0..2 {
+            let key = tiles.next_request(1, &ledger).unwrap();
+            tiles.delivered(1, true, &mut ledger);
+            tiles.uploaded(&key, 7);
+        }
+        let owed = tiles.next_request(2, &ledger).unwrap();
+        assert_eq!(ledger.cpu(), 3 << 20);
+        assert_eq!(tiles.release_hidden(&mut ledger), vec![7, 7]);
+        assert_eq!(
+            (ledger.cpu(), tiles.len(), tiles.draining()),
+            (1 << 20, 1, 0)
+        );
+        assert_eq!(tiles.delivered(2, true, &mut ledger), Delivery::Stale);
+        assert!(ledger.is_empty(), "{owed:?}");
     }
 }
