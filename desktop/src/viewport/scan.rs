@@ -2039,7 +2039,7 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// Hands a finished cleanup's output to the window, once: it opens in a new tab in front.
+    /// Hand the finished cleanup to one window, even with several views of the source.
     pub(super) fn scan_take_output(&mut self, cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return;
@@ -2048,7 +2048,7 @@ impl Viewer {
             return;
         };
         self.record(json!({"event": "scan-output", "name": output.read(cx).name()}));
-        cx.emit(super::TabEvent::OpenDocument(output));
+        cx.emit(super::TabEvent::ScanOutput(output));
     }
 
     /// The summary a cleanup's output shows until the reader dismisses it.
