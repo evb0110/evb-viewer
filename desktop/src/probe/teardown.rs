@@ -4,7 +4,7 @@
 //! times, and A draws once more after each close. After every phase the
 //! process writes one mark to LOG and stays quiet for HOLD, so an outside
 //! sampler reads the memory of a still process at each mark.
-use super::{Probe, freetext_fonts};
+use super::Probe;
 use gpui::{
     App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
     point, px, size,
@@ -109,9 +109,7 @@ pub fn run(log: PathBuf, cycles: u32) {
         std::process::exit(70);
     }));
     gpui_platform::application().run(move |cx: &mut App| {
-        if let Err(error) = cx.text_system().add_fonts(freetext_fonts()) {
-            eprintln!("evb-viewer-next: cannot load the FreeText fonts: {error:#}");
-        }
+        crate::field::install(cx);
         cx.spawn(async move |cx| {
             let mut mark = |mut event: Value| {
                 event["event"] = json!("teardown");
