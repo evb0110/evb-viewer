@@ -1449,3 +1449,168 @@ fn incompressible_rgba8_tiff_reservation_covers_retained_buffer_and_flate_peak()
         probe_tiff_pdf_peak_bytes_from_bytes(&tiff_bytes, crate::DEFAULT_MAX_IMAGE_PIXELS, 16);
     assert_eq!(probed, budget.metrics().peak_in_flight_bytes);
 }
+
+#[test]
+fn orient_tiff_pixels_and_bilevel_match_scalar_oracle_across_all_orientations() {
+    let mut state = 0x517c_c1b7_2722_0a95u64;
+    let mut next_byte = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 24) as u8
+    };
+
+    for &(w, h) in &[(1u32, 1u32), (7, 9), (13, 17), (33, 41), (73, 65)] {
+        for channels in [1usize, 3] {
+            let src: Vec<u8> = (0..(w as usize * h as usize * channels))
+                .map(|_| next_byte())
+                .collect();
+            for orientation in 1u16..=8 {
+                let (ow, oh, actual) =
+                    orient_tiff_pixels(src.clone(), w, h, channels, orientation).unwrap();
+                let (exp_w, exp_h) = if swaps_tiff_axes(orientation) {
+                    (h, w)
+                } else {
+                    (w, h)
+                };
+                assert_eq!((ow, oh), (exp_w, exp_h));
+                let mut expected = vec![0u8; ow as usize * oh as usize * channels];
+                for y in 0..oh as usize {
+                    for x in 0..ow as usize {
+                        let (sx, sy) =
+                            tiff_orientation_source(orientation, x, y, w as usize, h as usize);
+                        let s_off = (sy * w as usize + sx) * channels;
+                        let d_off = (y * ow as usize + x) * channels;
+                        expected[d_off..d_off + channels]
+                            .copy_from_slice(&src[s_off..s_off + channels]);
+                    }
+                }
+                assert_eq!(
+                    actual, expected,
+                    "pixel orient mismatch w={w} h={h} ch={channels} o={orientation}"
+                );
+            }
+        }
+
+        // Bilevel orientation with deliberately dirty padding bits in the source.
+        let stride = (w as usize).div_ceil(8);
+        let src_bitmap: Vec<u8> = (0..(stride * h as usize)).map(|_| next_byte()).collect();
+        let src_img = PbmP4Image {
+            width: w,
+            height: h,
+            row_stride: stride,
+            bitmap: src_bitmap.clone(),
+        };
+        for orientation in 2u16..=8 {
+            let actual = orient_tiff_bilevel(src_img.clone(), orientation).unwrap();
+            let (exp_w, exp_h) = if swaps_tiff_axes(orientation) {
+                (h, w)
+            } else {
+                (w, h)
+            };
+            let exp_stride = (exp_w as usize).div_ceil(8);
+            let mut expected = vec![0u8; exp_stride * exp_h as usize];
+            for y in 0..exp_h as usize {
+                for x in 0..exp_w as usize {
+                    let (sx, sy) =
+                        tiff_orientation_source(orientation, x, y, w as usize, h as usize);
+                    if src_bitmap[sy * stride + sx / 8] & (0x80 >> (sx % 8)) != 0 {
+                        expected[y * exp_stride + x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+            assert_eq!((actual.width, actual.height), (exp_w, exp_h));
+            assert_eq!(actual.row_stride, exp_stride);
+            assert_eq!(
+                actual.bitmap, expected,
+                "bilevel orient mismatch w={w} h={h} o={orientation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tiff_alpha_compositing_matches_scalar_formula_exhaustively() {
+    let pixel_count = 67usize;
+    let mut rgba = Vec::with_capacity(pixel_count * 4);
+    let mut ga = Vec::with_capacity(pixel_count * 2);
+    for i in 0..pixel_count {
+        let r = ((i * 37) & 0xFF) as u8;
+        let g = ((i * 73 + 11) & 0xFF) as u8;
+        let b = ((i * 113 + 29) & 0xFF) as u8;
+        let a = match i % 5 {
+            0 => 0,
+            1 => 255,
+            2 => 128,
+            3 => 1,
+            _ => ((i * 53) & 0xFF) as u8,
+        };
+        rgba.extend_from_slice(&[r, g, b, a]);
+        ga.extend_from_slice(&[r, a]);
+    }
+    let scalar = |s: u8, a: u8, assoc: bool| -> u8 {
+        if a == 255 {
+            s
+        } else if assoc {
+            s.saturating_add(255 - a)
+        } else {
+            composite_channel_over_white(s, a)
+        }
+    };
+    for assoc in [false, true] {
+        let actual_rgba = composite_rgba_onto_white_in_place(rgba.clone(), assoc);
+        let expected_rgba: Vec<u8> = rgba
+            .chunks_exact(4)
+            .flat_map(|p| {
+                [
+                    scalar(p[0], p[3], assoc),
+                    scalar(p[1], p[3], assoc),
+                    scalar(p[2], p[3], assoc),
+                ]
+            })
+            .collect();
+        assert_eq!(actual_rgba, expected_rgba, "rgba assoc={assoc}");
+
+        let actual_ga = composite_gray_alpha_onto_white_in_place(ga.clone(), assoc);
+        let expected_ga: Vec<u8> = ga
+            .chunks_exact(2)
+            .map(|p| scalar(p[0], p[1], assoc))
+            .collect();
+        assert_eq!(actual_ga, expected_ga, "ga assoc={assoc}");
+
+        // Planar RGBA8 with padded row stride.
+        let (w, h, rs) = (21usize, 3usize, 24usize);
+        let ps = rs * h;
+        let mut planar = vec![0u8; ps * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) % pixel_count;
+                planar[y * rs + x] = rgba[idx * 4];
+                planar[ps + y * rs + x] = rgba[idx * 4 + 1];
+                planar[ps * 2 + y * rs + x] = rgba[idx * 4 + 2];
+                planar[ps * 3 + y * rs + x] = rgba[idx * 4 + 3];
+            }
+        }
+        let actual_planar = composite_planar_tiff_pixels(
+            planar.clone(),
+            w,
+            h,
+            TiffColorType::RGBA(8),
+            assoc,
+            4,
+            ps,
+            rs,
+        )
+        .unwrap();
+        let mut expected_planar = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let a = planar[ps * 3 + y * rs + x];
+                expected_planar.push(scalar(planar[y * rs + x], a, assoc));
+                expected_planar.push(scalar(planar[ps + y * rs + x], a, assoc));
+                expected_planar.push(scalar(planar[ps * 2 + y * rs + x], a, assoc));
+            }
+        }
+        assert_eq!(actual_planar, expected_planar, "planar rgba assoc={assoc}");
+    }
+}

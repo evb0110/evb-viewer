@@ -1,12 +1,11 @@
 use evb_native_support::{NativeError, NativeErrorCode};
-use fax::{encoder::Encoder as FaxEncoder, slice_bits, Color, VecWriter};
-use flate2::{write::ZlibEncoder, Compression};
 use jbig2_codec::Bilevel;
 use std::{fmt::Write as FmtWrite, io::Write as IoWrite};
 
 use crate::{
-    flate::deflate_up_filtered_slices, netpbm::PbmP4Image, validate_image_page_width_points,
-    PdfBilevelDecode, Result,
+    flate::{deflate_best_bytes, deflate_constant_up_filtered_rows, deflate_up_filtered_slices},
+    netpbm::PbmP4Image,
+    validate_image_page_width_points, PdfBilevelDecode, Result,
 };
 
 /// The largest byte offset representable in a classic 10-digit PDF
@@ -1167,13 +1166,7 @@ impl<W: IoWrite> PdfWriter<W> {
                 pixel.copy_from_slice(&color);
             }
         }
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        let zero_delta = vec![0u8; pixels.len()];
-        for row in 0..alpha.height {
-            encoder.write_all(&[2])?;
-            encoder.write_all(if row == 0 { &pixels } else { &zero_delta })?;
-        }
-        let data = encoder.finish()?;
+        let data = deflate_constant_up_filtered_rows(&pixels, alpha.height)?;
         let color_space = if is_gray { "DeviceGray" } else { "DeviceRGB" };
         let decode_params = format!(
             "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
@@ -1497,11 +1490,7 @@ fn validate_image_mask(mask: &PbmP4Image) -> Result<()> {
 }
 
 fn deflate_bytes(data: &[u8]) -> Result<Vec<u8>> {
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(data)?;
-    let mut compressed = encoder.finish()?;
-    compressed.shrink_to_fit();
-    Ok(compressed)
+    deflate_best_bytes(data)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1698,39 +1687,25 @@ fn image_mask_dictionary(width: u32, height: u32, payload: &BilevelPayload) -> S
     )
 }
 
-/// Initial bit capacity for `fax::VecWriter::with_capacity` (which reserves
-/// `(n + 7) / 8` bytes). Keeps pre-allocation bounded well below the raw 1-bit
-/// bitmap size while avoiding tiny initial reallocations.
+/// Initial bit capacity for CCITT Group 4 output buffers (`(n + 7) / 8` bytes).
+/// Keeps pre-allocation bounded well below the raw 1-bit bitmap size while
+/// avoiding tiny initial reallocations.
+#[cfg(test)]
 fn ccitt_initial_capacity_bits(bitmap_len: usize) -> usize {
     (bitmap_len / 4).max(4096)
 }
 
 fn encode_mask_ccitt_g4(mask: &PbmP4Image) -> Result<Option<Vec<u8>>> {
-    let Ok(width) = u16::try_from(mask.width) else {
+    if u16::try_from(mask.width).is_err() {
         return Ok(None);
-    };
-    let writer = VecWriter::with_capacity(ccitt_initial_capacity_bits(mask.bitmap.len()));
-    let mut encoder = FaxEncoder::new(writer);
-    for row in mask
-        .bitmap
-        .chunks(mask.row_stride)
-        .take(mask.height as usize)
-    {
-        let colors = slice_bits(row).take(mask.width as usize).map(|bit| {
-            if bit {
-                Color::Black
-            } else {
-                Color::White
-            }
-        });
-        encoder
-            .encode_line(colors, u32::from(width))
-            .map_err(|_| "Failed to encode CCITT Group 4 mask line")?;
     }
-    let writer = encoder
-        .finish()
-        .map_err(|_| "Failed to finish CCITT Group 4 mask")?;
-    Ok(Some(writer.finish()))
+    let data = evb_image_codecs::bilevel::encode_ccitt_g4_unverified(
+        &mask.bitmap,
+        mask.width,
+        mask.height,
+    )
+    .map_err(|_| "Failed to encode CCITT Group 4 mask")?;
+    Ok(Some(data))
 }
 
 enum ColorImagePayloadRef<'a> {
@@ -2498,7 +2473,10 @@ mod tests {
 
     #[test]
     fn all_image_mask_filters_decode_to_the_same_paint_bitmap() {
-        use fax::decoder::{decode_g4, pels};
+        use fax::{
+            decoder::{decode_g4, pels},
+            Color,
+        };
         use flate2::read::ZlibDecoder;
         use std::io::Read;
 
@@ -2703,6 +2681,7 @@ mod tests {
     #[test]
     fn ccitt_g4_encoder_matches_reference_bytes_without_excessive_preallocation() {
         use crate::netpbm::parse_pbm_p4;
+        use fax::{encoder::Encoder as FaxEncoder, slice_bits, Color, VecWriter};
 
         fn encode_reference(mask: &PbmP4Image) -> Vec<u8> {
             let mut encoder = FaxEncoder::new(VecWriter::new());
