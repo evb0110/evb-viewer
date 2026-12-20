@@ -346,12 +346,7 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new(
-        options: Options,
-        initial: Option<Result<Opened, Error>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = options
             .log
             .as_ref()
@@ -398,10 +393,6 @@ impl Viewer {
             "cpuBytes": viewer.ledger.policy.cpu_bytes, "gpuBytes": viewer.ledger.policy.gpu_bytes,
             "inFlight": viewer.ledger.policy.in_flight}}),
         );
-        if let Some(result) = initial {
-            viewer.next_document += 1;
-            viewer.opened(viewer.next_document, result, cx);
-        }
         if viewer.log.is_some() {
             // Lanes only: a step that never comes to rest is logged with the
             // state that holds it, instead of a silent timeout.

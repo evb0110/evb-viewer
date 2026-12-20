@@ -156,7 +156,6 @@ pub(super) struct Tab {
     opened_ok: bool,
     settle_running: bool,
     page_seen: usize,
-    initial_rest: bool,
 }
 
 impl Viewer {
@@ -174,8 +173,7 @@ impl Viewer {
             view,
             note,
         } = seed;
-        let opened_now = initial.is_some();
-        let mut viewer = Self::new(options, initial, window, cx);
+        let mut viewer = Self::new(options, window, cx);
         viewer.tab.id = tab_id.unwrap_or_default();
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
@@ -211,12 +209,15 @@ impl Viewer {
         viewer.tab.pending_view = view;
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
-        match path {
-            Some(path) => viewer.open(path, cx),
-            None => {
-                viewer.tab.settled = true;
-                viewer.tab.opened_ok = opened_now && viewer.document.is_some();
-            }
+        // Opening attaches this tab to its shared owner. Install the seed first
+        // so a synchronous open cannot lose that owner to an empty seed.
+        if let Some(result) = initial {
+            viewer.next_document += 1;
+            viewer.opened(viewer.next_document, result, cx);
+        } else if let Some(path) = path {
+            viewer.open(path, cx);
+        } else {
+            viewer.tab.settled = true;
         }
         viewer
     }
@@ -432,7 +433,6 @@ impl Viewer {
         }
         self.tab.restoring = None;
         self.tab.reopening = false;
-        self.tab.initial_rest = false;
         if !self.tab.settled {
             self.tab.settled = true;
             self.tab.opened_ok = true;
@@ -569,8 +569,7 @@ impl Viewer {
         if self.geometry.is_none() || total == 0 {
             return;
         }
-        if !self.tab.initial_rest {
-            self.tab.initial_rest = true;
+        if self.tab.history.needs_rest(key) {
             let live = self.live_anchor();
             self.tab.history.initial(key, live);
         }

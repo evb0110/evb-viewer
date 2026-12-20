@@ -220,6 +220,18 @@ mod tests {
     }
 
     #[test]
+    fn fractional_millisecond_witness_survives_json() {
+        // Electron compares Number(mtimeNs) / 1_000_000 exactly. A one-ulp
+        // change on reload would drop a valid position for an unchanged file.
+        for tick in 0..1024 {
+            let ns = 1_797_734_800_000_000_000_u64 + tick * 256;
+            let modified = ns as f64 / 1e6;
+            let bytes = serde_json::to_vec(&modified).unwrap();
+            assert_eq!(serde_json::from_slice::<f64>(&bytes).unwrap(), modified);
+        }
+    }
+
+    #[test]
     fn opens_move_to_the_front_keep_ten_and_a_view_belongs_to_its_bytes() {
         let dir = crate::store::testing::scratch("recent-files");
         fs::write(

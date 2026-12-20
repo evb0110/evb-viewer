@@ -143,7 +143,7 @@ impl SharedDocument {
                 );
             }
         }
-        session::forget(self.key, cx);
+        session::forget(cx.entity_id(), cx);
     }
 
     /// Replaces the history after a change made in one view; every view projects it.

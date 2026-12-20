@@ -106,6 +106,12 @@ impl History {
         self.min_distance = next;
     }
 
+    /// A step clears the baseline. The first frame at its destination must
+    /// supply it before another input can branch the history.
+    pub fn needs_rest(&self, key: u64) -> bool {
+        self.key != Some(key) || self.rest.is_none()
+    }
+
     /// The first resting place after an open, restore or step.
     pub fn initial(&mut self, key: u64, live: Anchor) {
         self.resolve(key);
@@ -205,6 +211,23 @@ mod tests {
         history.settle(1, at(70), 80, Distance::Far);
         assert!(!history.can(Some(1), Step::Forward, 70, 80));
         assert_eq!(history.step(1, Step::Back, at(70), 80).unwrap().page, 3);
+    }
+
+    #[test]
+    fn immediate_page_input_after_back_hides_the_abandoned_forward_entry() {
+        let mut history = History::default();
+        assert!(history.needs_rest(1));
+        history.initial(1, at(1));
+        assert!(!history.needs_rest(1));
+        assert_eq!(history.step(1, Step::Back, at(9), 12), Some(at(1)));
+        assert!(history.needs_rest(1));
+        history.initial(1, at(1));
+        assert!(history.can(Some(1), Step::Forward, 1, 12));
+        // No settle timer has run yet.
+        assert!(!history.can(Some(1), Step::Forward, 6, 12));
+        assert!(history.step(1, Step::Forward, at(6), 12).is_none());
+        assert_eq!(history.step(1, Step::Back, at(6), 12), Some(at(1)));
+        assert!(history.needs_rest(2));
     }
 
     #[test]

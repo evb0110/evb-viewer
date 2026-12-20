@@ -216,15 +216,12 @@ pub fn register(document: &Entity<SharedDocument>, cx: &mut App) {
     cx.global_mut::<Session>().documents.push(weak);
 }
 
-pub fn forget(key: u64, cx: &mut App) {
-    let keep: Vec<_> = cx
-        .global::<Session>()
+pub fn forget(id: gpui::EntityId, cx: &mut App) {
+    // The last view is detaching inside an update of this document. Match
+    // its handle without borrowing the already leased document again.
+    cx.global_mut::<Session>()
         .documents
-        .iter()
-        .filter(|weak| weak.upgrade().is_some_and(|d| d.read(cx).key != key))
-        .cloned()
-        .collect();
-    cx.global_mut::<Session>().documents = keep;
+        .retain(|weak| weak.entity_id() != id && weak.is_upgradable());
 }
 
 pub fn documents(cx: &App) -> impl Iterator<Item = Entity<SharedDocument>> + use<> {
@@ -404,7 +401,9 @@ pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
 /// A window that asks first stops the quit until the reader answers; Cancel ends it.
 pub fn quit(cx: &mut App) {
     cx.global_mut::<Session>().quitting = true;
-    continue_quit(cx);
+    // An action may still hold the window that issued Quit. Visit it after
+    // GPUI has returned it to the application alongside the other windows.
+    cx.defer(continue_quit);
 }
 
 pub fn continue_quit(cx: &mut App) {

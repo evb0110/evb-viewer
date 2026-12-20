@@ -460,7 +460,7 @@ impl WorkspaceWindow {
                 if *whole_window {
                     if self.try_close(window, cx) {
                         window.remove_window();
-                        session::continue_quit(cx);
+                        cx.defer(session::continue_quit);
                     }
                 } else {
                     self.remove_tab(tab, window, cx);
