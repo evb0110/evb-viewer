@@ -140,8 +140,8 @@
   --color-accent-100: #d6e0f4;
   --color-accent-200: #b3c5ea;
   --color-accent-300: #88a3dd;
-  --color-accent-400: #5b7fd6;
-  --color-accent-500: #1b3a8f;
+  --color-accent-400: #9eafbf;
+  --color-accent-500: #354960;
   --color-accent-600: #18337d;
   --color-accent-700: #142a66;
   --color-accent-800: #11214d;
@@ -174,8 +174,8 @@
   --landing-border: #e3ddd0;
   --landing-border-strong: #d3ccbb;
   --landing-shadow: 0 24px 50px -28px rgba(28, 26, 22, 0.3);
-  --landing-accent: #1b3a8f;
-  --landing-accent-tint: #ecf0f9;
+  --landing-accent: var(--color-accent-500);
+  --landing-accent-tint: #e6eaee;
   --landing-on-accent: #fff;
 
   /* Control primitives (components/ui): accent buttons and badges on slate
@@ -206,7 +206,8 @@
   --landing-border: #38332a;
   --landing-border-strong: #4a4337;
   --landing-shadow: 0 24px 50px -28px rgba(0, 0, 0, 0.6);
-  --landing-accent: #5b7fd6;
+  --landing-accent: var(--color-accent-400);
+  --landing-on-accent: #1c2b40;
   --landing-accent-tint: color-mix(in srgb, var(--landing-accent) 16%, var(--landing-surface));
   --landing-control-primary: var(--color-accent-400);
   --landing-control-text: var(--color-slate-200);
@@ -278,28 +279,14 @@
 
   .brand-link {
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     flex: 0 0 auto;
-    gap: 0.75rem;
+    gap: 0.6rem;
     text-decoration: none;
   }
 
-  .brand-mark {
-    display: inline-flex;
-    justify-content: center;
-    align-items: center;
-    width: 2.25rem;
-    height: 2.25rem;
-    border-radius: 0.56rem;
-    font-family: var(--font-mono);
-    font-weight: 500;
-    font-size: 0.7rem;
-    letter-spacing: 0.05em;
-    background: var(--landing-ink);
-    color: var(--landing-background);
-  }
-
   .brand-name {
+    white-space: nowrap;
     font-size: 1rem;
     font-weight: 700;
     letter-spacing: 0.02em;
@@ -308,7 +295,7 @@
   .home-brand {
     margin-inline-end: auto;
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     flex: 0 0 auto;
     gap: 0.9rem;
   }

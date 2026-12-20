@@ -2,13 +2,7 @@
   <div class="home-page">
     <header class="home-topbar">
       <div class="home-brand">
-        <NuxtLink
-          class="brand-link"
-          :to="localePath('/')"
-        >
-          <span class="brand-mark">EVB</span>
-          <span class="brand-name">Viewer</span>
-        </NuxtLink>
+        <SiteBrand />
 
         <span
           class="home-version"

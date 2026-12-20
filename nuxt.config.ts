@@ -180,28 +180,28 @@ export default defineNuxtConfig({
                     rel: 'icon',
                     type: 'image/png',
                     sizes: '16x16',
-                    href: isDev ? '/favicon-dev-16x16.png' : '/favicon-16x16.png?v=5',
+                    href: isDev ? '/favicon-dev-16x16.png' : '/favicon-16x16.png?v=6',
                 },
                 {
                     rel: 'icon',
                     type: 'image/png',
                     sizes: '32x32',
-                    href: isDev ? '/favicon-dev-32x32.png' : '/favicon-32x32.png?v=5',
+                    href: isDev ? '/favicon-dev-32x32.png' : '/favicon-32x32.png?v=6',
                 },
                 {
                     rel: 'icon',
                     type: 'image/svg+xml',
-                    href: isDev ? '/favicon-dev.svg' : '/favicon.svg?v=5',
+                    href: isDev ? '/favicon-dev.svg' : '/favicon.svg?v=6',
                 },
                 {
                     rel: 'icon',
                     type: 'image/x-icon',
-                    href: isDev ? '/favicon-dev.ico' : '/favicon.ico?v=5',
+                    href: isDev ? '/favicon-dev.ico' : '/favicon.ico?v=6',
                 },
                 {
                     rel: 'apple-touch-icon',
                     sizes: '180x180',
-                    href: '/apple-touch-icon.png',
+                    href: '/apple-touch-icon.png?v=6',
                 },
                 // The UI font swaps in when it arrives; preloading the Latin subset
                 // keeps initial transfer small while avoiding first-paint text reflow.
