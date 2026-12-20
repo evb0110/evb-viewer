@@ -161,18 +161,29 @@ extension Viewer {
     try require(!FileManager.default.fileExists(atPath: url.path), "save destination exists")
     // Cmd+S publishes in place from M13 on. Only Save As may write this fixture.
     try await key(kVK_ANSI_S, shift: true)
-    let name = try await ready("Save As filename") {
-      field(self.app).flatMap { copyName(shown: $0, source: source, target: url) }
+    let (input, shown, name) = try await ready("Save As filename") { () -> (AXUIElement, String, String)? in
+      guard let input = focusedTextInput(self.app),
+        attribute(input, "AXRole") as? String == "AXTextField",
+        let shown = attribute(input, "AXValue") as? String,
+        let name = copyName(shown: shown, source: source, target: url)
+      else { return nil }
+      return (input, shown, name)
     }
-    if field(app) != name {
-      try await key(kVK_ANSI_A)
-      try await paste(name)
+    // NSSavePanel can host the filename in a remote view. Sending Cmd+V
+    // to the reader's PID does not necessarily deliver it to that view.
+    if shown != name {
+      let result = AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, name as CFString)
+      try require(result == .success, "set Save As filename: \(result.rawValue)")
     }
     let save = try await ready("native Save As button") { () -> AXUIElement? in
-      guard field(self.app) == name,
+      guard let current = focusedTextInput(self.app), CFEqual(input, current),
+        attribute(current, "AXValue") as? String == name,
         let window = attribute(self.app, "AXFocusedWindow"),
         CFGetTypeID(window) == AXUIElementGetTypeID(),
-        let button = attribute(window as! AXUIElement, "AXDefaultButton"),
+        let button = attribute(window as! AXUIElement, "AXDefaultButton")
+          ?? descendant(window as! AXUIElement, matches: {
+            attribute($0, "AXRole") as? String == "AXButton" && attribute($0, "AXTitle") as? String == "Save"
+          }),
         CFGetTypeID(button) == AXUIElementGetTypeID()
       else { return nil }
       let buttonElement = button as! AXUIElement

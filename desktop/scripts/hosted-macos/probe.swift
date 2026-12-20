@@ -44,20 +44,23 @@ func focusedElement(_ app: AXUIElement) -> AXUIElement? {
   return (value as! AXUIElement)
 }
 
-func field(_ app: AXUIElement) -> String? {
+func focusedTextInput(_ app: AXUIElement) -> AXUIElement? {
   func isText(_ element: AXUIElement) -> Bool {
     guard let role = attribute(element, "AXRole") as? String else { return false }
     return role == "AXTextArea" || role == "AXTextField"
   }
   if let focused = focusedElement(app), isText(focused) {
-    return attribute(focused, "AXValue") as? String
+    return focused
   }
   // AppKit can point at the containing view. Only accept a field that
   // AccessKit itself marks focused, never an arbitrary matching value.
-  guard let focus = descendant(app, matches: {
+  return descendant(app, matches: {
     isText($0) && attribute($0, "AXFocused") as? Bool == true
-  }) else { return nil }
-  return attribute(focus, "AXValue") as? String
+  })
+}
+
+func field(_ app: AXUIElement) -> String? {
+  focusedTextInput(app).flatMap { attribute($0, "AXValue") as? String }
 }
 @MainActor
 func pilot() async throws {
