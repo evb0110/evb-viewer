@@ -57,14 +57,27 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
     }
 }
 
-export function checkMutations(name: TScenario, before: TObservation, after: TObservation, changes: TMutation[]) {
+export function checkMutations(
+    name: TScenario,
+    writer: 'native' | 'legacy',
+    before: TObservation,
+    after: TObservation,
+    changes: TMutation[],
+) {
     const doc = before.documents[0];
     const dir = `${STORE}/documents/${doc?.id}/`;
     const removed = changes.filter((change) => !change.after);
     if (name === 'earlier-unsettled-crash') {
+        // The native publisher chooses a fresh stage name. The legacy writer seeds a known one.
+        const stage = removed.find(({ path }) => /^external\/\.[0-9a-f]{16}\.tmp$/u.test(path));
+        assert.ok(stage);
+        assert.equal(stage.before?.digest, payloadDigest('edited'));
+        if (writer === 'legacy') {
+            assert.equal(stage.path, 'external/.0123456789abcdef.tmp');
+        }
         assert.deepEqual(
             changes.map(({ path }) => path).sort(),
-            [original, 'external/.report.pdf.evb-replaced', 'external/.0123456789abcdef.tmp', `${dir}manifest.json`].sort(),
+            [original, 'external/.report.pdf.evb-replaced', stage.path, `${dir}manifest.json`].sort(),
         );
         assert.equal(removed.length, 2);
     } else if (name.startsWith('publish-')) {

@@ -19,6 +19,18 @@ The two deliberate incompatibilities must report `blocked`. Unsupported settings
 
 ## Adapter for the native store
 
+Build the viewer's test target from `desktop/` with `cargo test --locked -p evb-desktop --bin evb-viewer-next --no-run --message-format=json-render-diagnostics`. Select the `executable` from the `compiler-artifact` with `target.name` equal to `evb-viewer-next` and `profile.test` true. Pass its absolute path from the repository root.
+
+```sh
+node --import tsx scripts/release/roundtrip/roundtrip.ts --native-store-tests "$test_binary"
+```
+
+This runs the legacy control and both cross-reader directions. The controller invokes just the ignored `roundtrip::adapter` test in a fresh process for each operation. It sends the synthetic payloads, operation and case in the child's environment and removes both Electron state overrides. The native child opens only the supplied scratch store through the normal live-profile guard. Its kill points and fixture paths are absent from shipping builds. The undo interruption occurs when the native store splits the longer redo prefix for the next edit. For an earlier interrupted publish, the test blocks settlement of the displaced destination during Save As and restores access before the next process opens it.
+
+The M12 paths exercise actual revisions, draft binding, publication, settlement and recovery. The test supplies checkpoint, recent-file and settings envelopes and removes its own clean working directory on graceful exit. It checks references independently. Full startup collection, workspace claim and settings migration require their application owners.
+
+### External adapters
+
 Use `--native-writer "/absolute/path with spaces/tool"` and/or `--native-reader "/absolute/path with spaces/tool"`. Each option names one trusted, headless executable. No shell parsing or implicit arguments are used. A native writer is paired with the legacy reader. A native reader is paired with the legacy writer. Only the legacy control runs the deliberate incompatibilities.
 
 - Work only within the supplied `RT_ROOT`. The host assigns `RT_USER_DATA`, `RT_APP_DATA`, `RT_EXTERNAL`, `EVB_APP_STATE_DIR`, `EVB_APP_TEMP_NAMESPACE`, disposable home and temp paths as in `sandbox.ts`. No network, keyring, real profile, window or background service is needed. The harness assumes trusted code and provides filesystem fixtures, not OS process confinement.
@@ -26,8 +38,8 @@ Use `--native-writer "/absolute/path with spaces/tool"` and/or `--native-reader 
 - Implement `read --mode inspect` and `read --mode recover`. Emit the same prefix with a version 1 `readerSchema` observation, reader `native`, and the requested mode. Paths are relative to the sandbox with forward slashes. Digests are lowercase SHA-256 of the exact committed prefix, destination bytes, or canonical draft payload JSON. Verify every referenced prefix, checkpoint, revision binding and path before reporting. Read loaded bytes through the native store during recovery.
 - Each child has 30 seconds and 256 KiB per output stream. Keep diagnostics free of private data. Use one process per invocation. Keep both copies on every failure.
 
-The report always records U2 as `not-evaluated`. These controls cover ledger sections 10, 13.2 and parts of 13.3. Native migration and bidirectional proof await M12 and M23. Media, scan review, signed originals, protected provider state, full workspace claim and UI restoration, installed predecessors, platform-specific termination and installers, and a complete rollback drill remain separate evidence.
+The report always records U2 as `not-evaluated`. These controls cover ledger sections 10, 13.2 and parts of 13.3. Media, scan review, signed originals, protected provider state, full workspace claim and UI restoration, installed predecessors, platform-specific termination and installers, and a complete rollback drill remain separate evidence.
 
 ## Windows confirmation
 
-On Windows the parent must issue the hard stop through its own child handle. A self-termination via PID appears to the parent as an ordinary status 1 exit. The controlled interruption uses the same protocol on POSIX and Windows. The Linux controls establish the POSIX behavior only. Under ledger D25 a Windows 11 run remains necessary to confirm the Node child lifecycle, handle release, NTFS recovery and the eventual native adapter. Do not infer a Windows result from a Linux receipt.
+On Windows the parent must issue the hard stop through its own child handle. A self-termination via PID appears to the parent as an ordinary status 1 exit. The controlled interruption uses the same protocol on POSIX and Windows. The legacy control has passed on Windows 11. Both native directions still need a Windows run to confirm handle release and NTFS recovery under D25.

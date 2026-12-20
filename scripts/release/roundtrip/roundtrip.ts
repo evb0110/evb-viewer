@@ -6,15 +6,15 @@ import { parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { cloneProfile } from './cloneProfile';
 import { bytesOf } from './payloads';
-import { readFixture, writeFixture } from './runChild';
+import { readFixture, writeFixture, type TAdapter } from './runChild';
 import { createSandbox, createWorkDir, REPO_ROOT } from './sandbox';
 import { expectation, scenarioSchema, type TScenario } from './scenarios';
 import { diffSnapshots, snapshot } from './treeSnapshot';
 import { checkMutations, checkObservation, checkQuarantine } from './verdict';
 
 interface IDirection {
-    readonly writer?: string;
-    readonly reader?: string;
+    readonly writer?: TAdapter;
+    readonly reader?: TAdapter;
 }
 
 async function runScenario(root: string, name: TScenario, direction: IDirection) {
@@ -53,7 +53,7 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
         }
         assert.notEqual(name, 'newer-settings-schema', 'Missing quarantine control');
         checkObservation(name, recovery, after);
-        checkMutations(name, inspection, recovery, mutations);
+        checkMutations(name, writer.writer, inspection, recovery, mutations);
         const reread = await readFixture(clone, 'recover', direction.reader);
         assert.deepEqual(reread, recovery, 'Second process saw different recovery state');
         assert.deepEqual(await snapshot(clone), after, 'Second recovery changed persisted bytes');
@@ -68,12 +68,20 @@ export async function runRoundtrip(options: {
     scenarios?: readonly string[];
     nativeWriter?: string | undefined;
     nativeReader?: string | undefined;
+    nativeStoreTests?: string | undefined;
 }) {
+    if (options.nativeStoreTests && (options.nativeWriter || options.nativeReader)) {
+        throw new Error('Choose the native store test binary or external adapters');
+    }
     const scenarios = options.scenarios?.length
         ? v.parse(v.array(scenarioSchema), [...new Set(options.scenarios)])
         : scenarioSchema.options;
     const work = await createWorkDir(options.workDir);
     const directions: IDirection[] = [{}];
+    if (options.nativeStoreTests) {
+        const adapter = { testBinary: resolve(options.nativeStoreTests) };
+        directions.push({ writer: adapter }, { reader: adapter });
+    }
     if (options.nativeWriter) {
         directions.push({ writer: resolve(options.nativeWriter) });
     }
@@ -116,6 +124,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
             scenario: { type: 'string', multiple: true },
             'native-writer': { type: 'string' },
             'native-reader': { type: 'string' },
+            'native-store-tests': { type: 'string' },
         },
     });
     const workDir = resolve(values.work ?? join(REPO_ROOT, '.devkit/gpui/M26/roundtrip', `run-${Date.now()}`));
@@ -124,6 +133,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
         scenarios: values.scenario ?? [],
         nativeWriter: values['native-writer'],
         nativeReader: values['native-reader'],
+        nativeStoreTests: values['native-store-tests'],
     });
     for (const run of report.runs) {
         process.stdout.write(`${run.status} ${run.label} ${run.scenario}${'error' in run ? ' ' + run.error : ''}\n`);

@@ -2,8 +2,11 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { childResult, readerSchema, RESULT_PREFIX, writerSchema } from './contract';
+import { DRAFT, PAYLOADS } from './payloads';
 import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
 import type { TScenario } from './scenarios';
+
+export type TAdapter = string | { readonly testBinary: string };
 
 interface IRun {
     readonly stdout: string;
@@ -13,31 +16,48 @@ interface IRun {
 function run(
     sandbox: TSandbox,
     operation: 'read' | 'write',
-    flags: string[],
-    adapter?: string,
+    flags: [string, string],
+    adapter?: TAdapter,
     crashScenario?: TScenario,
     timeoutMs = 30_000,
 ): Promise<IRun> {
     const child = join(REPO_ROOT, 'tests', 'fixtures', 'release', 'roundtrip');
-    const args = adapter
-        ? [operation, ...flags]
-        : [
-              '--import',
-              pathToFileURL(join(child, 'hooks.mjs')).href,
-              '--import',
-              'tsx',
-              join(child, operation === 'read' ? 'legacyReader.ts' : 'legacyWriter.ts'),
-              ...flags,
-          ];
+    let executable = process.execPath;
+    let args: string[];
+    const env: NodeJS.ProcessEnv = childEnvironment(sandbox);
+    if (typeof adapter === 'object') {
+        executable = adapter.testBinary;
+        args = ['--exact', 'roundtrip::adapter', '--ignored', '--nocapture'];
+        // The store refuses every path in the installed app's state tree. Its test
+        // child derives a private path from RT_ROOT, without Electron overrides.
+        delete env.EVB_APP_STATE_DIR;
+        delete env.EVB_APP_TEMP_NAMESPACE;
+        env.RT_OPERATION = operation;
+        env.RT_CASE = flags[1];
+        env.RT_INPUTS = JSON.stringify({ ...PAYLOADS, draft: DRAFT });
+    } else if (adapter) {
+        executable = adapter;
+        args = [operation, ...flags];
+    } else {
+        env.TSX_TSCONFIG_PATH = join(REPO_ROOT, 'tsconfig.base.json');
+        args = [
+            '--import',
+            pathToFileURL(join(child, 'hooks.mjs')).href,
+            '--import',
+            'tsx',
+            join(child, operation === 'read' ? 'legacyReader.ts' : 'legacyWriter.ts'),
+            ...flags,
+        ];
+    }
     return new Promise((resolve, reject) => {
         let stopRequested = false;
         let failure: Error | undefined;
         const handle = execFile(
-            adapter ?? process.execPath,
+            executable,
             args,
             {
                 cwd: REPO_ROOT,
-                env: { ...childEnvironment(sandbox), TSX_TSCONFIG_PATH: join(REPO_ROOT, 'tsconfig.base.json') },
+                env,
                 encoding: 'utf8',
                 windowsHide: true,
                 killSignal: 'SIGKILL',
@@ -95,7 +115,7 @@ function run(
     });
 }
 
-export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapter?: string, timeoutMs?: number) {
+export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapter?: TAdapter, timeoutMs?: number) {
     const crash = scenario.endsWith('-crash');
     const runResult = await run(sandbox, 'write', ['--scenario', scenario], adapter, crash ? scenario : undefined, timeoutMs);
     const result = childResult(runResult.stdout, writerSchema);
@@ -105,7 +125,7 @@ export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapt
     return { ...result, signal: runResult.signal, interruptedByParent: runResult.signal === 'SIGKILL' };
 }
 
-export async function readFixture(sandbox: TSandbox, mode: 'inspect' | 'recover', adapter?: string) {
+export async function readFixture(sandbox: TSandbox, mode: 'inspect' | 'recover', adapter?: TAdapter) {
     const result = childResult((await run(sandbox, 'read', ['--mode', mode], adapter)).stdout, readerSchema);
     if (result.reader !== (adapter ? 'native' : 'legacy') || result.mode !== mode) {
         throw new Error('Reader identity or mode mismatch');

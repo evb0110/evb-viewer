@@ -34,6 +34,9 @@ mod pilot_process;
 mod print;
 mod probe;
 mod profile_inspect;
+#[cfg(test)]
+#[path = "../tests/roundtrip/adapter.rs"]
+mod roundtrip;
 pub mod selection;
 mod session;
 #[allow(dead_code)]

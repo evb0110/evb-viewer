@@ -17,6 +17,13 @@ describe('private legacy recovery', () => {
         await rm(root, { recursive: true, force: true });
     });
 
+    it('rejects ambiguous native adapters before creating a profile', async () => {
+        await expect(
+            runRoundtrip({ workDir: join(root, 'unused'), nativeStoreTests: 'viewer-tests', nativeReader: 'other' }),
+        ).rejects.toThrow('Choose the native store test binary or external adapters');
+        expect(await readdir(root)).toEqual([]);
+    });
+
     it('refuses an existing directory, non-scratch target and symlinked ancestors', async () => {
         await expect(createWorkDir(root)).rejects.toMatchObject({ code: 'EEXIST' });
         await expect(createWorkDir(join(REPO_ROOT, 'unsafe'))).rejects.toThrow('fresh directory');
