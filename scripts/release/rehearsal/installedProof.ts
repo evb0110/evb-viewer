@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
-import { excludedRendererPreferences, fingerprint, waitForCheckpoint, waitForComposition } from './installedProfile';
+import { excludedRendererPreferences, fingerprint, type IInstalledNote, waitForCheckpoint, waitForComposition } from './installedProfile';
 import { type TInstalledReader, waitUntil } from './installedReader';
 
 const activation = v.object({
@@ -104,11 +104,12 @@ export async function continueDraft(reader: TInstalledReader, file: string, anno
 
 export async function savedNotes(file: string) {
     const pdf = await PDFDocument.load(await readFile(file));
-    const notes = [];
+    const notes: IInstalledNote[] = [];
     for (const page of pdf.getPages()) {
         for (const reference of page.node.Annots()?.asArray() ?? []) {
             const annotation = pdf.context.lookup(reference, PDFDict);
-            if (annotation.lookup(PDFName.of('Subtype')) !== PDFName.of('FreeText')) {
+            const subtype = annotation.lookup(PDFName.of('Subtype'));
+            if (subtype !== PDFName.of('FreeText') && subtype !== PDFName.of('Text')) {
                 continue;
             }
             const text = (key: string) => {
@@ -116,13 +117,13 @@ export async function savedNotes(file: string) {
                 assert.ok(value instanceof PDFString || value instanceof PDFHexString);
                 return value.decodeText();
             };
-            notes.push({ annotation: text('NM'), text: text('Contents') });
+            notes.push({ annotation: text('NM'), kind: subtype === PDFName.of('FreeText') ? 'text-box' : 'note', text: text('Contents') });
         }
     }
     return notes;
 }
 
-export async function saveAndQuit(reader: TInstalledReader, file: string, expected: { annotation: string; text: string }[]) {
+export async function saveAndQuit(reader: TInstalledReader, file: string, expected: readonly IInstalledNote[]) {
     const before = await fingerprint(file);
     await reader.keys('commit');
     // The editor commits asynchronously. Retrying Save could cause a second

@@ -1352,7 +1352,9 @@ jobs:
           node scripts/run-build-strict.mjs --steps build:native
           pnpm run generate:build-artifacts
           if [ "$RUNNER_OS" = Linux ]; then
-            scripts/ci/apt-install.sh xvfb xauth xdotool dbus-x11 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 libgbm1 libasound2 libatk-bridge2.0-0 libvulkan1 mesa-vulkan-drivers
+            # dpkg installs the original Electron deb offline. Minimal ARM
+            # runners lack its xdg-utils dependency.
+            scripts/ci/apt-install.sh xvfb xauth xdotool xdg-utils dbus-x11 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 libgbm1 libasound2 libatk-bridge2.0-0 libvulkan1 mesa-vulkan-drivers
           fi
       - name: Verify signed Stable return path for native Windows
         if: runner.os == 'Windows' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''
