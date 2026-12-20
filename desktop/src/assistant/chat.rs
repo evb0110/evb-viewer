@@ -11,7 +11,15 @@
 //! reaching another conversation. Each turn binds the conversation's MCP
 //! token to the document it was sent for, and the binding ends with the
 //! turn.
+//!
+//! A message sent while a turn runs steers, as in Electron: the running
+//! turn is interrupted, and the message waits, shown, until that turn has
+//! settled, then goes as the next turn of the same conversation. A turn
+//! running in another instance of the same tab is interrupted too, so one
+//! tab runs one turn at a time.
 use super::{
+    attachments::{Attachment, MAX_IMAGES, Refused},
+    models::Settings,
     providers::{self, Blocked, Driver, Event, Instance, Session},
     scope::{Binding, Scopes},
     secrets::Store,
@@ -84,6 +92,8 @@ pub struct Message {
     pub role: Role,
     pub text: String,
     pub notice: Option<Notice>,
+    /// The names of a user message's images.
+    pub images: Vec<String>,
 }
 
 impl Message {
@@ -92,16 +102,37 @@ impl Message {
             role,
             text,
             notice: None,
+            images: Vec::new(),
         }
     }
 
     fn notice(notice: Notice) -> Self {
         Self {
-            role: Role::Notice,
-            text: notice.english(),
-            notice: Some(notice),
+            notice: Some(notice.clone()),
+            ..Self::says(Role::Notice, notice.english())
         }
     }
+}
+
+/// One message from the composer or a preset.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Outgoing {
+    /// What the transcript shows: the typed text or the preset's label.
+    pub shown: String,
+    /// What the provider reads: the text and a preset's workflow.
+    pub text: String,
+    pub images: Vec<Attachment>,
+    pub settings: Settings,
+}
+
+/// A steer waiting for the running turn to settle.
+struct Queued {
+    outgoing: Outgoing,
+    /// Each submission's own transcript line, in order.
+    shown: Vec<(String, Vec<String>)>,
+    instance: Instance,
+    window: u64,
+    guard: Guard,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,10 +153,16 @@ pub struct Conversation {
     pub tool: Option<String>,
     /// The provider's own id to resume after its process ends.
     pub resumable: Option<String>,
+    /// The settings the running process started with (Claude fixes them).
+    started_with: Option<Settings>,
+    queued: Option<Queued>,
     session_key: String,
     generation: u64,
     turn: Option<u64>,
     process: Shared,
+    /// Set when the current turn is stopped or steered before it was sent:
+    /// its start then submits nothing, as Electron's start does.
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Conversation {
@@ -134,6 +171,14 @@ impl Conversation {
             self.status,
             Status::Starting | Status::Streaming | Status::Stopping
         )
+    }
+
+    /// The transcript lines of a steer still waiting for its turn.
+    pub fn queued(&self) -> Vec<&str> {
+        self.queued
+            .iter()
+            .flat_map(|q| q.shown.iter().map(|(text, _)| text.as_str()))
+            .collect()
     }
 
     #[cfg(all(test, unix))]
@@ -203,6 +248,8 @@ impl Chats {
                 status: Status::Idle,
                 tool: None,
                 resumable: None,
+                started_with: None,
+                queued: None,
                 session_key: format!(
                     "{}:{}:{}",
                     key.instance,
@@ -212,32 +259,121 @@ impl Chats {
                 generation: 0,
                 turn: None,
                 process: Arc::default(),
+                cancel: Arc::default(),
             })
     }
 
     /// Sends one user message for the document `guard` names. Starts the
-    /// provider on first use; nothing starts before a user sends.
+    /// provider on first use; nothing starts before a user sends. While a
+    /// turn runs, the message steers: it is kept and sent once the
+    /// interrupted turn settles. Refused only when a steer would carry more
+    /// images than one message may; the draft then stays in the composer.
     pub fn send(
         &mut self,
         key: &Key,
         instance: &Instance,
         window: u64,
         guard: Guard,
-        text: String,
-        model: Option<String>,
+        outgoing: Outgoing,
+    ) -> Result<(), Refused> {
+        // One turn per tab: another instance's running turn is interrupted.
+        let others: Vec<Key> = self
+            .conversations
+            .iter()
+            .filter(|(k, c)| k.owner == key.owner && *k != key && c.busy())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for other in others {
+            self.stop(&other);
+        }
+        let conversation = self.open(key, instance.driver);
+        if !conversation.busy() {
+            self.dispatch(key, instance.clone(), window, guard, outgoing);
+            return Ok(());
+        }
+        let line = (
+            outgoing.shown.clone(),
+            outgoing.images.iter().map(|i| i.name.clone()).collect(),
+        );
+        match conversation.queued.as_mut() {
+            Some(queued) => {
+                if queued.outgoing.images.len() + outgoing.images.len() > MAX_IMAGES {
+                    return Err(Refused::Limit);
+                }
+                // Steers sent before the first one ran go together, in order.
+                let merged = &mut queued.outgoing;
+                merged.text = [merged.text.as_str(), outgoing.text.as_str()]
+                    .into_iter()
+                    .filter(|t| !t.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                merged.images.extend(outgoing.images);
+                merged.settings = outgoing.settings;
+                queued.shown.push(line);
+                queued.instance = instance.clone();
+                queued.window = window;
+                queued.guard = guard;
+            }
+            None => {
+                conversation.queued = Some(Queued {
+                    outgoing,
+                    shown: vec![line],
+                    instance: instance.clone(),
+                    window,
+                    guard,
+                });
+            }
+        }
+        self.interrupt(key);
+        Ok(())
+    }
+
+    fn dispatch(
+        &mut self,
+        key: &Key,
+        instance: Instance,
+        window: u64,
+        guard: Guard,
+        outgoing: Outgoing,
+    ) {
+        self.dispatch_lines(key, instance, window, guard, outgoing, None);
+    }
+
+    fn dispatch_lines(
+        &mut self,
+        key: &Key,
+        instance: Instance,
+        window: u64,
+        guard: Guard,
+        outgoing: Outgoing,
+        lines: Option<Vec<(String, Vec<String>)>>,
     ) {
         let scopes = self.scopes.clone();
         let environment = self.environment.clone();
         let events = self.events.clone();
         let started = self.next_generation + 1;
         let conversation = self.open(key, instance.driver);
-        if conversation.busy() {
-            return;
+        let lines = lines.unwrap_or_else(|| {
+            vec![(
+                outgoing.shown.clone(),
+                outgoing.images.iter().map(|i| i.name.clone()).collect(),
+            )]
+        });
+        for (text, images) in lines {
+            conversation.messages.push(Message {
+                images,
+                ..Message::says(Role::User, text)
+            });
         }
-        conversation
-            .messages
-            .push(Message::says(Role::User, text.clone()));
         conversation.tool = None;
+        // Claude fixes model, effort and Fast mode per process: a change
+        // ends it, and the next process resumes the session.
+        if conversation.driver == Driver::Claude
+            && conversation.started_with.as_ref() != Some(&outgoing.settings)
+            && let Some(mut old) = conversation.process.lock().unwrap().take()
+        {
+            thread::spawn(move || old.stop());
+        }
         let turn = scopes.next_turn();
         conversation.turn = Some(turn);
         scopes.bind(Binding {
@@ -249,6 +385,7 @@ impl Chats {
         let needs_start = conversation.process.lock().unwrap().is_none();
         if needs_start {
             conversation.generation = started;
+            conversation.started_with = Some(outgoing.settings.clone());
         }
         conversation.status = if needs_start {
             Status::Starting
@@ -257,10 +394,23 @@ impl Chats {
         };
         let generation = conversation.generation;
         let process = conversation.process.clone();
+        conversation.cancel = Arc::default();
+        let cancel = conversation.cancel.clone();
         let session_key = conversation.session_key.clone();
         let resume = conversation.resumable.clone();
         let key = key.clone();
-        let instance = instance.clone();
+        let turn = providers::Turn {
+            text: outgoing.text,
+            images: outgoing
+                .images
+                .iter()
+                .map(|i| providers::Image {
+                    mime: i.mime.clone(),
+                    base64: i.base64(),
+                })
+                .collect(),
+            settings: outgoing.settings,
+        };
         if needs_start {
             self.next_generation = started;
         }
@@ -276,7 +426,7 @@ impl Chats {
                     &scopes,
                     &session_key,
                     &instance,
-                    model.clone(),
+                    turn.settings.clone(),
                     resume,
                     key.clone(),
                     generation,
@@ -292,20 +442,44 @@ impl Chats {
                     }
                 }
             }
-            let sent = process
-                .lock()
-                .unwrap()
+            // The lock orders this with an interrupt: a turn cancelled before
+            // it was sent ends here, one sent first is interrupted by it.
+            let mut running = process.lock().unwrap();
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = events.unbounded_send(tag(Ok(Event::Interrupted)));
+                return;
+            }
+            let sent = running
                 .as_mut()
-                .map_or(Err("the provider is not running".into()), |s| {
-                    s.send(&text, model.as_deref())
-                });
+                .map_or(Err("the provider is not running".into()), |s| s.send(&turn));
+            drop(running);
             if let Err(error) = sent {
                 let _ = events.unbounded_send(tag(Ok(Event::Failed(error))));
             }
         });
     }
 
+    /// Stop: the running turn ends, and a steer still waiting is shown as
+    /// sent but not run.
     pub fn stop(&mut self, key: &Key) {
+        let Some(conversation) = self.conversations.get_mut(key) else {
+            return;
+        };
+        if let Some(queued) = conversation.queued.take() {
+            for (text, images) in queued.shown {
+                conversation.messages.push(Message {
+                    images,
+                    ..Message::says(Role::User, text)
+                });
+            }
+            conversation
+                .messages
+                .push(Message::notice(Notice::new("assistant.interrupted", &[])));
+        }
+        self.interrupt(key);
+    }
+
+    fn interrupt(&mut self, key: &Key) {
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
@@ -313,6 +487,9 @@ impl Chats {
             return;
         }
         conversation.status = Status::Stopping;
+        conversation
+            .cancel
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         // The turn's grant ends now: a tool call still in flight is denied.
         if let Some(turn) = conversation.turn {
             self.scopes.unbind(&conversation.session_key, turn);
@@ -366,7 +543,29 @@ impl Chats {
     }
 
     /// Applies one event on the UI thread. Returns false for a late event.
+    /// A steer waiting for this conversation goes once its turn settles.
     pub fn apply(&mut self, tagged: Tagged) -> bool {
+        let key = tagged.key.clone();
+        if !self.apply_event(tagged) {
+            return false;
+        }
+        if let Some(conversation) = self.conversations.get_mut(&key)
+            && !conversation.busy()
+            && let Some(queued) = conversation.queued.take()
+        {
+            self.dispatch_lines(
+                &key,
+                queued.instance,
+                queued.window,
+                queued.guard,
+                queued.outgoing,
+                Some(queued.shown),
+            );
+        }
+        true
+    }
+
+    fn apply_event(&mut self, tagged: Tagged) -> bool {
         let Some(conversation) = self.conversations.get_mut(&tagged.key) else {
             return false;
         };
@@ -457,7 +656,7 @@ fn start(
     scopes: &Scopes,
     session_key: &str,
     instance: &Instance,
-    model: Option<String>,
+    settings: Settings,
     resume: Option<String>,
     key: Key,
     generation: u64,
@@ -507,7 +706,7 @@ fn start(
             cwd: &environment.cwd,
             mcp_url: url,
             mcp_token: token,
-            model,
+            settings,
             resume,
             profile: environment.profile.as_deref(),
         },

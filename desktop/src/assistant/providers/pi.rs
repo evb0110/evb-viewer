@@ -119,6 +119,9 @@ struct State {
 pub struct Pi {
     provider: Arc<Mutex<Provider>>,
     state: Arc<Mutex<State>>,
+    /// What this process was last told; Pi resets thinking on `set_model`.
+    model: Option<String>,
+    thinking: Option<String>,
 }
 
 pub fn start(start: Start, events: Events) -> Result<Pi, String> {
@@ -177,7 +180,12 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
         .name("evb-pi-events".into())
         .spawn(move || pump(received, weak, pump_state, nonce, events))
         .map_err(|e| e.to_string())?;
-    let mut pi = Pi { provider, state };
+    let mut pi = Pi {
+        provider,
+        state,
+        model: None,
+        thinking: None,
+    };
     match pi.request(json!({"type": "get_state"})) {
         Ok(_) if pi.state.lock().unwrap().verified => Ok(pi),
         Ok(_) => {
@@ -313,10 +321,36 @@ impl Pi {
 }
 
 impl Session for Pi {
-    fn send(&mut self, text: &str, _model: Option<&str>) -> Result<(), String> {
+    fn send(&mut self, turn: &super::Turn) -> Result<(), String> {
+        let settings = &turn.settings;
+        if let Some(model) = &settings.model
+            && self.model.as_ref() != Some(model)
+        {
+            // A `provider/modelId` slug splits on its first slash only.
+            let (provider, id) = model
+                .split_once('/')
+                .filter(|(p, i)| !p.is_empty() && !i.is_empty())
+                .ok_or_else(|| format!("Pi model \"{model}\" must use provider/model format."))?;
+            self.request(json!({"type": "set_model", "provider": provider, "modelId": id}))?;
+            self.model = Some(model.clone());
+            self.thinking = None;
+        }
+        if let Some(effort) = &settings.effort
+            && self.thinking.as_ref() != Some(effort)
+        {
+            self.request(json!({"type": "set_thinking_level", "level": effort}))?;
+            self.thinking = Some(effort.clone());
+        }
+        let mut prompt = json!({"type": "prompt", "message": turn.prompt()});
+        if !turn.images.is_empty() {
+            prompt["images"] = turn
+                .images
+                .iter()
+                .map(|i| json!({"type": "image", "data": i.base64, "mimeType": i.mime}))
+                .collect();
+        }
         self.state.lock().unwrap().busy = true;
-        self.request(json!({"type": "prompt", "message": text}))
-            .map(drop)
+        self.request(prompt).map(drop)
     }
 
     fn interrupt(&mut self) -> Result<(), String> {
@@ -341,6 +375,67 @@ impl Session for Pi {
     fn process_id(&self) -> Option<u32> {
         Some(self.provider.lock().unwrap().id())
     }
+}
+
+/// `get_state` and `get_available_models` from Pi's RPC mode with no
+/// extension, tools or session, as Electron's probe reads them.
+pub fn probe(launch: super::Launch, cwd: &Path) -> Result<Vec<super::Model>, String> {
+    refuse_reserved(&launch.launch_args)?;
+    let mut args: Vec<std::ffi::OsString> = [
+        "--mode",
+        "rpc",
+        "--offline",
+        "--no-session",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-tools",
+    ]
+    .map(Into::into)
+    .into();
+    args.extend(launch.launch_args.iter().map(Into::into));
+    let (lines, received) = mpsc::channel();
+    let mut provider = Provider::spawn(
+        Spec {
+            program: &launch.program,
+            args,
+            env: launch.env.clone(),
+            cwd,
+        },
+        lines,
+    )
+    .map_err(|e| format!("Pi could not start: {e}"))?;
+    let mut ask = |id: &str, kind: &str| -> Result<Value, String> {
+        provider
+            .write_line(&json!({"type": kind, "id": id}).to_string())
+            .map_err(|e| format!("Pi stopped reading: {e}"))?;
+        loop {
+            let line = match received.recv_timeout(CONTROL) {
+                Ok(Line::Text(line)) => line,
+                Ok(Line::Oversized) => continue,
+                Ok(Line::Closed) | Err(_) => return Err("Pi did not report its models.".into()),
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message["type"] == "response" && message["id"] == id {
+                if message["success"] == false {
+                    return Err(crate::assistant::sanitize(
+                        message["error"]
+                            .as_str()
+                            .unwrap_or("Pi RPC request failed."),
+                    ));
+                }
+                return Ok(message["data"].clone());
+            }
+        }
+    };
+    let result = ask("evb-state", "get_state").and_then(|state| {
+        let models = ask("evb-models", "get_available_models")?;
+        crate::assistant::models::pi(&models, &state)
+            .ok_or_else(|| "Pi returned an invalid model catalog.".to_owned())
+    });
+    provider.stop(Duration::ZERO);
+    result
 }
 
 impl Drop for Pi {

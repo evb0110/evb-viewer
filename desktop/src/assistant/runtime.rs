@@ -11,6 +11,7 @@ use super::{
     bridge::{Bridge, Job},
     chat::{Chats, DocumentTab, Environment, Tagged},
     codex_registration::{self as codex, State as Registration},
+    models::{self, Choice, Model},
     providers::{self, Instance},
     scope::Scopes,
     secrets, server, usage,
@@ -31,6 +32,21 @@ pub struct Panel {
     pub scroll: ScrollHandle,
     pub buttons: Vec<FocusHandle>,
     pub strip: FocusHandle,
+    /// Images pasted into this composer, not yet sent.
+    pub images: Vec<super::panel::Pasted>,
+    /// The composer's last refusal, shown until the next change.
+    pub error: Option<String>,
+    /// Whether the model choice is unfolded.
+    pub picker: bool,
+}
+
+/// An instance's reported models: read once, when the user first opens its
+/// model choice, by a short CLI run that starts no conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Catalog {
+    Checking,
+    Ready(Vec<Model>),
+    Failed(String),
 }
 
 pub struct Assistant {
@@ -50,6 +66,10 @@ pub struct Assistant {
     pub secrets: Vec<(String, secrets::Secret)>,
     /// Ephemeral, like the provider sessions. Never written to a checkpoint.
     pub panels: HashMap<DocumentTab, Panel>,
+    pub catalogs: HashMap<String, Catalog>,
+    /// Each instance's model, effort and speed, for this run of the app.
+    pub choices: HashMap<String, Choice>,
+    jobs: mpsc::UnboundedSender<Job>,
     applied: (bool, bool),
     /// The first `apply` follows the stored settings without asking.
     started: bool,
@@ -185,7 +205,10 @@ pub fn install_with(
     cx.set_global(Assistant {
         profile,
         automation,
-        bridge: Arc::new(Bridge::new(jobs)),
+        bridge: Arc::new(Bridge::new(jobs.clone())),
+        jobs,
+        catalogs: HashMap::new(),
+        choices: HashMap::new(),
         scopes: Scopes::default(),
         external: None,
         embedded: Arc::default(),
@@ -475,30 +498,65 @@ pub fn shutdown(cx: &mut App) {
 /// builds only: keys, roles and a digest of each message, never its text.
 pub fn trace(cx: &App) {
     use sha2::{Digest, Sha256};
-    if !crate::workspace::session::logging(cx) {
+    if !cx.has_global::<crate::workspace::session::Session>()
+        || !crate::workspace::session::logging(cx)
+    {
         return;
     }
-    let Some(chats) = cx.global::<Assistant>().chats.as_ref() else {
-        return;
-    };
-    let conversations: Vec<serde_json::Value> = chats
-        .conversations
+    let conversations: Vec<serde_json::Value> = cx
+        .global::<Assistant>()
+        .chats
         .iter()
+        .flat_map(|chats| chats.conversations.iter())
         .map(|(key, c)| {
             let messages: Vec<serde_json::Value> = c
                 .messages
                 .iter()
                 .map(|m| {
                     let digest: String = Sha256::digest(m.text.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
-                    serde_json::json!({"role": format!("{:?}", m.role), "sha": digest})
+                    serde_json::json!({"role": format!("{:?}", m.role), "sha": digest, "images": m.images.len()})
                 })
                 .collect();
             serde_json::json!({"instance": key.instance, "tab": key.owner.tab, "document": key.owner.document,
-                "status": format!("{:?}", c.status).split('(').next().unwrap_or_default(), "messages": messages})
+                "status": format!("{:?}", c.status).split('(').next().unwrap_or_default(), "messages": messages,
+                "queued": c.queued().iter().map(|t| { let d: String = Sha256::digest(t.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect(); d }).collect::<Vec<_>>()})
         })
         .collect();
+    let assistant = cx.global::<Assistant>();
+    let catalogs: serde_json::Map<String, serde_json::Value> = assistant
+        .catalogs
+        .iter()
+        .map(|(id, c)| {
+            let value = match c {
+                Catalog::Checking => serde_json::json!("checking"),
+                Catalog::Failed(_) => serde_json::json!("failed"),
+                Catalog::Ready(models) => {
+                    serde_json::json!(models.iter().map(|m| &m.id).collect::<Vec<_>>())
+                }
+            };
+            (id.clone(), value)
+        })
+        .collect();
+    let choices: serde_json::Map<String, serde_json::Value> = assistant
+        .choices
+        .iter()
+        .map(|(id, c)| {
+            (
+                id.clone(),
+                serde_json::json!({"model": c.model, "effort": c.effort, "fast": c.fast}),
+            )
+        })
+        .collect();
+    let composers: Vec<serde_json::Value> = assistant
+        .panels
+        .iter()
+        .filter(|(_, p)| p.open)
+        .map(|(owner, p)| serde_json::json!({"tab": owner.tab, "images": p.images.iter().map(|i| &i.attachment.name).collect::<Vec<_>>(),
+            "error": p.error.is_some(), "picker": p.picker}))
+        .collect();
     crate::workspace::session::log(
-        serde_json::json!({"event": "assistant", "conversations": conversations}),
+        serde_json::json!({"event": "assistant", "conversations": conversations, "catalogs": catalogs,
+            "choices": choices, "composers": composers, "selected": assistant.selected}),
         cx,
     );
 }
@@ -639,6 +697,67 @@ pub fn load_instances(cx: &mut App) {
             assistant.instances_error = Some(why);
         }
     }
+}
+
+/// The instance's models: what it reported, its custom models, less hidden ones.
+pub fn catalog(instance: &Instance, cx: &App) -> Vec<Model> {
+    let reported = match cx.global::<Assistant>().catalogs.get(&instance.id) {
+        Some(Catalog::Ready(models)) => models.clone(),
+        _ => Vec::new(),
+    };
+    models::merge(reported, &instance.custom_models, &instance.hidden_models)
+}
+
+/// What the instance's next turn passes to its provider.
+pub fn settings(instance: &Instance, cx: &App) -> models::Settings {
+    let choice = cx
+        .global::<Assistant>()
+        .choices
+        .get(&instance.id)
+        .cloned()
+        .unwrap_or_default();
+    models::resolve(&catalog(instance, cx), &choice)
+}
+
+/// Reads the instance's model catalog unless it is known or being read.
+/// Only the user's opening of the model choice calls this.
+pub fn probe(instance: &Instance, cx: &mut App) {
+    let assistant = cx.global_mut::<Assistant>();
+    let Some(profile) = assistant.profile.clone() else {
+        return;
+    };
+    if matches!(
+        assistant.catalogs.get(&instance.id),
+        Some(Catalog::Checking | Catalog::Ready(_))
+    ) {
+        return;
+    }
+    assistant
+        .catalogs
+        .insert(instance.id.clone(), Catalog::Checking);
+    let env = assistant.env.clone();
+    let jobs = assistant.jobs.clone();
+    let instance = instance.clone();
+    std::thread::spawn(move || {
+        let lookup = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        let cwd = profile.join("assistant").join("cwd");
+        let _ = std::fs::create_dir_all(&cwd);
+        let result = match providers::prepare(&instance, &store(&profile), &env, &lookup) {
+            Ok(launch) => providers::probe(instance.driver, launch, &cwd),
+            Err(blocked) => Err(format!("{blocked:?}")),
+        };
+        let id = instance.id;
+        let _ = jobs.unbounded_send(Box::new(move |cx: &mut App| {
+            let catalog = match result {
+                Ok(models) => Catalog::Ready(models),
+                Err(error) => Catalog::Failed(super::sanitize(&error)),
+            };
+            cx.global_mut::<Assistant>().catalogs.insert(id, catalog);
+            trace(cx);
+            cx.refresh_windows();
+        }));
+    });
+    trace(cx);
 }
 
 fn environment(assistant: &Assistant, profile: PathBuf) -> Arc<Environment> {
