@@ -31,12 +31,9 @@ function validateCheckout(identity: INativeBuild['identity']) {
 
 function takeSigningEnvironment() {
     const signing: NodeJS.ProcessEnv = {};
-    const builder: NodeJS.ProcessEnv = {};
     // configure-macos-signing.sh writes the API key to a private file, and
     // import-macos-codesign-certificate.sh has already installed the identity.
     if (platform === 'darwin') {
-        builder.CSC_LINK = process.env.MAC_CSC_LINK;
-        builder.CSC_KEY_PASSWORD = process.env.MAC_CSC_KEY_PASSWORD;
         signing.APPLE_API_KEY = process.env.APPLE_API_KEY_PATH;
         signing.APPLE_API_KEY_ID = process.env.APPLE_API_KEY_ID_ENV;
         signing.APPLE_API_ISSUER = process.env.APPLE_API_ISSUER_ENV;
@@ -51,7 +48,7 @@ function takeSigningEnvironment() {
     delete process.env.MAC_CSC_KEY_PASSWORD;
     delete process.env.WIN_CSC_LINK;
     delete process.env.WIN_CSC_KEY_PASSWORD;
-    return { signing, builder };
+    return signing;
 }
 
 async function run(script: string, args: string[], env: NodeJS.ProcessEnv) {
@@ -77,24 +74,23 @@ async function buildLeg(build: INativeBuild, out: string, stage: string, signing
     await stageNativeLeg(target, build, join(out, 'installers'), stage);
 }
 
-async function rehearse(directory: string, commit: string, signing: NodeJS.ProcessEnv, builder: NodeJS.ProcessEnv) {
+async function rehearse(directory: string, commit: string, signing: NodeJS.ProcessEnv) {
     const { hostRelease, verifyHostRelease } = await import('./nativeMatrix');
     const { startPrivateUpdateFeed } = await import('./privateUpdateFeed');
     const { fetchAccountModels } = await import('./installedAccount');
-    const { packagePredecessor } = await import('./installedPredecessor');
     const { exerciseInstalledUpdates } = await import('./installedUpgrade');
     // All legs use the same day, even across midnight.
     const date = execFileSync('git', ['show', '-s', '--format=%cs', 'HEAD'], { encoding: 'utf8' }).trim().replaceAll('-', '');
     const builds = [2, 3, 4].map((slot) => {
         const version = '0.0.1-nightly.' + date + '.' + slot;
         const out = join(directory, version);
-        return { version, tag: 'v' + version, out, stage: out + '-delivery' };
+        return { version, tag: 'next-v' + version, out, stage: out + '-delivery' };
     });
     const models = await fetchAccountModels();
     const feed = await startPrivateUpdateFeed({
         workDir: join(directory, 'feed'),
         releases: [],
-        policy: { activeNightlyTag: null },
+        policy: { activeNextTag: null },
         deferred: new Map(builds.map(({ tag, stage }) => [tag, () => hostRelease(target, tag, stage)])),
     });
     try {
@@ -106,11 +102,7 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
             const delivered = await verifyHostRelease(feed, target, tag, stage);
             console.log(JSON.stringify({ target, tag, commit, delivered }));
         }
-        const predecessor = await packagePredecessor(target, directory, '0.0.1-nightly.' + date + '.1', feed.httpOrigin, {
-            ...signing,
-            ...builder,
-        });
-        await exerciseInstalledUpdates(target, directory, feed, builds, predecessor, models);
+        await exerciseInstalledUpdates(target, directory, feed, builds, models);
     } finally {
         await feed.close();
     }
@@ -118,7 +110,7 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
 
 const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? 'nightly' : 'rehearsal';
 const commit = validateCheckout(identity);
-const { signing, builder } = takeSigningEnvironment();
+const signing = takeSigningEnvironment();
 const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);
 const directory = await mkdtemp(join(temp, 'evb-native-'));
 try {
@@ -126,7 +118,7 @@ try {
         const version = v.parse(v.string(), process.env.EVB_RELEASE_VERSION);
         await buildLeg({ identity, version, commit }, join(directory, version), 'native-nightly-assets', signing, {});
     } else {
-        await rehearse(directory, commit, signing, builder);
+        await rehearse(directory, commit, signing);
     }
 } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });

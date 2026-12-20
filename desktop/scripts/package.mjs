@@ -190,10 +190,6 @@ const artifacts = await build({
     platformPackagerFactory,
 });
 checkBinaries();
-const metadata = updateMetadata(plan, installers);
-if (metadata) {
-    writeFileSync(path.join(installers, metadata.name), metadata.text, { flag: 'wx' });
-}
 if (mac && plan.direct) {
     verifyMacPackages({ plan, installers, prepackaged, stage, root });
 }
@@ -218,6 +214,12 @@ if (process.platform === 'linux') {
     if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
         throw new Error('Unexpected Chromium sandbox integration in native Debian package');
     }
+}
+// The Electron DMG notarizer can rewrite its own manifests. Generate
+// Next's ZIP-only feed after every installer has its final signature.
+const metadata = updateMetadata(plan, installers);
+if (metadata) {
+    writeFileSync(path.join(installers, metadata.name), metadata.text, { flag: 'wx' });
 }
 const files = Object.fromEntries(plan.files.map(([, name]) => [name, sha256(path.join(payload, name))]));
 writeFileSync(

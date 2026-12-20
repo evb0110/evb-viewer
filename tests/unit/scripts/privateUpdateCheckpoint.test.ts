@@ -4,14 +4,13 @@ import { dirname, join } from 'node:path';
 import { PDFDocument, PDFHexString } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
-import { getAppTempNamespacePath, getAppTempUserId } from '@node-runtime/appTempNamespace';
 import { savedNotes } from '@scripts/release/rehearsal/installedProof';
 import { checkLegacyProxy } from '@scripts/release/rehearsal/installedMcp';
 import { displaceExecutable } from '@scripts/release/rehearsal/installedReader';
 import {
     readCheckpoint,
     rendererFiles,
-    seedNextProfile,
+    seedElectronProfile,
     waitForCheckpoint,
     withBlockedDraftWrites,
 } from '@scripts/release/rehearsal/installedProfile';
@@ -76,21 +75,21 @@ describe('installed update proof', () => {
         await writeFile(join(directory, 'new-draft.json'), 'continued editing');
     });
 
-    it('reserves a separate Next profile and detects installation damage or new files', async ({ onTestFinished }) => {
+    it('reserves a separate Electron profile and detects installation damage or new files', async ({ onTestFinished }) => {
         const root = await mkdtemp(join(tmpdir(), 'installed-next-'));
         onTestFinished(() => rm(root, { recursive: true, force: true }));
-        const profile = join(root, 'EVB Viewer');
-        const next = join(root, 'EVB Viewer Next');
-        const verify = await seedNextProfile(profile);
-        await expect(seedNextProfile(profile)).rejects.toMatchObject({ code: 'EEXIST' });
+        const profile = join(root, 'EVB Viewer Next');
+        const electron = join(root, 'EVB Viewer');
+        const verify = await seedElectronProfile(profile);
+        await expect(seedElectronProfile(profile)).rejects.toMatchObject({ code: 'EEXIST' });
         await mkdir(profile);
         await writeFile(join(profile, 'settings.json'), '{"version":2}');
         await verify();
-        const unexpected = join(next, 'native-migration');
+        const unexpected = join(electron, 'native-migration');
         await mkdir(unexpected);
         await expect(verify()).rejects.toThrow();
         await rm(unexpected, { recursive: true });
-        await writeFile(join(next, 'settings.json'), '{"version":2}');
+        await writeFile(join(electron, 'settings.json'), '{"version":2}');
         await expect(verify()).rejects.toThrow();
     });
 
@@ -146,8 +145,7 @@ describe('installed update proof', () => {
             vi.stubEnv('EVB_APP_STATE_DIR', root);
             const profile = join(root, 'profile');
             const source = join(root, 'claim #1.pdf');
-            const namespace = getAppTempNamespacePath(profile, root, getAppTempUserId(), process.platform === 'win32');
-            const directory = join(namespace, 'document-store', DOCUMENTS_DIR, 'document');
+            const directory = join(profile, 'document-store', DOCUMENTS_DIR, 'document');
             await mkdir(directory, { recursive: true });
             const note = { kind, annotation: 'a1', text: 'same note' };
             const entity = {

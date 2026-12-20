@@ -1093,7 +1093,7 @@ Reference [assistant.md](https://github.com/evb0110/evb-viewer/blob/0d75f5d0235c
 
 | Integration | Current observable | Required native proof |
 |---|---|---|
-| External server | Local bearer-authenticated service, packaged port 38671 and development 38672 by default, explicit override, tools/resources/prompts and health | Capture a sanitized contract inventory from the pin. Exercise auth denial, identity, exact client-visible names, scope control, cancellation, stale document and disable/re-enable. |
+| External server | Local bearer-authenticated service, Electron port 38671, development 38672 and packaged Next 38673 (evb_viewer_next) by default, explicit override, tools/resources/prompts and health | Capture a sanitized contract inventory from the pin. Exercise auth denial, identity, exact client-visible names, scope control, cancellation, stale document and disable/re-enable. |
 | Legacy stdio configuration | May store the executable, `app.asar/scripts/evb-mcp-proxy.mjs` argument and `ELECTRON_RUN_AS_NODE=1` | Run a copied legacy config in a disposable account. Support the exact legacy invocation through a tightly recognized compatibility mode or verified migration, without evaluating arbitrary script paths. |
 | Codex provider | Installed app-server over stdio, configured home, correlated requests, scoped tools, notifications, stop | Missing CLI, login required, real fixture session or official test double, interrupt, malformed stream, exit, child-tree cleanup |
 | Claude provider | JS SDK and separately installed CLI, conversation and permissions scope | Choose and measure a versioned bridge or supported native protocol. Preserve tool restrictions, stream, stop, instance settings and resume. |

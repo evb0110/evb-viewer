@@ -7,18 +7,10 @@ import { join } from 'node:path';
 import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
-import { excludedRendererPreferences, fingerprint, type IInstalledNote, waitForCheckpoint, waitForComposition } from './installedProfile';
+import { readRecentFiles } from './installedAccount';
+import { fingerprint, type IInstalledNote, waitForCheckpoint, waitForComposition } from './installedProfile';
 import { type TInstalledReader, waitUntil } from './installedReader';
 
-const activation = v.object({
-    schema: v.literal(1),
-    version: v.string(),
-    product: v.literal('EVB Viewer'),
-    channel: v.literal('nightly'),
-    exclusive: v.literal(true),
-    restoredDocuments: v.nullable(v.number()),
-    excludedRendererPreferences: v.optional(v.array(v.string())),
-});
 const evidence = v.object({ start: v.number() });
 const health = v.object({
     candidateVersion: v.string(),
@@ -41,28 +33,22 @@ export async function readRecord(path: string): Promise<unknown> {
     }
 }
 
-export async function inspected(reader: TInstalledReader, version: string, expected: number) {
-    const record = join(reader.profile, 'native-migration', version + '.json');
+// Next starts without an Electron migration receipt. Verify the installed
+// binary, a real reader window and, on an open, the independently saved path.
+export async function opened(reader: TInstalledReader, version: string, source?: string, previousPid?: number) {
     await waitUntil(
-        'session inspection by ' + version,
+        'installed reader window for ' + version,
         async () => {
-            const raw = await readRecord(record);
-            if (!raw) {
+            const pid = await reader.keys();
+            if (!pid || pid === previousPid) {
                 return false;
             }
-            const result = v.parse(activation, raw);
-            assert.equal(result.version, version);
-            if (result.restoredDocuments === null) {
-                return false;
-            }
-            assert.equal(result.restoredDocuments, expected);
-            assert.deepEqual(result.excludedRendererPreferences, excludedRendererPreferences);
-            return true;
+            return !source || (await readRecentFiles(reader.profile))[0]?.originalPath === source;
         },
         150_000,
     );
     await reader.verifyNative(version);
-    console.log('Inspected installed session', version, expected);
+    console.log('Verified running Next reader', version);
 }
 
 export async function painted(reader: TInstalledReader, version: string, start: 1 | 2) {

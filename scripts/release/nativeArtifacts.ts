@@ -3,7 +3,7 @@
  * Finalization runs without node_modules, so keep this module dependency-free.
  */
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 
@@ -12,7 +12,7 @@ export interface INativeTarget {
     readonly arch: 'x64' | 'arm64';
 }
 
-const matrix = {
+export const nativeMatrix = {
     'mac-arm64': { platform: 'darwin', arch: 'arm64' },
     'win-x64': { platform: 'win32', arch: 'x64' },
     'win-arm64': { platform: 'win32', arch: 'arm64' },
@@ -45,7 +45,7 @@ async function binding(target: INativeTarget, build: INativeBuild, directory: st
     if (!slot || (slot.baseVersion === '0.0.1') !== (build.identity === 'rehearsal') || !/^[0-9a-f]{40}$/u.test(build.commit)) {
         throw new Error('Invalid native release version, identity or commit');
     }
-    const leg = Object.entries(matrix).find(([, item]) => item.platform === target.platform && item.arch === target.arch)?.[0];
+    const leg = Object.entries(nativeMatrix).find(([, item]) => item.platform === target.platform && item.arch === target.arch)?.[0];
     if (!leg) {
         throw new Error('Unexpected native release target');
     }
@@ -79,13 +79,31 @@ export async function stageNativeLeg(target: INativeTarget, build: INativeBuild,
 async function verifyNativeLeg(target: INativeTarget, build: INativeBuild, assets: string, receipts: string) {
     const expected = await binding(target, build, assets);
     // Reconstruct the entire record. Reject extra fields and changed bytes.
-    if ((await readFile(join(receipts, expected.name), 'utf8')) !== expected.text) {
+    const file = join(receipts, expected.name);
+    if (!(await lstat(file)).isFile() || (await readFile(file, 'utf8')) !== expected.text) {
         throw new Error('Mismatched native release inputs for ' + expected.name);
     }
+    return expected;
 }
 
 export async function verifyNativeMatrix(commit: string, version: string, assets: string, receipts: string) {
-    for (const target of Object.values(matrix)) {
-        await verifyNativeLeg(target, { identity: 'nightly', commit, version }, assets, receipts);
+    const installers = new Set<string>();
+    const bindings = new Set<string>();
+    for (const target of Object.values(nativeMatrix)) {
+        const leg = await verifyNativeLeg(target, { identity: 'nightly', commit, version }, assets, receipts);
+        bindings.add(leg.name);
+        for (const { name } of leg.assets) {
+            installers.add(name);
+        }
+    }
+    for (const [directory, allowed] of [
+        [assets, installers],
+        [receipts, bindings],
+    ] as const) {
+        for (const name of await readdir(directory)) {
+            if (!allowed.has(name)) {
+                throw new Error('Unexpected Next release file ' + name);
+            }
+        }
     }
 }

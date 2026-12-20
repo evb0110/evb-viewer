@@ -1,5 +1,5 @@
-/** U3. Runs after the delivery checks, with their actual signed installer
- * bytes and the same private listeners. No test package leaves this job. */
+/** Install, update, interrupt and repair Next on a disposable runner.
+ * The verified installers and isolated HTTPS feed never leave the job. */
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
@@ -8,13 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { PDFDocument } from 'pdf-lib';
 import * as v from 'valibot';
 import { readRecentFiles, seedReturningAccount, type TAccountModels } from './installedAccount';
-import { downloadCandidate, installCandidate, setRendererPreferences, typeComposition, withInstalledElectron } from './installedElectron';
 import { checkLegacyProxy } from './installedMcp';
-import type { packagePredecessor } from './installedPredecessor';
-import { fingerprint, rendererFiles, seedNextProfile, waitForComposition, withBlockedDraftWrites } from './installedProfile';
-import { continueDraft, inspected, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
-import { finishElectronWizard, installedReader, type TInstalledReader, waitUntil } from './installedReader';
-import { checkWindowsRefusal } from './installedWindowsHold';
+import { fingerprint, seedElectronProfile, waitForComposition, withBlockedDraftWrites } from './installedProfile';
+import { continueDraft, opened, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
+import { installedReader, type TInstalledReader, waitUntil } from './installedReader';
+import { checkWindowsNamesake, checkWindowsRefusal } from './installedWindowsHold';
 import { installerFiles, type INativeTarget } from './nativeMatrix';
 import { type IPrivateFeedHandle, PRIVATE_FEED_ROUTES } from './privateUpdateFeed';
 
@@ -24,10 +22,10 @@ interface ILeg {
     readonly stage: string;
 }
 
-const firstText = 'Nightly note 637';
+const firstText = '2';
 
 function offered(feed: IPrivateFeedHandle, leg: ILeg) {
-    feed.setPolicy({ activeNightlyTag: leg.tag, withdrawnTags: [] });
+    feed.setPolicy({ activeNextTag: leg.tag, withdrawnTags: [] });
     return feed.requests.length;
 }
 
@@ -70,7 +68,7 @@ async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, f
     await waitUntil('native eligibility and release metadata', async () => releases() > 0, 30_000);
     const receipt = join(reader.stage, 'stage.json');
     const reuse = existsSync(receipt);
-    await reader.keys('down', 'down');
+    await reader.keys('down');
     // Enter remains on Download. It is inert while the check or download is
     // running and cannot turn into consent to install.
     let retry = 0;
@@ -91,7 +89,7 @@ async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, f
                 return false;
             }
             const stage = v.parse(v.object({ tag: v.string(), artifact: v.string(), sha256: v.string(), size: v.number() }), raw);
-            assert.deepEqual(stage, { tag: next.tag, artifact: name, sha256: bytes.sha256, size: bytes.size });
+            assert.deepEqual(stage, { tag: next.tag.slice('next-'.length), artifact: name, sha256: bytes.sha256, size: bytes.size });
             return true;
         },
         120_000,
@@ -114,7 +112,7 @@ async function cancelFailedRestart(reader: TInstalledReader, file: string, expec
         await reader.keys('settings', 'up', 'up', 'enter');
         // Install, then Cancel. There is deliberately no Escape after this:
         // only a live Cancel can return keyboard focus to the same editor.
-        await reader.keys('down', 'down', 'down', 'down', 'enter');
+        await reader.keys('down', 'down', 'down', 'enter');
         await reader.keys('down', 'enter');
     });
     assert.deepEqual(await waitForComposition(reader.profile, file, expected), draft);
@@ -164,111 +162,89 @@ export async function exerciseInstalledUpdates(
     directory: string,
     feed: IPrivateFeedHandle,
     builds: readonly ILeg[],
-    predecessor: Awaited<ReturnType<typeof packagePredecessor>>,
     models: TAccountModels,
 ) {
     const [candidate, successor, repair] = builds;
     assert.ok(candidate && successor && repair);
     const reader = await installedReader(directory, target);
-    const verifyNext = await seedNextProfile(reader.profile);
+    const verifyElectron = await seedElectronProfile(reader.profile);
     const earlier = join(directory, 'earlier');
     await mkdir(earlier);
     const verifyAccount = await seedReturningAccount(reader.profile, await document(earlier, 'Previous document'), models);
     const source = await document(directory, 'Private upgrade check');
     const verifyProfiles = async (version: string) => {
         await verifyAccount();
-        await verifyNext();
-        console.log('Preserved settings, recent PDF, pending provider, heb and fra models and separate Next profile', version);
+        await verifyElectron();
+        console.log('Preserved settings, recent PDF, pending provider, heb and fra models and separate Electron profile', version);
     };
     const original = await fingerprint(source);
     const direct = target.platform !== 'linux';
     const start = feed.requests.length;
     try {
-        await reader.install(predecessor.installer, predecessor.installerSha256, predecessor.version);
-        assert.equal(await fingerprint(reader.asar), predecessor.asar);
-        await checkLegacyProxy(reader.executable, reader.asar);
-        const cursor = offered(feed, candidate);
-        const note = await withInstalledElectron(reader, source, async (page, quit) => {
-            await setRendererPreferences(page);
-            if (direct) {
-                await downloadCandidate(page, candidate.version);
-                const { primary, other } = installerFiles(target, candidate.tag);
-                const installer = target.platform === 'darwin' ? other[0] : primary;
-                assert.ok(installer && requested(feed, cursor, 'http', installer), 'Missing legacy installer GET');
-            }
-            const draft = await typeComposition(page, reader.profile, source, firstText);
-            await verifyProfiles(predecessor.version);
-            if (direct) {
-                await installCandidate(page, quit);
-            }
-            return draft;
-        });
-        const originalRenderer = await rendererFiles(reader.profile);
-        if (target.platform === 'win32') {
-            const { primary } = installerFiles(target, candidate.tag);
-            const digest = feed.asset(candidate.tag, primary);
-            assert.ok(digest);
-            await finishElectronWizard(reader.executable, candidate.version, digest.sha256);
-        } else if (target.platform === 'darwin') {
-            await reader.expectShipItLaunch(candidate.version);
-        } else {
-            await installLocal(reader, target, feed, candidate);
-            reader.start();
-        }
-        await inspected(reader, candidate.version, 1);
+        offered(feed, candidate);
+        await installLocal(reader, target, feed, candidate);
+        reader.start(source);
+        await opened(reader, candidate.version, source);
+        await reader.keys('note', 'place', firstText);
+        const note = await waitForComposition(reader.profile, source, firstText);
         await verifyProfiles(candidate.version);
         let text = firstText + ' 2';
         if (direct) {
-            await painted(reader, candidate.version, 1);
             await stageSuccessor(reader, target, feed, successor);
             text = await cancelFailedRestart(reader, source, firstText, note.annotation);
         } else {
             await continueDraft(reader, source, note.annotation, firstText, '2');
         }
         assert.equal(await fingerprint(source), original);
-        assert.equal(note.kind, 'text-box');
+        assert.equal(note.kind, 'note');
         const saved = { annotation: note.annotation, kind: note.kind, text };
+        const { primary } = installerFiles(target, successor.tag);
+        const bytes = feed.asset(successor.tag, primary);
+        assert.ok(bytes);
+        const installer = join(successor.stage, primary);
+        if (target.platform === 'win32') {
+            await checkWindowsRefusal(reader, installer, bytes.sha256, candidate.version);
+        }
         await saveAndQuit(reader, source, [saved]);
         const published = await fingerprint(source);
         if (target.platform === 'win32') {
-            const { primary } = installerFiles(target, successor.tag);
-            const bytes = feed.asset(successor.tag, primary);
-            assert.ok(bytes);
-            await checkWindowsRefusal(reader, directory, join(successor.stage, primary), bytes.sha256, candidate.version);
-        } else {
-            await checkLegacyProxy(reader.executable, reader.asar);
+            await checkWindowsNamesake(reader, directory, installer, bytes.sha256, candidate.version);
         }
         if (direct) {
             reader.start(source);
-            await painted(reader, candidate.version, 2);
+            await opened(reader, candidate.version, source);
             await reader.keys('close');
             await delay(800);
             await stageSuccessor(reader, target, feed, successor);
+            const previous = await reader.keys();
+            assert.ok(previous);
             await reader.keys('down', 'down', 'enter');
-            await inspected(reader, successor.version, 0);
+            await opened(reader, successor.version, undefined, previous);
             console.log('Native updater relaunched without installer input', successor.version);
-            // The installed launcher owns restart. Forward a document only
-            // after the relaunched process has inspected the empty session.
+            // The installed launcher owns restart. Forward the PDF to the
+            // new reader, then require real paint and a clean second start.
             reader.start(source);
             await painted(reader, successor.version, 1);
+            await reader.keys('quit');
+            await reader.stopped();
+            reader.start(source);
+            await painted(reader, successor.version, 2);
         } else {
             offered(feed, successor);
             await installLocal(reader, target, feed, successor);
-            // The preceding clean quit retired the window checkpoint.
             reader.start(source);
-            await inspected(reader, successor.version, 0);
+            await opened(reader, successor.version, source);
         }
         await verifyProfiles(successor.version);
         await delay(1_000);
         await reader.keys('note', 'place', '3');
-        // Quick Note creates a FreeText label in the pilot and a sticky
-        // note once the annotation tools ship. Pin the type before the crash.
         const second = await waitForComposition(reader.profile, source, '3');
+        assert.equal(second.kind, 'note');
         assert.notEqual(second.annotation, note.annotation);
         assert.equal(await fingerprint(source), published);
         await reader.interrupt();
-        feed.setPolicy({ activeNightlyTag: null, withdrawnTags: [successor.tag] });
-        const response = await fetch(feed.httpsOrigin + PRIVATE_FEED_ROUTES.landingLatest + '?channel=nightly', {
+        feed.setPolicy({ activeNextTag: null, withdrawnTags: [successor.tag] });
+        const response = await fetch(feed.httpsOrigin + PRIVATE_FEED_ROUTES.landingNext, {
             signal: AbortSignal.timeout(15_000),
         });
         assert.equal(response.status, 503);
@@ -278,27 +254,26 @@ export async function exerciseInstalledUpdates(
         // Neither the failed executable nor a functioning feed is needed.
         await installLocal(reader, target, feed, repair);
         reader.start();
-        await inspected(reader, repair.version, 1);
+        await opened(reader, repair.version);
         await verifyProfiles(repair.version);
         await delay(1_000);
         assert.equal(await fingerprint(source), published);
         await continueDraft(reader, source, second.annotation, '3', '4');
         await saveAndQuit(reader, source, [saved, { annotation: second.annotation, kind: second.kind, text: '3 4' }]);
         const repaired = await fingerprint(source);
-        await checkLegacyProxy(reader.executable, reader.asar);
         if (target.platform === 'darwin') {
             await checkMacColdStarts(reader, directory);
         }
+        await checkLegacyProxy(reader.executable, reader.asar);
         await reader.uninstall();
         await verifyProfiles('uninstalled');
         assert.equal(await fingerprint(source), repaired);
         assert.equal((await savedNotes(source)).length, 2);
-        assert.deepEqual(await rendererFiles(reader.profile), originalRenderer);
-        console.log('Assistant selection and favourites excluded. Electron Local Storage bytes unchanged through repair.');
+        console.log('Electron settings and Local Storage unchanged through Next installation, upgrade, repair and removal.');
         console.log(
             JSON.stringify({
                 installed: target,
-                versions: [predecessor.version, ...builds.map((leg) => leg.version)],
+                versions: builds.map((leg) => leg.version),
                 source: original,
                 published,
                 repaired,

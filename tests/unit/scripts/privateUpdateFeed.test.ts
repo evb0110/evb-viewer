@@ -36,6 +36,7 @@ describe('private release rehearsal', () => {
             timeout: 30000,
         });
         expect(result.stdout).toContain('Verified five private installer routes');
+        expect(result.stdout).toContain('Next withdrawal preserved both Electron channels');
         expect(result.stdout).toContain('Verified native Nightly bindings and rejected substitution');
     }, 35000);
 

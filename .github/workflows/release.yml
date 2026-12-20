@@ -33,7 +33,7 @@ on:
         default: false
         type: boolean
       native_drill:
-        description: Rehearse only the native installers on a private feed, without uploading or publishing (Nightly dry runs only).
+        description: Rehearse only EVB Viewer Next on a private feed, without uploading or publishing (Nightly dry runs only).
         required: false
         default: false
         type: boolean
@@ -90,8 +90,8 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_DRILL: ${{ inputs.native_drill }}
-          # D24. Change this in a reviewed commit only after M27 and the
-          # installed upgrade and recovery checks. No dispatch override.
+          ANDROID_DRILL: ${{ inputs.android }}
+          # D29. Existing Nightly installers stay on Electron.
           NIGHTLY_DESKTOP: electron
           REF: ${{ github.ref }}
           RUN_ID: ${{ github.run_id }}
@@ -100,17 +100,14 @@ jobs:
           set -euo pipefail
           drill=false
           desktop=electron
-          if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true ) ]]; then
+          if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true || "${ANDROID_DRILL:-false}" == true || -n "$INPUT_VERSION" ) ]]; then
             echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
             exit 1
           fi
           if [[ "${NATIVE_DRILL:-false}" == true ]]; then
             desktop=rehearsal
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly && "$DRY_RUN" != true ]]; then
-            case "$NIGHTLY_DESKTOP" in
-              electron|native) desktop="$NIGHTLY_DESKTOP" ;;
-              *) echo '::error::Invalid Nightly desktop selection.'; exit 1 ;;
-            esac
+            [[ "$NIGHTLY_DESKTOP" == electron ]] || { echo '::error::Electron Nightly cannot publish Next.'; exit 1; }
           fi
           case "$EVB_RELEASE_CHANNEL" in
             stable)
@@ -1182,86 +1179,22 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
 
-  # Rehearsals build the same matrix but never export the private clients.
-  # Only the ordinary unsigned renderer and main bundles cross runners.
-  # Loopback endpoints, keys and installers stay on each disposable runner.
-  prepare_predecessor:
-    name: Build unmodified Electron inputs for the private install test
-    needs: gate
-    if: >-
-      ${{ needs.gate.outputs.desktop == 'rehearsal' && needs.gate.outputs.drill == 'true' &&
-          needs.gate.outputs.channel == 'nightly' && inputs.native_drill && inputs.dry_run &&
-          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-          github.ref_protected && github.sha == needs.gate.outputs.target_sha }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      attempt: ${{ steps.pack.outputs.attempt }}
-      sha256: ${{ steps.pack.outputs.sha256 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.gate.outputs.target_sha }}
-      - uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          wasm: 'true'
-      - name: Reserve the private slot before the native builds
-        id: version
-        run: |
-          version="0.0.1-nightly.$(git show -s --format=%cs HEAD | tr -d '-').1"
-          npm pkg set "version=$version"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-      - name: Build desktop bundles without telemetry or signing
-        env:
-          EVB_DESKTOP_ONLY_BUILD: '1'
-        run: node scripts/run-build-strict.mjs --steps build build:electron
-      - name: Seal the unmodified inputs
-        id: pack
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
-        run: |
-          node scripts/run-wasm-transfer.mjs pack release release-shared-build.tar "$TAG"
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(sha256sum release-shared-build.tar | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          mv release-shared-build.tar "predecessor-$GITHUB_RUN_ATTEMPT.tar"
-      - name: Transfer only the sealed inputs
-        id: upload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          path: predecessor-${{ github.run_attempt }}.tar
-          archive: false
-          retention-days: 1
-          if-no-files-found: error
-
+  # The private Next installers, loopback endpoints and keys stay on each runner.
   package_native:
-    name: Native Nightly (${{ matrix.os }}, ${{ matrix.arch }})
-    needs: [gate, prepare_predecessor]
+    name: EVB Viewer Next rehearsal (${{ matrix.os }}, ${{ matrix.arch }})
+    needs: [gate]
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' &&
           needs.gate.outputs.public_release != 'true' && needs.gate.outputs.channel == 'nightly' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
-          ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
-            needs.gate.outputs.drill == 'true' && needs.prepare_predecessor.result == 'success') ||
-           (needs.gate.outputs.desktop == 'native' && !inputs.native_drill && !inputs.dry_run &&
-            needs.gate.outputs.drill == 'false' && needs.prepare_predecessor.result == 'skipped')) }}
+          needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
+          !inputs.android && needs.gate.outputs.drill == 'true' }}
     runs-on: ${{ matrix.os }}
     environment: nightly
     timeout-minutes: 240
     permissions:
       contents: read
-    outputs:
-      mac_arm64: ${{ steps.binding.outputs.mac_arm64 }}
-      win_x64: ${{ steps.binding.outputs.win_x64 }}
-      win_arm64: ${{ steps.binding.outputs.win_arm64 }}
-      linux_x64: ${{ steps.binding.outputs.linux_x64 }}
-      linux_arm64: ${{ steps.binding.outputs.linux_arm64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1308,8 +1241,7 @@ jobs:
           needs-system-fpm: ${{ matrix.platform == 'linux' }}
           apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
           skip-install-scripts: 'true'
-          electron-cache: ${{ needs.gate.outputs.desktop == 'rehearsal' }}
-          bundled-tessdata: ${{ needs.gate.outputs.desktop == 'rehearsal' }}
+          electron-cache: 'false'
       - name: Install pinned engine and desktop toolchains
         run: |
           (cd native && rustup toolchain install --profile minimal)
@@ -1329,38 +1261,13 @@ jobs:
           if [ "$EVB_RELEASE_TARGET_ARCH" = arm64 ]; then
             find node_modules -path '*/app-builder-bin/linux/arm64/app-builder' -type f -exec chmod +x {} +
           fi
-      - name: Download the ordinary Electron inputs by artifact ID
-        if: needs.gate.outputs.desktop == 'rehearsal'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          artifact-ids: ${{ needs.prepare_predecessor.outputs.artifact_id }}
-      - name: Verify the same-run inputs and build the predecessor tools
-        if: needs.gate.outputs.desktop == 'rehearsal'
-        env:
-          TAG: ${{ needs.prepare_predecessor.outputs.tag }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_predecessor.outputs.attempt }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_predecessor.outputs.sha256 }}
-          EVB_RELEASE_BUNDLED_TESSDATA: '1'
+      - name: Install Next rehearsal prerequisites
         run: |
-          test "$TAG" = "v0.0.1-nightly.$(git show -s --format=%cs HEAD | tr -d '-').1"
-          [[ "$EVB_WASM_ARCHIVE_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          mv "predecessor-$EVB_WASM_PRODUCER_ATTEMPT.tar" release-shared-build.tar
-          node scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
-          rm release-shared-build.tar
-          if [ "$RUNNER_OS" = macOS ]; then bash scripts/build-macos-pdf-print-dialog.sh; fi
-          if [ "$RUNNER_OS" = Windows ] && [ "$EVB_NATIVE_TARGET_ARCH" = arm64 ]; then rustup target add aarch64-pc-windows-msvc; fi
-          node scripts/run-build-strict.mjs --steps build:native
-          pnpm run generate:build-artifacts
-          if [ "$RUNNER_OS" = Linux ]; then
-            # dpkg installs the original Electron deb offline. Minimal ARM
-            # runners lack its xdg-utils dependency.
-            scripts/ci/apt-install.sh xvfb xauth xdotool xdg-utils dbus-x11 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 libgbm1 libasound2 libatk-bridge2.0-0 libvulkan1 mesa-vulkan-drivers
+          if [ "$RUNNER_OS" = Windows ] && [ "$EVB_NATIVE_TARGET_ARCH" = arm64 ]; then
+            rustup target add aarch64-pc-windows-msvc
+          elif [ "$RUNNER_OS" = Linux ]; then
+            scripts/ci/apt-install.sh xvfb xauth xdotool dbus-x11 libvulkan1 mesa-vulkan-drivers
           fi
-      - name: Verify signed Stable return path for native Windows
-        if: runner.os == 'Windows' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/release/assert-windows-publisher.mjs stable-return
       - name: Import the Developer ID certificate and prepare notarization
         if: runner.os == 'macOS'
         env:
@@ -1388,26 +1295,9 @@ jobs:
           fi
           exec "${command[@]}"
 
-      - name: Upload only the public native Nightly installers and binding
-        if: ${{ needs.gate.outputs.desktop == 'native' && needs.gate.outputs.drill == 'false' && !inputs.native_drill && !inputs.dry_run }}
-        id: upload_native
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: native-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: native-nightly-assets/
-          if-no-files-found: error
-      - name: Expose this native package artifact ID
-        if: ${{ steps.upload_native.outcome == 'success' }}
-        id: binding
-        env:
-          ARTIFACT_ID: ${{ steps.upload_native.outputs.artifact-id }}
-        run: |
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-          echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
-
   desktop_packages:
     name: Select the complete desktop matrix
-    needs: [gate, package, package_native]
+    needs: [gate, package]
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop != 'rehearsal' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1415,22 +1305,16 @@ jobs:
     outputs:
       ids: ${{ steps.select.outputs.ids }}
     steps:
-      - name: Require exactly one successful producer and five distinct artifacts
+      - name: Require five distinct Electron artifacts
         id: select
         env:
           DESKTOP: ${{ needs.gate.outputs.desktop }}
           ELECTRON_RESULT: ${{ needs.package.result }}
-          NATIVE_RESULT: ${{ needs.package_native.result }}
-          ELECTRON_IDS: ${{ toJSON(needs.package.outputs) }}
-          NATIVE_IDS: ${{ toJSON(needs.package_native.outputs) }}
+          MATRIX: ${{ toJSON(needs.package.outputs) }}
         shell: bash
         run: |
           set -euo pipefail
-          case "$DESKTOP/$ELECTRON_RESULT/$NATIVE_RESULT" in
-            electron/success/skipped) export MATRIX="$ELECTRON_IDS" ;;
-            native/skipped/success) export MATRIX="$NATIVE_IDS" ;;
-            *) echo '::error::Expected exactly the selected desktop matrix.'; exit 1 ;;
-          esac
+          [[ "$DESKTOP" == electron && "$ELECTRON_RESULT" == success ]]
           node -e '
             const outputs = JSON.parse(process.env.MATRIX);
             const keys = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"];
@@ -1678,7 +1562,7 @@ jobs:
           mkdir final-assets shared-bindings
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
-            if [[ "$name" == shared-build-binding-*.json || "$name" == native-build-binding-*.json ]]; then
+            if [[ "$name" == shared-build-binding-*.json ]]; then
               test ! -e "shared-bindings/$name" || { echo "::error::Duplicate release build binding $name"; exit 1; }
               mv "$file" "shared-bindings/$name"
             else
@@ -1702,9 +1586,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
           PREPARE_SHARED_RESULT: ${{ needs.prepare_shared.result }}
-          DESKTOP: ${{ needs.gate.outputs.desktop }}
-          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
           ANDROID_EXPECTED: ${{ needs.gate.outputs.android }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
           EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
@@ -1715,18 +1596,12 @@ jobs:
             echo "::error::Shared build job must succeed before publication (saw $PREPARE_SHARED_RESULT)."
             exit 1
           fi
-          if [[ "$DESKTOP" == native ]]; then
-            node --input-type=module -e '
-              import {verifyNativeMatrix} from "./scripts/release/nativeArtifacts.ts";
-              await verifyNativeMatrix(process.env.TARGET_SHA, process.env.RELEASE_VERSION, "artifacts", "shared-bindings");
-            '
-          fi
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
             const expectedSha = process.env.EVB_WASM_ARCHIVE_SHA256 || "";
             const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
-            const expectedLegs = process.env.DESKTOP === "native" ? [] : ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
+            const expectedLegs = ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
             if (process.env.ANDROID_EXPECTED === "true") expectedLegs.push("android-arm64");
             for (const leg of expectedLegs) {
               const file = path.join("shared-bindings", "shared-build-binding-" + leg + ".json");

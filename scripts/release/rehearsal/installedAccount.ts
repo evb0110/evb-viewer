@@ -1,5 +1,5 @@
-/** Returning-user data on an empty, disposable runner. Only the installed
- * Electron app creates the live workspace, renderer store and draft. */
+/** Synthetic data in a disposable Next profile. The installed app creates
+ * the workspace and edits using its normal settings and document store. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -11,12 +11,11 @@ import { fingerprint } from './installedProfile';
 
 const settings = {
     ...DEFAULT_SETTINGS,
-    authorName: 'Nightly Reader',
+    authorName: 'Next Reader',
     theme: 'dark',
     usageCountEnabled: false,
-    // The first-run default-viewer dialog blurs and commits an open editor.
     suppressDefaultViewerPrompt: true,
-} as const;
+} as const satisfies typeof DEFAULT_SETTINGS;
 const choices = v.object({
     version: v.literal(settings.version),
     authorName: v.literal(settings.authorName),
