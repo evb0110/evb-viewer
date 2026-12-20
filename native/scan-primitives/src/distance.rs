@@ -744,21 +744,23 @@ fn square(value: usize) -> i64 {
     value * value
 }
 
+#[derive(Clone, Copy, Default)]
+struct EnvelopeNode {
+    seed: usize,
+    term: i64,
+    seed_f: f64,
+    boundary: f64,
+}
+
 pub(crate) struct TransformScratch {
-    envelope: Vec<usize>,
-    envelope_terms: Vec<i64>,
-    envelope_f64: Vec<f64>,
-    boundaries: Vec<f64>,
+    nodes: Vec<EnvelopeNode>,
     pub(crate) output: Vec<i64>,
 }
 
 impl TransformScratch {
     pub(crate) fn new(len: usize) -> Self {
         Self {
-            envelope: vec![0; len],
-            envelope_terms: vec![0; len],
-            envelope_f64: vec![0.0; len],
-            boundaries: vec![0.0; len.saturating_add(1)],
+            nodes: vec![EnvelopeNode::default(); len.saturating_add(1)],
             output: vec![0; len],
         }
     }
@@ -876,17 +878,18 @@ unsafe fn scan_peaks_interior_avx2(
 
 pub(crate) fn transform_1d(values: &[i64], scratch: &mut TransformScratch) {
     let n = values.len();
-    scratch.envelope.resize(n, 0);
-    scratch.envelope_terms.resize(n, 0);
-    scratch.envelope_f64.resize(n, 0.0);
-    scratch.boundaries.resize(n.saturating_add(1), 0.0);
+    let needed = n.saturating_add(1);
+    if scratch.nodes.len() < needed {
+        scratch.nodes.resize(needed, EnvelopeNode::default());
+    }
     scratch.output.resize(n, 0);
     let mut top = 0usize;
     let mut has_seed = false;
-    let envelope = scratch.envelope.as_mut_slice();
-    let envelope_terms = scratch.envelope_terms.as_mut_slice();
-    let envelope_f64 = scratch.envelope_f64.as_mut_slice();
-    let boundaries = scratch.boundaries.as_mut_slice();
+    let mut prev_seed = 0usize;
+    let mut prev_term = 0i64;
+    let mut prev_f = 0.0f64;
+    let mut prev_boundary = f64::NEG_INFINITY;
+    let nodes = &mut scratch.nodes[..needed];
     for (seed, &seed_val) in values.iter().enumerate() {
         if seed_val >= INF {
             continue;
@@ -895,57 +898,90 @@ pub(crate) fn transform_1d(values: &[i64], scratch: &mut TransformScratch) {
         let seed_term = seed_val.wrapping_add(seed_sq);
         let seed_f = seed as f64;
         if !has_seed {
-            boundaries[0] = f64::NEG_INFINITY;
-            envelope[0] = seed;
-            envelope_terms[0] = seed_term;
-            envelope_f64[0] = seed_f;
-            boundaries[1] = f64::INFINITY;
+            nodes[0] = EnvelopeNode {
+                seed,
+                term: seed_term,
+                seed_f,
+                boundary: f64::NEG_INFINITY,
+            };
+            prev_seed = seed;
+            prev_term = seed_term;
+            prev_f = seed_f;
+            prev_boundary = f64::NEG_INFINITY;
             has_seed = true;
             continue;
         }
-        let mut intersection;
-        loop {
-            let prev_term = envelope_terms[top];
-            let prev_f = envelope_f64[top];
-            intersection = seed_term.wrapping_sub(prev_term) as f64 / (2.0 * (seed_f - prev_f));
-            if intersection > boundaries[top] || top == 0 {
-                break;
+        // Dividing by a power of 2 (`2 * 1`, `2 * 2`, `2 * 4`) is bit-identical
+        // in IEEE-754 to multiplying by its exact dyadic reciprocal.
+        let mut intersection = {
+            let num = seed_term.wrapping_sub(prev_term) as f64;
+            match seed.wrapping_sub(prev_seed) {
+                1 => num * 0.5,
+                2 => num * 0.25,
+                4 => num * 0.125,
+                _ => num / (2.0 * (seed_f - prev_f)),
             }
-            top = top.wrapping_sub(1);
+        };
+        if intersection <= prev_boundary && top > 0 {
+            loop {
+                top = top.wrapping_sub(1);
+                let node = nodes[top];
+                let num = seed_term.wrapping_sub(node.term) as f64;
+                intersection = match seed.wrapping_sub(node.seed) {
+                    1 => num * 0.5,
+                    2 => num * 0.25,
+                    4 => num * 0.125,
+                    _ => num / (2.0 * (seed_f - node.seed_f)),
+                };
+                if intersection > node.boundary || top == 0 {
+                    break;
+                }
+            }
         }
         top = top.wrapping_add(1);
-        envelope[top] = seed;
-        envelope_terms[top] = seed_term;
-        envelope_f64[top] = seed_f;
-        boundaries[top] = intersection;
-        boundaries[top + 1] = f64::INFINITY;
+        nodes[top] = EnvelopeNode {
+            seed,
+            term: seed_term,
+            seed_f,
+            boundary: intersection,
+        };
+        prev_seed = seed;
+        prev_term = seed_term;
+        prev_f = seed_f;
+        prev_boundary = intersection;
     }
     if !has_seed {
         scratch.output.fill(INF);
         return;
     }
+    nodes[top.wrapping_add(1)].boundary = f64::INFINITY;
     let output = scratch.output.as_mut_slice();
     let last_f = (n.saturating_sub(1)) as f64;
     let mut candidate = 0usize;
     let mut x = 0usize;
     while x < n {
-        let mut next_b = boundaries[candidate + 1];
+        let mut next_b = nodes[candidate.wrapping_add(1)].boundary;
         let xf = x as f64;
         while next_b < xf {
             candidate = candidate.wrapping_add(1);
-            next_b = boundaries[candidate + 1];
+            next_b = nodes[candidate.wrapping_add(1)].boundary;
         }
         let end_x = if next_b >= last_f {
             n
         } else {
             (next_b.floor() as usize).wrapping_add(1).min(n)
         };
-        let seed = envelope[candidate];
+        let seed = nodes[candidate].seed;
         let seed_i64 = seed as i64;
         let seed_val = values[seed];
-        for (idx, target) in output[x..end_x].iter_mut().enumerate() {
-            let d = (x.wrapping_add(idx) as i64).wrapping_sub(seed_i64);
-            *target = d.wrapping_mul(d).wrapping_add(seed_val);
+        let mut d = (x as i64).wrapping_sub(seed_i64);
+        if end_x == x.wrapping_add(1) {
+            output[x] = d.wrapping_mul(d).wrapping_add(seed_val);
+        } else {
+            for target in &mut output[x..end_x] {
+                *target = d.wrapping_mul(d).wrapping_add(seed_val);
+                d = d.wrapping_add(1);
+            }
         }
         x = end_x;
     }
