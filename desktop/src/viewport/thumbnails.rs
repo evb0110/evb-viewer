@@ -1,8 +1,8 @@
 //! The thumbnail rail (M15): one small raster per page, requested through
 //! the document's tile cache after every visible page tile (section 5.5,
-//! demand-first thumbnails), so it shares the window's ledger share and
-//! its tiles retire with the rest. `rail_element` is the one mount point:
-//! the workspace sidebar of M14 hosts it as its thumbnails panel.
+//! demand-first thumbnails), so it shares the view's ledger share and its
+//! tiles retire with the rest. `rail_element` is the one mount point: the
+//! per-tab sidebar (M14) shows it as its page list while no query narrows it.
 use super::{Placed, Viewer};
 use crate::{
     layout::pixel_grid,
@@ -10,15 +10,15 @@ use crate::{
     tiles::{self, TileKey},
 };
 use gpui::{
-    AnyElement, Bounds, Context, MouseButton, MouseDownEvent, Pixels, Role, ScrollEvent, canvas,
+    AnyElement, Bounds, ClickEvent, Context, MouseButton, Pixels, Point, Role, ScrollEvent, canvas,
     div, fill, point, prelude::*, px, rgb, size,
 };
 
-/// Rail width and the margin around each thumbnail, logical pixels.
-const WIDTH: f32 = 148.0;
-const MARGIN: f32 = 14.0;
+/// Margin around and between thumbnails, logical pixels.
+const MARGIN: f32 = 10.0;
 const GAP: f32 = 12.0;
 
+#[derive(Clone)]
 struct Item {
     page: usize,
     bounds: Bounds<Pixels>,
@@ -31,6 +31,7 @@ pub(super) struct Rail {
     scroll: f32,
     /// The page the rail last scrolled into view.
     followed: usize,
+    origin: Point<Pixels>,
     items: Vec<Item>,
     wanted: Vec<TileKey>,
     painted: Vec<TileKey>,
@@ -59,6 +60,12 @@ impl Rail {
             .collect()
     }
 
+    /// The rail is not shown: it wants no thumbnails.
+    pub(super) fn hide(&mut self) {
+        self.items.clear();
+        self.wanted.clear();
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -66,9 +73,10 @@ impl Rail {
 
 impl Viewer {
     /// Lays out the rail in `bounds` and decides which thumbnails it wants.
-    fn prepare_rail(&mut self, bounds: Bounds<Pixels>, scale_factor: f32) {
+    /// Returns whether the visible thumbnails changed since the last layout.
+    fn prepare_rail(&mut self, bounds: Bounds<Pixels>, scale_factor: f32) -> bool {
         let sf = f64::from(scale_factor);
-        let inner = f64::from(WIDTH - 2.0 * MARGIN);
+        let inner = f64::from(f32::from(bounds.size.width) - 2.0 * MARGIN).max(1.0);
         let tops: Vec<(f64, f64, f64)> = {
             let mut y = f64::from(MARGIN);
             self.pages()
@@ -122,9 +130,10 @@ impl Viewer {
                 i64::from(grid.pixel_width),
                 i64::from(grid.pixel_height),
             ];
-            let rects = tiles::grid(grid.pixel_width, grid.pixel_height, full, self.options.tile);
-            // A thumbnail is one tile: the rail is narrower than any tile size.
-            let key = rects.first().and_then(|rect| self.key(&placed, *rect));
+            // A thumbnail is one tile: the sidebar is narrower than any tile size.
+            let key = tiles::grid(grid.pixel_width, grid.pixel_height, full, self.options.tile)
+                .first()
+                .and_then(|rect| self.key(&placed, *rect));
             wanted.extend(key.clone());
             items.push(Item {
                 page,
@@ -141,63 +150,85 @@ impl Viewer {
                 key,
             });
         }
+        let changed = self.rail.origin != bounds.origin
+            || self.rail.items.len() != items.len()
+            || self
+                .rail
+                .items
+                .iter()
+                .zip(&items)
+                .any(|(a, b)| a.page != b.page || a.bounds != b.bounds);
+        self.rail.origin = bounds.origin;
         self.rail.items = items;
         self.rail.wanted = wanted;
+        changed
     }
 
-    fn rail_page_at(&self, position: gpui::Point<Pixels>) -> Option<usize> {
-        self.rail
-            .items
-            .iter()
-            .find(|item| item.bounds.contains(&position))
-            .map(|item| item.page)
-    }
-
-    /// The rail, when this window mounts it and a document is open.
+    /// The thumbnails of the open document, as the sidebar's page list.
     pub(super) fn rail_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.options.thumbnails || self.document.is_none() {
-            return None;
-        }
+        let document = self.document.as_ref()?;
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let page_word = active.strings.text("annotations.page").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
+        // One accessible, clickable item per thumbnail of the last layout.
+        let items: Vec<_> = self
+            .rail
+            .items
+            .iter()
+            .map(|item| {
+                let page = item.page;
+                let name = match document.labels.label(page) {
+                    Some(printed) if printed != page.to_string() => {
+                        format!("{page_word} {printed} ({page})")
+                    }
+                    _ => format!("{page_word} {page}"),
+                };
+                let at = item.bounds.origin - self.rail.origin;
+                div()
+                    .id(("thumbnail", page))
+                    .role(Role::ListItem)
+                    .aria_label(name)
+                    .aria_selected(page == self.page)
+                    .absolute()
+                    .left(at.x)
+                    .top(at.y)
+                    .w(item.bounds.size.width)
+                    .h(item.bounds.size.height)
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        viewer.sidebar_jump(page, cx)
+                    }))
+            })
+            .collect();
         Some(
             div()
                 .id("thumbnails")
                 .role(Role::List)
                 .aria_label(label)
-                .flex_none()
-                .w(px(WIDTH))
-                .h_full()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
                 .overflow_hidden()
-                .bg(theme.chrome)
-                .border_r_1()
-                .border_color(theme.border)
                 .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
                     let delta = event.delta.pixel_delta(px(super::LINE));
                     viewer.rail.scroll -= f32::from(delta.y);
                     cx.notify();
                 }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
-                        if let Some(page) = viewer.rail_page_at(event.position) {
-                            viewer.input("thumbnail", serde_json::json!({"page": page}));
-                            viewer.jump(page);
-                            window.focus(&viewer.focus, cx);
-                            cx.notify();
-                        }
-                    }),
-                )
                 .child(
                     canvas(
                         {
                             let entity = entity.clone();
                             move |bounds, window, cx| {
                                 let scale_factor = window.scale_factor();
-                                entity.update(cx, |viewer, _| {
-                                    viewer.prepare_rail(bounds, scale_factor)
+                                entity.update(cx, |viewer, cx| {
+                                    if viewer.prepare_rail(bounds, scale_factor) {
+                                        // The accessible items follow the new layout.
+                                        cx.notify();
+                                    }
                                 })
                             }
                         },
@@ -235,8 +266,10 @@ impl Viewer {
                             entity.update(cx, |viewer, _| viewer.rail.painted = painted);
                         },
                     )
+                    .absolute()
                     .size_full(),
                 )
+                .children(items)
                 .into_any_element(),
         )
     }

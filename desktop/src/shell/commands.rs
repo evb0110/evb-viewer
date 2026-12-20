@@ -16,6 +16,17 @@ pub enum Action {
     Edit,
     /// Arms one drag that zooms to the dragged area (#2510).
     ZoomToArea,
+    // Workspace commands (M14): the window in front runs them.
+    NewTab,
+    NextTab,
+    PreviousTab,
+    NewPaneRight,
+    NewPaneDown,
+    SplitRight,
+    SplitDown,
+    MoveTabToNewWindow,
+    MergeWindows,
+    Quit,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +58,17 @@ pub struct Focus {
     /// Pages pair in rows (facing or facing with a single first page).
     pub facing: bool,
     pub zoom_area: bool,
+    /// Tabs in this window, and other windows: what a move or merge needs.
+    pub tabs: usize,
+    pub other_windows: usize,
+    pub can_split: bool,
+    /// A tab of this window is moving.
+    pub moving: bool,
+    pub back: bool,
+    pub forward: bool,
+    pub sidebar: bool,
+    /// A Save of this document runs, perhaps from a linked view; editing goes on.
+    pub saving: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +100,20 @@ impl Action {
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
+            Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
+            Self::NextTab => ("next-tab", "menu.newTab", ""),
+            Self::PreviousTab => ("previous-tab", "menu.newTab", ""),
+            Self::NewPaneRight => ("new-pane-right", "menu.newPaneRight", ""),
+            Self::NewPaneDown => ("new-pane-down", "menu.newPaneDown", ""),
+            Self::SplitRight => ("split-right", "menu.splitEditorRight", ""),
+            Self::SplitDown => ("split-down", "menu.splitEditorDown", ""),
+            Self::MoveTabToNewWindow => (
+                "move-tab-to-new-window",
+                "menu.moveActiveTabToNewWindow",
+                "",
+            ),
+            Self::MergeWindows => ("merge-window-into", "menu.mergeWindowInto", ""),
+            Self::Quit => ("quit", "menu.quit", ""),
         }
     }
 
@@ -90,6 +126,16 @@ impl Action {
             "Ctrl+"
         };
         let key = match self {
+            Reader(NavigateBack) if cfg!(target_os = "macos") => "[",
+            Reader(NavigateForward) if cfg!(target_os = "macos") => "]",
+            Reader(NavigateBack) => return "Alt+←".into(),
+            Reader(NavigateForward) => return "Alt+→".into(),
+            Reader(ToggleSidebar) => "B",
+            Action::NewTab => "T",
+            Action::NewPaneRight => "\\",
+            Action::NextTab => return "Ctrl+Tab".into(),
+            Action::PreviousTab => return "Ctrl+Shift+Tab".into(),
+            Action::Quit => "Q",
             Reader(OpenFile) => "O",
             Reader(PageNavigation) => "G",
             Reader(Settings) => ",",
@@ -126,6 +172,7 @@ impl Action {
             Reader(DragMode) => focus.hand,
             Reader(ViewMode) => focus.facing,
             ZoomToArea => focus.zoom_area,
+            Reader(ToggleSidebar) => focus.sidebar,
             _ => false,
         };
         let (visible, available) = match self {
@@ -144,7 +191,17 @@ impl Action {
             Copy => (open, !focus.composing && focus.has_selection),
             Reader(Undo) => (focus.pdf, editing && focus.undo),
             Reader(Redo) => (focus.pdf, editing && focus.redo),
-            Reader(Save | SaveAs) => (focus.pdf, editing && focus.dirty),
+            Reader(Save | SaveAs) => (focus.pdf, editing && focus.dirty && !focus.saving),
+            Reader(NavigateBack) => (open, focus.back && !focus.composing),
+            Reader(NavigateForward) => (open, focus.forward && !focus.composing),
+            Reader(ToggleSidebar) => (open, true),
+            NewTab | Quit => (true, true),
+            NextTab | PreviousTab => (true, focus.tabs > 1),
+            NewPaneRight | NewPaneDown => (true, focus.can_split),
+            SplitRight | SplitDown => (focus.pdf, focus.can_split),
+            // Move needs another tab to leave behind (`canMoveActiveTabToNewWindow`).
+            MoveTabToNewWindow => (true, open && focus.tabs > 1 && !focus.moving),
+            MergeWindows => (true, focus.other_windows > 0 && !focus.moving),
             // Later stages own the remaining reader effects. No placeholder
             // dispatch may claim success for a command that has no effect yet.
             Reader(_) => (false, false),
@@ -162,6 +219,26 @@ impl Action {
         use Command::*;
         let stroke = &event.keystroke;
         let m = stroke.modifiers;
+        let key = stroke.key.as_str();
+        // Ctrl+Tab cycles tabs on every platform (`resolveCtrlTabShortcutAction`).
+        if key == "tab" && m.control && !m.alt && !m.platform && !m.function {
+            return Some(if m.shift { PreviousTab } else { NextTab });
+        }
+        // Back and Forward: Alt+Left and Alt+Right off macOS; AltGr (Ctrl+Alt) is not one.
+        if !cfg!(target_os = "macos")
+            && m.alt
+            && !m.control
+            && !m.platform
+            && !m.shift
+            && !m.function
+            && !event.is_held
+        {
+            match key {
+                "left" => return Some(Reader(NavigateBack)),
+                "right" => return Some(Reader(NavigateForward)),
+                _ => {}
+            }
+        }
         if event.prefer_character_input || m.alt || m.function {
             return None;
         }
@@ -170,8 +247,13 @@ impl Action {
         } else {
             m.control && !m.platform
         };
-        let key = stroke.key.as_str();
         let action = match (primary, m.shift, key) {
+            (true, false, "[") if cfg!(target_os = "macos") => Reader(NavigateBack),
+            (true, false, "]") if cfg!(target_os = "macos") => Reader(NavigateForward),
+            (true, false, "b") => Reader(ToggleSidebar),
+            (true, false, "t") => NewTab,
+            (true, false, "\\") => NewPaneRight,
+            (true, false, "q") => Quit,
             (false, false, "f11") if !m.modified() => Reader(Fullscreen),
             (false, false, "f10") if !m.modified() => Menu,
             (true, false, "o") => Reader(OpenFile),

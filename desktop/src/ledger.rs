@@ -436,7 +436,11 @@ mod tests {
 
         let pool = Pool::for_tier(Tier::Small);
         let windows: Vec<Ledger> = (0..3).map(|_| pool.join()).collect();
-        assert_eq!(windows[0].share(), FLOOR, "64 MiB over three is below the floor");
+        assert_eq!(
+            windows[0].share(),
+            FLOOR,
+            "64 MiB over three is below the floor"
+        );
         let fourth = pool.join();
         assert_eq!(fourth.share(), FLOOR);
         drop(fourth);

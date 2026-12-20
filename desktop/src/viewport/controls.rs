@@ -10,6 +10,7 @@ use crate::{
         commands::{Action, Focus, Origin},
         settings::{LABELS, Settings, ZOOMS},
     },
+    workspace::close::{Changes, Confirmations, Decision, Scope},
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
@@ -29,7 +30,8 @@ enum Panel {
     Updates,
     ConfirmClose {
         target: u64,
-        whole_window: bool,
+        scope: Scope,
+        changes: Changes,
     },
     Page(Entity<Field>),
 }
@@ -64,12 +66,6 @@ impl Controls {
 }
 
 impl Viewer {
-    pub(crate) fn displays(&self, opened: &Opened) -> bool {
-        self.document
-            .as_ref()
-            .is_some_and(|doc| doc.grant.same_document(&opened.grant))
-    }
-
     pub(crate) fn can_restart(&self) -> bool {
         self.document.is_none()
             && matches!(self.status, Status::Empty)
@@ -132,7 +128,7 @@ impl Viewer {
         !self.editor.busy() && !self.controls.picker && self.controls.dialog.is_none()
     }
 
-    fn focus_state(&self, window: &Window) -> Focus {
+    fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         let document = self.document.as_ref();
         let edits = document.and_then(|doc| doc.edits.as_ref());
         Focus {
@@ -155,35 +151,63 @@ impl Viewer {
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
             zoom_area: self.area_armed,
+            tabs: self.tab.context.tabs,
+            other_windows: crate::workspace::session::workspaces(cx)
+                .into_iter()
+                .filter(|other| other.window_id() != window.window_handle().window_id())
+                .count(),
+            can_split: self.tab.context.can_split,
+            moving: self.tab.context.moving,
+            back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
+            forward: self.can_navigate(crate::workspace::navigation::Step::Forward, cx),
+            sidebar: self.tab.sidebar.as_ref().is_some_and(|s| s.open),
+            saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
         }
     }
 
-    pub(super) fn may_close(
+    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
+    /// work asks first, and the answer comes back as a `TabEvent`.
+    pub fn may_close(
         &mut self,
-        whole_window: bool,
+        scope: Scope,
+        survives: bool,
+        answers: &Confirmations,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !update::accepting(cx) || !self.accepts_input() || cx.global::<Settings>().saving {
-            return false;
+    ) -> Decision {
+        if !update::accepting(cx)
+            || !self.accepts_input()
+            || cx.global::<Settings>().saving
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).saving && !survives)
+        {
+            return Decision::Blocked;
         }
         let Some(document) = &self.document else {
-            return true;
+            return Decision::Ready;
         };
-        if !self.editor.composing() && !document.edits.as_ref().is_some_and(PilotEdit::dirty) {
-            return true;
+        let changes = Changes {
+            document: self.shared().and_then(|shared| {
+                let shared = shared.read(cx);
+                let edits = shared.edits.as_ref()?;
+                (!survives && edits.dirty()).then_some((shared.key, edits.generation()))
+            }),
+            note: self.note_draft(cx).map(|note| (self.tab.id.clone(), note)),
+        };
+        if answers.covers(&changes) {
+            return Decision::Ready;
         }
-        // Use the same keyboard and focus owner as Settings. GPUI's fallback
-        // prompt on Linux requires a click even to cancel a window close.
         self.show_panel(
             Panel::ConfirmClose {
                 target: document.id,
-                whole_window,
+                scope,
+                changes,
             },
             window,
             cx,
         );
-        false
+        Decision::Prompted
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -205,6 +229,9 @@ impl Viewer {
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
             window.focus(&dialog.previous, cx);
+            if let Panel::ConfirmClose { scope, .. } = dialog.panel {
+                cx.emit(super::TabEvent::Cancelled(scope));
+            }
             cx.notify();
         }
     }
@@ -290,7 +317,7 @@ impl Viewer {
         if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
             return;
         }
-        let focus = self.focus_state(window);
+        let focus = self.focus_state(window, cx);
         let state = action.state(focus);
         if !state.enabled || state.target != target {
             return;
@@ -350,6 +377,15 @@ impl Viewer {
                     }
                 }
             }
+            Reader(NavigateBack) => self.navigate(crate::workspace::navigation::Step::Back, cx),
+            Reader(NavigateForward) => {
+                self.navigate(crate::workspace::navigation::Step::Forward, cx)
+            }
+            Reader(ToggleSidebar) => self.toggle_sidebar(window, cx),
+            NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
+            | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
+                cx.emit(super::TabEvent::Workspace(action));
+            }
             Menu => {
                 let actions = Command::ALL
                     .iter()
@@ -363,22 +399,21 @@ impl Viewer {
                         Copy,
                         Highlight,
                         Edit,
+                        NewTab,
+                        SplitRight,
+                        SplitDown,
+                        NewPaneRight,
+                        NewPaneDown,
+                        MoveTabToNewWindow,
+                        MergeWindows,
                         Close,
+                        Quit,
                     ])
                     .filter(|item| item.state(focus).enabled)
                     .collect();
                 self.show_panel(Panel::Commands { actions, target }, window, cx);
             }
-            Close => {
-                if self.may_close(false, window, cx) {
-                    if self.document.is_some() {
-                        self.close(cx);
-                        window.focus(&self.focus, cx);
-                    } else {
-                        window.remove_window();
-                    }
-                }
-            }
+            Close => cx.emit(super::TabEvent::CloseRequested),
             Reader(_) => return,
         }
         cx.notify();
@@ -414,19 +449,20 @@ impl Viewer {
             Panel::Page(_) => self.commit_page(window, cx),
             Panel::ConfirmClose {
                 target,
-                whole_window,
+                scope,
+                changes,
             } => {
-                let discard =
-                    index == 1 && self.document.as_ref().is_some_and(|doc| doc.id == *target);
-                let whole_window = *whole_window;
-                self.dismiss(window, cx);
-                if discard {
-                    self.close(cx);
-                    if whole_window {
-                        window.remove_window();
-                    } else {
-                        window.focus(&self.focus, cx);
+                if index == 1 && self.document.as_ref().is_some_and(|doc| doc.id == *target) {
+                    let event = super::TabEvent::Discarded {
+                        scope: *scope,
+                        changes: changes.clone(),
+                    };
+                    if let Some(dialog) = self.controls.dialog.take() {
+                        window.focus(&dialog.previous, cx);
                     }
+                    cx.emit(event);
+                } else {
+                    self.dismiss(window, cx);
                 }
             }
             Panel::Commands { actions, target } => {
@@ -481,14 +517,9 @@ impl Viewer {
             return true;
         }
         if let Some(action) = Action::shortcut(event) {
-            if self.editor.composing()
-                && !matches!(
-                    action,
-                    Action::Reader(Command::Settings | Command::OpenFile | Command::Fullscreen)
-                        | Action::Menu
-                        | Action::Close
-                )
-            {
+            // Keep text editing with the field. Workspace shortcuts that
+            // preserve its draft use the same availability as the menu.
+            if self.editor.composing() && !action.state(self.focus_state(window, cx)).enabled {
                 return false;
             }
             let target = self.document.as_ref().map(|doc| doc.id);

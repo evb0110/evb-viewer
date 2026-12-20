@@ -92,3 +92,56 @@ fn saved_references_become_display_deletes_after_undo() {
     assert_eq!(compact_reference("12 3 R").as_deref(), Some("12R3"));
     assert_eq!(compact_reference("12R"), None);
 }
+
+#[test]
+fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
+    use crate::store::directory::MutationResult;
+    use std::fs;
+    let root = store::testing::scratch("recovered-publication");
+    let source = root.join("source.pdf");
+    let original = b"%PDF-1.7\n% source\n%%EOF\n";
+    let delta = b"\n% materialized edit\n%%EOF\n";
+    fs::write(&source, original).unwrap();
+    let store = Store::open(&root.join("profile-copy/document-store")).unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("source.pdf"),
+        Some("work".into()),
+        Init::Destination(&source),
+    )
+    .unwrap();
+    assert!(matches!(
+        directory
+            .mutate(None, Mutation::new(Change::Append(delta)))
+            .unwrap(),
+        MutationResult::Committed(_)
+    ));
+    drop(directory);
+    let directory = DocumentDirectory::open(&store, "work").unwrap();
+    let (mut recovered, drafts) = PilotEdit::recover(source.clone(), directory, "tab").unwrap();
+    assert!(recovered.dirty());
+    assert!(recovered.drafts(&drafts).is_none());
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(recovered.save(None, "").unwrap(), Saved::Done);
+    assert_eq!(
+        fs::read(&source).unwrap(),
+        [original.as_slice(), delta.as_slice()].concat()
+    );
+    assert!(!recovered.dirty());
+    assert_eq!(recovered.save(None, "").unwrap_err().code, "unchanged");
+    recovered.retire(false).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_cancelled_draft_worker_does_not_reopen_a_retired_document() {
+    let edits = PilotEdit::new("unreachable.pdf".into());
+    let permit = Arc::new(());
+    let pending = Arc::downgrade(&permit);
+    drop(permit);
+    edits.retire(true).unwrap();
+    edits
+        .store_drafts("", Some(json!({"old": true})), &pending)
+        .unwrap();
+    assert!(edits.directory_id().is_none());
+}

@@ -36,6 +36,10 @@ const COPY_BYTES: usize = 4 * 1024 * 1024;
 pub enum Source<'a> {
     /// Copied from a file outside the store (cloned where the system can).
     Path(&'a Path),
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     Bytes(&'a [u8]),
     /// Written by the caller into the created file.
     Writer(&'a mut dyn FnMut(&mut File) -> io::Result<()>),
@@ -58,6 +62,10 @@ pub enum DraftsAfter {
 }
 
 pub enum Change<'a> {
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     Append(&'a [u8]),
     /// New bytes. `imported`: the person's own bytes without a destination, so they are the baseline.
     /// `open_only`: bytes only an open produced (decryption, normalization), never a user edit.
@@ -72,9 +80,7 @@ pub enum Change<'a> {
         dead_code,
         reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
     )]
-    Extend {
-        ocr_applied: bool,
-    },
+    Extend { ocr_applied: bool },
 }
 
 pub struct Mutation<'a> {
@@ -102,6 +108,10 @@ pub enum MutationResult {
 }
 
 #[derive(Debug, PartialEq)]
+#[allow(
+    dead_code,
+    reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+)]
 pub enum RestoreResult {
     /// `None`: the document reads its destination again.
     Committed(Option<Revision>),
@@ -460,6 +470,10 @@ impl DocumentDirectory {
     }
 
     /// Reads the current revision.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     pub fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>, StoreError> {
         let current = self.manifest.current.as_ref().ok_or_else(|| {
             StoreError::Invalid(
@@ -497,6 +511,10 @@ impl DocumentDirectory {
         (current.as_ref().map(|current| current.id) != expected).then_some(current)
     }
 
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     pub fn mutate(
         &mut self,
         expected: Option<u64>,
@@ -632,6 +650,10 @@ impl DocumentDirectory {
     }
 
     /// Makes revision `revision_id` that history keeps current again: undo, or redo after an undo.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     pub fn restore(
         &mut self,
         expected: Option<u64>,
@@ -709,6 +731,10 @@ impl DocumentDirectory {
     }
 
     /// Keeps exactly the revisions `revision_ids` names in history, from now on and after every change.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     pub fn retain(&mut self, revision_ids: &[u64]) -> Result<(), StoreError> {
         self.admit()?;
         self.retained = revision_ids.iter().copied().collect();
@@ -827,11 +853,23 @@ impl DocumentDirectory {
     }
 
     /// Protects the signed original at `path`: from now on a plain Save needs Save As, and Save As refuses it.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
         let protected = signed::capture(path);
         signed::write(&self.root, &self.id, &protected)?;
         self.protected = Some(protected);
+        Ok(())
+    }
+
+    /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
+    /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
+    pub fn remove(self) -> Result<(), StoreError> {
+        fsio::remove(&self.dir)?;
+        signed::clear(&self.root, &self.id);
         Ok(())
     }
 

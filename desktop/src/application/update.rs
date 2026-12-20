@@ -1,7 +1,8 @@
 //! One update owner per interactive profile. Only the foreground thread
 //! changes offers, preferences, shutdown admission and the install marker.
-use super::{Workspace, readers};
+use super::Workspace;
 use crate::shell::settings::{Settings, UpdateEdit};
+use crate::workspace::session;
 use evb_desktop::updates::{
     self, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State, Updates,
 };
@@ -160,6 +161,26 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Only the owner of the startup claim can certify a restored session.
+pub(super) fn observe_session(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    session::on_session_inspected(
+        |inspected, cx| {
+            let owner = cx.global_mut::<Owner>();
+            if let Ok(documents) = u32::try_from(inspected.documents)
+                && let Some(Err(error)) = owner.updates.record_session_inspected(documents)
+            {
+                eprintln!("Cannot record update session inspection: {error}");
+                owner.notice = Some(Notice::error("updates.installPreparationFailed"));
+                cx.refresh_windows();
+            }
+        },
+        cx,
+    );
 }
 
 /// Called after a nonempty current tile plan painted successfully. Merely
@@ -406,14 +427,13 @@ fn begin_install(cx: &mut App) {
     // Leave the initiating viewer's update before reading every window.
     cx.defer(move |cx| {
         let workspace = cx.global::<Workspace>();
-        // Until the workspace can checkpoint and restore all open views,
-        // only an empty, fully settled workspace can be restarted.
+        // Check the whole window graph, including background tabs and
+        // provisional transfers. Keep a busy workspace usable on refusal.
         let settled = cx.global::<Settings>().settled()
             && !workspace.presenting
             && workspace.queue.active == 0
             && workspace.queue.items.is_empty()
-            && cx.windows().len() == readers(cx).count()
-            && readers(cx).all(|window| window.read(cx).is_ok_and(|viewer| viewer.can_restart()));
+            && session::can_restart(cx);
         let owner = cx.global_mut::<Owner>();
         let result = settled
             .then_some(())

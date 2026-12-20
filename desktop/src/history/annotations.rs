@@ -640,11 +640,17 @@ impl AnnotationStore {
 
     fn rebase(&self, snapshot: Option<Entity>, live: Option<&Entity>) -> Option<Entity> {
         let Some(snapshot) = snapshot else {
-            // Undo of a creation a save materialized: a persisted deletion, so the next save removes it.
+            // A creation may also be on its way to disk. Keep its inverse
+            // until the writer can bind the newly created object. Otherwise
+            // Undo in a linked view loses both the binding and the deletion.
             return live
                 .filter(|live| {
                     !live.deleted
-                        && (live.persisted_revision >= 0 || live.identity.pdf_ref.is_some())
+                        && (live.persisted_revision >= 0
+                            || live.identity.pdf_ref.is_some()
+                            || self.frontiers.values().any(|saved| {
+                                saved.get(live.id()).is_some_and(|entry| !entry.deleted)
+                            }))
                 })
                 .map(|live| Entity {
                     deleted: true,
@@ -731,6 +737,11 @@ impl AnnotationStore {
         self.frontiers.insert(self.next_frontier, saved);
         self.next_frontier += 1;
         frontier
+    }
+
+    /// The writer refused this save before it produced any working bytes.
+    pub fn abandon(&mut self, frontier: Frontier) {
+        self.frontiers.remove(&frontier.key);
     }
 
     /// Marks exactly the frontier's revisions persisted and binds the reported objects. With

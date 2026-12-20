@@ -19,6 +19,7 @@ pub const LABELS: &[&str] = &[
     "settings.uiScale",
     "settings.defaultZoom",
     "settings.defaultScrollMode",
+    "settings.rememberDocumentView",
     "common.close",
 ];
 const SCALES: &[(&str, &str, f32)] = &[
@@ -36,6 +37,8 @@ pub struct Preferences {
     pub dark: bool,
     pub continuous: bool,
     pub zoom: usize,
+    /// `rememberDocumentView`: a normal open starts where the reader left the same bytes (M14).
+    pub remember_view: bool,
     scale: usize,
 }
 
@@ -53,6 +56,7 @@ impl Preferences {
                 .iter()
                 .position(|&id| data["defaultZoomPreset"] == id)
                 .unwrap_or(0),
+            remember_view: data["rememberDocumentView"] == true,
             scale: SCALES
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
@@ -79,6 +83,7 @@ impl Preferences {
             },
             4 if self.continuous => "settings.scrollContinuous",
             4 => "settings.scrollPageByPage",
+            5 => return if self.remember_view { "✓" } else { "—" },
             _ => return "",
         };
         self.strings.text(key)
@@ -91,6 +96,7 @@ impl Preferences {
             2 => self.scale = next(self.scale, delta, SCALES.len()),
             3 => self.zoom = next(self.zoom, delta, ZOOMS.len()),
             4 => self.continuous = !self.continuous,
+            5 => self.remember_view = !self.remember_view,
             _ => {}
         }
     }
@@ -117,6 +123,7 @@ impl Preferences {
             2 => data["uiScale"] = SCALES[self.scale].0.into(),
             3 => data["defaultZoomPreset"] = ZOOMS[self.zoom].into(),
             4 => data["defaultContinuousScroll"] = self.continuous.into(),
+            5 => data["rememberDocumentView"] = self.remember_view.into(),
             _ => {}
         }
     }

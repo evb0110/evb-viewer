@@ -49,8 +49,7 @@ pub struct Session {
     // The pilot admits one FreeText command. Never send its PDF once per tile.
     appearance: Option<Intern>,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
-    /// Absent once a caller has taken the stream to wait on it elsewhere.
-    replies: Option<mpsc::Receiver<(u64, Result<Reply, Error>)>>,
+    replies: mpsc::Receiver<(u64, Result<Reply, Error>)>,
 }
 
 enum Intern {
@@ -71,7 +70,7 @@ impl Session {
             generation: 0,
             appearance: None,
             sender,
-            replies: Some(replies),
+            replies,
         };
         session.start()?;
         Ok(session)
@@ -217,18 +216,11 @@ impl Session {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let (epoch, reply) = self.replies.as_ref()?.recv_timeout(left).ok()?;
+            let (epoch, reply) = self.replies.recv_timeout(left).ok()?;
             if let Some(reply) = self.accept(epoch, reply) {
                 return Some(reply);
             }
         }
-    }
-
-    /// Hands the raw reply stream to a caller that waits on it off the UI
-    /// thread and passes each reply back through `accept`. `next` returns
-    /// nothing afterwards.
-    pub fn take_replies(&mut self) -> Option<mpsc::Receiver<(u64, Result<Reply, Error>)>> {
-        self.replies.take()
     }
 
     /// Filters one raw reply: `None` when the session no longer wants it.
@@ -347,7 +339,7 @@ mod tests {
             generation: 5,
             appearance: Some(Intern::Pending("note".into())),
             sender,
-            replies: Some(replies),
+            replies,
         }
     }
 

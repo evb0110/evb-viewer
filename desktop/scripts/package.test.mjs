@@ -156,6 +156,11 @@ test('staging never replaces an existing directory, file or link', (t) => {
 });
 
 test('Linux checks the newest glibc import of the entire payload numerically', () => {
+    const staticEngine = 'No version information found in this file.';
+    const viewer = '  0x0010: Name: GLIBC_2.35  Flags: none  Version: 5';
+    assert.equal(linuxFloor(viewer + '\n' + staticEngine, false), '2.35');
+    assert.throws(() => linuxFloor(staticEngine, false));
+    assert.throws(() => linuxFloor(viewer + '\n  0x0020: Name: GLIBC_2.36  Flags: none  Version: 6', false));
     assert.equal(linuxFloor('GLIBC_2.9 GLIBC_2.2.5 GLIBC_2.35 GLIBC_PRIVATE', false), '2.35');
     assert.equal(linuxFloor('GLIBC_2.2.5', false), '2.2.5');
     assert.equal(linuxFloor('GLIBC_2.43', true), '2.43');

@@ -160,6 +160,25 @@ impl DocumentHistory {
         Ok(())
     }
 
+    /// Takes drafts recovered after a crash: each entity as it was, and for a recovered deletion of a saved
+    /// annotation the saved form it removes, so the document reads changed exactly where it was.
+    pub fn recover(&mut self, entities: Vec<Entity>) {
+        for entity in entities
+            .iter()
+            .filter(|entity| entity.deleted && entity.persisted_revision >= 0)
+        {
+            let saved = Entity {
+                deleted: false,
+                revision: entity.persisted_revision,
+                ..entity.clone()
+            };
+            self.annotations.import(saved, false);
+        }
+        for entity in entities {
+            self.annotations.import(entity, true);
+        }
+    }
+
     /// S1: freezes the edits this Save writes against the byte revision `revision` names. Later edits
     /// get later revisions and stay dirty.
     pub fn begin_save(&mut self, revision: Option<String>) -> PendingSave {
@@ -182,7 +201,10 @@ impl DocumentHistory {
                 self.annotations
                     .mark_persisted(&save.frontier, bindings, token.as_deref(), true)
             }
-            Settled::Unwritten => Ok(()),
+            Settled::Unwritten => {
+                self.annotations.abandon(save.frontier);
+                Ok(())
+            }
         }
     }
 }

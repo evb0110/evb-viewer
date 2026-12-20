@@ -40,7 +40,7 @@ pub struct PageSizes {
     pub pages: Vec<PageSize>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Error {
     pub code: String,
     pub message: String,
@@ -74,16 +74,44 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     page_sizes(run(&[pdf], &scratch, job)?.report)
 }
 
-/// The printed page-label ranges of one PDF (`readCatalog`), as reported.
-pub fn read_page_labels(pdf: &Path) -> Result<Value, Error> {
+/// The PDF catalog is optional. Failure to resolve an opening destination
+/// must not make an otherwise readable document fail to open.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfCatalog {
+    opening_page_index: Option<u32>,
+    /// The `/PageLabels` ranges (A15, M15), unless they could not be read.
+    #[serde(default)]
+    page_labels: Option<Value>,
+}
+
+impl PdfCatalog {
+    /// The printed labels of a `count`-page document; ordinals when the
+    /// catalog has none or could not read them (`pageLabelsError`).
+    pub fn page_labels(&self, count: usize) -> crate::page_labels::PageLabels {
+        self.page_labels
+            .clone()
+            .map(|ranges| crate::page_labels::PageLabels::from_report(ranges, count))
+            .unwrap_or_default()
+    }
+
+    pub fn opening_page(&self, count: usize) -> Option<usize> {
+        let index = self.opening_page_index? as usize;
+        (index < count).then(|| index + 1)
+    }
+}
+
+pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
+    #[derive(Deserialize)]
+    struct Report {
+        data: PdfCatalog,
+    }
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readCatalog" } });
-    let mut report = run(&[pdf], &scratch, job)?.report;
-    let catalog = &mut report["data"];
-    match catalog.get("pageLabelsError") {
-        Some(error) => Err(Error::new("page-labels", error)),
-        None => Ok(catalog["pageLabels"].take()),
-    }
+    let report = run(&[pdf], &scratch, job)?.report;
+    serde_json::from_value::<Report>(report)
+        .map(|report| report.data)
+        .map_err(|error| Error::new("protocol", error))
 }
 
 /// The same length/mtime pair the view engine uses to fence its open handle.
@@ -416,7 +444,7 @@ pub enum Request {
 }
 
 /// A checked reply from a view process.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Reply {
     Opened,
     Interned(String),
@@ -439,7 +467,7 @@ pub enum Reply {
 }
 
 /// Straight RGBA rows of one rendered tile.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tile {
     pub generation: u64,
     pub width: u32,
@@ -449,7 +477,7 @@ pub struct Tile {
     pub pixels: Vec<u8>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DjvuPageSize {
     pub width: u32,
@@ -457,7 +485,7 @@ pub struct DjvuPageSize {
     pub dpi: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DjvuDocument {
     /// Counts the DjVu documents this process opened.
@@ -479,7 +507,7 @@ pub struct DjvuCounters {
 }
 
 /// Straight RGBA rows of one DjVu rectangle, `4 × width` bytes per row.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DjvuTile {
     pub generation: u64,
     pub rect: [u32; 4],
@@ -842,6 +870,27 @@ mod tests {
         r#"{"pageNumber":4,"xPoints":0.0,"yPoints":0.0,"widthPoints":672.0,"heightPoints":1008.0,"rotation":0,"userUnit":1.0}]}}}}"#,
         "\n",
     );
+
+    #[test]
+    fn opening_destination_uses_the_admitted_page_count_and_ignores_other_catalog_errors() {
+        let catalog = serde_json::from_value::<PdfCatalog>(
+            json!({"openingPageIndex": 4, "pageLabelsError": "unreadable"}),
+        )
+        .unwrap();
+        assert_eq!(catalog.opening_page(5), Some(5));
+        assert_eq!(catalog.opening_page(4), None);
+        for value in [
+            json!({"openingPageIndex": null}),
+            json!({"openingPageIndexError": "invalid"}),
+        ] {
+            assert!(
+                serde_json::from_value::<PdfCatalog>(value)
+                    .unwrap()
+                    .opening_page(12)
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn reads_the_engine_page_size_reply() {

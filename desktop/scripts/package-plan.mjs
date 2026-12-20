@@ -7,6 +7,7 @@ import path from 'node:path';
 import * as v from 'valibot';
 import { stringify } from 'yaml';
 import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { compareNumericVersions, extractRequiredGlibcVersions } from '../../scripts/release/assert-linux-glibc-baseline.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const buildInfo = v.strictObject({
@@ -133,19 +134,15 @@ export function verifyBuild(plan, binary, raw) {
     return info;
 }
 
-export function linuxFloor(symbols, preview) {
-    const versions = [...symbols.matchAll(/\bGLIBC_(\d+)\.(\d+)(?:\.(\d+))?\b/gu)]
-        .map((match) => match.slice(1).map((part) => Number(part ?? 0)))
-        .sort(([a, b, c], [x, y, z]) => a - x || b - y || c - z);
-    const newest = versions.at(-1);
+export function linuxFloor(versionInfo, preview) {
+    const newest = extractRequiredGlibcVersions(versionInfo).at(-1);
     if (!newest) {
         throw new Error('No glibc symbol versions in the Linux binaries');
     }
-    const [major, minor, patch] = newest;
-    if (!preview && (major > 2 || (major === 2 && (minor > 35 || (minor === 35 && patch > 0))))) {
+    if (!preview && compareNumericVersions(newest, '2.35') > 0) {
         throw new Error('The native deb requires a glibc newer than 2.35');
     }
-    return (patch ? newest : newest.slice(0, 2)).join('.');
+    return newest;
 }
 
 // The selector and Electron both need the legacy path and SHA-512 as well

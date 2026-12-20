@@ -6,9 +6,8 @@
 //! `--view-check FILE LOG` runs the view-session checks without a window.
 //! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
-//! viewport. M15 adds `[--thumbnails] [--memory-mib MIB]`: the thumbnail
-//! rail until the workspace sidebar mounts it, and the section 5.5 tier of a
-//! host with that much memory (also `EVB_MEMORY_MIB`). M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
+//! viewport. M15 adds `[--memory-mib MIB]`: the section 5.5 tier of a host
+//! with that much memory (also `EVB_MEMORY_MIB`). M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
 //! without a window.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
@@ -17,6 +16,8 @@
 //! file activations before opening the workspace and uses the M12 store's
 //! witnesses to track which revision the user granted. M13: `history` is the
 //! document's semantic history and Save frontier. Save publishes through the store.
+//! M14: `workspace` owns windows, panes, tabs, tab transfer, linked views, recent
+//! files and reading positions, crash checkpoints, and the start-up claim and restore.
 //! M26: `--version` and `--build-info` inspect the compiled package before
 //! opening a profile, launching a helper or starting the window system.
 //! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
@@ -52,14 +53,13 @@ mod roundtrip;
 pub mod selection;
 mod session;
 mod shell;
-// Save calls the store; reopening and recovery (M14) call the rest. Tests use all of it.
-#[cfg_attr(not(test), allow(dead_code))]
 mod store;
 mod text_layout;
 mod tiles;
 mod view_check;
 mod viewport;
 mod viewport_djvu;
+mod workspace;
 
 use evb_desktop::version;
 use std::path::PathBuf;
@@ -160,7 +160,6 @@ fn main() {
         script: Vec::new(),
         pause: std::time::Duration::ZERO,
         edits: None,
-        thumbnails: false,
         // Lanes that cannot pass arguments (the pilot) set the tier this way.
         memory: std::env::var("EVB_MEMORY_MIB")
             .ok()
@@ -176,7 +175,6 @@ fn main() {
         match arg.to_str() {
             Some("--log") => options.log = value().map(PathBuf::from),
             Some("--edits") => options.edits = value().map(PathBuf::from),
-            Some("--thumbnails") => options.thumbnails = true,
             Some("--memory-mib") => {
                 options.memory = value()
                     .and_then(|v| v.parse::<u64>().ok())
