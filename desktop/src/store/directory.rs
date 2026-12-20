@@ -40,10 +40,18 @@ pub enum Source<'a> {
     /// Written by the caller into the created file.
     Writer(&'a mut dyn FnMut(&mut File) -> io::Result<()>),
     /// A file the caller wrote on the store's volume and gives up.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     Move(&'a Path),
 }
 
 pub enum DraftsAfter {
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     Keep,
     Clear,
     Replace(Value),
@@ -60,6 +68,10 @@ pub enum Change<'a> {
         destination: Option<String>,
     },
     /// What the caller appended to the current file in place after `own_current_file`.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     Extend {
         ocr_applied: bool,
     },
@@ -163,6 +175,10 @@ pub struct State {
 }
 
 pub enum Name<'a> {
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     Ext(&'a str),
     /// The file name the document is created under; its extension, or `bin`, names the revision files.
     File(&'a str),
@@ -172,6 +188,10 @@ pub enum Init<'a> {
     /// A document opened from a file: its bytes stay there until an edit needs a copy. The destination is
     /// kept with its folder resolved (`fsio::resolve_destination`); read it back from `state().destination`.
     Destination(&'a Path),
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     Source {
         source: Source<'a>,
         imported: bool,
@@ -464,6 +484,10 @@ impl DocumentDirectory {
     }
 
     /// The store path the next revision's file will have, for a caller that prepares it itself.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     pub fn next_revision_path(&self) -> PathBuf {
         self.path(&format!("r{}.{}", self.manifest.next, self.manifest.ext))
     }
@@ -770,6 +794,10 @@ impl DocumentDirectory {
     }
 
     /// Gives the document bytes of its own, copying the destination in when it has none.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     pub fn materialize(&mut self, as_it_is: bool) -> Result<Option<Revision>, StoreError> {
         self.admit()?;
         self.ensure_current(as_it_is)
@@ -777,6 +805,10 @@ impl DocumentDirectory {
 
     /// Makes the current revision's file hold exactly its bytes, for a caller that appends in place and
     /// commits with `Change::Extend`. Revisions that name more of the file move to a copy of it.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     pub fn own_current_file(&mut self) -> Result<Option<Revision>, StoreError> {
         self.admit()?;
         let Some(current) = self.manifest.current.clone() else {
@@ -1424,6 +1456,10 @@ impl DocumentDirectory {
     }
 
     /// Moves `moved`, revisions in one file, to a copy of it cut to the most they name.
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
+    )]
     fn move_to_copy(&mut self, moved: Vec<Revision>) -> Result<(), StoreError> {
         let manifest = self.manifest.clone();
         let name = format!("r{}.{}", manifest.next, manifest.ext);
