@@ -1380,7 +1380,7 @@ jobs:
           EVB_BROWSER_INTEGRATION_SHARD: ${{ matrix.shard }}
         run: |
           if [ "${EVB_CONSUME_WASM_TRANSFER:-0}" = "1" ]; then
-            node scripts/ensure-wasm-artifacts.mjs --browser-only
+            node scripts/ensure-wasm-artifacts.mjs
           fi
           exec node scripts/run-browser-integration.mjs --mode=esbuild --shard-count="${{ matrix.shardCount }}" --maxWorkers="${{ matrix.maxWorkers }}" \
             --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
@@ -1481,7 +1481,7 @@ jobs:
         # acceptance cases run with their installed engines in CI Nightly.
         run: |
           if [ "${EVB_CONSUME_WASM_TRANSFER:-0}" = "1" ]; then
-            node scripts/ensure-wasm-artifacts.mjs --browser-only
+            node scripts/ensure-wasm-artifacts.mjs
           fi
           exec node scripts/run-browser-integration.mjs --mode=nuxt --shard-count="${{ matrix.shardCount }}" --maxWorkers="${{ matrix.maxWorkers }}" \
             --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'

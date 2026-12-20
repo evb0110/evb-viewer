@@ -10,7 +10,6 @@
 
 use super::*;
 use serde::Serialize;
-use ts_rs::TS;
 
 const INSPECT_PDF_OPTIMIZE_FORMAT: &str = "evb-pdf-inspect-optimize";
 /// Pages walked and classified before the report is marked partial.
@@ -20,7 +19,8 @@ const MAX_INSPECT_CONTENT_BYTES: usize = 256 * 1024 * 1024;
 /// Streams inventoried before the byte breakdown is marked partial.
 const MAX_INSPECT_STREAMS: usize = 500_000;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum OptimizePreset {
     Lossless,

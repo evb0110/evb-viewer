@@ -119,6 +119,7 @@ const terms = {
     'Apache-2.0': /END OF TERMS AND CONDITIONS/iu,
     'BSD-2-Clause': /redistribution and use in source and binary forms/iu,
     'BSD-3-Clause': /redistribution and use in source and binary forms/iu,
+    'BSL-1.0': /Boost Software License - Version 1\.0.*DEALINGS IN THE SOFTWARE\./iu,
     ISC: /permission to use, copy, modify, and\/or distribute/iu,
     'Unicode-3.0': /UNICODE LICENSE V3/iu,
     'MPL-2.0': /Mozilla Public License Version 2\.0[\s\S]+Exhibit B -/u,
@@ -167,6 +168,14 @@ function crateNotices(pkg, packages, register) {
                 throw new Error('No MPL text for dwrote');
             }
             text = read(path.dirname(mpl.manifest_path), 'LICENSE.txt');
+        } else if (pkg.name === 'clipboard-win' && id === 'BSL-1.0') {
+            // clipboard-win declares Boost but ships no LICENSE. Its error-code
+            // dependency distributes the full, unmodified Boost Software License.
+            const boost = [...packages.values()].find((p) => p.name === 'error-code' && p.license === id);
+            if (!boost) {
+                throw new Error('No Boost license text for clipboard-win');
+            }
+            text = read(path.dirname(boost.manifest_path), 'LICENSE');
         } else if (pkg.name === 'ring' && id === 'ISC') {
             text = read(dir, 'LICENSE-other-bits');
         } else {

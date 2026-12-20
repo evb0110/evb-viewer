@@ -55,7 +55,7 @@ pub fn displaced_path(destination: &Path) -> PathBuf {
 }
 
 /// `buildOutputFileNameWithSuffix`: `stem<suffix>.ext` within the file-name byte limit.
-fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<String> {
+pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<String> {
     let extension = match file_name.rfind('.') {
         Some(dot) if dot > 0 && file_name != ".." => &file_name[dot..],
         _ => "",

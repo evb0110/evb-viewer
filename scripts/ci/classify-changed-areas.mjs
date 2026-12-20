@@ -1785,7 +1785,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
     }
     if (sortedBrowserSpecs.length > 0) {
         const specArgs = sortedBrowserSpecs.map((spec) => `'${spec.replaceAll("'", "'\\''")}'`).join(' ');
-        commands.push(`node scripts/ensure-wasm-artifacts.mjs --browser-only && node scripts/run-browser-integration.mjs ${specArgs}`);
+        commands.push(`node scripts/ensure-wasm-artifacts.mjs && node scripts/run-browser-integration.mjs ${specArgs}`);
     }
     for (const laneName of sortedElectronLanes) {
         commands.push(`bash scripts/test-electron-e2e-headless.sh --no-build ${laneName}`);

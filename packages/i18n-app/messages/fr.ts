@@ -1384,6 +1384,12 @@ export default {
         systemDialogHint:
             'L’imprimante, le format de papier, les copies, le recto verso, les marges et la destination se règlent dans la boîte de dialogue du système.',
         preparing: 'Préparation de l’impression...',
+        waitingForSystem: 'En attente du service d’impression…',
+        submitted: 'Tâche d’impression envoyée.',
+        unconfirmed: 'Le service d’impression n’a pas confirmé la réception de la tâche. Vérifiez la file d’attente avant de réessayer.',
+        cancelled: 'Impression annulée.',
+        noService: 'Aucune boîte de dialogue d’impression ni imprimante disponible.',
+        denied: 'Accès au service d’impression refusé.',
         fileNamePage: 'page {page}',
         fileNamePages: 'pages {pages}',
         fileNamePageSelection: 'pages {count}-sélectionnées_{first}-à-{last}_id-{fingerprint}',

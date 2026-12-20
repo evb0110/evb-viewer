@@ -58,6 +58,14 @@ test('desktop notices are reproducible, complete and checked byte for byte', (t)
             assert.ok(references.has(ref[1]), name);
         }
     }
+    for (const crate of ['clipboard-win', 'error-code']) {
+        assert.ok(
+            entries.some(([, name, , license]) => name === crate && license === 'BSL-1.0'),
+            crate,
+        );
+    }
+    assert.ok(text.includes('Boost Software License - Version 1.0'));
+    assert.ok(text.includes('DEALINGS IN THE SOFTWARE.'));
     if (entries.some(([, name]) => name === 'aws-lc-sys')) {
         assert.match(text, /aws-lc-rs [^ ]+ \| ISC AND Apache-2\.0 \|/u);
         assert.match(text, /aws-lc-sys [^ ]+ \| ISC AND Apache-2\.0 AND MIT AND BSD-3-Clause \|/u);
