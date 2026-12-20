@@ -161,7 +161,7 @@ describe('external open delivery across windows', () => {
         const mainWindow = Promise.withResolvers<ReturnType<typeof createWindow>>();
         await runInitSequence({
             app: app as unknown as App,
-            aboutIconPath: '',
+            appIconPath: '',
             allowMultipleAutomationSessions: false,
             allowOpenPaths: noop,
             attachHostEnvironmentToWindow: noop,
@@ -173,7 +173,6 @@ describe('external open delivery across windows', () => {
                 return main.window;
             },
             devDockBadgeText: '',
-            devDockIconPath: '',
             externalOpenManager,
             focusMainWindow: noop,
             getMainWindow: getRegisteredMainWindow,

@@ -29,6 +29,8 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         "ph:arrow-u-up-right" => include_bytes!("../../assets/phosphor/arrow-u-up-right.svg"),
         "ph:highlighter" => include_bytes!("../../assets/phosphor/highlighter.svg"),
         "ph:trash" => include_bytes!("../../assets/phosphor/trash.svg"),
+        "ph:chat" => include_bytes!("../../assets/phosphor/chat.svg"),
+        "ph:file" => include_bytes!("../../assets/phosphor/file.svg"),
         "ph:rectangle" => include_bytes!("../../assets/phosphor/rectangle.svg"),
         "ph:circle" => include_bytes!("../../assets/phosphor/circle.svg"),
         "ph:line-segment" => include_bytes!("../../assets/phosphor/line-segment.svg"),

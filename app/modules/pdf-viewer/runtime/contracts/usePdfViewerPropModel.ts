@@ -1,5 +1,12 @@
 import type { IAnnotationSettings, TAnnotationTool } from '@app/types/annotations';
-import { DETACHED_ZOOM_ACCESS, getZoomMode, type TFitMode, type TPdfViewRotation, type TPdfViewMode } from '@contracts/shared';
+import {
+    DETACHED_ZOOM_ACCESS,
+    getZoomMode,
+    type TFitMode,
+    type TPenPressureResponse,
+    type TPdfViewRotation,
+    type TPdfViewMode,
+} from '@contracts/shared';
 import { parseDocumentRef } from '@contracts/documentRef';
 import type { IPdfPageMatches } from '@app/types/pdfUi';
 import type { IPdfViewerProps } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
@@ -51,5 +58,7 @@ export const usePdfViewerPropModel = (props: Readonly<IPdfViewerProps>) => {
         continuousScroll,
         isActive: computed(() => props.isActive ?? true),
         authorName: computed(() => props.authorName),
+        penTabletMode: computed(() => props.penTabletMode ?? false),
+        penPressure: computed<TPenPressureResponse>(() => props.penPressure ?? 'normal'),
     };
 };

@@ -14,6 +14,7 @@ export const useViewAnnotationTool = (deps: {
     showSidebar: Ref<boolean>;
     sidebarTab: Ref<TDocumentSidebarTab>;
     annotationKeepActive: Readonly<Ref<boolean>>;
+    keepEveryToolActive?: Readonly<Ref<boolean>>;
     isMutationLocked?: Readonly<Ref<boolean>>;
     closeAnnotationContextMenu: () => void;
 }) => {
@@ -68,7 +69,7 @@ export const useViewAnnotationTool = (deps: {
     }
 
     function handleAnnotationToolAutoReset() {
-        if (deps.annotationKeepActive.value && annotationTool.value !== 'note') {
+        if (deps.keepEveryToolActive?.value || (deps.annotationKeepActive.value && annotationTool.value !== 'note')) {
             return;
         }
         annotationTool.value = 'select';

@@ -9,6 +9,15 @@ describe('settings-sanitizer', () => {
         expect(sanitizeSettings({})).not.toHaveProperty('updateChannel');
     });
 
+    it('keeps pen tablet settings only when they are valid', () => {
+        expect(sanitizeSettings({ penTabletMode: true, penPressure: 'strong' })).toMatchObject({
+            penTabletMode: true,
+            penPressure: 'strong',
+        });
+        expect(sanitizeSettings({ penTabletMode: 'yes', penPressure: 'max' })).not.toHaveProperty('penTabletMode');
+        expect(sanitizeSettings({ penPressure: 'max' })).not.toHaveProperty('penPressure');
+    });
+
     it('requires a finite settings version', () => {
         expect(sanitizeSettings({ version: Number.POSITIVE_INFINITY }).version).toBe(DEFAULT_SETTINGS.version);
         expect(sanitizeSettings({ version: Number.NaN }).version).toBe(DEFAULT_SETTINGS.version);

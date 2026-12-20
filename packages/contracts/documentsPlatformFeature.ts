@@ -679,6 +679,8 @@ export const DOCUMENT_MENU_PLATFORM_FEATURE = definePlatformFeature({
         onMenuNavigateBack: defineEvent('onMenuNavigateBack', noPayload),
         onMenuNavigateForward: defineEvent('onMenuNavigateForward', noPayload),
         onMenuToggleAssistant: defineEvent('onMenuToggleAssistant', noPayload),
+        onMenuToggleMaximizePane: defineEvent('onMenuToggleMaximizePane', noPayload),
+        onMenuTogglePenTabletMode: defineEvent('onMenuTogglePenTabletMode', noPayload),
         onMenuFind: defineEvent('onMenuFind', noPayload),
         onMenuUndo: defineEvent('onMenuUndo', noPayload),
         onMenuRedo: defineEvent('onMenuRedo', noPayload),

@@ -1,4 +1,5 @@
 import type { TPageIndex } from '@contracts/pageNumbers';
+import type { TPenPressureResponse } from '@contracts/shared';
 import { createEpochMs } from '@contracts/timestamps';
 
 import type { IAnnotationSettings, IShapeAnnotation, IShapePoint, TDrawableShapeType } from '@app/types/annotations';
@@ -11,6 +12,18 @@ import { getShapeStrokePointSets } from '@app/modules/pdf-viewer/engine/pdf-shap
 import { createBrowserSafeId } from '@app/utils/browserSafe';
 
 const MIN_DRAWN_SHAPE_SIZE = 0.005;
+
+/**
+ * How far mean pen pressure moves an Ink stroke's width from its preset:
+ * the width is `preset * (1 + gain * (pressure - 0.5))`, so neutral pressure
+ * keeps the preset whatever the response.
+ */
+export const PEN_PRESSURE_GAIN = {
+    off: 0,
+    normal: 1,
+    strong: 2,
+} as const satisfies Readonly<Record<TPenPressureResponse, number>>;
+const MIN_PRESSURE_WIDTH_FACTOR = 0.25;
 
 export interface IBuildShapeAnnotationOptions extends IShapeAnnotationConstructionOptions {
     pageIndex: TPageIndex;
@@ -491,7 +504,7 @@ function updateOutlineShapeForPoint(shape: IShapeAnnotation, drawOrigin: IShapeP
     };
 }
 
-function beginInkDrawing(initial: IShapeAnnotation, rawOrigin: IShapeDrawingOrigin): IShapeDrawing {
+function beginInkDrawing(initial: IShapeAnnotation, rawOrigin: IShapeDrawingOrigin, pressureGain: number): IShapeDrawing {
     // `createDrawingShape` starts the stroke with the single point (x, y).
     const buffer: IInkStrokeBuffer = {
         strokes: getShapeStrokePointSets(initial).map((points) => [...points]),
@@ -507,6 +520,7 @@ function beginInkDrawing(initial: IShapeAnnotation, rawOrigin: IShapeDrawingOrig
     // A PDF Ink annotation has one border width. Track mean contact
     // pressure so preview and persisted geometry use exactly the same
     // width; neutral pressure (0.5) and non-pen strokes keep the preset.
+    // `pressureGain` 0 ignores pressure.
     let pressureSum = 0;
     let pressureCount = 0;
     return {
@@ -532,7 +546,9 @@ function beginInkDrawing(initial: IShapeAnnotation, rawOrigin: IShapeDrawingOrig
             const rect = toShapeRect(buffer.bounds, 0.0001);
             return {
                 ...initial,
-                strokeWidth: pressureCount ? initial.strokeWidth * (0.5 + pressureSum / pressureCount) : initial.strokeWidth,
+                strokeWidth: pressureCount
+                    ? initial.strokeWidth * Math.max(MIN_PRESSURE_WIDTH_FACTOR, 1 + pressureGain * (pressureSum / pressureCount - 0.5))
+                    : initial.strokeWidth,
                 x: rect.minX,
                 y: rect.minY,
                 width: rect.maxX - rect.minX,
@@ -550,6 +566,7 @@ export function beginShapeDrawing(
     rawX: number,
     rawY: number,
     settings: IAnnotationSettings,
+    pressure: TPenPressureResponse = 'normal',
 ): IShapeDrawing {
     const initial = createDrawingShape(pageIndex, tool, rawX, rawY, settings);
     const rawOrigin = {
@@ -557,7 +574,7 @@ export function beginShapeDrawing(
         y: rawY,
     };
     if (initial.type === 'polyline') {
-        return beginInkDrawing(initial, rawOrigin);
+        return beginInkDrawing(initial, rawOrigin, PEN_PRESSURE_GAIN[pressure]);
     }
     const drawOrigin = normalizeGeometryPoint(rawOrigin);
     let current = initial;

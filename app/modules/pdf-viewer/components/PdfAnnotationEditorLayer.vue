@@ -13,6 +13,7 @@
         @pointermove="handlePointerMove"
         @pointerup="handlePointerUp"
         @pointercancel="handlePointerCancel"
+        @pointerleave="handlePointerLeave"
         @lostpointercapture="handleLostPointerCapture"
         @click.stop="handleSurfaceClick"
         @contextmenu="handleSurfaceContextMenu"
@@ -57,6 +58,7 @@
             <PdfShapeAnnotation
                 v-for="row in shapeRows"
                 :key="row.entity.identity.id"
+                :class="{ 'is-erasing': erasingIds.has(row.entity.identity.id) }"
                 :entity="row.entity"
                 :original-appearance="row.originalAppearance"
                 :selected="isSelected(row.entity.identity.id)"
@@ -125,6 +127,15 @@
                 @move-start="handleSelectionMoveStart"
             />
         </div>
+        <div
+            v-show="penCursor !== null"
+            ref="penCursorRef"
+            class="pdf-annotation-editor-pen-cursor"
+            :class="{ 'is-eraser': penCursor === 'eraser' }"
+            :style="penCursorStyle"
+            data-pen-cursor
+            aria-hidden="true"
+        />
         <TooltipRoot
             v-if="htmlEntities.notes.length > 0"
             :delay-duration="200"
@@ -194,6 +205,9 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { ensureTouchContextMenuTracking, isTouchContextMenuEvent } from '@app/utils/touchContextMenu';
 import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
 import type { IShapeDrawing } from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import { shapesTouchedByEraser } from '@app/modules/pdf-viewer/tools/annotationEraser';
+import { toPdfScaledCssLength } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
 
 const { pageIndex, equalizePageWidths = false } = defineProps<{
     pageIndex: number;
@@ -257,6 +271,35 @@ let capturedPointerId: number | null = null;
 // The text the current selection drag selected, which canceling it takes back.
 let hasGestureSelectedText = false;
 let capturedClickAnnotationId: AnnotationId | null = null;
+
+// Pen tablet mode. The eraser end of a pen presses button 5; a side button
+// held on the pen presses button 2, which erases while a drawing tool is on.
+const PEN_ERASER_BUTTON = 5;
+const PEN_ERASER_BUTTONS_MASK = 32;
+const PEN_BARREL_BUTTON = 2;
+const ERASER_RADIUS_PX = 8;
+type TPenCursor = 'brush' | 'eraser';
+interface IEraserStroke {
+    pointerId: number;
+    last: IAnnotationEditorPoint;
+}
+let eraserStroke: IEraserStroke | null = null;
+// The shapes the current eraser stroke has touched, faded until it lifts.
+const erasingIds = shallowRef<ReadonlySet<AnnotationId>>(new Set());
+// A side button the tablet driver reports as a right click also opens a
+// context menu; the press that erased owns it.
+let suppressPenContextMenu = false;
+const penCursor = ref<TPenCursor | null>(null);
+const penCursorRef = useTemplateRef<HTMLElement>('penCursorRef');
+const penCursorStyle = computed(() => {
+    const settings = surface.settings.value ?? DEFAULT_ANNOTATION_SETTINGS;
+    return {
+        '--pen-cursor-size':
+            penCursor.value === 'eraser' ? `${ERASER_RADIUS_PX * 2}px` : `max(4px, ${toPdfScaledCssLength(settings.inkThickness)})`,
+        '--pen-cursor-color': settings.inkColor,
+        zIndex: 'var(--app-z-pdf-annotation-editor-layer)',
+    };
+});
 
 const stopPageInteractionWatch = watch(
     [editorReady, () => pageIndex],
@@ -963,7 +1006,7 @@ function handleEntityPointerDown(entity: ITextBoxEntity | INoteEntity, event: Po
     if (event.button !== 0 || isSecondTouch(event) || (editingId.value === entity.identity.id && !allowEditing)) {
         return;
     }
-    if (!allowEditing && createsOverEntity(surface.activeTool.value, entity)) {
+    if (!allowEditing && createsOverEntity(toolForPointer(event), entity, false)) {
         handleSurfacePointerDown(event);
         return;
     }
@@ -1042,26 +1085,140 @@ function handleResizeStart(handle: TAnnotationResizeHandle, event: PointerEvent)
 
 // Matching entities keep their selection/move path, including all shape tools
 // over existing geometry. A different creation kind owns the press instead.
-function createsOverEntity(tool: TAnnotationTool, entity: AnnotationEntity | undefined) {
+function createsOverEntity(tool: TAnnotationTool, entity: AnnotationEntity | undefined, drawsOverShapes: boolean) {
     return (
         (tool === 'note' && entity?.kind !== 'note') ||
         (tool === 'text' && entity?.kind !== 'text-box') ||
-        (isShapeTool(tool) && entity?.kind !== 'shape')
+        (isShapeTool(tool) && (drawsOverShapes || entity?.kind !== 'shape'))
     );
+}
+
+// Pen tablet mode splits the devices: the pen uses the armed tool, even over
+// existing strokes, and the mouse selects and moves annotations as the select
+// tool does, so neither needs a tool change.
+function toolForPointer(event: PointerEvent): TAnnotationTool {
+    const tool = surface.activeTool.value;
+    return surface.penTabletMode.value && event.pointerType === 'mouse' && isPlacementAnnotationTool(tool) ? 'select' : tool;
+}
+
+function isEraserPress(event: PointerEvent) {
+    if (!surface.penTabletMode.value || event.pointerType !== 'pen') {
+        return false;
+    }
+    return (
+        event.button === PEN_ERASER_BUTTON ||
+        (event.buttons & PEN_ERASER_BUTTONS_MASK) !== 0 ||
+        (event.button === PEN_BARREL_BUTTON && isShapeTool(surface.activeTool.value))
+    );
+}
+
+function updatePenCursor(event: PointerEvent, knownLayerRect?: DOMRect) {
+    const kind: TPenCursor | null =
+        !surface.penTabletMode.value || event.pointerType !== 'pen'
+            ? null
+            : eraserStroke || (event.buttons & PEN_ERASER_BUTTONS_MASK) !== 0
+              ? 'eraser'
+              : surface.activeTool.value === 'draw'
+                ? 'brush'
+                : null;
+    penCursor.value = kind;
+    const cursor = penCursorRef.value;
+    const layerRect = kind && cursor ? (knownLayerRect ?? layerRef.value?.getBoundingClientRect()) : undefined;
+    if (cursor && layerRect) {
+        cursor.style.left = `${event.clientX - layerRect.left}px`;
+        cursor.style.top = `${event.clientY - layerRect.top}px`;
+    }
+}
+
+function handlePointerLeave(event: PointerEvent) {
+    // Only the pen's own departure hides its ring: the mouse leaving as the
+    // pen takes over the cursor must not.
+    if (event.pointerType === 'pen' && eraserStroke?.pointerId !== event.pointerId) {
+        penCursor.value = null;
+    }
+}
+
+function eraseAlong(from: IAnnotationEditorPoint, to: IAnnotationEditorPoint, layerRect: DOMRect | undefined) {
+    if (!layerRect || layerRect.width <= 0) {
+        return;
+    }
+    const page = pageDimensions.value;
+    const swapped = viewRotation.value === 90 || viewRotation.value === 270;
+    const pointsPerPixel = (swapped ? page.height : page.width) / layerRect.width;
+    const erasing = erasingIds.value;
+    const touched = shapesTouchedByEraser(
+        pageEntities.value.shapes.filter((shape) => !erasing.has(shape.identity.id)),
+        from,
+        to,
+        ERASER_RADIUS_PX * pointsPerPixel,
+        page,
+    );
+    if (touched.length > 0) {
+        erasingIds.value = new Set([...erasing, ...touched]);
+    }
+}
+
+function beginEraserStroke(event: PointerEvent) {
+    suppressPenContextMenu = true;
+    event.preventDefault();
+    const layerRect = layerRef.value?.getBoundingClientRect();
+    const point = pointFromEvent(event, layerRect);
+    if (!point) {
+        return;
+    }
+    cancelPointerGesture();
+    eraserStroke = {
+        pointerId: event.pointerId,
+        last: point,
+    };
+    surface.beginPointerInteraction(pageIndex);
+    capturePointer(event);
+    updatePenCursor(event, layerRect);
+    eraseAlong(point, point, layerRect);
+}
+
+function extendEraserStroke(stroke: IEraserStroke, event: PointerEvent) {
+    const layerRect = layerRef.value?.getBoundingClientRect();
+    for (const sample of annotationInkSamples(event)) {
+        const point = pointFromEvent(sample, layerRect);
+        if (point) {
+            eraseAlong(stroke.last, point, layerRect);
+            stroke.last = point;
+        }
+    }
+    updatePenCursor(event, layerRect);
+    event.preventDefault();
+}
+
+/** Ends the eraser stroke; lifting the pen deletes what it touched as one undo step. */
+function endEraserStroke(commit: boolean) {
+    const touched = [...erasingIds.value];
+    eraserStroke = null;
+    erasingIds.value = new Set();
+    surface.endPointerInteraction(pageIndex);
+    if (commit) {
+        surface.deleteAnnotations(touched);
+    }
 }
 
 function handleSurfacePointerDown(event: PointerEvent) {
     clearClickSuppression();
+    if (isEraserPress(event)) {
+        beginEraserStroke(event);
+        return;
+    }
+    suppressPenContextMenu = false;
     if (event.button !== 0 || isSecondTouch(event)) {
         return;
     }
     const wasEditingText = editingId.value !== null;
     const acceptedCompletion = editingId.value === null ? null : textBoxRefs.get(editingId.value)?.pendingCompletion;
     focusLayer();
-    const tool = surface.activeTool.value;
+    const tool = toolForPointer(event);
     const id = annotationIdFromEditorEvent(event);
     capturedClickAnnotationId = id;
-    if (id && !createsOverEntity(tool, pageEntities.value.byId.get(id))) {
+    const drawsOverShapes = surface.penTabletMode.value && event.pointerType === 'pen';
+    if (id && !createsOverEntity(tool, pageEntities.value.byId.get(id), drawsOverShapes)) {
         const wasSelected = surface.selectedIds.value.has(id);
         if (!wasSelected || event.shiftKey) {
             surface.select([id], { additive: event.shiftKey });
@@ -1100,7 +1257,7 @@ function handleSurfacePointerDown(event: PointerEvent) {
     }
     surface.beginPointerInteraction(pageIndex);
     creatingTool.value = tool;
-    shapeDrawing = isShapeTool(tool) ? creationTools.beginShape(pageIndex, tool, point) : null;
+    shapeDrawing = isShapeTool(tool) ? creationTools.beginShape(pageIndex, tool, point, surface.penPressure.value) : null;
     if (tool === 'draw' && event.pointerType === 'pen') {
         shapeDrawing?.extend(point.x, point.y, event.pressure);
     }
@@ -1110,6 +1267,13 @@ function handleSurfacePointerDown(event: PointerEvent) {
 }
 
 function handlePointerMove(event: PointerEvent) {
+    if (eraserStroke?.pointerId === event.pointerId) {
+        extendEraserStroke(eraserStroke, event);
+        return;
+    }
+    if (event.pointerType === 'pen') {
+        updatePenCursor(event);
+    }
     const textSelection = pointerGesture.updateTextSelection(event);
     if (textSelection) {
         if (textSelection.hasMoved) {
@@ -1159,6 +1323,11 @@ function markClickSuppressed() {
 }
 
 async function handlePointerUp(event: PointerEvent) {
+    if (eraserStroke?.pointerId === event.pointerId) {
+        releasePointer(event);
+        endEraserStroke(true);
+        return;
+    }
     const textSelection = pointerGesture.finishTextSelection(event);
     if (textSelection) {
         if (textSelection.hasMoved) {
@@ -1306,6 +1475,11 @@ function handleLostPointerCapture(event: PointerEvent) {
 }
 
 function handlePointerCancel(event: PointerEvent) {
+    if (eraserStroke?.pointerId === event.pointerId) {
+        releasePointer(event);
+        endEraserStroke(false);
+        return;
+    }
     if (pointerGesture.finishTextSelection(event)) {
         hasGestureSelectedText = false;
         releasePointer(event);
@@ -1318,6 +1492,10 @@ function handlePointerCancel(event: PointerEvent) {
 }
 
 function cancelPointerGesture() {
+    if (eraserStroke) {
+        eraserStroke = null;
+        erasingIds.value = new Set();
+    }
     if (capturedPointerId !== null && layerRef.value?.hasPointerCapture?.(capturedPointerId)) {
         layerRef.value.releasePointerCapture(capturedPointerId);
     }
@@ -1356,6 +1534,11 @@ function handleSurfaceClick(event: MouseEvent) {
 }
 
 function handleSurfaceContextMenu(event: MouseEvent) {
+    if (suppressPenContextMenu) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+    }
     ensureTouchContextMenuTracking();
     if (isTouchContextMenuEvent(event)) {
         return;

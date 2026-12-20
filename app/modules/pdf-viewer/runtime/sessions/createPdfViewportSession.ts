@@ -1500,9 +1500,17 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         if (!track || track === container) {
             return false;
         }
-        const startWidth = container.clientWidth;
+        const measuredWidth = container.clientWidth;
         const startHeight = container.clientHeight;
-        if (startWidth <= 0 || startHeight <= 0) {
+        // The sidebar wrapper takes its width one render before its slide
+        // raises isResizing, so the viewport can already be narrower or wider
+        // here. The pages still sit where the last observed width centred
+        // them; the preview starts from that width and re-centres at once.
+        const startWidth =
+            observedViewportSize !== null && observedViewportSize.width > 0 && observedViewportSize.height === startHeight
+                ? observedViewportSize.width
+                : measuredWidth;
+        if (measuredWidth <= 0 || startWidth <= 0 || startHeight <= 0) {
             return false;
         }
         const spreadColumns: 1 | 2 = options.viewMode.value === 'single' ? 1 : 2;
@@ -1515,7 +1523,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return false;
         }
         const alreadyResized =
-            observedViewportSize !== null && (observedViewportSize.width !== startWidth || observedViewportSize.height !== startHeight);
+            observedViewportSize !== null && (observedViewportSize.width !== measuredWidth || observedViewportSize.height !== startHeight);
         const anchor =
             (!alreadyResized ? singlePageScroll.captureRelayoutAnchor() : null) ?? toRaw(viewportAuthority.committedAnchor.value);
         if (!anchor) {
@@ -1549,6 +1557,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         track.style.minWidth = `${String(startWidth)}px`;
         track.style.transformOrigin = `${String(startWidth / 2)}px ${String(originY)}px`;
         track.style.willChange = 'transform';
+        if (measuredWidth !== startWidth) {
+            updateResizePreview(container);
+        }
         return true;
     }
 

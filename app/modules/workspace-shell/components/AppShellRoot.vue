@@ -151,6 +151,7 @@
                 :document-sessions-by-tab-id="documentSessionsByTabId"
                 :zen-mode="isFullscreen"
                 :zen-active-tab-id="activeTabId"
+                :maximized-pane-id="maximizedPaneId"
                 :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                 @activate-pane="activatePane"
                 @activate-tab="activateTab"
@@ -282,6 +283,8 @@ const AgentAssistantPanel = defineAsyncComponent(() =>
 <script setup lang="ts">
 import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { useFailureToast } from '@app/composables/useFailureToast';
+import { usePenTabletMode } from '@app/composables/usePenTabletMode';
+import { useMaximizedPane } from '@app/modules/workspace-shell/composables/useMaximizedPane';
 import { onDocumentNotice, onPdfSaved, type TDocumentNotice } from '@app/utils/managedDocuments';
 import { assertNever } from '@contracts/assertNever';
 import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
@@ -393,6 +396,8 @@ const {
     moveTabToPane,
 } = editorPanesManager;
 ensureAtLeastOneTab();
+const { maximizedPaneId, canMaximizePane, toggleMaximizedPane } = useMaximizedPane({ panes, activePaneId });
+const penTabletMode = usePenTabletMode();
 const { t } = useTypedI18n();
 const { presentNoticeToast } = useFailureToast();
 onScopeDispose(
@@ -1225,6 +1230,9 @@ useMenuSync({
     assistantPanelEnabled,
     shellState,
     tabContextAvailabilityByPane,
+    canMaximizePane,
+    isPaneMaximized: computed(() => maximizedPaneId.value !== null),
+    penTabletMode: penTabletMode.enabled,
 });
 
 const { cleanup: cleanupExternalFileDrop } = useExternalFileDrop({
@@ -1296,6 +1304,8 @@ useTabsShellBindings({
         activePaneId.value !== null && tabContextAvailabilityByPane.value[activePaneId.value]?.splitEmpty[direction] === true,
     handleWindowTabsAction,
     toggleAssistant: () => assistantPanel.toggle(),
+    toggleMaximizedPane,
+    togglePenTabletMode: penTabletMode.toggle,
 });
 function handleDirtyTabCloseDialogOpenUpdate(open: boolean) {
     if (!open) {

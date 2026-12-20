@@ -2,7 +2,7 @@ import type { Component, ComputedRef, Ref } from 'vue';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
-import type { IZoomStateAccess, TPdfViewRotation, TPdfViewMode, TPrintOrientation } from '@contracts/shared';
+import type { IZoomStateAccess, TPenPressureResponse, TPdfViewRotation, TPdfViewMode, TPrintOrientation } from '@contracts/shared';
 import { requireJobId, createRequestId } from '@contracts/shared';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { IAnnotationCreationFailureReport, IDocumentViewerExpose, IPdfViewerExpose } from '@app/modules/pdf-viewer/public/viewerTypes';
@@ -407,6 +407,8 @@ export interface IWorkspaceDocumentDriverBindingOptions {
     annotationSettings: TReadableRef<unknown>;
     annotationTool: Ref<unknown>;
     authorName: TReadableRef<string>;
+    penTabletMode: TReadableRef<boolean>;
+    penPressure: TReadableRef<TPenPressureResponse>;
     continuousScroll: Ref<boolean>;
     currentResultNavigationId: Ref<number>;
     currentSearchMatch: TReadableRef<unknown>;
@@ -493,6 +495,8 @@ export const useWorkspaceDocumentDriverBinding = (options: IWorkspaceDocumentDri
                 workingCopyPath: options.workingCopyPath.value,
                 originalPath: options.originalPath.value ?? options.pendingDocumentPath?.value ?? null,
                 authorName: options.authorName.value,
+                penTabletMode: options.penTabletMode.value,
+                penPressure: options.penPressure.value,
             };
         }
 

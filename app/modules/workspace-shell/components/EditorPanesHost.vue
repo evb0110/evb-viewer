@@ -11,9 +11,9 @@
         <EditorPanesGrid
             v-if="layout"
             :node="layout"
-            :zen-mode="zenMode"
+            :solo-mode="zenMode || maximizedPaneId !== null"
             :active-pane-id="activePaneId"
-            :zen-active-pane-id="zenActivePaneId"
+            :solo-pane-id="zenMode ? zenActivePaneId : maximizedPaneId"
             @set-pane-slot="handlePaneSlot"
             @update-split-ratio="handleUpdateSplitRatio"
             @update-layout-resizing="emit('update-layout-resizing', $event)"
@@ -110,6 +110,7 @@ const {
     tabs,
     zenActiveTabId,
     zenMode,
+    maximizedPaneId = null,
 } = defineProps<{
     layout: TEditorLayoutNode | null;
     panes: IEditorPaneState[];
@@ -125,6 +126,8 @@ const {
     documentSessionsByTabId: Record<string, IWorkspaceDocumentController>;
     zenMode: boolean;
     zenActiveTabId: string | null;
+    /** The pane shown alone while the others stay laid out behind it. */
+    maximizedPaneId?: string | null | undefined;
     isWorkspaceLayoutResizing?: boolean | undefined;
 }>();
 

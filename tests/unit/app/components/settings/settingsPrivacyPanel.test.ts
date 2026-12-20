@@ -239,6 +239,7 @@ vi.mock('@app/utils/getAgentCapability', () => ({
 }));
 vi.mock('@app/components/settings/SettingsGeneralPanel.vue', () => ({ default: { render: () => h('div') } }));
 vi.mock('@app/components/settings/SettingsPerformancePanel.vue', () => ({ default: { render: () => h('div') } }));
+vi.mock('@app/components/settings/SettingsPenTabletPanel.vue', () => ({ default: { render: () => h('div') } }));
 vi.mock('@app/components/settings/SettingsShortcutsPanel.vue', () => ({
     default: { render: () => h('div', { 'data-panel': 'shortcuts' }) },
 }));

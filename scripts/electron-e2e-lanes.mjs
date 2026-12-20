@@ -141,6 +141,8 @@ export const E2E_FILE_DURATION_SECONDS = new Map(
         annotationLifecycle: 301,
         annotationTextInteraction: 49,
         drawShapeLifecycle: 39,
+        // 8.8 s on a warm macOS arm64 run; doubled for 4-vCPU Linux runners.
+        penTabletMode: 18,
         sharedPdfSplit: 80,
         compactPageLabelsStructuralOperations: 36,
         heavyInkSave: 24,

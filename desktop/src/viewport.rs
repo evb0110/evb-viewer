@@ -13,6 +13,7 @@
 //! runs the G09 open, jump, close cycles the same way.
 pub(crate) mod agent;
 mod annotations;
+mod comments;
 mod controls;
 mod editor;
 mod export;
@@ -118,6 +119,7 @@ pub(crate) enum Zoom {
 enum Status {
     Empty,
     Opening,
+    Presenting,
     Open,
     Failed(String),
 }
@@ -397,6 +399,8 @@ pub struct Viewer {
     edit_buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The floating style controls' bounds, for the diagnostic log.
     style_buttons: Vec<(&'static str, Bounds<Pixels>)>,
+    /// The annotations panel's rows by annotation, for the diagnostic log.
+    note_bounds: std::collections::BTreeMap<String, (Bounds<Pixels>, usize)>,
     /// Sidebar search controls in window logical pixels, for the lanes (M16).
     sidebar_bounds: std::collections::BTreeMap<&'static str, Bounds<Pixels>>,
     /// The last frame gave bytes back: refused tiles may fit now.
@@ -461,6 +465,7 @@ impl Viewer {
             buttons: Vec::new(),
             edit_buttons: Vec::new(),
             style_buttons: Vec::new(),
+            note_bounds: Default::default(),
             sidebar_bounds: Default::default(),
             health: Default::default(),
             released: false,
@@ -561,6 +566,7 @@ impl Viewer {
 
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.close(cx);
+        self.options.file = Some(path.clone());
         self.status = Status::Opening;
         self.next_document += 1;
         let id = self.next_document;
@@ -661,7 +667,7 @@ impl Viewer {
             .as_ref()
             .is_some_and(|doc| doc.labels.present());
         self.record(json!({"event": "page-labels", "present": present}));
-        self.status = Status::Open;
+        self.status = Status::Presenting;
         // attach() gives a transferred view, recovery or a matching recent
         // position precedence over the document's own destination.
         self.page = reader
@@ -1088,6 +1094,34 @@ impl Viewer {
         self.rested = false;
     }
 
+    /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
+    /// the view; Back returns from it.
+    fn reveal_at(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        let count = self.pages().len();
+        if count == 0 {
+            return;
+        }
+        if let Some(key) = self.history_key(cx) {
+            let live = self.live_anchor();
+            self.tab.history.explicit_jump(key, live, count);
+        }
+        self.page = page.clamp(1, count);
+        let anchor = Anchor {
+            page: self.geometry_page(self.page),
+            page_x_fraction: 0.5,
+            page_y_fraction: fraction.clamp(0., 1.),
+            viewport_x_fraction: 0.5,
+            viewport_y_fraction: 0.3,
+            affinity: layout::Affinity::Center,
+            row_gap_fraction: None,
+            pointer_y: None,
+        };
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        self.scroll = geometry.scroll_for_anchor(&anchor, None);
+        self.geometry = Some(geometry);
+        self.rested = false;
+    }
+
     fn rotate(&mut self, quarter_turns: u16) {
         let centre = self.centre();
         self.relayout_around(centre, |viewer| {
@@ -1116,11 +1150,10 @@ impl Viewer {
 
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
-        let (first, last) = self.row();
-        if forward {
-            self.jump(last + 1);
-        } else {
-            self.jump(first.saturating_sub(1).max(1));
+        let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
+        if let Some(page) = if forward { next } else { previous } {
+            self.entry.clear();
+            self.jump(page);
         }
     }
 
@@ -1830,6 +1863,12 @@ impl Viewer {
         if self.planned.is_empty() {
             return;
         }
+        // A first tile can be white margin. Dismiss the marker after the
+        // visible plan has painted, at the same boundary as update readiness.
+        if matches!(self.status, Status::Presenting) {
+            self.status = Status::Open;
+            cx.notify();
+        }
         self.rested = true;
         crate::application::update::page_ready(cx);
         let sf = f64::from(self.scale_factor);
@@ -1894,7 +1933,10 @@ impl Viewer {
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
-            "buttons": self.buttons.iter().chain(self.edit_buttons.iter()).chain(self.style_buttons.iter())
+            "buttons": self.buttons.iter()
+                // Only controls on screen: the edit bar hides with the edit tools.
+                .chain(self.edit_buttons.iter().filter(|_| self.editor.tools_shown()))
+                .chain(self.style_buttons.iter())
                 .chain(self.sidebar_bounds.iter().map(|(name, bounds)| (*name, *bounds)).collect::<Vec<_>>().iter())
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, bounds)| {
@@ -1909,6 +1951,13 @@ impl Viewer {
             "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
             "pageCount": self.pages().len(),
             "dialog": self.dialog_json(cx),
+            "selected": self.selected_json(),
+            "choices": self.controls.choices(),
+            "notes": self.note_bounds.iter().map(|(id, (bounds, replies))| {
+                let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
+                    .map(|value| f64::from(f32::from(value)));
+                (id.clone(), json!({"rect": rect, "replies": replies}))
+            }).collect::<serde_json::Map<String, Value>>(),
         });
         if let Some(Document {
             source: Source::Djvu(view),
@@ -2043,6 +2092,7 @@ impl Render for Viewer {
         let hint_text = settings.strings.text("zoom.zoomToAreaHint").to_owned();
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
+        let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
         let style_strip = self.style_strip(cx);
         if style_strip.is_none() {
@@ -2330,6 +2380,7 @@ impl Render for Viewer {
                 .size_full(),
             )
             .children(text_status)
+            .children(opening)
             .children(style_strip);
         div()
             .id("viewer")

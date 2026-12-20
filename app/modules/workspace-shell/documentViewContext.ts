@@ -138,6 +138,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         initialSidebarWidth: initialViewState?.sidebarWidth,
     });
     const { settings: appSettings } = useSettings();
+    const penTabletMode = usePenTabletMode();
 
     watch(
         () => ({
@@ -211,13 +212,18 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const annotationContextMenu = useAnnotationContextMenu();
     // On phones Done leaves creation mode. A completed stroke must not remove
     // the only visible Undo and Style controls or change the desktop preference.
-    const keepAnnotationToolActive = computed(() => isCompactViewport.value || annotations.annotationKeepActive.value);
+    const keepAnnotationToolActive = computed(
+        () => isCompactViewport.value || penTabletMode.enabled.value || annotations.annotationKeepActive.value,
+    );
     const annotationToolState = useViewAnnotationTool({
         pdfViewerRef,
         dragMode: view.dragMode,
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
         annotationKeepActive: keepAnnotationToolActive,
+        // Pen tablet mode also keeps the note tool, which otherwise returns
+        // to selection so the open note can take the next click.
+        keepEveryToolActive: penTabletMode.enabled,
         isMutationLocked: document.isMutationLocked,
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
     });
@@ -560,6 +566,8 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
             annotationSettings: annotations.annotationSettings,
             annotationTool,
             authorName: computed(() => appSettings.value.authorName),
+            penTabletMode: penTabletMode.enabled,
+            penPressure: penTabletMode.pressure,
             equalizePageWidths: computed(() => appSettings.value.equalizePageWidths),
             continuousScroll: view.continuousScroll,
             currentResultNavigationId: search.currentResultNavigationId,

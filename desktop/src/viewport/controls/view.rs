@@ -60,7 +60,7 @@ impl Viewer {
         let (id, key, icon) = action.descriptor();
         let label = text(cx, key);
         let shortcut = action.hint();
-        let tip = if shortcut.is_empty() {
+        let mut tip = if shortcut.is_empty() {
             label.clone()
         } else {
             format!("{label}  {shortcut}")
@@ -81,8 +81,7 @@ impl Viewer {
             .px_1()
             .text_color(theme.primary)
             .when(state.selected, |item| item.bg(theme.selected))
-            .when(!state.enabled, |item| item.opacity(0.45))
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into());
+            .when(!state.enabled, |item| item.opacity(0.45));
         if action == Action::Reader(Command::PageNavigation) {
             let count = self.pages().len();
             let page = if self.entry.is_empty() {
@@ -96,7 +95,27 @@ impl Viewer {
             } else {
                 String::new()
             };
-            button = button.child(format!("{page}{ordinal} / {count}"));
+            let value = format!("{page}{ordinal} / {count}");
+            // Size the slot for the document. Roman numerals, offsets and
+            // edits must not move the adjacent zoom controls between pages.
+            let width = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+                176.
+            } else {
+                26. + 18. * count.to_string().len() as f32
+            };
+            tip.push('\n');
+            tip.push_str(&value);
+            button = button
+                .aria_description(value.clone())
+                .w(px(width * scale))
+                .flex_shrink(1.)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .child(value),
+                );
         } else if let Some(data) = icons::svg(icon) {
             // GPUI only paints inline SVGs with a color on the SVG itself.
             button = button.child(
@@ -117,21 +136,34 @@ impl Viewer {
                     viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
                 }));
         }
-        button.into_any_element()
+        button
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
+            .into_any_element()
     }
 
     pub(in crate::viewport) fn header(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use Action::{Edit, Menu, Reader, RotateLeft, RotateRight, ZoomOut};
+        use Action::{
+            Edit, Menu, NextPage, PreviousPage, Reader, RotateLeft, RotateRight, ZoomOut,
+        };
         use Command::*;
         let focus = self.focus_state(window, cx);
+        // A split pane owns its toolbar. Its full width includes the sidebar,
+        // so neither the window nor the page canvas gives the right measure.
+        let pane_width = window.use_state(cx, |window, _| window.viewport_size().width);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let width = f32::from(window.viewport_size().width) / scale;
+        let width = f32::from(*pane_width.read(cx)) / scale;
+        // Leave room for the full printed label before adding secondary controls.
+        let available = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+            width - 100.
+        } else {
+            width
+        };
         let mut bar = div()
             .flex()
             .flex_none()
@@ -147,7 +179,9 @@ impl Viewer {
         let actions = [
             (Reader(OpenFile), 0.),
             (Reader(Save), 550.),
+            (PreviousPage, 340.),
             (Reader(PageNavigation), 0.),
+            (NextPage, 340.),
             (ZoomOut, 460.),
             (Reader(ActualSize), 460.),
             (Reader(Zoom), 460.),
@@ -161,7 +195,7 @@ impl Viewer {
             (Edit, 520.),
         ];
         for (action, minimum) in actions {
-            if width < minimum || !action.state(focus).visible {
+            if available < minimum || !action.state(focus).visible {
                 continue;
             }
             ids.push(diagnostic_id(action));
@@ -238,6 +272,13 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let Some(bar) = bounds.first()
+                    && bar.size.width != *pane_width.read(cx)
+                {
+                    pane_width.write(cx, bar.size.width);
+                }
+            })
             .child(bar)
             .children(self.edit_header(focus, cx))
             .into_any_element()
@@ -296,10 +337,108 @@ impl Viewer {
         )
     }
 
+    /// A queued path has no tab yet. Keep the same marker over its page
+    /// until the canvas has actually painted, without resizing the viewport.
+    pub(in crate::viewport) fn opening_indicator(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pending = application::pending(cx);
+        let active = &cx.global::<Settings>().active;
+        let label = if pending > 1 {
+            active.strings.count("emptyState.itemsCount", pending)
+        } else {
+            let file = if pending == 1 {
+                application::pending_file(cx).map(|name| name.to_string_lossy())
+            } else if matches!(self.status, Status::Opening) {
+                self.options
+                    .file
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .map(|name| name.to_string_lossy())
+            } else if matches!(self.status, Status::Presenting) && self.health.problem.is_none() {
+                let document = self.document.as_ref()?;
+                if document.source.unavailable(self.page) {
+                    return None;
+                }
+                Some(document.name.as_str().into())
+            } else {
+                return None;
+            };
+            let message = text(cx, "emptyState.openingDocument");
+            match file {
+                Some(name) => format!("{message}  \u{2068}{name}\u{2069}"),
+                None => message,
+            }
+        };
+        let theme = Theme::new(active.dark);
+        let mut body = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .text_sm()
+            .text_color(theme.text)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(label.clone()),
+            );
+        if pending != 0 {
+            let cancel = text(cx, "common.cancel");
+            body = body.child(
+                div()
+                    .id("dismiss-open")
+                    .role(Role::Button)
+                    .aria_label(cancel.clone())
+                    .flex_none()
+                    .cursor_pointer()
+                    .text_color(theme.primary)
+                    .child(cancel)
+                    .on_click(|_, _, cx| application::cancel(cx)),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_3()
+                .child(
+                    div()
+                        .id("opening-document")
+                        .role(Role::Status)
+                        .aria_label(label.clone())
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.overlay)
+                        .child(body)
+                        .child(
+                            div()
+                                .id("opening-progress")
+                                .role(Role::ProgressIndicator)
+                                .aria_label(label)
+                                .h(px(3.))
+                                .bg(theme.primary),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let pending = application::pending(cx);
         let problem = self.health.problem.clone();
         let failure = self.controls.error.is_some()
             || matches!(self.status, Status::Failed(_))
@@ -325,12 +464,8 @@ impl Viewer {
         } else if let Status::Failed(error) = &self.status {
             retry = self.options.file.clone();
             format!("{}  {error}", text(cx, "errors.file.open"))
-        } else if pending != 0 || matches!(self.status, Status::Opening) || self.controls.picker {
-            if pending > 1 {
-                active.strings.count("emptyState.itemsCount", pending)
-            } else {
-                text(cx, "emptyState.openingDocument")
-            }
+        } else if self.controls.picker {
+            text(cx, "emptyState.openingDocument")
         } else if let Some(problem) = &problem {
             // G08: the page could not be displayed, with why.
             format!(
@@ -408,15 +543,8 @@ impl Viewer {
                     })),
             );
         }
-        if failure || pending > 0 {
-            let dismiss = text(
-                cx,
-                if failure {
-                    "common.dismiss"
-                } else {
-                    "common.cancel"
-                },
-            );
+        if failure {
+            let dismiss = text(cx, "common.dismiss");
             row = row.child(
                 div()
                     .id("dismiss-open")
@@ -425,11 +553,7 @@ impl Viewer {
                     .cursor_pointer()
                     .child(dismiss)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        if failure {
-                            viewer.clear_error(cx);
-                        } else {
-                            application::cancel(cx);
-                        }
+                        viewer.clear_error(cx);
                     })),
             );
         }

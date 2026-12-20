@@ -401,9 +401,13 @@ impl SharedDocument {
     }
 }
 
-/// The document `grant` names, if a view already shows it.
-pub fn find(grant: &Grant, cx: &App) -> Option<Entity<SharedDocument>> {
-    session::documents(cx).find(|document| document.read(cx).shows(grant))
+/// A disk view skips recovered edits but can still join another clean view
+/// of the same file, even when the edited copy registered first.
+pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDocument>> {
+    session::documents(cx).find(|document| {
+        let document = document.read(cx);
+        (!from_disk || !document.dirty()) && document.shows(grant)
+    })
 }
 
 /// A recovered document: its directory reopened after a crash, its drafts in the history.

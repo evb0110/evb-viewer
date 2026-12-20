@@ -556,3 +556,57 @@ fn shapes_and_a_placed_image_save_once_and_move_after_reopen() {
     );
     assert_eq!(split(&moved), (2, 5));
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with replies.pdf and EVB_NEXT_STORE_DIR"]
+fn a_note_with_a_reply_changes_in_place_and_a_square_goes_with_its_reply() {
+    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let source = root.join("replies.pdf");
+    let pages = [crate::pilot_edit::recovery::pages(&source)(0).unwrap()];
+    let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
+    session
+        .import(PilotEdit::read_annotations(&source).unwrap(), "0")
+        .unwrap();
+    let mut patch = serde_json::Map::new();
+    patch.insert("contents".into(), json!("changed parent"));
+    session.update("lane-parent-note", patch).unwrap();
+    assert!(session.move_by("lane-parent-note", 10. / 300., 0.).unwrap());
+    session.remove("lane-square").unwrap();
+    let saved_path = root.join("replies-saved.pdf");
+    let revision = engine::file_revision(&source).unwrap();
+    assert_eq!(
+        session.save(Some(&saved_path), &revision, &pages).unwrap(),
+        Saved::Done
+    );
+    let saved = parsed(&saved_path);
+    let note = named(&saved, "lane-parent-note");
+    assert_eq!(note.len(), 1, "{saved:#?}");
+    assert_eq!(note[0]["contents"], "changed parent");
+    assert_eq!(note[0]["objectNumber"], 8);
+    assert_eq!(note[0]["replies"][0]["contents"], "First reply");
+    assert!(named(&saved, "lane-square").is_empty(), "{saved:#?}");
+
+    // Undo after the save brings the square back; the next save writes it once under its identity.
+    assert!(session.undo());
+    assert!(
+        session.live().any(|e| e.identity.id == "lane-square"),
+        "{:#?}",
+        session.live().map(|e| &e.identity.id).collect::<Vec<_>>()
+    );
+    let again = root.join("replies-again.pdf");
+    let revision = engine::file_revision(&saved_path).unwrap();
+    assert_eq!(
+        session.save(Some(&again), &revision, &pages).unwrap(),
+        Saved::Done
+    );
+    let saved = parsed(&again);
+    // Written again under its shape key, as the predecessor writes it (`toLegacyShapeStableKey`).
+    let squares = saved.iter().filter(|e| e["kind"] == "shape").count();
+    assert_eq!(squares, 1, "{saved:#?}");
+    assert_eq!(
+        named(&saved, "lane-square").len() + named(&saved, "evb-shape:lane-square").len(),
+        1,
+        "{saved:#?}"
+    );
+    assert_eq!(named(&saved, "lane-parent-note").len(), 1, "{saved:#?}");
+}

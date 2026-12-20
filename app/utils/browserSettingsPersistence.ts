@@ -73,6 +73,8 @@ const settingsShapeFields = {
     assistantPanelEnabled: v.optional(v.boolean()),
     agentMcpEnabled: v.optional(v.boolean()),
     suppressDefaultViewerPrompt: v.optional(v.boolean()),
+    penTabletMode: v.optional(v.boolean()),
+    penPressure: v.optional(v.string()),
     uiScale: v.optional(v.string()),
     tabMemoryPolicy: v.optional(v.string()),
     performanceMode: v.optional(v.string()),
@@ -197,6 +199,12 @@ export function serializeBrowserSettingsPayload(settings: ISettingsData) {
     }
     if (sanitized.suppressUnencryptedSaveNotice !== undefined) {
         payload.suppressUnencryptedSaveNotice = sanitized.suppressUnencryptedSaveNotice;
+    }
+    if (sanitized.penTabletMode !== undefined) {
+        payload.penTabletMode = sanitized.penTabletMode;
+    }
+    if (sanitized.penPressure !== undefined) {
+        payload.penPressure = sanitized.penPressure;
     }
     if (sanitized.skippedUpdateVersion !== undefined) {
         payload.skippedUpdateVersion = sanitized.skippedUpdateVersion;

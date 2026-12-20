@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PDFDocument } from 'pdf-lib';
 import * as v from 'valibot';
-import { seedReturningAccount } from './installedAccount';
+import { seedReturningAccount, type TAccountModels } from './installedAccount';
 import { downloadCandidate, installCandidate, setRendererPreferences, typeComposition, withInstalledElectron } from './installedElectron';
 import { checkLegacyProxy } from './installedMcp';
 import type { packagePredecessor } from './installedPredecessor';
@@ -142,6 +142,7 @@ export async function exerciseInstalledUpdates(
     feed: IPrivateFeedHandle,
     builds: readonly ILeg[],
     predecessor: Awaited<ReturnType<typeof packagePredecessor>>,
+    models: TAccountModels,
 ) {
     const [candidate, successor, repair] = builds;
     assert.ok(candidate && successor && repair);
@@ -149,7 +150,7 @@ export async function exerciseInstalledUpdates(
     const verifyNext = await seedNextProfile(reader.profile);
     const earlier = join(directory, 'earlier');
     await mkdir(earlier);
-    const verifyAccount = await seedReturningAccount(reader.profile, await document(earlier, 'Previous document'));
+    const verifyAccount = await seedReturningAccount(reader.profile, await document(earlier, 'Previous document'), models);
     const source = await document(directory, 'Private upgrade check');
     const verifyProfiles = async (version: string) => {
         await verifyAccount();

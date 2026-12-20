@@ -250,7 +250,7 @@ describe('startupWorkProfile and foreground-open yielding', () => {
 
         await runInitSequence({
             app: app as unknown as App,
-            aboutIconPath: '',
+            appIconPath: '',
             allowMultipleAutomationSessions: false,
             allowOpenPaths: noop,
             attachHostEnvironmentToWindow: noop,
@@ -265,7 +265,6 @@ describe('startupWorkProfile and foreground-open yielding', () => {
                 return created.window;
             },
             devDockBadgeText: '',
-            devDockIconPath: '',
             externalOpenManager,
             focusMainWindow: noop,
             getMainWindow: getRegisteredMainWindow,

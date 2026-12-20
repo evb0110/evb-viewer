@@ -63,6 +63,9 @@ const EMPTY_MENU_DOCUMENT_STATE: TResolvedApplicationMenuDocumentState = {
     isFitHeightActive: false,
     canToggleAssistant: false,
     canCreatePane: true,
+    canMaximizePane: false,
+    isPaneMaximized: false,
+    penTabletMode: false,
     canCloseTab: false,
     canTransferActiveTab: false,
 };
@@ -786,6 +789,28 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 args: ['down'],
                 id: 'new-pane-down',
             }),
+            {
+                ...createWindowMenuAction({
+                    label: te('menu.maximizePane'),
+                    channel: DOCUMENTS_EVENT_CHANNELS.onMenuToggleMaximizePane,
+                    accelerator: 'CmdOrCtrl+Shift+Enter',
+                    enabled: state.canMaximizePane,
+                    id: 'maximize-pane',
+                }),
+                type: 'checkbox',
+                checked: state.isPaneMaximized,
+            },
+            { type: 'separator' },
+            {
+                ...createWindowMenuAction({
+                    label: te('annotations.penTabletMode'),
+                    channel: DOCUMENTS_EVENT_CHANNELS.onMenuTogglePenTabletMode,
+                    accelerator: 'CmdOrCtrl+Shift+D',
+                    id: 'pen-tablet-mode',
+                }),
+                type: 'checkbox',
+                checked: state.penTabletMode,
+            },
             { type: 'separator' },
             { role: 'toggleDevTools' },
         ],
@@ -1073,6 +1098,9 @@ function normalizeMenuDocumentState(state: boolean | IApplicationMenuDocumentSta
         isFitHeightActive: value?.isFitHeightActive ?? false,
         canToggleAssistant: value?.canToggleAssistant ?? hasDocument,
         canCreatePane: value?.canCreatePane ?? true,
+        canMaximizePane: value?.canMaximizePane ?? false,
+        isPaneMaximized: value?.isPaneMaximized ?? false,
+        penTabletMode: value?.penTabletMode ?? false,
         canCloseTab: value?.canCloseTab ?? true,
         canTransferActiveTab: value?.canTransferActiveTab ?? true,
     };
@@ -1105,6 +1133,7 @@ const ACCELERATOR_RELEVANT_MENU_STATE_KEYS: ReadonlyArray<keyof TResolvedApplica
     'canMutatePages',
     'canToggleAssistant',
     'canCreatePane',
+    'canMaximizePane',
     'canCloseTab',
 ];
 

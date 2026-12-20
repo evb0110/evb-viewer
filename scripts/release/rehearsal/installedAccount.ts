@@ -53,7 +53,28 @@ const pending = JSON.stringify({
 });
 const models = ['heb', 'fra'] as const;
 
-export async function seedReturningAccount(profile: string, earlier: string) {
+// Prepare these opt-in downloads before the private feed restricts this
+// process to loopback. The installed clients must find both models offline.
+export async function fetchAccountModels() {
+    return Promise.all(
+        models.map(async (code) => {
+            const response = await fetch(getOcrModelDownloadUrl(code), { signal: AbortSignal.timeout(90_000) });
+            assert.equal(response.status, 200, 'Failed to fetch the pinned ' + code + ' model');
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            assert.equal(bytes.length, OCR_LANGUAGE_MODEL_BYTES[code]);
+            assert.equal(
+                createHash('sha256').update(bytes).digest('hex'),
+                OCR_LANGUAGE_MODEL_SHA256[code],
+                'Wrong model digest for ' + code,
+            );
+            return { code, bytes };
+        }),
+    );
+}
+
+export type TAccountModels = Awaited<ReturnType<typeof fetchAccountModels>>;
+
+export async function seedReturningAccount(profile: string, earlier: string, downloads: TAccountModels) {
     const preferences = join(profile, 'settings.json');
     const recents = join(profile, 'recentFiles.json');
     const providers = join(profile, 'assistant', 'providers.json');
@@ -72,12 +93,7 @@ export async function seedReturningAccount(profile: string, earlier: string) {
     await writeFile(preferences, JSON.stringify(settings), { flag: 'wx' });
     await writeFile(recents, JSON.stringify({ version: 1, files: [prior] }), { flag: 'wx' });
     await writeFile(providers, pending, { flag: 'wx' });
-    for (const code of models) {
-        const response = await fetch(getOcrModelDownloadUrl(code), { signal: AbortSignal.timeout(90_000) });
-        assert.equal(response.status, 200, 'Failed to fetch the pinned ' + code + ' model');
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        assert.equal(bytes.length, OCR_LANGUAGE_MODEL_BYTES[code]);
-        assert.equal(createHash('sha256').update(bytes).digest('hex'), OCR_LANGUAGE_MODEL_SHA256[code], 'Wrong model digest for ' + code);
+    for (const { code, bytes } of downloads) {
         await writeFile(modelPath(code), bytes, { flag: 'wx' });
     }
     return async () => {

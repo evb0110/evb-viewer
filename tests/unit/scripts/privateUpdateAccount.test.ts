@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { seedReturningAccount } from '@scripts/release/rehearsal/installedAccount';
+import { fetchAccountModels, seedReturningAccount } from '@scripts/release/rehearsal/installedAccount';
 
 vi.mock('@contracts/ocrLanguages', async (importOriginal) => {
     const contracts = await importOriginal<typeof import('@contracts/ocrLanguages')>();
@@ -33,10 +33,14 @@ describe('installed returning account', () => {
         await rm(root, { recursive: true, force: true });
     });
 
-    it('preserves the first-run answer, prior document, pending provider and both model pins', async () => {
-        const verify = await seedReturningAccount(profile, earlier);
+    it('seeds and verifies both pinned models and the returning account offline', async () => {
+        const models = await fetchAccountModels();
+        vi.stubGlobal('fetch', () => {
+            throw new Error('Network unavailable during the installed update');
+        });
+        const verify = await seedReturningAccount(profile, earlier, models);
         await verify();
-        await expect(seedReturningAccount(profile, earlier)).rejects.toMatchObject({ code: 'EEXIST' });
+        await expect(seedReturningAccount(profile, earlier, models)).rejects.toMatchObject({ code: 'EEXIST' });
         const settings = join(profile, 'settings.json');
         const data = JSON.parse(await readFile(settings, 'utf8'));
         expect(data).toMatchObject({ theme: 'dark', usageCountEnabled: false, suppressDefaultViewerPrompt: true });
@@ -49,7 +53,7 @@ describe('installed returning account', () => {
     it.for(['assistant/providers.json', 'tessdata/heb.traineddata', 'tessdata/fra.traineddata', 'recentFiles.json', 'original'])(
         'detects replacement of %s',
         async (file) => {
-            const verify = await seedReturningAccount(profile, earlier);
+            const verify = await seedReturningAccount(profile, earlier, await fetchAccountModels());
             await verify();
             const path = file === 'original' ? earlier : join(profile, file);
             const replacement = file === 'recentFiles.json' ? (await readFile(path, 'utf8')).replace('earlier', 'renamed') : 'bad';
@@ -60,6 +64,6 @@ describe('installed returning account', () => {
 
     it('refuses a model with a matching length and incorrect digest', async () => {
         vi.stubGlobal('fetch', async () => new Response('bad'));
-        await expect(seedReturningAccount(profile, earlier)).rejects.toThrow(/digest/u);
+        await expect(fetchAccountModels()).rejects.toThrow(/digest/u);
     });
 });

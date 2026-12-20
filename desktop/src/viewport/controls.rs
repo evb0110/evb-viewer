@@ -92,6 +92,18 @@ impl Controls {
     }
 }
 
+impl Controls {
+    /// The open command menu's rows by name, for the diagnostic log.
+    pub(super) fn choices(&self) -> Vec<&'static str> {
+        match self.dialog.as_ref().map(|dialog| &dialog.panel) {
+            Some(Panel::Commands { actions, .. }) => {
+                actions.iter().map(|action| action.descriptor().0).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl Viewer {
     pub(crate) fn can_restart(&self) -> bool {
         self.document.is_none()
@@ -159,6 +171,7 @@ impl Viewer {
     fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         let document = self.document.as_ref();
         let edits = document.and_then(|doc| doc.edits.as_ref());
+        let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         Focus {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
@@ -182,6 +195,8 @@ impl Viewer {
             fit_height: self.zoom == Zoom::FitHeight,
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
+            has_previous_page: previous.is_some(),
+            has_next_page: next.is_some(),
             zoom_area: self.area_armed,
             tabs: self.tab.context.tabs,
             other_windows: crate::workspace::session::workspaces(cx)
@@ -403,6 +418,7 @@ impl Viewer {
             ClearRecent => self.show_panel(Panel::ClearRecent, window, cx),
             Reader(Settings) => self.show_panel(Panel::Settings, window, cx),
             Reader(Fullscreen) => shell::toggle_fullscreen(window),
+            PreviousPage | NextPage => self.turn(action == NextPage),
             Reader(PageNavigation) => {
                 self.entry.clear();
                 let text = self.page_text();
@@ -512,6 +528,8 @@ impl Viewer {
                     .map(Reader)
                     .chain((!session::recent_entries(cx).is_empty()).then_some(OpenRecent))
                     .chain([
+                        PreviousPage,
+                        NextPage,
                         ZoomOut,
                         ZoomToArea,
                         RotateLeft,

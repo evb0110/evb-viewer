@@ -6,6 +6,8 @@ use gpui::KeyDownEvent;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Reader(Command),
+    PreviousPage,
+    NextPage,
     ZoomOut,
     RotateLeft,
     RotateRight,
@@ -96,6 +98,9 @@ pub struct Focus {
     pub hand: bool,
     /// Pages pair in rows (facing or facing with a single first page).
     pub facing: bool,
+    /// A turn moves by the displayed row, including both pages of a spread.
+    pub has_previous_page: bool,
+    pub has_next_page: bool,
     pub zoom_area: bool,
     /// Tabs in this window, and other windows: what a move or merge needs.
     pub tabs: usize,
@@ -126,6 +131,12 @@ impl Action {
     pub fn descriptor(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Reader(command) => command.descriptor(),
+            Self::PreviousPage => (
+                "previous-page",
+                "pageDropdown.previousPage",
+                "ph:arrow-left",
+            ),
+            Self::NextPage => ("next-page", "pageDropdown.nextPage", "ph:arrow-right"),
             Self::ZoomOut => ("zoom-out", "zoom.zoomOut", "ph:magnifying-glass-minus"),
             Self::RotateLeft => (
                 "rotate-ccw",
@@ -213,6 +224,8 @@ impl Action {
             Action::Quit => "Q",
             Reader(OpenFile) => "O",
             Reader(PageNavigation) => "G",
+            Action::PreviousPage => return "PageUp".into(),
+            Action::NextPage => return "PageDown".into(),
             Reader(Settings) => ",",
             Reader(Fullscreen) => return "F11".into(),
             Reader(Save) => "S",
@@ -262,12 +275,12 @@ impl Action {
         let (visible, available) = match self {
             Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
             Close | OpenRecent | ClearRecent => (true, true),
-            Reader(
-                Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation
-                | DragMode | ViewMode | TextSelect,
-            )
+            PreviousPage => (open, focus.has_previous_page && !focus.composing),
+            NextPage => (open, focus.has_next_page && !focus.composing),
+            // Zoom changes the view without ending the note or editing its text.
+            Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut => (open, true),
+            Reader(ContinuousScroll | PageNavigation | DragMode | ViewMode | TextSelect)
             | ZoomToArea
-            | ZoomOut
             | RotateLeft
             | RotateRight => (open, !focus.composing),
             Reader(QuickNote) | Edit => (focus.pdf, editing),
@@ -398,6 +411,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_turns_keep_their_places_at_the_edges_of_a_document() {
+        use Action::{NextPage, PreviousPage};
+        let first = Focus {
+            document: Some(3),
+            has_next_page: true,
+            ..Focus::default()
+        };
+        let last = Focus {
+            has_previous_page: true,
+            has_next_page: false,
+            ..first
+        };
+        for (edge, allowed, blocked) in [
+            (first, NextPage, PreviousPage),
+            (last, PreviousPage, NextPage),
+        ] {
+            assert!(allowed.state(edge).enabled);
+            assert!(
+                !allowed
+                    .state(Focus {
+                        composing: true,
+                        ..edge
+                    })
+                    .enabled
+            );
+            assert!(blocked.state(edge).visible);
+            assert!(!blocked.state(edge).enabled);
+            assert!(!blocked.state(Focus::default()).visible);
+        }
+    }
+
+    #[test]
     fn no_document_effect_without_a_target_and_no_mutations_in_a_field_or_dialog() {
         use Command::*;
         let empty = Focus::default();
@@ -450,6 +495,35 @@ mod tests {
                 })
                 .visible
         );
+    }
+
+    #[test]
+    fn an_open_note_keeps_zoom_and_fit_available() {
+        use Command::*;
+        let draft = Focus {
+            document: Some(3),
+            composing: true,
+            ..Focus::default()
+        };
+        let modal = Focus {
+            modal: true,
+            ..draft
+        };
+        let busy = Focus {
+            busy: true,
+            ..draft
+        };
+        for action in [
+            Action::Reader(Zoom),
+            Action::ZoomOut,
+            Action::Reader(ActualSize),
+            Action::Reader(FitWidth),
+            Action::Reader(FitHeight),
+        ] {
+            assert!(action.state(draft).enabled, "{}", action.descriptor().0);
+            assert!(!action.state(modal).enabled);
+            assert!(!action.state(busy).enabled);
+        }
     }
 
     #[test]

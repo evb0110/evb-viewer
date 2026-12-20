@@ -9,6 +9,7 @@ import type { IAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/a
 import type { IAnnotationMarkerRect, TAnnotationTool, TDrawableShapeType } from '@app/types/annotations';
 import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
 import { requirePageIndex } from '@contracts/pageNumbers';
+import type { TPenPressureResponse } from '@contracts/shared';
 import { beginShapeDrawing, finishDrawingShape, type IShapeDrawing } from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 import { toCanonicalShapeEntity } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 
@@ -31,6 +32,7 @@ export interface IAnnotationCreationTools {
             x: number;
             y: number;
         },
+        pressure?: TPenPressureResponse,
     ): IShapeDrawing;
     finishShape(drawing: IShapeDrawing): IShapeEntity | null;
 }
@@ -61,9 +63,9 @@ export const useAnnotationCreationTools = (options: IUseAnnotationCreationToolsO
 
             return null;
         },
-        beginShape(pageIndex, tool, point) {
+        beginShape(pageIndex, tool, point, pressure) {
             const settings = options.surface.settings.value ?? DEFAULT_ANNOTATION_SETTINGS;
-            return beginShapeDrawing(requirePageIndex(pageIndex), tool, point.x, point.y, settings);
+            return beginShapeDrawing(requirePageIndex(pageIndex), tool, point.x, point.y, settings, pressure);
         },
         finishShape(drawing) {
             const finished = finishDrawingShape(drawing.shape());
