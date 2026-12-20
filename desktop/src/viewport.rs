@@ -1192,7 +1192,10 @@ impl Viewer {
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
     fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
         let factor = wheel::pinch_factor(event.delta);
-        self.input("pinch", json!({"delta": event.delta, "zoom": factor.is_some()}));
+        self.input(
+            "pinch",
+            json!({"delta": event.delta, "zoom": factor.is_some()}),
+        );
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
