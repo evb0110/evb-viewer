@@ -2968,10 +2968,24 @@ fn read_loaded_black_and_white_page(
     );
     // Both rasters pack black as one, most significant bit first.
     let row_stride = width.div_ceil(8);
-    let mut bitmap = Vec::with_capacity(row_stride * height);
-    for row in binary.words().chunks_exact(binary.words_per_line()) {
-        let mut packed = row.iter().flat_map(|word| word.to_be_bytes());
-        bitmap.extend(packed.by_ref().take(row_stride));
+    let mut bitmap = vec![0u8; row_stride * height];
+    let full_words = row_stride / 4;
+    let rem_bytes = row_stride % 4;
+    for (src_row, dst_row) in binary
+        .words()
+        .chunks_exact(binary.words_per_line())
+        .zip(bitmap.chunks_exact_mut(row_stride))
+    {
+        for (dst_chunk, &word) in dst_row[..full_words * 4]
+            .chunks_exact_mut(4)
+            .zip(&src_row[..full_words])
+        {
+            dst_chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        if rem_bytes > 0 {
+            let tail = src_row[full_words].to_be_bytes();
+            dst_row[full_words * 4..].copy_from_slice(&tail[..rem_bytes]);
+        }
     }
     let dpi = dpi.round().clamp(1.0, f64::from(u32::MAX)) as u32;
     bilevel_image_page(
@@ -3063,15 +3077,61 @@ fn decode_png_mask_bitmap(bytes: &[u8], max_pixels: u64) -> Result<PbmP4Image> {
             max_compressed_bytes: bytes.len(),
         },
     )?;
-    let width = u32::try_from(gray.width())?;
-    let height = u32::try_from(gray.height())?;
-    let row_stride = gray.width().div_ceil(8);
-    let mut bitmap = vec![0u8; row_stride * gray.height()];
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            if gray.get(x, y) >= 128 {
-                bitmap[y * row_stride + x / 8] |= 0x80 >> (x % 8);
+    let width_usize = gray.width();
+    let height_usize = gray.height();
+    let width = u32::try_from(width_usize)?;
+    let height = u32::try_from(height_usize)?;
+    let row_stride = width_usize.div_ceil(8);
+    let mut bitmap = vec![0u8; row_stride * height_usize];
+    let full_bytes = width_usize / 8;
+    let tail_bits = width_usize % 8;
+    for y in 0..height_usize {
+        let src = gray.row(y);
+        let dst = &mut bitmap[y * row_stride..(y + 1) * row_stride];
+        let mut bx = 0usize;
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{
+                vaddv_u8, vandq_u8, vget_high_u8, vget_low_u8, vld1q_u8, vreinterpretq_s8_u8,
+                vreinterpretq_u8_s8, vshrq_n_s8,
+            };
+            const WEIGHTS: [u8; 16] = [
+                0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x80, 0x40, 0x20, 0x10, 0x08, 0x04,
+                0x02, 0x01,
+            ];
+            // SAFETY: NEON is baseline on aarch64; `(bx + 2) * 8 <= width_usize`.
+            unsafe {
+                let w = vld1q_u8(WEIGHTS.as_ptr());
+                while bx + 2 <= full_bytes {
+                    let v = vld1q_u8(src.as_ptr().add(bx * 8));
+                    let mask = vreinterpretq_u8_s8(vshrq_n_s8::<7>(vreinterpretq_s8_u8(v)));
+                    let weighted = vandq_u8(mask, w);
+                    dst[bx] = vaddv_u8(vget_low_u8(weighted));
+                    dst[bx + 1] = vaddv_u8(vget_high_u8(weighted));
+                    bx += 2;
+                }
             }
+        }
+        while bx < full_bytes {
+            let p = &src[bx * 8..bx * 8 + 8];
+            dst[bx] = (p[0] & 0x80)
+                | ((p[1] & 0x80) >> 1)
+                | ((p[2] & 0x80) >> 2)
+                | ((p[3] & 0x80) >> 3)
+                | ((p[4] & 0x80) >> 4)
+                | ((p[5] & 0x80) >> 5)
+                | ((p[6] & 0x80) >> 6)
+                | (p[7] >> 7);
+            bx += 1;
+        }
+        if tail_bits > 0 {
+            let mut byte = 0u8;
+            for bit in 0..tail_bits {
+                if src[full_bytes * 8 + bit] >= 128 {
+                    byte |= 0x80 >> bit;
+                }
+            }
+            dst[full_bytes] = byte;
         }
     }
     Ok(PbmP4Image {
@@ -3080,6 +3140,50 @@ fn decode_png_mask_bitmap(bytes: &[u8], max_pixels: u64) -> Result<PbmP4Image> {
         row_stride,
         bitmap,
     })
+}
+
+fn rgb_to_netpbm_luma(rgb: &[u8]) -> Vec<u8> {
+    let pixel_count = rgb.len() / 3;
+    let mut out = vec![0u8; pixel_count];
+    #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))]
+    let mut i = 0usize;
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{
+            vcombine_u8, vdup_n_u8, vget_high_u8, vget_low_u8, vld3q_u8, vmlal_u8, vmull_u8,
+            vrshrn_n_u16, vst1q_u8,
+        };
+        // SAFETY: NEON is baseline on aarch64; `(i + 16) * 3 <= rgb.len()`.
+        // Exact arithmetic: 77*255 + 150*255 + 29*255 = 65280 <= u16::MAX,
+        // and `vrshrn_n_u16::<8>` computes `(sum + 128) >> 8`.
+        unsafe {
+            let c77 = vdup_n_u8(77);
+            let c150 = vdup_n_u8(150);
+            let c29 = vdup_n_u8(29);
+            while i + 16 <= pixel_count {
+                let px = vld3q_u8(rgb.as_ptr().add(i * 3));
+                let lo = vmlal_u8(
+                    vmlal_u8(vmull_u8(vget_low_u8(px.0), c77), vget_low_u8(px.1), c150),
+                    vget_low_u8(px.2),
+                    c29,
+                );
+                let hi = vmlal_u8(
+                    vmlal_u8(vmull_u8(vget_high_u8(px.0), c77), vget_high_u8(px.1), c150),
+                    vget_high_u8(px.2),
+                    c29,
+                );
+                vst1q_u8(
+                    out.as_mut_ptr().add(i),
+                    vcombine_u8(vrshrn_n_u16::<8>(lo), vrshrn_n_u16::<8>(hi)),
+                );
+                i += 16;
+            }
+        }
+    }
+    for (dst, pixel) in out[i..].iter_mut().zip(rgb[i * 3..].chunks_exact(3)) {
+        *dst = netpbm_luma(pixel);
+    }
+    out
 }
 
 fn read_loaded_soft_mask(source: LoadedSource<'_>, max_pixels: u64) -> Result<SoftMaskStream> {
@@ -3112,7 +3216,7 @@ fn read_loaded_soft_mask(source: LoadedSource<'_>, max_pixels: u64) -> Result<So
     let pixels = if alpha.channels == 1 {
         alpha.pixels
     } else if alpha.channels == 3 {
-        alpha.pixels.chunks_exact(3).map(netpbm_luma).collect()
+        rgb_to_netpbm_luma(&alpha.pixels)
     } else {
         return Err("Soft foreground alpha must be an 8-bit PGM or grayscale PPM".into());
     };
@@ -6119,5 +6223,147 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
         assert_eq!(host.progress.into_inner(), vec![(1, 2), (2, 2)]);
+    }
+
+    #[test]
+    fn job_write_images_parallel_matches_single_worker_byte_for_byte_and_preserves_order() {
+        struct MultiHost {
+            inputs: Vec<Vec<u8>>,
+            workers: usize,
+            progress: RefCell<Vec<(u32, u32)>>,
+        }
+
+        impl evb_native_support::job::Host for MultiHost {
+            fn input_len(&self, index: usize) -> std::io::Result<u64> {
+                self.inputs
+                    .get(index)
+                    .map(|bytes| bytes.len() as u64)
+                    .ok_or_else(|| IoError::other("missing input"))
+            }
+
+            fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                let bytes = self
+                    .inputs
+                    .get(index)
+                    .ok_or_else(|| IoError::other("missing input"))?;
+                let start = offset as usize;
+                buffer.copy_from_slice(&bytes[start..start + buffer.len()]);
+                Ok(())
+            }
+
+            fn create(&self, _name: &str) -> std::io::Result<Box<dyn Write + '_>> {
+                Err(IoError::other("unused"))
+            }
+
+            fn scratch(&self, _name: &str) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+
+            fn rename(&self, _from: &str, _to: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+
+            fn remove(&self, _name: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+
+            fn progress(&self, completed: u32, total: u32) -> std::io::Result<()> {
+                self.progress.borrow_mut().push((completed, total));
+                Ok(())
+            }
+
+            fn workers(&self) -> usize {
+                self.workers
+            }
+        }
+
+        let png = evb_raster_io::encode_png(evb_raster_io::PixelBuffer::Rgb {
+            width: 4,
+            height: 3,
+            stride: 12,
+            data: &(0..36u8).collect::<Vec<_>>(),
+        })
+        .unwrap();
+        let ppm_gray = b"P6\n2 2\n255\n\x10\x10\x10\x20\x20\x20\x30\x30\x30\x40\x40\x40".to_vec();
+        let ppm_color = b"P6\n2 2\n255\n\x10\x20\x30\x40\x50\x60\x70\x80\x90\xa0\xb0\xc0".to_vec();
+        let inputs = vec![
+            png.clone(),
+            ppm_gray.clone(),
+            ppm_color.clone(),
+            two_page_tiff(),
+            ppm_gray,
+            png,
+        ];
+        let names: Vec<String> = vec![
+            "a.png".into(),
+            "b.ppm".into(),
+            "c.ppm".into(),
+            "d.tiff".into(),
+            "e.ppm".into(),
+            "f.png".into(),
+        ];
+
+        let host1 = MultiHost {
+            inputs: inputs.clone(),
+            workers: 1,
+            progress: RefCell::new(Vec::new()),
+        };
+        let host4 = MultiHost {
+            inputs,
+            workers: 4,
+            progress: RefCell::new(Vec::new()),
+        };
+        let mut pdf1 = Vec::new();
+        let mut pdf4 = Vec::new();
+        let c1 = job::write_images(&host1, &mut pdf1, &names, 0, names.len(), Some(595.0)).unwrap();
+        let c4 = job::write_images(&host4, &mut pdf4, &names, 0, names.len(), Some(595.0)).unwrap();
+        assert_eq!(c1, 7);
+        assert_eq!(c4, 7);
+        assert_eq!(pdf4, pdf1);
+        assert_eq!(host4.progress.into_inner(), host1.progress.into_inner());
+    }
+
+    #[test]
+    fn png_mask_packing_and_netpbm_luma_match_scalar_across_tail_widths() {
+        for width in [1usize, 7, 8, 15, 16, 17, 33] {
+            let height = 3usize;
+            let pixels: Vec<u8> = (0..width * height)
+                .map(|i| match i % 5 {
+                    0 => 0,
+                    1 => 127,
+                    2 => 128,
+                    3 => 255,
+                    _ => ((i * 73) & 0xFF) as u8,
+                })
+                .collect();
+            let png = evb_raster_io::encode_png(evb_raster_io::PixelBuffer::Gray {
+                width,
+                height,
+                stride: width,
+                data: &pixels,
+            })
+            .unwrap();
+            let actual = decode_png_mask_bitmap(&png, 10_000).unwrap();
+            let stride = width.div_ceil(8);
+            let mut expected = vec![0u8; stride * height];
+            for y in 0..height {
+                for x in 0..width {
+                    if pixels[y * width + x] >= 128 {
+                        expected[y * stride + x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+            assert_eq!(actual.bitmap, expected, "png mask width={width}");
+        }
+
+        let mut rgb = Vec::with_capacity(67 * 3);
+        for i in 0..67usize {
+            rgb.push(((i * 53) & 0xFF) as u8);
+            rgb.push(((i * 97 + 19) & 0xFF) as u8);
+            rgb.push(((i * 131 + 41) & 0xFF) as u8);
+        }
+        let actual_luma = rgb_to_netpbm_luma(&rgb);
+        let expected_luma: Vec<u8> = rgb.chunks_exact(3).map(netpbm_luma).collect();
+        assert_eq!(actual_luma, expected_luma);
     }
 }
