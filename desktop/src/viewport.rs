@@ -372,6 +372,7 @@ pub struct Viewer {
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
+    painted_frames: u64,
     next_document: u64,
     script: std::collections::VecDeque<Step>,
     /// A script step is pending: wait for its rest or drain.
@@ -426,6 +427,7 @@ impl Viewer {
             log,
             last_input: Instant::now(),
             rested: false,
+            painted_frames: 0,
             next_document: 0,
             script: options.script.iter().copied().collect(),
             stepping: false,
@@ -1627,6 +1629,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
+        if !keys.is_empty() {
+            self.painted_frames += 1;
+        }
         keys.extend(self.rail.take_painted());
         if let Some(document) = self.document.as_mut() {
             for key in &keys {
@@ -1647,6 +1652,20 @@ impl Viewer {
         self.released = !dropped.is_empty();
         self.check_rest(window, cx);
         dropped
+    }
+
+    /// For the two-window diagnostic. Count successful page draws, never
+    /// thumbnail-only frames, and wait for outstanding read-ahead too.
+    pub(crate) fn settled_paint(&self) -> Option<(u64, Value)> {
+        let document = self.document.as_ref()?;
+        (self.painted_frames > 0
+            && self.rested
+            && !self.planned.is_empty()
+            && !document.source.unavailable(self.page)
+            && document.tiles.at_rest()
+            && document.tiles.in_flight_len() == 0
+            && document.tiles.draining() == 0)
+            .then(|| (self.painted_frames, self.ledger_json()))
     }
 
     fn ledger_json(&self) -> Value {
