@@ -609,7 +609,6 @@ function runContextCommand(command: TTabContextCommand) {
     --app-tab-action-icon-size: 14px;
     --app-tab-dirty-dot-size: 0.4375rem;
     --app-tab-new-radius: var(--app-control-radius);
-    --app-tab-max-width: 15rem;
     --app-tab-active-overlap: -1px;
     --app-tab-busy-mark-size: 0.625rem;
     --app-tab-busy-mark-stroke: 0.09375rem;
@@ -697,7 +696,6 @@ html.dark .tab-bar {
     padding-block: 0;
     padding-inline: var(--app-space-9xl) calc(var(--app-tab-close-size) + var(--app-space-3xl) + var(--app-space-sm));
     min-width: calc((var(--app-tab-close-size) + var(--app-space-3xl) + var(--app-space-sm)) * 2);
-    max-width: var(--app-tab-max-width);
     height: 100%;
     border: none;
     background: transparent;
@@ -724,13 +722,11 @@ html.dark .tab-bar {
     box-shadow: inset 0 0 0 2px var(--app-text);
 }
 
-.tab.is-active:only-child {
+.tab:only-child {
     max-width: var(--app-single-tab-width, var(--app-content-width-xs));
 }
 
 .tab.is-active {
-    max-width: var(--app-content-width-xs);
-    font-weight: var(--app-font-weight-medium);
     color: var(--app-text);
     background: var(--app-tab-active-bg);
     border-top-left-radius: var(--app-tab-active-radius);

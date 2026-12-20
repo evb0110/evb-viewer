@@ -1,5 +1,5 @@
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
-import { createNewWorkspaceTab, openNewPane } from '@tests/e2e/electron/helpers/workspaceTabs';
+import { activateWorkspaceTab, createNewWorkspaceTab, openNewPane } from '@tests/e2e/electron/helpers/workspaceTabs';
 import { expect, it } from 'vitest';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
@@ -52,6 +52,28 @@ it('#1608 shows feedback when Copy path is denied by the clipboard', async () =>
             Reflect.deleteProperty(navigator.clipboard, '__step1608OriginalWriteText');
         });
     }
+});
+
+it('keeps tab labels stationary when switching between short and long titles', async () => {
+    const session = sessions.getSession();
+    const { page } = session;
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Short.pdf', 1));
+    await createNewWorkspaceTab(session);
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('A long document title that exceeds the tab width limit.pdf', 1));
+
+    const tabLayout = () =>
+        page.$$eval('.tab-label', (nodes) =>
+            nodes.map((node) => {
+                const { left, width } = node.getBoundingClientRect();
+                return { left, width, fontWeight: getComputedStyle(node).fontWeight };
+            }),
+        );
+    await page.waitForSelector('.tab:nth-child(2)[aria-selected="true"]');
+    const before = await tabLayout();
+    expect(before).toHaveLength(2);
+    await activateWorkspaceTab(session, 0);
+    await page.waitForSelector('.tab:first-child[aria-selected="true"]');
+    expect(await tabLayout()).toEqual(before);
 });
 
 it('shares the first row with window controls and keeps split-pane tools below them', async () => {
