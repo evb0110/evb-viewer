@@ -344,7 +344,15 @@ fn button(
 /// The External MCP setup guide, after Electron's "Connect External MCP":
 /// the server and URL, a pending confirmation, the Codex registration state
 /// and the Codex, Claude Code and Cursor setup with copy buttons.
-fn guide(window_id: u64, theme: Theme, cx: &App) -> AnyElement {
+/// Returns focus to the document, as closing a dialog does.
+fn refocus(viewer: &Option<Entity<Viewer>>, window: &mut Window, cx: &mut App) {
+    if let Some(viewer) = viewer {
+        let focus = viewer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+}
+
+fn guide(window_id: u64, theme: Theme, viewer: Option<Entity<Viewer>>, cx: &App) -> AnyElement {
     let assistant = cx.global::<Assistant>();
     let g = &assistant.guide;
     let t = |key: &'static str| text(cx, key);
@@ -439,8 +447,12 @@ fn guide(window_id: u64, theme: Theme, cx: &App) -> AnyElement {
                         .justify_end()
                         .child({
                             let label = t(allow);
-                            let act = |_: &mut Window, cx: &mut App| runtime::answer(true, cx);
-                            let key_act = act;
+                            let back = viewer.clone();
+                            let act = move |window: &mut Window, cx: &mut App| {
+                                runtime::answer(true, cx);
+                                refocus(&back, window, cx);
+                            };
+                            let key_act = act.clone();
                             let mut allow = div()
                                 .id("mcp-guide-allow")
                                 .role(A11y::Button)
@@ -466,9 +478,13 @@ fn guide(window_id: u64, theme: Theme, cx: &App) -> AnyElement {
                             }
                             allow
                         })
-                        .child(button("mcp-guide-cancel", t(cancel), theme, |_, cx| {
-                            runtime::answer(false, cx)
-                        })),
+                        .child({
+                            let back = viewer.clone();
+                            button("mcp-guide-cancel", t(cancel), theme, move |window, cx| {
+                                runtime::answer(false, cx);
+                                refocus(&back, window, cx);
+                            })
+                        }),
                 ),
         );
     }
@@ -609,6 +625,14 @@ fn guide(window_id: u64, theme: Theme, cx: &App) -> AnyElement {
         .on_action(|_: &PanelNext, window, cx| window.focus_next(cx))
         .on_action(|_: &PanelPrevious, window, cx| window.focus_prev(cx))
         .on_action(move |_: &ClosePanel, _, cx| close_guide(window_id, cx))
+        // As in the assistant panel, document shortcuts go to the document view.
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if crate::shell::commands::Action::shortcut(event).is_some() && viewer.is_some() {
+                refocus(&viewer, window, cx);
+                window.dispatch_keystroke(event.keystroke.clone(), cx);
+                cx.stop_propagation();
+            }
+        })
         .child(
             div()
                 .flex()
@@ -661,7 +685,7 @@ pub fn mount(
     let window_id = window.window_handle().window_id().as_u64();
     if cx.global::<Assistant>().guides.contains(&window_id) {
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        return Some(guide(window_id, theme, cx));
+        return Some(guide(window_id, theme, viewer, cx));
     }
     if !runtime::enabled(cx) {
         return None;
