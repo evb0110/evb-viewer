@@ -54,11 +54,11 @@ impl Tier {
     pub fn policy(self) -> Policy {
         let (bytes, read_ahead) = match self {
             Self::Constrained => return Policy::CONSTRAINED,
-            // Room for the view, one more of its size and one read ahead,
-            // at a 2× full-HD viewport, with little else retained (G03).
-            Self::Small => (64 * MIB, true),
-            Self::Medium => (80 * MIB, true),
-            Self::Large => (96 * MIB, true),
+            // Room for the view, one more of its size and the view read
+            // ahead (about 15 MiB each for P02 at scale 2), and little else
+            // retained: a 96 MiB pool settled P02 at 220 MiB against G03's
+            // 200 on BGK, 64 MiB keeps it near the ≤2 GiB tier's 187 (M15).
+            Self::Small | Self::Medium | Self::Large => (64 * MIB, true),
         };
         // One request in flight on every tier: a second concurrent request
         // is admitted only once it is measured to shorten navigation (5.5).
