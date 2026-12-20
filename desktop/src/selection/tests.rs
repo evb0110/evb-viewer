@@ -247,8 +247,22 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
             .collect::<Vec<_>>(),
         [1, 2]
     );
+    // AccessKit addresses scalar positions in the actual nodes of this
+    // frame. The emoji is one position, two UTF-16 units and four bytes.
+    let mut partial = text.reading_selection().unwrap();
+    partial.run(1, accesskit::NodeId(10), 0, "oﬃce", 0);
+    assert!(partial.finish().is_none());
+    let mut exposed = text.reading_selection().unwrap();
+    exposed.run(1, accesskit::NodeId(10), 0, "oﬃce", 0);
+    exposed.run(2, accesskit::NodeId(20), 0, inventory("emoji").text(), 0);
+    let range = exposed.finish().unwrap();
+    assert_eq!(range.anchor.node, accesskit::NodeId(20));
+    assert_eq!(range.anchor.character_index, 2);
+    assert_eq!(range.focus.node, accesskit::NodeId(10));
+    assert_eq!(range.focus.character_index, 1);
     text.place([placed(1)].into_iter());
     assert!(text.copy_text().is_empty());
+    assert!(text.reading_selection().is_none());
     assert!(!text.extend(pointer(140., 92.)));
     text.place(std::iter::empty());
     assert_eq!(text.bytes(), 0);

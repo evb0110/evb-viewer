@@ -9,6 +9,8 @@
 //! with their destination action, figures by their alternate text and text
 //! runs. An untagged page keeps one text run, and a page without text says
 //! so without inventing structure.
+mod reading;
+
 use super::{Inventory, Selection, Stop, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
@@ -666,6 +668,7 @@ impl Layer {
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<LinkAction> {
         let mut actions = Vec::new();
+        let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
         for (&number, page) in &self.pages {
             let b = page.placement.bounds;
@@ -752,7 +755,12 @@ impl Layer {
                         node.set_description(format!("Page {target}"));
                         actions.push((id, *target));
                     }
-                    builder.push_child(id, node);
+                    if builder.push_child(id, node)
+                        && role == Role::TextRun
+                        && let Some(selection) = &mut selection
+                    {
+                        selection.marked(number, id, &content);
+                    }
                 }
                 continue;
             }
@@ -778,7 +786,11 @@ impl Layer {
                 }
             };
             node.set_bounds(page_rect);
-            builder.push_child(id, node);
+            if builder.push_child(id, node)
+                && let (Some(selection), Some(text)) = (&mut selection, text)
+            {
+                selection.run(number, id, 0, text.text(), 0);
+            }
             // Untagged links still open their page.
             for (index, link) in page.links.iter().enumerate() {
                 let Target::Page(target) = link.target else {
@@ -797,6 +809,9 @@ impl Layer {
                 actions.push((id, target));
                 builder.push_child(id, node);
             }
+        }
+        if let Some(selection) = selection.and_then(reading::Reading::finish) {
+            builder.parent_node().set_text_selection(selection);
         }
         let saved = self
             .pages
