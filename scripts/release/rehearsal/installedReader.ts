@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, realpath, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -37,6 +38,18 @@ const os = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' } as const;
 async function output(file: string, args: string[], windowsVerbatimArguments = false) {
     const result = await exec(file, args, { timeout: 180_000, windowsHide: true, windowsVerbatimArguments });
     return result.stdout.trim();
+}
+
+/** Electron's quitAndInstall(false, true) starts an assisted installer. The
+ * native launcher handles its own silent update, without this driver. */
+export async function finishElectronWizard(executable: string, version: string, sha256: string) {
+    assert.equal(process.platform, 'win32');
+    const child = spawn(
+        'pwsh.exe',
+        ['-NoProfile', '-NonInteractive', '-File', resolve('scripts/release/rehearsal/installedWizard.ps1'), executable, version, sha256],
+        { stdio: 'inherit', windowsHide: true, timeout: 210_000 },
+    );
+    assert.deepEqual(await once(child, 'close'), [0, null], 'Assisted update did not finish');
 }
 
 export async function waitUntil(description: string, check: () => Promise<boolean>, timeout = 60_000) {
