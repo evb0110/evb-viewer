@@ -1,0 +1,84 @@
+// Integration check against the actual frozen workspace and cached sources.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const script = fileURLToPath(new URL('notices.mjs', import.meta.url));
+
+test('desktop notices are reproducible, complete and checked byte for byte', (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'desktop-notices-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const output = path.join(dir, 'Third Party Notices.txt');
+    const run = (...args) => execFileSync(process.execPath, [script, ...args, output], { cwd: dir });
+    run();
+    const text = readFileSync(output, 'utf8');
+    run('--check');
+    assert.doesNotMatch(text, /<copyright holders>|<year> <owner>|\[year\] \[fullname\]|\.cargo[\\/]registry/iu);
+    const references = new Set([...text.matchAll(/^\[(\d+)\]$/gmu)].map((m) => m[1]));
+    const entries = [...text.matchAll(/^([\w-]+) ([^ ]+) \| (.+?) \| (.+)\n  Source: (.+)\n  (.+)$/gmu)];
+    assert.match(text, /self_cell [^ ]+ \| Apache-2\.0/u);
+    assert.match(text, /r-efi [^ ]+ \| Apache-2\.0/u);
+    assert.ok(text.includes(`Desktop Cargo packages (${entries.length})`));
+    for (const [, name, version, selected, authors, url, refs] of entries) {
+        assert.ok(authors.trim());
+        assert.equal(url, `https://static.crates.io/crates/${name}/${name}-${version}.crate`);
+        assert.doesNotMatch(selected, /GPL| OR /u);
+        for (const id of selected.split(' AND ')) {
+            assert.ok(refs.includes(`${id} [`), name);
+        }
+        for (const ref of refs.matchAll(/\[(\d+)\]/gu)) {
+            assert.ok(references.has(ref[1]), name);
+        }
+    }
+    if (entries.some(([, name]) => name === 'aws-lc-sys')) {
+        assert.match(text, /aws-lc-rs [^ ]+ \| ISC AND Apache-2\.0 \|/u);
+        assert.match(text, /aws-lc-sys [^ ]+ \| ISC AND Apache-2\.0 AND MIT AND BSD-3-Clause \|/u);
+        assert.ok(text.includes('AWS Libcrypto (AWS-LC)'));
+        assert.ok(text.includes('Copyright (c) 2014-2024 Google Inc.'));
+        assert.ok(text.includes('aws-lc/third_party/fiat/LICENSE'));
+    }
+    for (const crate of ['dwrote', 'cbindgen', 'option-ext']) {
+        assert.ok(
+            entries.some(([, name, , license]) => name === crate && license === 'MPL-2.0'),
+            crate,
+        );
+    }
+    for (const needle of [
+        'MIT AND BSD-3-Clause',
+        'MIT AND Unicode-3.0',
+        'Copyright 2022 - 2025 Zed Industries, Inc.',
+        'Mozilla Public License Version 2.0',
+        'Exhibit B - "Incompatible With Secondary Licenses"',
+        'Copyright (c) 2017 Eric Lengyel.',
+        'Copyright (c) Microsoft Corporation.',
+        'Copyright (c) 2018 Visly Inc.',
+        'Copyright (c) HarfBuzz developers',
+        'NotoSansHebrew-OFL.txt',
+        'Phosphor Icons 2.1.1',
+        'desktop/assets/phosphor/LICENSE',
+        'Copyright (c) 2023 Phosphor Icons',
+        'NotoSansSyriac-OFL.txt',
+        'SIL OPEN FONT LICENSE Version 1.1',
+        'Bitstream Vera',
+        'DejaVu-source.txt',
+        'Hayro-and-Rust-PDF-Crates.txt',
+        'Visual C++',
+        'shaders',
+        'metallib',
+        'HLSL',
+        'WGSL',
+        'Apache License',
+        'END OF TERMS AND CONDITIONS',
+    ]) {
+        assert.ok(text.includes(needle), needle);
+    }
+    writeFileSync(output, text.replace('Copyright (c) 2017 Eric Lengyel.', ''));
+    const rejected = spawnSync(process.execPath, [script, '--check', output], { cwd: dir, encoding: 'utf8' });
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /altered desktop notices/u);
+    assert.notEqual(readFileSync(output, 'utf8'), text);
+});

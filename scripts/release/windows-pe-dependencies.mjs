@@ -211,7 +211,7 @@ function formatVersion(version) {
 }
 
 /** @param {string} patternFilePath @returns {RegExp} */
-function readSystemDllPattern(patternFilePath) {
+export function readSystemDllPattern(patternFilePath) {
     const source = readFileSync(patternFilePath, 'utf8');
     const match = /^system_dll_pattern='([^']+)'/mu.exec(source);
     const pattern = match?.[1];

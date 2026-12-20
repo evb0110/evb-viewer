@@ -1,0 +1,251 @@
+//! Drive the same edits as legacyWriter.ts. The parent supplies the bytes and
+//! terminates this process at a real transaction boundary, before cleanup.
+use super::{Sandbox, emit};
+use crate::store::{
+    directory::{
+        Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, MutationResult, Name,
+        RestoreResult, SaveOptions, SaveResult, Source,
+    },
+    drill::{self, testing as hooks},
+    manifest::DOCUMENTS_DIR,
+    publication, replace,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Inputs {
+    original: String,
+    edited: String,
+    edited_again: String,
+    append_a: String,
+    append_b: String,
+    partial_tail: String,
+    draft: Value,
+}
+
+fn crash(name: &str) -> ! {
+    emit(json!({"writer":"native", "scenario":name, "end":"crash"}));
+    std::thread::sleep(Duration::from_secs(35));
+    std::process::exit(1)
+}
+
+fn interrupt(name: &str, point: &str) {
+    let name = name.to_owned();
+    hooks::on(point, move || crash(&name));
+}
+
+fn edit(doc: &mut DocumentDirectory, change: Change<'_>) -> u64 {
+    let expected = doc.snapshot().current.as_ref().map(|revision| revision.id);
+    let MutationResult::Committed(revision) = doc.mutate(expected, Mutation::new(change)).unwrap()
+    else {
+        panic!("mutation refused");
+    };
+    revision.id
+}
+
+fn rewrite(doc: &mut DocumentDirectory, bytes: &str) -> u64 {
+    edit(
+        doc,
+        Change::Rewrite {
+            source: Source::Bytes(bytes.as_bytes()),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+    )
+}
+
+fn save(doc: &mut DocumentDirectory, save_as: Option<&Path>) {
+    let expected = doc.snapshot().current.as_ref().unwrap().id;
+    let result = doc
+        .save(SaveOptions {
+            expected: Some(expected),
+            save_as,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            result,
+            SaveResult::Saved {
+                acknowledgment_error: None,
+                kept_original: None,
+                pending_publish: None,
+                ..
+            }
+        ),
+        "save refused or left pending"
+    );
+}
+
+fn earlier(doc: &mut DocumentDirectory, original: &Path, later: &Path) {
+    // Interrupt after the store recorded the staging witness. Park the stage
+    // during ordinary error cleanup, then put it back under its recorded name.
+    let directory = original.parent().unwrap().to_path_buf();
+    let parked = directory.join("parked");
+    let keep = parked.clone();
+    hooks::on("s3-staged", move || {
+        let stage = fs::read_dir(&directory)?
+            .filter_map(Result::ok)
+            .find(|file| replace::is_sibling_temp_name(&file.file_name().to_string_lossy()))
+            .unwrap();
+        fs::rename(stage.path(), &keep)?;
+        Err(io::Error::other(drill::Forced))
+    });
+    let expected = doc.snapshot().current.as_ref().unwrap().id;
+    assert!(
+        doc.save(SaveOptions {
+            expected: Some(expected),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    hooks::clear();
+    let pending = doc.snapshot().pending_publish.as_ref().unwrap();
+    let temp = Path::new(pending.temp.as_ref().unwrap());
+    assert_eq!(temp.parent(), original.parent());
+    fs::rename(parked, temp).unwrap();
+    fs::rename(original, publication::displaced_path(original)).unwrap();
+    // Block settlement of the old name during Save As. Only the next process
+    // can inspect that destination again and restore its displaced original.
+    let journal = replace::journal_path(original);
+    fs::create_dir(&journal).unwrap();
+    save(doc, Some(later));
+    fs::remove_dir(journal).unwrap();
+    assert_eq!(doc.snapshot().unsettled.as_ref().unwrap().len(), 1);
+}
+
+fn put(path: &Path, data: Value) {
+    fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
+}
+
+fn recent(sandbox: &Sandbox, paths: &[&Path]) {
+    let files = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            json!({"originalPath":path, "backend":"electron", "fileName":"report.pdf",
+            "timestamp":10 - index, "fileSize":fs::metadata(path).unwrap().len()})
+        })
+        .collect::<Vec<_>>();
+    put(
+        &sandbox.user.join("recentFiles.json"),
+        json!({"version":1, "files":files}),
+    );
+}
+
+pub(super) fn write(sandbox: &Sandbox, name: &str) {
+    let inputs: Inputs = serde_json::from_str(&std::env::var("RT_INPUTS").unwrap()).unwrap();
+    let settings = sandbox.user.join("settings.json");
+    if name == "newer-unknown-settings-key" {
+        put(
+            &settings,
+            json!({"version":2, "authorName":"Round Trip", "nativeRoundTripPreference":{"version":1,"enabled":true}}),
+        );
+    } else {
+        let original = sandbox.external.join("report.pdf");
+        let later = sandbox.external.join("later/report.pdf");
+        assert_eq!(fs::read(&original).unwrap(), inputs.original.as_bytes());
+        let mut doc = DocumentDirectory::create(
+            &sandbox.store,
+            Name::File("report.pdf"),
+            None,
+            Init::Destination(&original),
+        )
+        .unwrap();
+        let id = doc.id().to_owned();
+        let workspaces = sandbox.store.root().join("workspaces");
+        fs::create_dir_all(&workspaces).unwrap();
+        let checkpoint = workspaces.join("webcontents-7.json");
+        put(
+            &checkpoint,
+            json!({"version":1, "tabs":{(id.clone()):{"directory":id, "view":null}}, "layout":null}),
+        );
+        if matches!(name, "partial-append-crash" | "redo-prefix-crash") {
+            let first = edit(&mut doc, Change::Append(inputs.append_a.as_bytes()));
+            if name == "partial-append-crash" {
+                interrupt(name, "s2-appended");
+                edit(&mut doc, Change::Append(inputs.partial_tail.as_bytes()));
+            } else {
+                doc.retain(&[first]).unwrap();
+                let second = edit(&mut doc, Change::Append(inputs.append_b.as_bytes()));
+                doc.retain(&[first, second]).unwrap();
+                assert!(matches!(
+                    doc.restore(Some(second), first).unwrap(),
+                    RestoreResult::Committed(_)
+                ));
+                // The Rust store splits longer redo prefixes on the next request
+                // for an appendable file. Stop between its copy and manifest commit.
+                interrupt(name, "commit");
+                doc.own_current_file().unwrap();
+            }
+            panic!("missed append interruption");
+        }
+        let mut revision = rewrite(&mut doc, &inputs.edited);
+        match name {
+            "graceful-quit" => {
+                save(&mut doc, None);
+                assert!(!doc.state().dirty);
+                recent(sandbox, &[&original]);
+                put(
+                    &settings,
+                    json!({"version":2, "authorName":"Round Trip", "updateChannel":"nightly"}),
+                );
+                drop(doc);
+                fs::remove_file(checkpoint).unwrap();
+                fs::remove_dir_all(sandbox.store.root().join(DOCUMENTS_DIR).join(id)).unwrap();
+            }
+            "saved-then-crash" => {
+                save(&mut doc, None);
+                crash(name);
+            }
+            "forward-edits-crash" | "unsaved-drafts-crash" => {
+                if name == "forward-edits-crash" {
+                    save(&mut doc, Some(&later));
+                    recent(sandbox, &[&later, &original]);
+                    doc.retain(&[revision]).unwrap();
+                    revision = rewrite(&mut doc, &inputs.edited_again);
+                }
+                let drafts = json!({"annotationRecovery":{
+                    "artifactId":"draft-1", "documentInstanceId":"instance-1",
+                    "workingCopyRef":doc.path("document.pdf"), "workingByteRevision":revision.to_string(),
+                    "annotationMutationGeneration":4, "payload":inputs.draft
+                }});
+                let result = doc
+                    .set_drafts(Some(revision), Some(drafts), DraftGuard::default())
+                    .unwrap();
+                assert!(matches!(result, DraftResult::Stored(_)));
+                crash(name);
+            }
+            "earlier-unsettled-crash" => {
+                earlier(&mut doc, &original, &later);
+                crash(name);
+            }
+            "uncommitted-rewrite-crash" => {
+                interrupt(name, "s2-revision-written");
+                rewrite(&mut doc, &inputs.edited_again);
+                panic!("missed rewrite interruption");
+            }
+            "publish-intent-crash" | "publish-ack-lost-crash" => {
+                interrupt(
+                    name,
+                    if name == "publish-intent-crash" {
+                        "s3-staged"
+                    } else {
+                        "s5-before-acknowledge"
+                    },
+                );
+                save(&mut doc, None);
+                panic!("missed publication interruption");
+            }
+            _ => panic!("unsupported fixture"),
+        }
+    }
+    emit(json!({"writer":"native", "scenario":name, "end":"exit"}));
+}

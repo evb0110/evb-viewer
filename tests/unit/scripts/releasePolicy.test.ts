@@ -569,6 +569,86 @@ describe('release policy', () => {
         expect(runStep(signing, mirrorOnly)).toBe(1);
     });
 
+    it.skipIf(process.platform === 'win32')('confines private native packages to the protected Nightly rehearsal', ({ onTestFinished }) => {
+        interface IJob {
+            readonly steps: Array<IWorkflowStep & { uses?: string; with?: Record<string, unknown> }>;
+            readonly needs?: string[];
+            readonly if?: string;
+            readonly permissions?: Record<string, string>;
+            readonly environment?: string;
+            readonly strategy?: { matrix: unknown };
+            readonly outputs?: unknown;
+        }
+        const source = readFileSync('.github/workflows/release.yml', 'utf8');
+        const workflow = cast<{
+            on: { workflow_dispatch: { inputs: { native_drill: unknown } } };
+            jobs: { gate: IJob; package: IJob; package_native: IJob; finalize: IJob };
+        }>(parseYaml(source));
+        expect(workflow.on.workflow_dispatch.inputs.native_drill).toMatchObject({ type: 'boolean', default: false });
+        const { gate, package_native: native, package: shipping, finalize } = workflow.jobs;
+        expect(native.permissions).toEqual({ contents: 'read' });
+        expect(native.environment).toEqual('nightly');
+        expect(native.needs).toEqual(['gate']);
+        expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
+        expect(native.outputs).toBeUndefined();
+        expect(native.steps.some((step) => step.uses?.includes('upload-artifact'))).toBe(false);
+        expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
+        expect(native.steps.at(-1)?.run).toContain('scripts/release/rehearsal/nativeDrill.ts');
+        expect(finalize.needs).not.toContain('package_native');
+        expect(native.if).toBe(
+            "${{ inputs.native_drill && inputs.dry_run && needs.gate.outputs.drill == 'true' && needs.gate.outputs.channel == 'nightly' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.sha == needs.gate.outputs.target_sha }}",
+        );
+        const resolve = gate.steps.find((step) => step.name === 'Resolve and validate tag');
+        expect(resolve?.env?.NATIVE_DRILL).toBe('${{ inputs.native_drill }}');
+        const root = mkdtempSync(join(tmpdir(), 'native-gate-'));
+        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+        const output = join(root, 'output');
+        const run = (patch: Record<string, string>) =>
+            spawnSync(
+                'bash',
+                [
+                    '-c',
+                    `
+          git() { if [[ "$1" == rev-parse ]]; then echo "$GITHUB_SHA"; fi; }
+          node() { :; }
+          : > "$GITHUB_OUTPUT"
+          ${resolve?.run}
+          cat "$GITHUB_OUTPUT"
+        `,
+                ],
+                {
+                    encoding: 'utf8',
+                    env: {
+                        GITHUB_EVENT_NAME: 'workflow_dispatch',
+                        GITHUB_REF_PROTECTED: 'true',
+                        REF: 'refs/heads/main',
+                        GITHUB_SHA: '1'.repeat(40),
+                        GITHUB_OUTPUT: output,
+                        RUN_ID: '42',
+                        NATIVE_DRILL: 'true',
+                        EVB_RELEASE_CHANNEL: 'nightly',
+                        DRY_RUN: 'true',
+                        INPUT_TAG: '',
+                        INPUT_VERSION: '',
+                        INPUT_CANDIDATE_SHA: '',
+                        ...patch,
+                    },
+                },
+            );
+        expect(run({}).stdout).toContain('tag=v0.0.0-nightly.drill.42');
+        for (const patch of [
+            { EVB_RELEASE_CHANNEL: 'stable' },
+            { DRY_RUN: 'false' },
+            { GITHUB_REF_PROTECTED: 'false' },
+            { GITHUB_EVENT_NAME: 'push' },
+            { REF: 'refs/heads/other' },
+            { INPUT_CANDIDATE_SHA: '2'.repeat(40) },
+        ]) {
+            expect(run(patch).status).toBe(1);
+        }
+        expect(run({ EVB_RELEASE_CHANNEL: 'stable', NATIVE_DRILL: 'false' }).stdout).toContain('tag=v0.0.0-drill.42');
+    });
+
     it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
         const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(parseYaml(source));

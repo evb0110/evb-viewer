@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -159,5 +160,66 @@ describe('updater artifact transition policy', () => {
         } finally {
             await rm(directory, { force: true, recursive: true });
         }
+    });
+});
+
+describe('final Windows updater feeds', () => {
+    const nightly = '0.1.631-nightly.20261220.1';
+    const drill = '0.0.0-nightly.drill.1';
+
+    async function validate(version: string, x64: string, arm64: string, extraEntry = '') {
+        const directory = await mkdtemp(join(tmpdir(), 'evb-final-feeds-'));
+        const prefix = `EVB-Viewer-${version}-`;
+        try {
+            for (const suffix of ['arm64.zip', 'arm64.dmg', 'amd64.deb', 'arm64.deb']) {
+                await writeFile(join(directory, prefix + suffix), suffix);
+            }
+            for (const arch of ['x64', 'arm64']) {
+                await writeFile(join(directory, prefix + arch + '-setup.exe'), arch);
+            }
+            for (const [channel, target] of Object.entries({ x64, arm64 })) {
+                const name = prefix + target + '-setup.exe';
+                const sha512 = createHash('sha512').update(target).digest('base64');
+                const entry = [`  - url: ${name}`, `    sha512: ${sha512}`, `    size: ${target.length}`];
+                const feed = [
+                    `version: ${version}`,
+                    'files:',
+                    ...entry,
+                    ...(extraEntry === 'block' ? entry : []),
+                    ...(extraEntry === 'inline' ? [`  - { url: ${name}, sha512: ${sha512}, size: ${target.length} }`] : []),
+                    `path: ${name}`,
+                    `sha512: ${sha512}`,
+                    "releaseDate: '2026-12-20T00:00:00.000Z'",
+                ].join('\n');
+                await writeFile(join(directory, `latest-win-${channel}.yml`), feed);
+            }
+            return spawnSync(process.execPath, ['scripts/release/assert-final-release-assets.mjs', directory, version, 'false'], {
+                encoding: 'utf8',
+                env: { EVB_RELEASE_CHANNEL: version.includes('-nightly.') ? 'nightly' : 'stable' },
+            });
+        } finally {
+            await rm(directory, { force: true, recursive: true });
+        }
+    }
+
+    it.each(['block', 'inline'])('rejects a second matching installer in %s YAML', async (style) => {
+        const result = await validate(nightly, 'x64', 'arm64', style);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('latest-win-x64.yml');
+    });
+
+    it.each([nightly, drill, '0.1.630'])('accepts both correctly bound feeds for %s', async (version) => {
+        const result = await validate(version, 'x64', 'arm64');
+        expect(result.status, result.stderr).toBe(0);
+    });
+
+    it.each([
+        [nightly, 'arm64', 'x64', 'x64'],
+        [drill, 'x64', 'x64', 'arm64'],
+    ])('rejects correctly hashed wrong installers for %s', async (version, x64, arm64, mismatched) => {
+        const result = await validate(version, x64, arm64);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(`latest-win-${mismatched}.yml`);
+        expect(result.stderr).toContain(`EVB-Viewer-${version}-${mismatched}-setup.exe`);
     });
 });

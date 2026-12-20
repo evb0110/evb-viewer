@@ -2,7 +2,13 @@
 
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { assertPublishUpdaterMetadataPolicy, assertPublishUpdaterMetadataReferences, assertUpdaterMetadataVersion } from './policy.mjs';
+import {
+    assertPublishUpdaterMetadataPolicy,
+    assertPublishUpdaterMetadataReferences,
+    assertUpdaterMetadataVersion,
+    parseUpdaterMetadataFileUrls,
+    parseUpdaterMetadataPath,
+} from './policy.mjs';
 import { assertMacUpdaterMetadataHashes } from './notarize-macos-dmgs.mjs';
 import { androidAssetNames, assertAndroidReleaseAssets } from './androidReleaseArtifacts.mjs';
 import { assertUpdaterArtifactIntegrity, createCachedArtifactInfoReader } from './assert-updater-artifact-integrity.mjs';
@@ -32,6 +38,41 @@ assertPublishUpdaterMetadataPolicy(files, { EVB_RELEASE_HAS_MAC_SIGNING: String(
 const readMetadata = (name) => readFileSync(path.join(artifactsDir, name), 'utf8');
 assertPublishUpdaterMetadataReferences(files, readMetadata);
 assertUpdaterMetadataVersion(files, readMetadata, version);
+if (process.env.EVB_RELEASE_CHANNEL === 'nightly') {
+    // Finalize runs without node_modules. Accept only electron-builder's block
+    // layout so an inline list or another mapping cannot hide a second URL.
+    for (const arch of ['x64', 'arm64']) {
+        const name = `latest-win-${arch}.yml`;
+        const installer = `EVB-Viewer-${version}-${arch}-setup.exe`;
+        const text = readMetadata(name);
+        const lines = text.split(/\r?\n/u).filter(Boolean);
+        const list = lines.indexOf('files:');
+        const keys = new Set([
+            'version',
+            'files',
+            '  - url',
+            '    sha512',
+            '    size',
+            '    blockMapSize',
+            '    isAdminRightsRequired',
+            'path',
+            'sha512',
+            'size',
+            'releaseDate',
+        ]);
+        const urls = parseUpdaterMetadataFileUrls(name, text);
+        if (
+            list < 0 ||
+            !lines[list + 1]?.startsWith('  - url:') ||
+            !lines.every((line) => keys.delete(line.split(':', 1)[0] ?? '')) ||
+            urls.length !== 1 ||
+            urls[0] !== installer ||
+            parseUpdaterMetadataPath(name, text) !== installer
+        ) {
+            throw new Error(`${name} must list only ${installer} in files[] and path`);
+        }
+    }
+}
 const readArtifactInfo = createCachedArtifactInfoReader(artifactsDir);
 assertUpdaterArtifactIntegrity({
     artifactNames: files,
