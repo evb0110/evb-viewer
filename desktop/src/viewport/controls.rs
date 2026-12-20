@@ -84,6 +84,18 @@ impl Controls {
     }
 }
 
+impl Controls {
+    /// The open command menu's rows by name, for the diagnostic log.
+    pub(super) fn choices(&self) -> Vec<&'static str> {
+        match self.dialog.as_ref().map(|dialog| &dialog.panel) {
+            Some(Panel::Commands { actions, .. }) => {
+                actions.iter().map(|action| action.descriptor().0).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl Viewer {
     pub(crate) fn can_restart(&self) -> bool {
         self.document.is_none()

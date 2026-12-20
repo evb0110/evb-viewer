@@ -74,9 +74,12 @@ fn row(entity: &Entity, selected: Option<&str>) -> Row {
             .trim()
             .to_owned()
     };
+    // Replies live in the file under the saved object: an annotation without one (new, or brought back
+    // after a saved deletion took its replies) has none.
     let replies = entity
         .fields
         .get("replies")
+        .filter(|_| entity.identity.pdf_ref.is_some())
         .and_then(Value::as_array)
         .map(|replies| {
             replies
@@ -164,7 +167,7 @@ impl Viewer {
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
-    fn focus_note(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn focus_note(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(entity) = self
             .document
             .as_ref()
@@ -182,8 +185,17 @@ impl Viewer {
         self.reveal_at(page, y, cx);
         self.editor.show();
         self.editor.select(Some(id.to_owned()));
+        // The keys that act on a selection (Delete, the arrows) go to the document.
+        window.focus(&self.focus, cx);
         self.record(json!({"event":"annotation-focused","page":page}));
         cx.notify();
+    }
+
+    pub(super) fn clear_note_bounds(&mut self) {
+        if !self.note_bounds.is_empty() {
+            self.note_bounds.clear();
+            self.rested = false;
+        }
     }
 
     fn delete_note(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -201,7 +213,7 @@ impl Viewer {
         };
         let field = sidebar
             .notes_query
-            .get_or_insert_with(|| cx.new(|cx| Field::search("", cx)))
+            .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
             .clone();
         let query = field.read(cx).text().to_owned();
         let rows = self.note_rows(&query, cx);
@@ -217,7 +229,7 @@ impl Viewer {
             )
             .child(field);
         let Some(rows) = rows else {
-            self.note_bounds.clear();
+            self.clear_note_bounds();
             return div()
                 .flex()
                 .flex_col()
@@ -232,7 +244,7 @@ impl Viewer {
                 .into_any_element();
         };
         if rows.is_empty() {
-            self.note_bounds.clear();
+            self.clear_note_bounds();
             let (title, hint) = if query.trim().is_empty() {
                 (
                     "annotations.noAnnotationsFound",
@@ -274,7 +286,7 @@ impl Viewer {
             _ => {
                 let state = ListState::new(rows.len(), ListAlignment::Top, px(200.));
                 sidebar.notes = Some((state.clone(), key));
-                self.note_bounds.clear();
+                self.clear_note_bounds();
                 state
             }
         };
@@ -290,6 +302,7 @@ impl Viewer {
             let heading = format!("{kind} · {page_word} {}", row.page);
             let id = row.id.clone();
             let (focus_id, delete_id, bounds_id) = (id.clone(), id.clone(), id.clone());
+            let reply_count = row.replies.len();
             let focus_entity = entity.clone();
             let delete_entity = entity.clone();
             let bounds_entity = entity.clone();
@@ -306,7 +319,7 @@ impl Viewer {
                     .items_center()
                     .gap_1()
                     .children(chip)
-                    .child(div().truncate().child(heading.clone())),
+                    .child(div().flex_1().min_w_0().text_sm().child(heading.clone())),
             );
             if !row.text.is_empty() {
                 body = body.child(div().text_sm().line_clamp(3).child(row.text.clone()));
@@ -387,8 +400,14 @@ impl Viewer {
                         .child(
                             canvas(
                                 move |bounds: Bounds<Pixels>, _, cx| {
-                                    bounds_entity.update(cx, |viewer, _| {
-                                        viewer.note_bounds.insert(bounds_id.clone(), bounds);
+                                    bounds_entity.update(cx, |viewer, cx| {
+                                        let entry = (bounds, reply_count);
+                                        if viewer.note_bounds.get(&bounds_id) != Some(&entry) {
+                                            viewer.note_bounds.insert(bounds_id.clone(), entry);
+                                            // The diagnostic record follows the rows.
+                                            viewer.rested = false;
+                                            cx.notify();
+                                        }
                                     })
                                 },
                                 |_, _, _, _| {},
@@ -398,8 +417,9 @@ impl Viewer {
                         )
                         .child(body)
                         .children(delete)
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            focus_entity.update(cx, |viewer, cx| viewer.focus_note(&focus_id, cx));
+                        .on_click(move |_: &ClickEvent, window, cx| {
+                            focus_entity
+                                .update(cx, |viewer, cx| viewer.focus_note(&focus_id, window, cx));
                         }),
                 )
                 .into_any_element()
@@ -444,7 +464,18 @@ impl Viewer {
                     viewer.show_sidebar_panel(which, window, cx)
                 }))
         };
+        let entity = cx.entity();
         div()
+            .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                entity.update(cx, |viewer, _| {
+                    for (id, bounds) in ["sidebar-pages", "sidebar-annotations"]
+                        .into_iter()
+                        .zip(bounds)
+                    {
+                        viewer.sidebar_bounds.insert(id, bounds);
+                    }
+                })
+            })
             .id("sidebar-tabs")
             .role(Role::TabList)
             .flex()
@@ -474,9 +505,16 @@ impl Viewer {
             return;
         };
         sidebar.panel = panel;
+        self.note_bounds.clear();
+        self.rested = false;
         let focus = match panel {
             Panel::Pages => sidebar.query.clone(),
-            Panel::Annotations => sidebar.notes_query.clone(),
+            Panel::Annotations => Some(
+                sidebar
+                    .notes_query
+                    .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
+                    .clone(),
+            ),
         };
         if let Some(field) = focus {
             window.focus(&field.focus_handle(cx), cx);
@@ -496,7 +534,7 @@ mod tests {
             kind,
             identity: Identity {
                 id: "a".into(),
-                pdf_ref: None,
+                pdf_ref: Some("8 0 R".into()),
             },
             page_index: 2,
             revision: 0,
@@ -535,6 +573,17 @@ mod tests {
             assert!(matches(&found, query, "highlight"), "{query}");
         }
         assert!(!matches(&found, "p4", "highlight"));
+        let restored = Entity {
+            identity: Identity {
+                id: "a".into(),
+                pdf_ref: None,
+            },
+            ..highlight
+        };
+        assert!(
+            row(&restored, None).replies.is_empty(),
+            "no object, no replies"
+        );
         let ink = entity(
             Kind::Shape,
             json!({"tool": "draw", "strokeColor": "#e11d48", "readOnly": true}),

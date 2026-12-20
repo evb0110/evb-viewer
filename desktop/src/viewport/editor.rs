@@ -839,8 +839,10 @@ impl Viewer {
             .id("edit-status")
             .role(Role::Status)
             .aria_label(message.clone())
+            // One line, so the bar keeps its height in a narrow pane; the label holds the whole notice.
+            .flex_1()
             .min_w_0()
-            .whitespace_normal()
+            .truncate()
             .child(message);
         if let Some(draft) = &self.editor.draft {
             let button = |key: &'static str, commit: bool, cx: &mut Context<Self>| {

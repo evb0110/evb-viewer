@@ -53,7 +53,7 @@ pub struct ViewState {
     continuous: bool,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, usize)>,
+    sidebar: Option<(bool, String, usize, Panel)>,
 }
 
 fn zoom_mode(zoom: Zoom) -> &'static str {
@@ -347,7 +347,7 @@ impl Viewer {
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.selected)),
+                .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
         }
     }
 
@@ -470,8 +470,10 @@ impl Viewer {
             self.rotation = view.rotation;
             self.continuous = view.continuous;
             self.tab.anchor = view.anchor;
-            if let Some((open, text, selected)) = view.sidebar {
-                self.tab.sidebar = Some(Sidebar::new(open, text, selected, cx));
+            if let Some((open, text, selected, panel)) = view.sidebar {
+                let mut sidebar = Sidebar::new(open, text, selected, cx);
+                sidebar.panel = panel;
+                self.tab.sidebar = Some(sidebar);
             }
         }
         if let Some(note) = self.tab.pending_note.take() {
@@ -722,7 +724,7 @@ impl Viewer {
             let text = sidebar.text.clone();
             let query = sidebar
                 .query
-                .get_or_insert_with(|| cx.new(|cx| Field::search(&text, cx)))
+                .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
                 .clone();
             window.focus(&query.focus_handle(cx), cx);
         } else {
@@ -810,6 +812,7 @@ impl Viewer {
     pub(super) fn sidebar_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
+            self.clear_note_bounds();
             return None;
         };
         let panel = sidebar.panel;
@@ -823,7 +826,7 @@ impl Viewer {
         let text = sidebar.text.clone();
         let query = sidebar
             .query
-            .get_or_insert_with(|| cx.new(|cx| Field::search(&text, cx)))
+            .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
             .clone();
         let searched = sidebar
             .found
@@ -844,6 +847,9 @@ impl Viewer {
             self.rail.hide();
             self.notes_element(cx)
         });
+        if panel != Panel::Annotations {
+            self.clear_note_bounds();
+        }
         Some(
             div()
                 .id("sidebar")

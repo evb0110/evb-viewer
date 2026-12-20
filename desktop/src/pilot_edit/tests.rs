@@ -474,3 +474,33 @@ fn style_fields_change_where_the_kind_has_them_and_reach_the_save() {
     );
     assert!(!edits.restyle(&label, "opacity", json!(0.5)).unwrap());
 }
+
+#[test]
+fn a_shape_read_from_a_file_binds_under_its_shape_key_when_written_again() {
+    // A square named by the file (`/NM lane-square`), deleted, saved and brought back by Undo, is created
+    // again; the writer reports it under its shape key.
+    let square = entity(
+        Kind::Shape,
+        0,
+        json!({"tool": "rectangle", "strokeColor": "#0000ff", "strokeWidth": 2, "fill": null, "opacity": 1,
+            "rect": {"left": 0.5, "top": 0.33, "width": 0.33, "height": 0.17}}),
+    );
+    let square = Entity {
+        identity: EntityIdentity {
+            id: "lane-square".into(),
+            pdf_ref: None,
+        },
+        ..square
+    };
+    let report = json!([{"annotationId": "evb-shape:lane-square", "pdfRef": "20 0 R"}]);
+    let bound = bindings(&report, std::slice::from_ref(&square)).unwrap();
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].annotation_id, "lane-square");
+    assert_eq!(bound[0].pdf_ref, "20 0 R");
+    // A note is matched by its identity only.
+    let note = Entity {
+        kind: Kind::Note,
+        ..square
+    };
+    assert!(bindings(&report, &[note]).is_err());
+}

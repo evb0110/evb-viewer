@@ -1337,7 +1337,12 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
         .filter(|entity| entity.identity.pdf_ref.is_none())
     {
         let id = &entity.identity.id;
-        let mut found = reported.iter().filter(|r| r.annotation_id == *id);
+        // The writer names a shape by its stable key, `evb-shape:` and the identity when that lacks it.
+        let key = (entity.kind == crate::history::annotations::Kind::Shape)
+            .then(|| kinds::stable_key(id));
+        let mut found = reported
+            .iter()
+            .filter(|r| r.annotation_id == *id || Some(&r.annotation_id) == key.as_ref());
         let (Some(binding), None) = (found.next(), found.next()) else {
             return Err(Error::new(
                 "revision",

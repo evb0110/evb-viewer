@@ -398,7 +398,7 @@ pub struct Viewer {
     /// The floating style controls' bounds, for the diagnostic log.
     style_buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The annotations panel's rows by annotation, for the diagnostic log.
-    note_bounds: std::collections::BTreeMap<String, Bounds<Pixels>>,
+    note_bounds: std::collections::BTreeMap<String, (Bounds<Pixels>, usize)>,
     /// Sidebar search controls in window logical pixels, for the lanes (M16).
     sidebar_bounds: std::collections::BTreeMap<&'static str, Bounds<Pixels>>,
     /// The last frame gave bytes back: refused tiles may fit now.
@@ -1925,7 +1925,10 @@ impl Viewer {
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
-            "buttons": self.buttons.iter().chain(self.edit_buttons.iter()).chain(self.style_buttons.iter())
+            "buttons": self.buttons.iter()
+                // Only controls on screen: the edit bar hides with the edit tools.
+                .chain(self.edit_buttons.iter().filter(|_| self.editor.tools_shown()))
+                .chain(self.style_buttons.iter())
                 .chain(self.sidebar_bounds.iter().map(|(name, bounds)| (*name, *bounds)).collect::<Vec<_>>().iter())
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, bounds)| {
@@ -1936,10 +1939,12 @@ impl Viewer {
                 .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
             "notice": self.editor.notice_json(),
-            "notes": self.note_bounds.iter().map(|(id, bounds)| {
+            "selected": self.selected_json(),
+            "choices": self.controls.choices(),
+            "notes": self.note_bounds.iter().map(|(id, (bounds, replies))| {
                 let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
                     .map(|value| f64::from(f32::from(value)));
-                (id.clone(), json!(rect))
+                (id.clone(), json!({"rect": rect, "replies": replies}))
             }).collect::<serde_json::Map<String, Value>>(),
         });
         if let Some(Document {
