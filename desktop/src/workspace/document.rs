@@ -115,9 +115,12 @@ impl SharedDocument {
         self.importing = true;
         let path = self.view_path();
         let generation = self.generation;
-        let task = cx
-            .background_executor()
-            .spawn(async move { PilotEdit::read_annotations(&path) });
+        let task = cx.background_executor().spawn(async move {
+            // Labels, bookmarks and the opening page come with the annotations (M18); an
+            // unreadable catalog leaves them unreadable, never written.
+            let metadata = PilotEdit::read_metadata(&path).unwrap_or_default();
+            PilotEdit::read_annotations(&path).map(|entities| (entities, metadata))
+        });
         cx.spawn(async move |this, cx| {
             let read = task.await;
             let _ = this.update(cx, |document, cx| {
@@ -131,8 +134,8 @@ impl SharedDocument {
                 let Some(edits) = document.edits.as_mut() else {
                     return;
                 };
-                let entities = match read {
-                    Ok(entities) => entities,
+                let (entities, metadata) = match read {
+                    Ok(read) => read,
                     Err(error) => {
                         session::log(
                             serde_json::json!({"event": "annotations-unreadable", "code": error.code}),
@@ -142,6 +145,14 @@ impl SharedDocument {
                     }
                 };
                 let count = entities.len();
+                let untitled = cx
+                    .global::<crate::shell::settings::Settings>()
+                    .active
+                    .strings
+                    .text("bookmarks.untitled")
+                    .to_owned();
+                edits.set_untitled(&untitled);
+                edits.import_metadata(metadata);
                 if let Err(error) = edits.import(entities, &revision) {
                     session::log(
                         serde_json::json!({"event": "annotations-refused", "code": error.code}),

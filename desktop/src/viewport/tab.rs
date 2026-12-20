@@ -135,6 +135,8 @@ pub(super) enum Panel {
     #[default]
     Pages,
     Annotations,
+    /// The document's outline (M18).
+    Bookmarks,
 }
 
 pub(super) struct Sidebar {
@@ -149,6 +151,8 @@ pub(super) struct Sidebar {
     /// The search the query last ran, and its results (M16).
     pub found: Option<super::find::Found>,
     pub focuses: super::find::Focuses,
+    /// The Bookmarks tab's selection, collapsed entries and rename (M18).
+    pub outline: super::bookmarks::Outline,
 }
 
 impl Sidebar {
@@ -163,6 +167,7 @@ impl Sidebar {
             selected,
             found: None,
             focuses: super::find::Focuses::new(cx),
+            outline: Default::default(),
         }
     }
 }
@@ -899,6 +904,10 @@ impl Viewer {
             self.rail.hide();
             self.notes_element(cx)
         });
+        let outline = (panel == Panel::Bookmarks).then(|| {
+            self.rail.hide();
+            self.bookmarks_element(cx)
+        });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
         }
@@ -938,6 +947,7 @@ impl Viewer {
                     .children(body)
                 })
                 .children(notes)
+                .children(outline)
                 .into_any_element(),
         )
     }

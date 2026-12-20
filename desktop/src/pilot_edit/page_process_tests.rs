@@ -47,6 +47,9 @@ fn numbered_opening(path: &Path, count: usize, opening: Option<usize>) {
             content.len()
         ));
     }
+    // An Info dictionary every rewrite must carry over unchanged.
+    objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
+    let info = objects.len();
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
@@ -60,7 +63,7 @@ fn numbered_opening(path: &Path, count: usize, opening: Option<usize>) {
     }
     pdf.extend(
         format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root 1 0 R /Info {info} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
             objects.len() + 1
         )
         .bytes(),
@@ -466,4 +469,107 @@ fn the_opening_destination_follows_its_page() {
     assert!(check.edits.undo() && check.edits.undo());
     assert_eq!(opening(&check), Some(3));
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
+}
+
+/// `pdfinfo`'s Title line: the Info dictionary an independent reader finds.
+fn title(pdf: &Path) -> String {
+    let out = Command::new("pdfinfo").arg(pdf).output().unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("Title:").map(|t| t.trim().to_owned()))
+        .unwrap_or_default()
+}
+
+fn catalog(pdf: &Path) -> serde_json::Value {
+    let scratch = engine::Scratch::create().unwrap();
+    let job = serde_json::json!({"kind": "pdf-operation", "options": {"operation": "readCatalog"}});
+    engine::run(&[pdf], &scratch, job).unwrap().report["data"].clone()
+}
+
+/// Section 9.2: labels, a bookmark and the opening page are one history with the annotations. Save
+/// writes them, an independent read finds them, `/Info` stays; a page operation takes an unsaved label
+/// edit into its bytes first and the engine moves every part with the pages; Undo brings it back unsaved.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn labels_bookmarks_and_the_opening_page_save_and_follow_a_page_operation() {
+    use crate::history::metadata::{LabelRange, Opening, replace};
+    let mut check = check("metadata", 4);
+    check
+        .edits
+        .import_metadata(PilotEdit::read_metadata(&check.source).unwrap());
+    let read = check.edits.metadata().clone();
+    assert_eq!(read.bookmarks.as_deref(), Some(&[][..]));
+    assert_eq!(read.opening, Some(Opening(None)));
+    let mut next = read.clone();
+    let roman = LabelRange {
+        start_page: 1,
+        style: Some("r".into()),
+        prefix: String::new(),
+        start_number: 1,
+    };
+    next.labels = Some(replace(4, read.labels.as_deref().unwrap(), 1, 2, &roman));
+    next.bookmarks = Some(vec![serde_json::json!({"title": "Chapter", "pageIndex": 2,
+        "namedDest": null, "bold": false, "italic": false, "color": null, "items": []})]);
+    next.opening = Some(Opening(Some(3)));
+    assert!(check.edits.set_metadata(next).unwrap());
+    assert!(check.edits.dirty() && check.edits.labels_dirty());
+    check
+        .edits
+        .save(None, &check.revision, &boxes(&check))
+        .unwrap();
+    assert!(!check.edits.dirty());
+    let saved = catalog(&check.source);
+    assert_eq!(saved["pageLabels"][0]["style"], "r");
+    assert_eq!(saved["pageLabels"][1]["pageIndex"], 2);
+    assert_eq!(saved["bookmarks"][0]["title"], "Chapter");
+    assert_eq!(saved["bookmarks"][0]["pageIndex"], 2);
+    assert_eq!(saved["openingPageIndex"], 3);
+    assert_eq!(title(&check.source), "Numbered fixture");
+
+    // An unsaved prefix on page 4, then page 1 deleted.
+    let mut prefixed = check.edits.metadata().clone();
+    let plate = LabelRange {
+        start_page: 1,
+        style: None,
+        prefix: "Plate".into(),
+        start_number: 1,
+    };
+    prefixed.labels = Some(replace(
+        4,
+        prefixed.labels.as_deref().unwrap(),
+        4,
+        4,
+        &plate,
+    ));
+    assert!(check.edits.set_metadata(prefixed.clone()).unwrap());
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    let after = current(&check);
+    let moved = catalog(&after);
+    assert_eq!(
+        moved["bookmarks"][0]["pageIndex"], 1,
+        "the bookmark follows its page"
+    );
+    assert_eq!(moved["openingPageIndex"], 2, "so does the opening page");
+    let labels = crate::page_labels::PageLabels::from_report(moved["pageLabels"].clone(), 3);
+    assert_eq!(
+        (1..=3)
+            .map(|page| labels.label(page).unwrap_or_default())
+            .collect::<Vec<_>>(),
+        // Page 3 kept its own label, 3, when pages 1-2 became roman.
+        ["ii", "3", "Plate"]
+    );
+    assert_eq!(title(&after), "Numbered fixture");
+    assert_eq!(
+        *check.edits.metadata(),
+        crate::history::metadata::Metadata::from_catalog(&moved, 3)
+    );
+    assert!(check.edits.undo());
+    assert_eq!(
+        *check.edits.metadata(),
+        prefixed,
+        "the edit is back, unsaved"
+    );
+    assert!(check.edits.labels_dirty());
+    assert!(check.edits.undo());
+    assert!(!check.edits.dirty());
 }

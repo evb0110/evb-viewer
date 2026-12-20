@@ -24,6 +24,7 @@ use serde_json::json;
 use std::path::PathBuf;
 
 mod crop;
+mod numbering;
 mod ocr;
 mod view;
 
@@ -46,6 +47,8 @@ enum Panel {
     Ocr(Box<ocr::OcrDialog>),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
+    /// M18: printed page labels.
+    Numbering(numbering::NumberingDialog),
 }
 
 struct Dialog {
@@ -186,6 +189,9 @@ impl Viewer {
             review: self.review_open(),
             scan: self.scan_open(),
             exporting: self.exporting(),
+            opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
+            here: self.page.saturating_sub(1) as u32,
+            labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
             busy: self.editor.busy()
                 || self.controls.picker
                 || matches!(self.status, Status::Opening),
@@ -374,6 +380,7 @@ impl Viewer {
             ),
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::Numbering(_) => ("numbering", Vec::new()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             _ => ("other", Vec::new()),
         };
@@ -518,6 +525,22 @@ impl Viewer {
             InsertPagesBefore => self.insert_pages(true, cx),
             InsertPagesAfter => self.insert_pages(false, cx),
             MovePagesUp => self.move_pages_by(false, cx),
+            NumberPages => {
+                let labels = self
+                    .document
+                    .as_ref()
+                    .and_then(|doc| doc.edits.as_ref())
+                    .and_then(|edits| edits.metadata().labels.clone());
+                if let Some(labels) = labels {
+                    let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
+                    let total = self.pages().len() as u32;
+                    let dialog =
+                        numbering::NumberingDialog::new(&selected, self.page, total, labels);
+                    self.show_panel(Panel::Numbering(dialog), window, cx);
+                }
+            }
+            SetOpeningPage => self.set_opening_page(Some(self.page.saturating_sub(1) as u32), cx),
+            ResetOpeningPage => self.set_opening_page(None, cx),
             MovePagesDown => self.move_pages_by(true, cx),
             NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
             | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
@@ -542,6 +565,9 @@ impl Viewer {
                         ExtractPages,
                         InsertPagesBefore,
                         InsertPagesAfter,
+                        NumberPages,
+                        SetOpeningPage,
+                        ResetOpeningPage,
                         Copy,
                         SelectAll,
                         Find,
@@ -637,6 +663,7 @@ impl Viewer {
             Panel::Page(_) => self.commit_page(window, cx),
             Panel::Ocr(_) => {}
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
+            Panel::Numbering(_) => return self.numbering_row(index, delta, window, cx),
             Panel::ConfirmClose {
                 target,
                 scope,
@@ -710,6 +737,7 @@ impl Viewer {
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
+                Panel::Numbering(_) => return self.numbering_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             // The history waits for the question's answer instead of changing under it (E018).

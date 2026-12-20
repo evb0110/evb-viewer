@@ -682,7 +682,14 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
         ..on_page("b", 1)
     };
     history
-        .record_pages(1, 2, map, vec![on_page("a", 0), read], None)
+        .record_pages(
+            1,
+            2,
+            map,
+            vec![on_page("a", 0), read],
+            Default::default(),
+            None,
+        )
         .unwrap();
     assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
     assert!(
@@ -732,6 +739,7 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
                 after,
                 PageMap::touch(1, &[0]).unwrap(),
                 vec![on_page("a", 0)],
+                Default::default(),
                 None,
             )
             .unwrap();

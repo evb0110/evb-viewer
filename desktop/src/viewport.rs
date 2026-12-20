@@ -13,6 +13,7 @@
 //! runs the G09 open, jump, close cycles the same way.
 pub(crate) mod agent;
 mod annotations;
+mod bookmarks;
 mod comments;
 mod controls;
 mod editor;
@@ -155,6 +156,11 @@ impl Document {
     }
 
     fn set_edits(&mut self, edits: PilotEdit) {
+        // The labels the document's history holds, once read: an edit, an Undo or a linked view's
+        // change shows here (M18).
+        if let Some(ranges) = &edits.metadata().labels {
+            self.labels = PageLabels::from_ranges(ranges, self.pages.len());
+        }
         self.edits = Some(edits);
         self.refresh_slices();
     }
@@ -1932,6 +1938,7 @@ impl Viewer {
             "hand": self.hand,
             "label": document.labels.label(self.page),
             "thumbnails": self.rail.logged(),
+            "rail": self.rail.logged_bounds(),
             "searchMark": self.current_mark_json(),
             "scaleFactor": self.scale_factor,
             "clientSize": [f32::from(client.width), f32::from(client.height)],
@@ -1962,6 +1969,18 @@ impl Viewer {
             // M18: the page list's selection and the open dialog.
             "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
             "pageCount": self.pages().len(),
+            // M18: the document's metadata as this view shows it.
+            "metadata": document.edits.as_ref().map(|edits| {
+                fn titles(items: &[Value]) -> Vec<Value> {
+                    items.iter().map(|item| json!([item["title"], item["pageIndex"],
+                        titles(item["items"].as_array().map(Vec::as_slice).unwrap_or(&[]))])).collect()
+                }
+                let metadata = edits.metadata();
+                json!({"opening": metadata.opening.map(|opening| opening.0),
+                    "bookmarks": metadata.bookmarks.as_deref().map(titles),
+                    "labelsDirty": edits.labels_dirty(), "dirty": edits.dirty()})
+            }),
+            "outlineSelected": self.tab.sidebar.as_ref().and_then(|s| s.outline.selected.clone()),
             "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
             "choices": self.controls.choices(),

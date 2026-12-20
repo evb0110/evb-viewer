@@ -82,7 +82,7 @@
 </template>
 
 <script setup lang="ts">
-import { isReleasedMouseCapture } from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
+import { isReleasedPointerCapture } from '@app/modules/pdf-viewer/annotations/editor/isReleasedPointerCapture';
 import { useEventListener, useResizeObserver } from '@vueuse/core';
 import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
@@ -574,7 +574,7 @@ function handleWindowPointerCancel(event: PointerEvent) {
 
 useEventListener(interactionWindowTarget, 'pointercancel', handleWindowPointerCancel);
 useEventListener(interactionWindowTarget, 'lostpointercapture', (event: PointerEvent) => {
-    if (isReleasedMouseCapture(event)) {
+    if (isReleasedPointerCapture(event)) {
         handleWindowPointerUp(event);
     } else {
         handleWindowPointerCancel(event);

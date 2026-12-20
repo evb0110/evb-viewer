@@ -1,0 +1,518 @@
+//! The document's structure metadata (M18, section 9.2): printed page labels, bookmarks and the
+//! opening page, kept as one snapshot per change as `useWorkspaceMetadataHistory.ts` keeps them.
+//!
+//! Each part is what the engine's `readCatalog` reported for the bytes, or `None` when that part could
+//! not be read: an unreadable part is shown as the reader found it and never written. A bookmark entry
+//! is the catalog's own record (`IPdfBookmarkEntry`), carried unchanged, so a Save writes an untouched
+//! entry's destination, action and name back as they were.
+//!
+//! Like the annotations, the store keeps three states: `current` (what the views show), `working`
+//! (what the working bytes hold) and `saved` (what the destination holds). A Save writes the parts
+//! where `current` differs from `working`; the document is unsaved while `current` differs from `saved`.
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
+
+/// One `/PageLabels` range: from one-based `start_page` on, `prefix` and numbers from `start_number` in
+/// `style` (`D`, `R`, `r`, `A`, `a`, or none for the prefix alone).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelRange {
+    pub start_page: u32,
+    pub style: Option<String>,
+    pub prefix: String,
+    pub start_number: u64,
+}
+
+impl LabelRange {
+    fn implicit() -> Self {
+        Self {
+            start_page: 1,
+            style: Some("D".into()),
+            prefix: String::new(),
+            start_number: 1,
+        }
+    }
+}
+
+/// `admitPdfPageLabelStartNumber`: a new numbering start within the style's range.
+pub fn admit_start_number(style: Option<&str>, start: u64) -> u64 {
+    let max = match style {
+        Some("A" | "a") => 26 * 4,
+        Some("R" | "r") => 3999,
+        _ => 4_294_967_295,
+    };
+    start.clamp(1, max)
+}
+
+fn style_of(style: Option<&str>) -> Option<String> {
+    match style {
+        None => None,
+        Some(style @ ("R" | "r" | "A" | "a")) => Some(style.to_owned()),
+        Some(_) => Some("D".to_owned()),
+    }
+}
+
+/// `normalizePageLabelRanges`: ranges inside the document, one per start page (the last wins), page 1
+/// always covered, and a range that only continues the one before it dropped.
+pub fn normalize(ranges: &[LabelRange], total: u32) -> Vec<LabelRange> {
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut starts: Vec<LabelRange> = Vec::new();
+    for range in ranges {
+        if range.start_page < 1 || range.start_page > total {
+            continue;
+        }
+        starts.retain(|known| known.start_page != range.start_page);
+        starts.push(LabelRange {
+            style: style_of(range.style.as_deref()),
+            start_number: range.start_number.max(1),
+            ..range.clone()
+        });
+    }
+    if !starts.iter().any(|range| range.start_page == 1) {
+        starts.push(LabelRange::implicit());
+    }
+    starts.sort_by_key(|range| range.start_page);
+    let mut canonical: Vec<LabelRange> = Vec::new();
+    for range in starts {
+        if let Some(previous) = canonical.last()
+            && previous.style == range.style
+            && previous.prefix == range.prefix
+            && (range.style.is_none()
+                || previous.start_number + u64::from(range.start_page - previous.start_page)
+                    == range.start_number)
+        {
+            continue;
+        }
+        canonical.push(range);
+    }
+    canonical
+}
+
+/// `replacePageLabelRange`: pages `first..=last` (one-based) take `replacement`'s numbering from
+/// `replacement.start_number`, and the page after them keeps the numbering it had.
+pub fn replace(
+    total: u32,
+    ranges: &[LabelRange],
+    first: u32,
+    last: u32,
+    replacement: &LabelRange,
+) -> Vec<LabelRange> {
+    let current = normalize(ranges, total);
+    if total == 0 {
+        return current;
+    }
+    let (first, last) = (first.clamp(1, total), last.clamp(1, total));
+    let (first, last) = (first.min(last), first.max(last));
+    // The old numbering of the page after the span, carried on there.
+    let after = (last < total).then(|| {
+        let owner = current
+            .iter()
+            .rev()
+            .find(|range| range.start_page <= last + 1)
+            .cloned()
+            .unwrap_or_else(LabelRange::implicit);
+        continued(&owner, last + 1)
+    });
+    let style = style_of(replacement.style.as_deref());
+    let mut next: Vec<LabelRange> = current
+        .into_iter()
+        .filter(|range| range.start_page < first || range.start_page > last + 1)
+        .collect();
+    next.push(LabelRange {
+        start_page: first,
+        start_number: admit_start_number(style.as_deref(), replacement.start_number.max(1)),
+        style,
+        prefix: replacement.prefix.clone(),
+    });
+    next.extend(after);
+    normalize(&next, total)
+}
+
+/// `continuePageLabelRange`: `range`'s numbering carried on from `page`, a page it covers.
+fn continued(range: &LabelRange, page: u32) -> LabelRange {
+    LabelRange {
+        start_page: page,
+        start_number: if range.style.is_none() {
+            range.start_number
+        } else {
+            range.start_number + u64::from(page - range.start_page)
+        },
+        ..range.clone()
+    }
+}
+
+/// The catalog's ranges (zero-based `pageIndex`, `style`, `prefix`, `start`) as normalized ranges.
+fn labels_from_catalog(value: &Value, total: u32) -> Option<Vec<LabelRange>> {
+    let ranges = value.as_array()?;
+    let ranges: Vec<LabelRange> = ranges
+        .iter()
+        .filter_map(|range| {
+            Some(LabelRange {
+                start_page: u32::try_from(range["pageIndex"].as_u64()?.checked_add(1)?).ok()?,
+                style: range["style"].as_str().map(str::to_owned),
+                prefix: range["prefix"].as_str().unwrap_or_default().to_owned(),
+                start_number: range["start"].as_u64().unwrap_or(1),
+            })
+        })
+        .collect();
+    Some(normalize(&ranges, total))
+}
+
+/// The opening page, zero-based, `None` for the PDF default (page 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opening(pub Option<u32>);
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Metadata {
+    pub labels: Option<Vec<LabelRange>>,
+    pub bookmarks: Option<Vec<Value>>,
+    pub opening: Option<Opening>,
+}
+
+impl Metadata {
+    /// What the engine's `readCatalog` report holds for a `total`-page document.
+    pub fn from_catalog(catalog: &Value, total: u32) -> Self {
+        let opening = match &catalog["openingPageIndexError"] {
+            Value::String(_) => None,
+            _ => match catalog["openingPageIndex"].as_u64() {
+                Some(index) if index < u64::from(total) => {
+                    Some(Opening((index > 0).then_some(index as u32)))
+                }
+                _ => Some(Opening(None)),
+            },
+        };
+        Self {
+            labels: labels_from_catalog(&catalog["pageLabels"], total),
+            bookmarks: catalog["bookmarks"].as_array().cloned(),
+            opening,
+        }
+    }
+
+    /// The `saveMutations` parts that change `from` into `self`, for a `total`-page document.
+    pub fn mutations(&self, from: &Self, total: u32, untitled: &str) -> Map<String, Value> {
+        let mut out = Map::new();
+        if let Some(labels) = &self.labels
+            && from.labels.as_ref() != Some(labels)
+        {
+            out.insert(
+                "pageLabels".into(),
+                json!({"totalPages": total, "ranges": labels}),
+            );
+        }
+        if let Some(bookmarks) = &self.bookmarks
+            && from.bookmarks.as_ref() != Some(bookmarks)
+        {
+            out.insert(
+                "bookmarks".into(),
+                json!({"totalPages": total, "untitledLabel": untitled, "items": bookmarks}),
+            );
+        }
+        if let Some(Opening(page)) = self.opening
+            && from.opening != self.opening
+        {
+            out.insert(
+                "openingPage".into(),
+                json!({"totalPages": total, "pageIndex": page}),
+            );
+        }
+        out
+    }
+
+    /// A rough declared cost for the ledger's budget, as `estimateSnapshotBytes` charges it.
+    fn bytes(&self) -> u64 {
+        let labels = self.labels.as_ref().map_or(0, |labels| {
+            labels
+                .iter()
+                .map(|range| 64 + range.prefix.len() as u64)
+                .sum()
+        });
+        let bookmarks = self.bookmarks.as_ref().map_or(0, |items| {
+            serde_json::to_string(items).map_or(0, |s| s.len() as u64)
+        });
+        labels + bookmarks
+    }
+}
+
+/// One metadata change: the snapshot before and after, as Electron's metadata command holds them.
+#[derive(Clone, Debug)]
+pub struct MetadataCommand {
+    pub before: Arc<Metadata>,
+    pub after: Arc<Metadata>,
+}
+
+impl MetadataCommand {
+    pub fn bytes(&self) -> u64 {
+        self.before.bytes() + self.after.bytes()
+    }
+}
+
+/// The live and working metadata of one side of a page operation; the saved file's is the document's.
+#[derive(Clone, Debug, Default)]
+pub struct MetadataSide {
+    current: Arc<Metadata>,
+    working: Arc<Metadata>,
+}
+
+/// Parts a crash left unsaved, applied over the next read of the bytes (Electron's `restoreRecovery`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recovered {
+    pub labels: Option<Vec<LabelRange>>,
+    pub bookmarks: Option<Vec<Value>>,
+    pub opening: Option<Opening>,
+}
+
+impl Recovered {
+    pub fn is_empty(&self) -> bool {
+        self.labels.is_none() && self.bookmarks.is_none() && self.opening.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MetadataStore {
+    current: Arc<Metadata>,
+    working: Arc<Metadata>,
+    saved: Arc<Metadata>,
+    /// Recovered parts waiting for the first read.
+    recovered: Option<Recovered>,
+}
+
+impl MetadataStore {
+    pub fn current(&self) -> &Metadata {
+        &self.current
+    }
+
+    /// Takes a read of the bytes; with `preserve_saved_baseline` only the working bytes hold it.
+    /// Parts a crash left unsaved go over it, still unsaved, and no history entry records them.
+    pub fn read(&mut self, read: Metadata, preserve_saved_baseline: bool) {
+        let read = Arc::new(read);
+        self.working = read.clone();
+        if !preserve_saved_baseline {
+            self.saved = read.clone();
+        }
+        self.current = match self.recovered.take() {
+            Some(parts) => {
+                let mut current = (*read).clone();
+                // A part the bytes could not read stays unreadable: it is never written.
+                if current.labels.is_some() && parts.labels.is_some() {
+                    current.labels = parts.labels;
+                }
+                if current.bookmarks.is_some() && parts.bookmarks.is_some() {
+                    current.bookmarks = parts.bookmarks;
+                }
+                if current.opening.is_some() && parts.opening.is_some() {
+                    current.opening = parts.opening;
+                }
+                Arc::new(current)
+            }
+            None => read,
+        };
+    }
+
+    /// Keeps parts recovered after a crash for the first read of the bytes.
+    pub fn recover(&mut self, parts: Recovered) {
+        self.recovered = (!parts.is_empty()).then_some(parts);
+    }
+
+    /// The parts the crash drafts must keep: those that differ from the working bytes or the saved
+    /// file (`captureRecovery`); none before the first read.
+    pub fn unsaved(&self) -> Recovered {
+        if let Some(parts) = &self.recovered {
+            return parts.clone();
+        }
+        let differs =
+            |current: &dyn Fn(&Metadata) -> bool| current(&self.working) || current(&self.saved);
+        let current = &self.current;
+        Recovered {
+            labels: differs(&|other| other.labels != current.labels)
+                .then(|| current.labels.clone())
+                .flatten(),
+            bookmarks: differs(&|other| other.bookmarks != current.bookmarks)
+                .then(|| current.bookmarks.clone())
+                .flatten(),
+            opening: differs(&|other| other.opening != current.opening)
+                .then_some(current.opening)
+                .flatten(),
+        }
+    }
+
+    /// Makes `next` current; `None` when nothing changes.
+    pub fn set(&mut self, next: Metadata) -> Option<MetadataCommand> {
+        if *self.current == next {
+            return None;
+        }
+        let after = Arc::new(next);
+        let before = std::mem::replace(&mut self.current, after.clone());
+        Some(MetadataCommand { before, after })
+    }
+
+    pub fn replay(&mut self, command: &MetadataCommand, undo: bool) {
+        self.current = if undo {
+            command.before.clone()
+        } else {
+            command.after.clone()
+        };
+    }
+
+    /// Whether the views show what the destination lacks.
+    pub fn dirty(&self) -> bool {
+        self.current != self.saved
+    }
+
+    pub fn labels_dirty(&self) -> bool {
+        self.current.labels != self.saved.labels
+    }
+
+    /// What a write must add to the working bytes.
+    pub fn pending(&self, total: u32, untitled: &str) -> Map<String, Value> {
+        self.current.mutations(&self.working, total, untitled)
+    }
+
+    /// The state a Save freezes.
+    pub fn frozen(&self) -> Arc<Metadata> {
+        self.current.clone()
+    }
+
+    /// A Save wrote `frozen` into the working bytes, and published them unless `working_only`.
+    pub fn settle(&mut self, frozen: Arc<Metadata>, working_only: bool) {
+        self.working = frozen.clone();
+        if !working_only {
+            self.saved = frozen;
+        }
+    }
+
+    /// A page operation's result: its read becomes current and working; returns the side before.
+    pub fn take_pages(&mut self, read: Metadata) -> MetadataSide {
+        let read = Arc::new(read);
+        MetadataSide {
+            current: std::mem::replace(&mut self.current, read.clone()),
+            working: std::mem::replace(&mut self.working, read),
+        }
+    }
+
+    pub fn exchange(&mut self, side: &mut MetadataSide) {
+        std::mem::swap(&mut self.current, &mut side.current);
+        std::mem::swap(&mut self.working, &mut side.working);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn range(start_page: u32, style: Option<&str>, prefix: &str, start_number: u64) -> LabelRange {
+        LabelRange {
+            start_page,
+            style: style.map(str::to_owned),
+            prefix: prefix.into(),
+            start_number,
+        }
+    }
+
+    #[test]
+    fn normalization_covers_page_one_and_drops_continuations() {
+        assert_eq!(normalize(&[], 5), [range(1, Some("D"), "", 1)]);
+        assert_eq!(
+            normalize(
+                &[
+                    range(1, Some("r"), "", 1),
+                    range(3, Some("r"), "", 3),
+                    range(4, Some("D"), "", 1),
+                    range(9, Some("D"), "", 1),
+                    range(0, Some("D"), "", 1),
+                ],
+                6
+            ),
+            [range(1, Some("r"), "", 1), range(4, Some("D"), "", 1)]
+        );
+        // Prefix-only ranges continue whatever their numbers.
+        assert_eq!(
+            normalize(&[range(1, None, "Plate", 1), range(2, None, "Plate", 7)], 3),
+            [range(1, None, "Plate", 1)]
+        );
+    }
+
+    #[test]
+    fn a_replaced_span_keeps_the_numbering_after_it() {
+        // Front matter i-iv, body 1-6 from page 5.
+        let book = [range(1, Some("r"), "", 1), range(5, Some("D"), "", 1)];
+        // Pages 3-6 become A-1, A-2, ...; page 7 keeps its old label "3".
+        assert_eq!(
+            replace(10, &book, 3, 6, &range(0, Some("D"), "A-", 1)),
+            [
+                range(1, Some("r"), "", 1),
+                range(3, Some("D"), "A-", 1),
+                range(7, Some("D"), "", 3),
+            ]
+        );
+        // The whole document, start beyond a roman's limit admitted to 3999.
+        assert_eq!(
+            replace(4, &book, 1, 4, &range(0, Some("R"), "", 5000)),
+            [range(1, Some("R"), "", 3999)]
+        );
+        // E141: a prefix on every page keeps the decimal numbers.
+        assert_eq!(
+            replace(2, &[], 1, 2, &range(0, Some("D"), "A104-", 1)),
+            [range(1, Some("D"), "A104-", 1)]
+        );
+    }
+
+    #[test]
+    fn the_catalog_read_and_the_mutations() {
+        let catalog = json!({
+            "pageLabels": [{"pageIndex": 0, "style": "r", "start": 1}, {"pageIndex": 2, "style": "D"}],
+            "bookmarks": [{"title": "One", "pageIndex": 0, "items": []}],
+            "openingPageIndex": 2,
+        });
+        let read = Metadata::from_catalog(&catalog, 4);
+        assert_eq!(
+            read.labels.as_deref(),
+            Some(&[range(1, Some("r"), "", 1), range(3, Some("D"), "", 1)][..])
+        );
+        assert_eq!(read.opening, Some(Opening(Some(2))));
+        assert!(read.mutations(&read, 4, "Untitled").is_empty());
+        let mut edited = read.clone();
+        edited.opening = Some(Opening(None));
+        let mutations = edited.mutations(&read, 4, "Untitled");
+        assert_eq!(mutations.keys().collect::<Vec<_>>(), ["openingPage"]);
+        assert_eq!(mutations["openingPage"]["pageIndex"], Value::Null);
+        // An unreadable part is never written.
+        let unreadable = Metadata::from_catalog(&json!({"pageLabelsError": "bad"}), 4);
+        assert!(unreadable.labels.is_none() && unreadable.bookmarks.is_none());
+        assert!(
+            Metadata {
+                opening: None,
+                ..unreadable.clone()
+            }
+            .mutations(&read, 4, "Untitled")
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_store_tracks_working_and_saved_and_swaps_page_sides() {
+        let mut store = MetadataStore::default();
+        store.read(Metadata::default(), false);
+        let edited = Metadata {
+            opening: Some(Opening(Some(1))),
+            ..Metadata::default()
+        };
+        let command = store.set(edited.clone()).unwrap();
+        assert!(store.dirty() && !store.pending(3, "U").is_empty());
+        store.replay(&command, true);
+        assert!(!store.dirty());
+        store.replay(&command, false);
+        let frozen = store.frozen();
+        store.settle(frozen, true);
+        assert!(
+            store.dirty() && store.pending(3, "U").is_empty(),
+            "working only"
+        );
+        let mut side = store.take_pages(Metadata::default());
+        assert_eq!(*store.current(), Metadata::default());
+        store.exchange(&mut side);
+        assert_eq!(*store.current(), edited);
+    }
+}
