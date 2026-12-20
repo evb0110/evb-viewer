@@ -79,9 +79,10 @@ pub fn read_page_labels(pdf: &Path) -> Result<Value, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readCatalog" } });
     let mut report = run(&[pdf], &scratch, job)?.report;
-    match report.get("pageLabelsError") {
+    let catalog = &mut report["data"];
+    match catalog.get("pageLabelsError") {
         Some(error) => Err(Error::new("page-labels", error)),
-        None => Ok(report["pageLabels"].take()),
+        None => Ok(catalog["pageLabels"].take()),
     }
 }
 
