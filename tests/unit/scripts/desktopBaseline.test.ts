@@ -123,15 +123,21 @@ describe('M07 measurement controls', () => {
         expect(metric('P05', 'slowestJumpMs')).toMatchObject({ aMedian: 80, eMedian: 80, matched: 5 });
     });
 
-    it('uses quiescent cycles 3 and 10, with a strict 10% threshold and an independent ledger check', () => {
+    it('compares the medians of quiescent cycles 2–4 and 8–10, with a strict 10% threshold and an independent ledger check', () => {
         const samples = Array.from({ length: 10 }, (_, index) => ({
             mark: { cycle: index + 1, t: index, ledger: { empty: true, cpu: 0, gpu: 0, leases: 0 } },
-            memory: { bytes: index === 2 ? 100 : 110, atEpochMs: index, privateCommitBytes: null, pids: [1] },
+            memory: { bytes: index < 5 ? 100 : 110, atEpochMs: index, privateCommitBytes: null, pids: [1] },
         }));
         expect(evaluateCycles(samples)).toEqual({ growthPercent: 10, retainedCycles: [], investigate: false });
-        samples[9]!.memory.bytes++;
+        // One low sample, like the Windows cycle-3 dip, moves neither median.
+        samples[2]!.memory.bytes = 80;
+        samples[9]!.memory.bytes = 130;
+        expect(evaluateCycles(samples)).toMatchObject({ growthPercent: 10, investigate: false });
+        samples[8]!.memory.bytes = 111;
         expect(evaluateCycles(samples).investigate).toBe(true);
-        samples[9]!.memory.bytes--;
+        samples[2]!.memory.bytes = 100;
+        samples[8]!.memory.bytes = 110;
+        samples[9]!.memory.bytes = 110;
         samples[4]!.mark.ledger.leases++;
         expect(evaluateCycles(samples)).toMatchObject({ retainedCycles: [5], investigate: true });
         expect(() => evaluateCycles(samples.slice(1))).toThrow('ten ordered');

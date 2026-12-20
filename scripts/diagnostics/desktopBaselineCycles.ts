@@ -30,25 +30,36 @@ interface IMarked<TMark> {
     readonly memory: IProcessTreeMemorySample;
 }
 
+/**
+ * G09 growth from the median of cycles 2–4 to the median of cycles 8–10, more
+ * than 10% to investigate. Single samples let one cycle's working-set dip trip
+ * the rule: on Windows cycle 3 fell 4 MiB below its neighbours in every series (M07).
+ */
+function cycleGrowth(bytesByCycle: readonly number[]) {
+    const median = (values: readonly number[]) => [...values].sort((a, b) => a - b)[1]!;
+    const early = median(bytesByCycle.slice(1, 4));
+    const late = median(bytesByCycle.slice(7, 10));
+    return { growthPercent: ((late - early) * 100) / early, grew: late * 10 > early * 11 };
+}
+
 export function evaluateCycles(samples: readonly IMarked<v.InferOutput<typeof cycleSchema>>[]) {
     if (samples.length !== CYCLES || samples.some(({ mark, memory }, i) => mark.cycle !== i + 1 || !(memory.bytes > 0))) {
         throw new Error('Expected ten ordered quiescent process-tree samples');
     }
     const retained = samples.filter(({ mark: { ledger } }) => !ledger.empty || ledger.cpu || ledger.gpu || ledger.leases);
-    const third = samples[2]!.memory.bytes;
-    const tenth = samples[9]!.memory.bytes;
+    const { growthPercent, grew } = cycleGrowth(samples.map(({ memory }) => memory.bytes));
     return {
-        growthPercent: ((tenth - third) * 100) / third,
+        growthPercent,
         retainedCycles: retained.map(({ mark }) => mark.cycle),
-        investigate: tenth * 10 > third * 11 || retained.length > 0,
+        investigate: grew || retained.length > 0,
     };
 }
 
 /**
  * Memory returns when closing the second window gives back what opening it
- * took, cycle after cycle: the after-close samples follow the G09 rule (no
- * more than 10% growth from cycle 3 to 10) and the last close keeps at most
- * half of the last open's increase over the idle start.
+ * took, cycle after cycle: the after-close samples follow the G09 rule of
+ * `cycleGrowth` and the last close keeps at most half of the last open's
+ * increase over the idle start.
  */
 export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof teardownSchema>>[]) {
     const expected = [
@@ -67,7 +78,7 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
     }
     const bytes = (phase: 'open' | 'closed', cycle: number) => samples[phase === 'open' ? 2 * cycle - 1 : 2 * cycle]!.memory.bytes;
     const idle = samples[0]!.memory.bytes;
-    const growthPercent = ((bytes('closed', CYCLES) - bytes('closed', 3)) * 100) / bytes('closed', 3);
+    const { growthPercent, grew } = cycleGrowth(Array.from({ length: CYCLES }, (_, i) => bytes('closed', i + 1)));
     const keptFraction = (bytes('closed', CYCLES) - idle) / Math.max(1, bytes('open', CYCLES) - idle);
     return {
         idleBytes: idle,
@@ -78,7 +89,7 @@ export function evaluateTeardown(samples: readonly IMarked<v.InferOutput<typeof 
         })),
         growthPercent,
         keptFraction,
-        investigate: growthPercent > 10 || keptFraction > 0.5,
+        investigate: grew || keptFraction > 0.5,
     };
 }
 
