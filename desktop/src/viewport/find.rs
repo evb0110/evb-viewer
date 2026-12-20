@@ -49,6 +49,8 @@ pub(super) struct Found {
     started: Instant,
     /// The current match still has to be scrolled into view.
     reveal: bool,
+    /// The shown results are provisional matches of this generation.
+    provisional: bool,
 }
 
 impl Found {
@@ -192,6 +194,7 @@ impl Viewer {
             error: error.map(str::to_owned),
             started: Instant::now(),
             reveal: false,
+            provisional: false,
         };
         let searching = found.searching;
         if let Some(sidebar) = &mut self.tab.sidebar {
@@ -235,9 +238,10 @@ impl Viewer {
                 found.results = window.results;
                 // Matches shown while the index was built stay current when
                 // the indexed answer replaces them.
-                let kept = found
-                    .current
-                    .filter(|&i| found.want == Want::First && i < found.results.len());
+                let kept = found.current.filter(|&i| {
+                    found.provisional && found.want == Want::First && i < found.results.len()
+                });
+                found.provisional = provisional;
                 let current = match found.want {
                     Want::First => (!found.results.is_empty()).then_some(0),
                     Want::Last => found.results.len().checked_sub(1),
@@ -334,6 +338,7 @@ impl Viewer {
         found.offset = offset;
         found.want = want;
         found.searching = true;
+        found.provisional = false;
         if let Some(worker) = self.search_worker(cx) {
             worker.query(request);
         }
@@ -359,6 +364,7 @@ impl Viewer {
             error: None,
             started: Instant::now(),
             reveal: false,
+            provisional: false,
         });
         let flag = match option {
             0 => &mut found.query.match_case,
