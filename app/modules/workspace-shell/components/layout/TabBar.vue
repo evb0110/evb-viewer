@@ -622,7 +622,7 @@ function openTabContextMenu(event: MouseEvent, tabId: string) {
     void loadWindowTransferTargets();
 }
 
-// The menu keeps its tab after it closes: a closing menu still accepts a click.
+// Keep the target for focus restoration after the menu closes.
 function runContextCommand(command: TTabContextCommand) {
     const tabId = contextMenu.value.tabId;
     if (tabId && isCommandEnabled(command)) {
@@ -655,6 +655,13 @@ html.dark .tab-bar {
 
 :global(.tab-context-menu) {
     min-width: min(var(--app-tab-context-menu-min-width), var(--app-floating-panel-viewport-width));
+}
+
+/* A split can put the page control directly under the previous menu.
+   Release the modal layer as soon as its command has been chosen. */
+:global(.tab-context-menu[data-state='closed']) {
+    animation: none;
+    pointer-events: none;
 }
 
 .tab-bar {

@@ -15,7 +15,10 @@
             size="sm"
         />
         <template #content>
-            <div class="pane-split-menu">
+            <div
+                class="pane-split-menu"
+                :inert="!open"
+            >
                 <div class="pane-split-heading">
                     <strong>{{ t('tabs.splitView') }}</strong>
                     <div
