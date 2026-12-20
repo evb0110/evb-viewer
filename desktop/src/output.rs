@@ -1,0 +1,365 @@
+//! Offline output owns its snapshot and destinations. It never moves the document's Save frontier.
+pub mod capture;
+mod printing;
+mod publication;
+pub use printing::{Orientation, Prepared, Print};
+pub(crate) use publication::recover;
+
+use publication::Part;
+use std::{io, path::Path};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    Jpeg,
+    Tiff,
+    MultipageTiff,
+    Pdf,
+}
+
+fn extension(path: &Path) -> Option<Format> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(Format::Png),
+        "jpg" | "jpeg" => Some(Format::Jpeg),
+        "tif" | "tiff" => Some(Format::Tiff),
+        "pdf" => Some(Format::Pdf),
+        _ => None,
+    }
+}
+
+fn supported(path: &Path) -> bool {
+    extension(path).is_some()
+}
+
+impl Format {
+    /// A typed image extension selects its encoder. Never redirect an approved path to a
+    /// different extension, or put a PDF or multipage TIFF behind an unrelated extension.
+    fn resolve(self, path: &Path) -> io::Result<Self> {
+        match (self, extension(path)) {
+            (Self::MultipageTiff, Some(Self::Tiff)) | (Self::Pdf, Some(Self::Pdf)) => Ok(self),
+            (
+                Self::Png | Self::Jpeg | Self::Tiff,
+                Some(format @ (Self::Png | Self::Jpeg | Self::Tiff)),
+            ) => Ok(format),
+            _ => Err(crate::store::fsio::invalid(
+                "The file extension does not match the export format",
+            )),
+        }
+    }
+
+    // Engine output is one spool. Accept an exact partition in the documented naming scheme,
+    // never arbitrary paths, duplicate slices, missing pages or trailing bytes.
+    fn parts(
+        self,
+        report: serde_json::Value,
+        size: u64,
+        pages: &[u32],
+        djvu: bool,
+    ) -> io::Result<Vec<Part>> {
+        #[derive(serde::Deserialize)]
+        struct Report {
+            files: Vec<Part>,
+        }
+        let invalid = || crate::store::fsio::invalid("Invalid export result");
+        if size == 0 || pages.is_empty() {
+            return Err(invalid());
+        }
+        if self == Self::Pdf {
+            return Ok(vec![Part {
+                suffix: String::new(),
+                offset: 0,
+                length: size,
+            }]);
+        }
+        let Report { files } = serde_json::from_value(report)?;
+        if files.is_empty()
+            || files.len() > pages.len()
+            || (self != Self::MultipageTiff && files.len() != pages.len())
+        {
+            return Err(invalid());
+        }
+        let mut end = 0u64;
+        for (i, file) in files.iter().enumerate() {
+            let suffix = if files.len() == 1 {
+                String::new()
+            } else if self == Self::MultipageTiff {
+                format!("-part-{:03}", i + 1)
+            } else if djvu {
+                format!("-page-{:03}", pages[i])
+            } else {
+                format!("-{:03}", i + 1)
+            };
+            if file.offset != end || file.length == 0 || file.suffix != suffix {
+                return Err(invalid());
+            }
+            end = end.checked_add(file.length).ok_or_else(invalid)?;
+        }
+        if end != size {
+            return Err(invalid());
+        }
+        Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+mod snapshot;
+use crate::{
+    engine::{self, Error},
+    jobs::{self, Output, Spec, Stop},
+    shell::catalog::Strings,
+};
+use serde_json::{Value, json};
+pub use snapshot::Source;
+use std::{fs, path::PathBuf};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Conversion {
+    #[default]
+    Compact,
+    Original,
+    Half,
+    Quarter,
+}
+
+impl Conversion {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "djvu.convertDialog.sourceDetailCompact",
+            Self::Original => "djvu.convertDialog.fullQuality",
+            Self::Half => "djvu.convertDialog.goodQuality",
+            Self::Quarter => "djvu.convertDialog.compact",
+        }
+    }
+}
+
+pub struct Export {
+    pub format: Format,
+    pub pages: Vec<u32>,
+    pub conversion: Conversion,
+    pub bookmarks: bool,
+}
+
+pub enum Outcome {
+    Saved { paths: Vec<PathBuf>, omitted: bool },
+    Cancelled,
+    Warning(String),
+}
+
+impl Format {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Tiff | Self::MultipageTiff => "tif",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Pdf => "djvu.overlayConverting",
+            Self::MultipageTiff => "export.statusTiff",
+            _ => "export.statusImages",
+        }
+    }
+}
+
+fn run_job(
+    owner: u64,
+    inputs: Vec<PathBuf>,
+    job: Value,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Output, Value), Error> {
+    let (output, report) = process(owner, inputs, job, stop, progress)?;
+    let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
+    Ok((output, report))
+}
+
+fn process(
+    owner: u64,
+    inputs: Vec<PathBuf>,
+    job: Value,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Option<Output>, Value), Error> {
+    snapshot::check(stop)?;
+    jobs::app()?
+        .run(
+            Spec {
+                owner,
+                inputs,
+                job,
+                resumable: false,
+            },
+            stop,
+            progress,
+        )
+        .map_err(|error| error.unwrap_or_else(|| Error::new("cancelled", "Job stopped")))
+}
+
+fn valid_pages(pages: &[u32], total: u32) -> bool {
+    !pages.is_empty()
+        && pages.len() <= 100_000
+        && pages[0] > 0
+        && pages.last() <= Some(&total)
+        && pages.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+impl Export {
+    fn job(&self, format: Format, djvu: bool, components: &[String]) -> Value {
+        let mut job = match format {
+            Format::Pdf => json!({"kind":"djvu-to-pdf","options":{
+                "pdfStrategy": if self.conversion == Conversion::Compact {"compact-djvu-aware"} else {"direct"},
+                "subsample": match self.conversion {Conversion::Half=>2, Conversion::Quarter=>4, _=>1},
+                "reportSourceText":true, "preserveBookmarks":self.bookmarks,
+                "maxOutputBytes":i32::MAX, "pageNumbers":self.pages
+            }}),
+            _ => json!({"kind":"image-export","options":{
+                "source": if djvu {"djvu"} else {"pdf"}, "desktop":true, "pageNumbers":self.pages,
+                "format":match format {Format::Png=>"png",Format::Jpeg=>"jpeg",Format::Tiff=>"tiff",
+                    Format::MultipageTiff=>"multipage-tiff",Format::Pdf=>unreachable!()}
+            }}),
+        };
+        if !components.is_empty() {
+            job["options"]["components"] = json!(components);
+        }
+        job
+    }
+
+    pub fn run(
+        &self,
+        source: &Source,
+        path: &Path,
+        stop: &Stop,
+        strings: &Strings,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Outcome {
+        let format = match self.format.resolve(path) {
+            Ok(format) => format,
+            Err(_) => {
+                return Outcome::Warning(
+                    strings
+                        .text("errors.browser.imageExtensionMismatch")
+                        .replace(
+                            "{extensions}",
+                            match self.format {
+                                Format::Pdf => ".pdf",
+                                Format::MultipageTiff => ".tif, .tiff",
+                                _ => ".png, .jpg, .jpeg, .tif, .tiff",
+                            },
+                        ),
+                );
+            }
+        };
+        let prepared = (|| -> Result<_, Error> {
+            let djvu = source.components.is_some();
+            if !valid_pages(&self.pages, source.total) || (format == Format::Pdf && !djvu) {
+                return Err(Error::new("pages", strings.text("export.invalidRange")));
+            }
+            let destination =
+                publication::Destination::select(path, &source.protected(), source.store.root())?;
+            let snapshot = source.snapshot(stop)?;
+            let job = self.job(format, djvu, &snapshot.components);
+            let (mut output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            snapshot::check(stop)?;
+            let mut omitted = false;
+            if format == Format::Pdf {
+                let count = self.pages.len() as u32;
+                if report["pageCount"].as_u64() != Some(u64::from(count))
+                    || engine::read_page_sizes(&output.path)?.page_count != count
+                {
+                    return Err(Error::new("output", "Invalid converted PDF"));
+                }
+                omitted = report["sourceTextNotPreserved"]
+                    .as_bool()
+                    .ok_or_else(|| Error::new("output", "Missing source text status"))?;
+                output = optimize(source.owner, output, count, stop)?;
+            }
+            let parts =
+                format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
+            Ok((destination, output, parts, omitted))
+        })();
+        let (destination, output, parts, omitted) = match prepared {
+            Ok(result) => result,
+            Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
+            Err(error) => {
+                let title = strings.text(match self.format {
+                    Format::Pdf => "errors.djvu.convert",
+                    Format::MultipageTiff => "errors.export.multiPageTiff",
+                    _ => "errors.export.images",
+                });
+                return Outcome::Warning(format!("{title} · {}", error.message));
+            }
+        };
+        match destination.publish(source.store.root(), &output.path, &parts, &|| {
+            snapshot::check(stop)
+        }) {
+            Ok(paths) => Outcome::Saved { paths, omitted },
+            Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
+            Err(failure) => Outcome::Warning(failure.notice(strings)),
+        }
+    }
+}
+
+// BASE optimizeGeneratedPdfForInteraction: best effort, lossless only. Keep the verified
+// conversion unless the candidate is smaller, readable, and has the right page count.
+fn optimize(owner: u64, output: Output, count: u32, stop: &Stop) -> Result<Output, Error> {
+    let candidate = run_job(
+        owner,
+        vec![output.path.clone()],
+        json!({"kind":"pdf-structure","options":{"kind":"lossless-rewrite"}}),
+        stop,
+        &mut |_, _| {},
+    );
+    snapshot::check(stop)?;
+    if let Ok((candidate, _)) = candidate
+        && fs::metadata(&candidate.path).is_ok_and(|m| {
+            m.len() > 0 && fs::metadata(&output.path).is_ok_and(|o| m.len() < o.len())
+        })
+        && engine::read_page_sizes(&candidate.path).is_ok_and(|s| s.page_count == count)
+    {
+        return Ok(candidate);
+    }
+    Ok(output)
+}
+
+impl publication::Failure {
+    fn notice(self, strings: &Strings) -> String {
+        use publication::Failure::*;
+        let (reason, detail) = match self {
+            Failed(error) => (error, String::new()),
+            Kept(error, copies) => (
+                error,
+                copies
+                    .iter()
+                    .map(|copy| copy.notice(strings))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            Recovery(error, pending) => (
+                error,
+                format!(
+                    "{} {}",
+                    strings.text("errors.export.restoredOnNextStart"),
+                    pending
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ),
+        };
+        let key = match reason.kind() {
+            io::ErrorKind::PermissionDenied => "errors.export.permissionDenied",
+            io::ErrorKind::StorageFull => "errors.export.diskFull",
+            io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
+            _ => "errors.export.writeFailed",
+        };
+        format!("{} {detail}", strings.text(key))
+            .trim_end()
+            .to_owned()
+    }
+}

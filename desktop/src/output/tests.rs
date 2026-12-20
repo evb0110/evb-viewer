@@ -1,0 +1,226 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn the_typed_extension_selects_the_encoder_without_redirecting_the_grant() {
+    for (name, format) in [
+        ("a.JpEg", Format::Jpeg),
+        ("a.JPG", Format::Jpeg),
+        ("a.tiff", Format::Tiff),
+        ("a.TIF", Format::Tiff),
+        ("a.PnG", Format::Png),
+    ] {
+        assert_eq!(Format::Png.resolve(Path::new(name)).unwrap(), format);
+    }
+    assert_eq!(
+        Format::MultipageTiff.resolve(Path::new("a.TiF")).unwrap(),
+        Format::MultipageTiff
+    );
+    assert!(Format::MultipageTiff.resolve(Path::new("a.png")).is_err());
+    assert!(Format::Pdf.resolve(Path::new("a.jpg")).is_err());
+    for path in ["a", "a.png.exe", "a.pdf", "a.jpg."] {
+        assert!(Format::Jpeg.resolve(Path::new(path)).is_err());
+    }
+}
+
+#[test]
+fn spool_is_a_partition_by_page_or_tiff_part() {
+    for (format, djvu, suffixes) in [
+        (Format::Png, false, ["-001", "-002"]),
+        (Format::Jpeg, true, ["-page-003", "-page-019"]),
+        (Format::MultipageTiff, true, ["-part-001", "-part-002"]),
+    ] {
+        let report = json!({"files":[
+            {"suffix":suffixes[0],"length":4,"offset":0},
+            {"suffix":suffixes[1],"length":5,"offset":4}
+        ]});
+        let decode = |report, size| format.parts(report, size, &[3, 19], djvu);
+        assert_eq!(decode(report.clone(), 9).unwrap().len(), 2);
+        assert!(decode(report.clone(), 10).is_err());
+        for (key, value) in [
+            ("offset", json!(3)),
+            ("length", json!(0)),
+            ("length", json!(u64::MAX)),
+            ("suffix", json!("/other.png")),
+            ("suffix", json!(suffixes[0])),
+        ] {
+            let mut bad = report.clone();
+            bad["files"][1][key] = value;
+            assert!(decode(bad, 9).is_err());
+        }
+    }
+}
+
+use crate::{
+    application::grant::Grant,
+    engine::ComponentGrant,
+    layout::PageBox,
+    pilot_edit::{NoteDraft, PilotEdit},
+    store::{Store, witness},
+};
+use std::sync::Arc;
+
+pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures")
+        .join(name);
+    let destination = root.join(fixture.file_name().unwrap());
+    fs::copy(&fixture, &destination).unwrap();
+    local_source(root, destination)
+}
+
+fn local_source(root: &Path, destination: PathBuf) -> Source {
+    let components = (destination.extension() == Some("djvu".as_ref())).then(Arc::default);
+    Source {
+        grant: Grant::acquire(destination.clone()).unwrap(),
+        destination,
+        lease: None,
+        edits: None,
+        components,
+        total: 2,
+        owner: 22,
+        store: Store::open(&root.join("profile")).unwrap(),
+    }
+}
+
+fn request(format: Format, pages: &[u32]) -> Export {
+    Export {
+        format,
+        pages: pages.to_vec(),
+        conversion: Conversion::Compact,
+        bookmarks: true,
+    }
+}
+
+fn export(source: &Source, path: &Path, format: Format, pages: &[u32]) -> Outcome {
+    request(format, pages).run(
+        source,
+        path,
+        &Stop::default(),
+        &Strings::default(),
+        &mut |_, _| {},
+    )
+}
+
+fn saved(result: Outcome) -> (Vec<PathBuf>, bool) {
+    match result {
+        Outcome::Saved { paths, omitted } => (paths, omitted),
+        Outcome::Cancelled => panic!("unexpected cancellation"),
+        Outcome::Warning(message) => panic!("{message}"),
+    }
+}
+
+#[test]
+fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, b"%PDF-1.7\n%%EOF\n").unwrap();
+    let source = local_source(&root, path);
+    let dst = root.join("selection.png");
+    let copy = root.join("other.pdf");
+    fs::copy(&source.destination, &copy).unwrap();
+    fs::rename(&copy, &source.destination).unwrap();
+    let error = source.grant.recheck().unwrap_err();
+    assert_eq!(error.code, "revision");
+    assert!(matches!(
+        export(&source, &dst, Format::Png, &[1]),
+        Outcome::Warning(message) if message.ends_with(&error.message)
+    ));
+    assert!(!dst.exists());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn first_unsaved_note_is_in_the_image_without_saving_the_pdf() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut source = fixture_source(&root, "release/packaged-core-smoke.pdf");
+    let path = &source.destination;
+    let original = fs::read(path).unwrap();
+    let page = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let mut edits = PilotEdit::new(path.clone(), Some(source.store.clone()));
+    edits
+        .import(
+            PilotEdit::read_annotations(path).unwrap(),
+            &engine::file_revision(path).unwrap(),
+        )
+        .unwrap();
+    let mut draft = NoteDraft::new(0, page, [72., 80., 192., 118.], 18.).unwrap();
+    draft.text = "Pending".into();
+    edits
+        .accept_note(PilotEdit::prepare_note(draft, page).unwrap())
+        .unwrap();
+    let plain = root.join("plain.png");
+    let dirty = root.join("dirty.png");
+    saved(export(&source, &plain, Format::Png, &[1]));
+    source.edits = Some(edits.output_edits(Arc::from([page; 2])));
+    saved(export(&source, &dirty, Format::Png, &[1]));
+    let a = image::open(plain).unwrap().to_rgb8();
+    let b = image::open(dirty).unwrap().to_rgb8();
+    assert_eq!(a.dimensions(), b.dimensions());
+    let mut changed = 0;
+    for (x, y, pixel) in a.enumerate_pixels() {
+        if b.get_pixel(x, y) != pixel {
+            changed += 1;
+            let px = x * 612 / a.width();
+            let py = 792 - y * 792 / a.height();
+            assert!(
+                (69..=195).contains(&px) && (77..=121).contains(&py),
+                "{px} {py}"
+            );
+        }
+    }
+    assert!(changed > 50);
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert!(edits.dirty() && edits.can_undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn conversion_reports_omitted_text_and_requires_the_granted_component_versions() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let searchable = fixture_source(&root, "djvu/sources/searchable-mixed-dpi.djvu");
+    let out = root.join("text.pdf");
+    let (paths, omitted) = saved(export(&searchable, &out, Format::Pdf, &[1, 2]));
+    assert!(omitted);
+    assert_eq!(paths, std::slice::from_ref(&out));
+    assert_eq!(engine::read_page_sizes(&out).unwrap().page_count, 2);
+    let mut indirect = fixture_source(&root, "djvu/sources/indirect/index.djvu");
+    let components = ["low-dpi.djvu", "high-dpi.djvu"].map(|name| {
+        let path = root.join(name);
+        let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/djvu/sources/indirect")
+            .join(name);
+        fs::copy(original, &path).unwrap();
+        let fact = witness::path_fact(&path).unwrap().unwrap();
+        (
+            ComponentGrant {
+                name: name.into(),
+                path,
+            },
+            fact,
+        )
+    });
+    let image = root.join("indirect.jpeg");
+    assert!(matches!(
+        export(&indirect, &image, Format::Png, &[1]),
+        Outcome::Warning(_)
+    ));
+    assert!(!image.exists());
+    indirect.components = Some(Arc::from(components));
+    saved(export(&indirect, &image, Format::Png, &[1]));
+    assert!(image::open(&image).is_ok());
+    let old = fs::read(&image).unwrap();
+    fs::write(root.join("low-dpi.djvu"), b"replacement").unwrap();
+    assert!(matches!(
+        export(&indirect, &image, Format::Png, &[1]),
+        Outcome::Warning(_)
+    ));
+    assert_eq!(fs::read(image).unwrap(), old);
+}

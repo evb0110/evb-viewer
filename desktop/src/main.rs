@@ -43,6 +43,7 @@ mod jobs;
 mod layout;
 mod ledger;
 mod ocr;
+mod output;
 mod page_labels;
 mod pilot_edit;
 #[cfg(test)]

@@ -1383,6 +1383,12 @@ export default {
         systemDialogHint:
             'Impressora, tamanho do papel, cópias, frente e verso, margens e destino continuam na caixa de diálogo do sistema.',
         preparing: 'Preparando impressão...',
+        waitingForSystem: 'Aguardando o serviço de impressão…',
+        submitted: 'Trabalho de impressão enviado.',
+        unconfirmed: 'O serviço de impressão não confirmou o recebimento do trabalho. Confira a fila antes de tentar de novo.',
+        cancelled: 'Impressão cancelada.',
+        noService: 'Nenhuma caixa de diálogo de impressão ou impressora disponível.',
+        denied: 'Acesso ao serviço de impressão negado.',
         fileNamePage: 'página {page}',
         fileNamePages: 'páginas {pages}',
         fileNamePageSelection: 'páginas {count}-selecionadas_{first}-a-{last}_id-{fingerprint}',

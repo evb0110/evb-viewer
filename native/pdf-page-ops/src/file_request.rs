@@ -8,7 +8,8 @@ use FileOperation::*;
 mod tile_runs;
 
 /// Operations that take positionally readable sources and an optional sink.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum FileOperation {
     TextBoxAppearance,
