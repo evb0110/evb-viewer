@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { parseUpdateInfo } from 'electron-updater/out/providers/Provider.js';
 import * as v from 'valibot';
 import { parseNightlyTag } from '@contracts/releaseChannels.mjs';
+import { nativeInstallerNames, type INativeTarget } from '../nativeArtifacts';
 import { latestSchema, recordSchema } from './privateUpdateFeedSmoke';
 import {
     PRIVATE_FEED_ROUTES as routes,
@@ -17,27 +18,14 @@ import {
     type IPrivateFeedReleaseInput,
 } from './privateUpdateFeed';
 
-export interface INativeTarget {
-    readonly platform: 'linux' | 'win32' | 'darwin';
-    readonly arch: 'x64' | 'arm64';
-}
+export type { INativeTarget } from '../nativeArtifacts';
 
 export function installerFiles({ platform, arch }: INativeTarget, tag: string) {
     const parsed = parseNightlyTag(tag);
     if (parsed?.baseVersion !== '0.0.1' || ![2, 3, 4].includes(parsed.sequence)) {
         throw new Error('Only the private Nightly slots can enter this rehearsal');
     }
-    const base = 'EVB-Viewer-' + tag.slice(1) + '-';
-    if (platform === 'linux') {
-        return { primary: base + (arch === 'x64' ? 'amd64' : arch) + '.deb', other: [] };
-    }
-    if (platform === 'win32') {
-        return { primary: base + arch + '-setup.exe', other: ['latest-win-' + arch + '.yml'] };
-    }
-    if (arch !== 'arm64') {
-        throw new Error('The native macOS package requires Apple silicon');
-    }
-    return { primary: base + 'arm64.dmg', other: [base + 'arm64.zip', 'latest-mac.yml'] };
+    return nativeInstallerNames({ platform, arch }, tag.slice(1));
 }
 
 export async function hostRelease(target: INativeTarget, tag: string, directory: string): Promise<IPrivateFeedReleaseInput> {

@@ -52,7 +52,7 @@ function run(tool, args) {
 }
 
 function developerId(plan) {
-    requireSigningRunner(process.env, 'macOS');
+    requireSigningRunner(process.env, 'macOS', plan.identity, plan.version);
     return selectDeveloperId(run('security', ['find-identity', '-v', '-p', 'codesigning']), plan.expected.macTeam);
 }
 

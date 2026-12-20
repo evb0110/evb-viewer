@@ -68,7 +68,7 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
             throw new Error('Only private rehearsals may use the reserved 0.0.1 release line');
         }
         if (!rehearsal) {
-            requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux');
+            requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux', identity, version);
         }
     }
     const direct = !preview && !store;

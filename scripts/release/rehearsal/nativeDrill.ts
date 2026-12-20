@@ -1,12 +1,11 @@
-/** Run only on a disposable hosted runner. No release token, upload, tag, or publication path. */
+/** Build on a protected hosted runner. The workflow owns artifact upload. */
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as v from 'valibot';
+import { stageNativeLeg, type INativeBuild } from '../nativeArtifacts';
 import { requireSigningRunner } from './hostedRunner';
-import { hostRelease, verifyHostRelease } from './nativeMatrix';
-import { startPrivateUpdateFeed } from './privateUpdateFeed';
 
 const platform = v.parse(v.picklist(['darwin', 'linux', 'win32']), process.platform);
 const arch = v.parse(v.picklist(['x64', 'arm64']), process.arch);
@@ -17,18 +16,17 @@ const runner = {
     win32: { os: 'Windows', platform: 'win' },
 } as const satisfies Readonly<Record<typeof platform, { readonly os: string; readonly platform: string }>>;
 
-function validateCheckout() {
-    const sha = requireSigningRunner(process.env, runner[platform].os);
+function validateCheckout(identity: INativeBuild['identity']) {
+    const sha = requireSigningRunner(process.env, runner[platform].os, identity, process.env.EVB_RELEASE_VERSION);
     const actual = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     if (
         actual !== sha ||
         process.env.EVB_RELEASE_TARGET_PLATFORM !== runner[platform].platform ||
         process.env.EVB_RELEASE_TARGET_ARCH !== arch
     ) {
-        throw new Error('The private drill checkout or host differs from the release matrix');
+        throw new Error('The native checkout or host differs from the release matrix');
     }
-    // Fix the release date before the first build. All legs use the same day, even across midnight.
-    return execFileSync('git', ['show', '-s', '--format=%cs', 'HEAD'], { encoding: 'utf8' }).trim().replaceAll('-', '');
+    return sha;
 }
 
 function takeSigningEnvironment() {
@@ -58,52 +56,66 @@ async function run(script: string, args: string[], env: NodeJS.ProcessEnv) {
     // can echo signing arguments on failure, so never forward their output.
     const child = spawn(process.execPath, ['desktop/scripts/' + script, ...args], {
         env,
-        stdio: 'ignore',
+        stdio: script === 'build-payload.mjs' ? 'inherit' : 'ignore',
         windowsHide: true,
     });
     const [status, signal] = await once(child, 'close');
     if (status !== 0) {
-        throw new Error('Private native drill failed in ' + script + ' (' + String(status ?? signal) + ')');
+        throw new Error('Native packaging failed in ' + script + ' (' + String(status ?? signal) + ')');
     }
 }
 
-async function rehearse(directory: string, date: string, signing: NodeJS.ProcessEnv) {
-    const builds = [2, 3].map((slot) => {
+async function buildLeg(build: INativeBuild, out: string, stage: string, signing: NodeJS.ProcessEnv, feedEnv: NodeJS.ProcessEnv) {
+    const args = ['--identity', build.identity, '--version', build.version, '--bin', out + '-bin'];
+    console.log('Building native payload', build.version);
+    await run('build-payload.mjs', args, { ...process.env, ...feedEnv });
+    console.log('Packaging native payload', build.version);
+    await run('package.mjs', [...args, '--out', out], { ...process.env, ...signing });
+    await stageNativeLeg(target, build, join(out, 'installers'), stage);
+}
+
+async function rehearse(directory: string, commit: string, signing: NodeJS.ProcessEnv) {
+    const { hostRelease, verifyHostRelease } = await import('./nativeMatrix');
+    const { startPrivateUpdateFeed } = await import('./privateUpdateFeed');
+    // All legs use the same day, even across midnight.
+    const date = execFileSync('git', ['show', '-s', '--format=%cs', 'HEAD'], { encoding: 'utf8' }).trim().replaceAll('-', '');
+    const builds = [2, 3, 4].map((slot) => {
         const version = '0.0.1-nightly.' + date + '.' + slot;
         const out = join(directory, version);
-        return { version, tag: 'v' + version, bin: out + '-bin', out, installers: join(out, 'installers') };
+        return { version, tag: 'v' + version, out, stage: out + '-delivery' };
     });
     const feed = await startPrivateUpdateFeed({
         workDir: join(directory, 'feed'),
         releases: [],
         policy: { activeNightlyTag: null },
-        deferred: new Map(builds.map(({ tag, installers }) => [tag, () => hostRelease(target, tag, installers)])),
+        deferred: new Map(builds.map(({ tag, stage }) => [tag, () => hostRelease(target, tag, stage)])),
     });
     try {
-        for (const { version, tag, bin, out, installers } of builds) {
-            const args = ['--identity', 'rehearsal', '--version', version, '--bin', bin];
-            console.log('Building private native payload', tag);
-            await run('build-payload.mjs', args, {
-                ...process.env,
+        for (const { version, tag, out, stage } of builds) {
+            await buildLeg({ identity: 'rehearsal', version, commit }, out, stage, signing, {
                 EVB_REHEARSAL_ORIGIN: feed.httpsOrigin,
                 EVB_REHEARSAL_CA_DER: feed.tls.caDerPath,
             });
-            console.log('Packaging private native payload', tag);
-            await run('package.mjs', [...args, '--out', out], { ...process.env, ...signing });
-            const delivered = await verifyHostRelease(feed, target, tag, installers);
-            console.log(JSON.stringify({ target, tag, delivered }));
+            const delivered = await verifyHostRelease(feed, target, tag, stage);
+            console.log(JSON.stringify({ target, tag, commit, delivered }));
         }
     } finally {
         await feed.close();
     }
 }
 
-const date = validateCheckout();
+const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? 'nightly' : 'rehearsal';
+const commit = validateCheckout(identity);
 const signing = takeSigningEnvironment();
 const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);
-const directory = await mkdtemp(join(temp, 'evb-native-drill-'));
+const directory = await mkdtemp(join(temp, 'evb-native-'));
 try {
-    await rehearse(directory, date, signing);
+    if (identity === 'nightly') {
+        const version = v.parse(v.string(), process.env.EVB_RELEASE_VERSION);
+        await buildLeg({ identity, version, commit }, join(directory, version), 'native-nightly-assets', signing, {});
+    } else {
+        await rehearse(directory, commit, signing);
+    }
 } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });
 }

@@ -15,7 +15,7 @@ export function windowsSigning(plan, env) {
     if (!plan.direct || !publisher || !env.WIN_CSC_LINK || !env.WIN_CSC_KEY_PASSWORD) {
         throw new Error('Windows signing needs the enrolled publisher and both credentials');
     }
-    requireSigningRunner(env, 'Windows');
+    requireSigningRunner(env, 'Windows', plan.identity, plan.version);
     return true;
 }
 
