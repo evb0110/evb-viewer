@@ -300,6 +300,11 @@ pub fn run(
         session::install(profile, options.clone(), window_size, cx);
         update::observe_session(cx);
         crate::shell::install(cx);
+        crate::assistant::runtime::install(
+            (!diagnostic).then(profile_root).and_then(Result::ok),
+            diagnostic,
+            cx,
+        );
         // Xwayland can miss a redraw during mapping if an initial open fails
         // quickly and there are no tiles to follow. Resolve that first item
         // before presentation, within the same budget as any stalled batch.

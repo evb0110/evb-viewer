@@ -1,0 +1,1072 @@
+//! The EVB MCP protocol core, one policy inventory for both servers (12.2).
+//! `contract.json` is captured from the TypeScript core by
+//! `scripts/export-mcp-contract.mjs`: every client-visible name, schema,
+//! prompt and instruction comes from it. Each capability is dispatched here
+//! or reported unavailable with a reason, so a client can tell what this
+//! build does without trying it.
+mod pages;
+mod schema;
+
+use super::{
+    http::Cancel,
+    scope::{Binding, Scopes},
+    workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
+};
+use serde_json::{Map, Value, json};
+use std::sync::OnceLock;
+
+const MAX_CHARS_PER_PAGE: usize = 6000;
+const MAX_CHARS_CAP: usize = 30_000;
+const MAX_SEARCH_RESULTS: usize = 200;
+
+/// The capabilities this build runs. Every other one is listed as unavailable.
+const NATIVE: &[&str] = &[
+    "workspace.snapshot",
+    "document.open_documents",
+    "document.readiness",
+    "document.search",
+    "document.read_pages",
+    "view.activate_tab",
+    "view.go_to_page",
+    "file.save",
+];
+const NOT_YET: &str = "Not available in this EVB Viewer build yet.";
+
+pub struct Contract {
+    pub protocol_version: String,
+    pub advertised: Value,
+    pub instructions: String,
+    pub tools: Vec<Value>,
+    pub internal_overrides: Map<String, Value>,
+    pub assistant_tools: Vec<String>,
+    pub resource_templates: Value,
+    pub prompts: Vec<Value>,
+    pub prompt_texts: Map<String, Value>,
+    pub capabilities: Vec<Value>,
+    pub role_prompt: String,
+    pub pi_extension: String,
+}
+
+pub fn contract() -> &'static Contract {
+    static CONTRACT: OnceLock<Contract> = OnceLock::new();
+    CONTRACT.get_or_init(|| {
+        let mut data: Value =
+            serde_json::from_str(include_str!("contract.json")).expect("valid MCP contract");
+        let take = |data: &mut Value, key: &str| data[key].take();
+        Contract {
+            protocol_version: take(&mut data, "protocolVersion")
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            advertised: take(&mut data, "capabilitiesAdvertised"),
+            instructions: take(&mut data, "instructions")
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            tools: serde_json::from_value(take(&mut data, "tools")).unwrap_or_default(),
+            internal_overrides: serde_json::from_value(take(&mut data, "internalOverrides"))
+                .unwrap_or_default(),
+            assistant_tools: serde_json::from_value(take(&mut data, "assistantTools"))
+                .unwrap_or_default(),
+            resource_templates: take(&mut data, "resourceTemplates"),
+            prompts: serde_json::from_value(take(&mut data, "prompts")).unwrap_or_default(),
+            prompt_texts: serde_json::from_value(take(&mut data, "promptTexts"))
+                .unwrap_or_default(),
+            capabilities: serde_json::from_value(take(&mut data, "capabilities"))
+                .unwrap_or_default(),
+            role_prompt: take(&mut data, "rolePrompt")
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            pi_extension: take(&mut data, "piExtension")
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+        }
+    })
+}
+
+fn alias(id: &str) -> &str {
+    match id {
+        "document.screenshot_page" => "document.capture_page_image",
+        "document.opening_page" | "opening_page.read" => "document.read_opening_page",
+        "document.reset_opening_page" | "opening_page.clear" => "document.clear_opening_page",
+        "opening_page.set" => "document.set_opening_page",
+        "page_numbering.read" => "page_labels.read",
+        "page_numbering.preview" => "page_labels.preview",
+        "page_numbering.apply_plan" => "page_labels.apply_plan",
+        "page_numbering.set_ranges" => "page_labels.set_ranges",
+        "page_numbering.apply_range" => "page_labels.apply_range",
+        "page_numbering.set_labels" => "page_labels.set_labels",
+        "page_numbering.clear" => "page_labels.clear",
+        "toc.preview_tree" => "bookmarks.preview_tree",
+        "toc.apply_plan" => "bookmarks.apply_plan",
+        "toc.set_tree" => "bookmarks.set_tree",
+        "toc.add" => "bookmarks.add",
+        "toc.add_batch" => "bookmarks.add_batch",
+        "toc.update" => "bookmarks.update",
+        "toc.delete" => "bookmarks.delete",
+        "toc.delete_batch" => "bookmarks.delete_batch",
+        "toc.set_style" => "bookmarks.set_style",
+        "annotation.start_note_placement" => "annotation.create_note",
+        "annotation.place_note" => "annotation.create_note_at_point",
+        "annotation.set_tool" => "annotation.select_tool",
+        "annotation.mark_text" => "annotation.create_text_markup",
+        "annotation.draw_shape" => "annotation.create_shape",
+        other => other,
+    }
+}
+
+fn template(id: &str) -> Option<&'static Value> {
+    contract().capabilities.iter().find(|c| c["id"] == id)
+}
+
+#[derive(Clone)]
+pub struct Identity {
+    pub name: String,
+    pub title: String,
+    pub app_name: String,
+    pub version: String,
+    pub is_packaged: bool,
+    pub user_data_path: Option<String>,
+    pub port: u16,
+}
+
+impl Identity {
+    pub fn health(&self) -> Value {
+        let c = contract();
+        let mut resources = vec![json!("evb://workspace/current")];
+        resources.extend(
+            c.resource_templates
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| t["uriTemplate"].clone()),
+        );
+        json!({
+            "ok": true, "name": self.name, "title": self.title, "appName": self.app_name,
+            "version": self.version, "isPackaged": self.is_packaged,
+            "userDataPath": self.user_data_path, "host": "127.0.0.1", "port": self.port,
+            "tools": c.tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(),
+            "resources": resources,
+            "prompts": c.prompts.iter().map(|p| p["name"].clone()).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Who sent the request. An embedded provider's turn is re-read from its
+/// scope before every step, so a turn that ended or moved is seen at once.
+#[derive(Clone)]
+pub enum Caller {
+    External,
+    Internal { scopes: Scopes, session: String },
+}
+
+impl Caller {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::External => "external",
+            Self::Internal { .. } => "internal",
+        }
+    }
+
+    fn binding(&self) -> Result<Option<Binding>, String> {
+        match self {
+            Self::External => Ok(None),
+            Self::Internal { scopes, session } => {
+                scopes.current(session).map(Some).ok_or_else(|| {
+                    "No active assistant turn is bound to the internal EVB MCP session.".into()
+                })
+            }
+        }
+    }
+}
+
+pub struct Context<'a> {
+    pub identity: &'a Identity,
+    pub caller: Caller,
+    pub workspace: &'a dyn Workspace,
+    pub cancel: &'a Cancel,
+}
+
+pub fn error_response(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn result_response(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn tool_result(data: Value) -> Value {
+    json!({"content": [{"type": "text", "text": data.to_string()}], "structuredContent": data})
+}
+
+fn tool_error(message: &str, params: &Value) -> Value {
+    let data = json!({"code": "tool_execution_failed", "message": message,
+        "capabilityId": params.get("id").and_then(Value::as_str)});
+    json!({"content": [{"type": "text", "text": data.to_string()}], "isError": true, "structuredContent": data})
+}
+
+fn window_of(params: &Value) -> Option<u64> {
+    params
+        .get("windowId")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| n as u64)
+}
+
+fn tab_of(params: &Value) -> Option<String> {
+    params
+        .get("tabId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn cancelled(cancel: &Cancel) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        Err("MCP HTTP request was aborted.".into())
+    } else {
+        Ok(())
+    }
+}
+
+impl Context<'_> {
+    /// The window as this caller may see it.
+    fn view(&self, window: Option<u64>) -> Result<WorkspaceView, String> {
+        cancelled(self.cancel)?;
+        let result = match self.caller.binding()? {
+            None => self.workspace.view(window, self.cancel)?,
+            Some(binding) => {
+                binding.check_window(window)?;
+                let view = self.workspace.view(Some(binding.window), self.cancel)?;
+                binding.check(&view)?;
+                view.project(&binding.guard.tab_id)
+            }
+        };
+        cancelled(self.cancel)?;
+        Ok(result)
+    }
+
+    fn target(&self, params: &Value) -> Result<(WorkspaceView, TabView), String> {
+        let view = self.view(window_of(params))?;
+        let id = tab_of(params)
+            .or_else(|| view.active_tab.clone())
+            .ok_or("No active tab is available.")?;
+        if let Some(binding) = self.caller.binding()? {
+            binding.check_tab_id(Some(&id))?;
+        }
+        let tab = view
+            .tab(&id)
+            .cloned()
+            .ok_or_else(|| format!("Tab {id} is not open."))?;
+        Ok((view, tab))
+    }
+
+    /// Runs an effect guarded by the document it was planned against. An
+    /// embedded turn's own committed successor becomes its new grant.
+    fn run(&self, params: &Value, command: Command) -> Result<Value, String> {
+        let binding = self.caller.binding()?;
+        let target = match &command {
+            Command::ActivateTab { tab_id } => Some(tab_id.clone()),
+            Command::GoToPage { tab_id, .. } | Command::Save { tab_id } => tab_id.clone(),
+        };
+        if let Some(binding) = &binding {
+            binding.check_tab_id(target.as_deref())?;
+        }
+        let (view, tab) = self.target(&match target {
+            Some(id) => {
+                let mut p = params.clone();
+                p["tabId"] = id.into();
+                p
+            }
+            None => params.clone(),
+        })?;
+        let guard = binding
+            .as_ref()
+            .map_or_else(|| tab.guard(), |b| b.guard.clone());
+        let outcome = self
+            .workspace
+            .run(Some(view.window), command, Some(guard), self.cancel)?;
+        if let (Some(binding), Some(successor), Caller::Internal { scopes, .. }) =
+            (&binding, &outcome.successor, &self.caller)
+        {
+            scopes.adopt(binding, successor);
+        }
+        let mut result = outcome.result;
+        if let Some(binding) = &binding
+            && result.get("activeTabId").is_some()
+        {
+            result["activeTabId"] = binding.guard.tab_id.clone().into();
+        }
+        cancelled(self.cancel)?;
+        Ok(result)
+    }
+
+    fn read_pages(&self, params: &Value) -> Result<Value, String> {
+        let (_, tab) = self.target(params)?;
+        require_pdf(&tab)?;
+        let plan = pages::plan_read(
+            params.as_object().unwrap_or(&Map::new()),
+            tab.current_page.or(tab.total_pages.map(|_| 1)),
+            tab.total_pages,
+        );
+        let max = params
+            .get("maxCharsPerPage")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 1.0)
+            .map_or(MAX_CHARS_PER_PAGE, |n| (n as usize).min(MAX_CHARS_CAP));
+        let texts = self
+            .workspace
+            .read_pages(&tab, &plan.pages, max, self.cancel)?;
+        cancelled(self.cancel)?;
+        let mut result = Map::new();
+        result.insert("tabId".into(), tab.tab_id.clone().into());
+        result.insert(
+            "pages".into(),
+            texts
+                .into_iter()
+                .map(|(page, text)| {
+                    let chars = text.chars().count();
+                    let truncated = chars > max;
+                    let text: String = text.chars().take(max).collect();
+                    json!({"page": page, "text": text, "charCount": chars, "truncated": truncated,
+                        "hasText": !text.trim().is_empty()})
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        result.extend(plan.fields);
+        Ok(Value::Object(result))
+    }
+
+    fn search(&self, params: &Value) -> Result<Value, String> {
+        let (_, tab) = self.target(params)?;
+        require_pdf(&tab)?;
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .ok_or("query is required.")?
+            .to_owned();
+        if params.get("useRegex") == Some(&Value::Bool(true)) {
+            return Err(
+                "Regular-expression search is not available in this EVB Viewer build yet.".into(),
+            );
+        }
+        let match_case = params.get("matchCase") == Some(&Value::Bool(true));
+        let whole_word = params.get("wholeWord") == Some(&Value::Bool(true));
+        let limit = params
+            .get("maxResults")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && *n >= 1.0)
+            .map_or(50, |n| (n as usize).min(MAX_SEARCH_RESULTS));
+        let mut scope =
+            pages::search_pages(params.as_object().unwrap_or(&Map::new()), tab.total_pages)?;
+        if scope.is_empty() {
+            scope = (1..=tab.total_pages.unwrap_or(0)).collect();
+        }
+        let needle = if match_case {
+            query.clone()
+        } else {
+            query.to_lowercase()
+        };
+        let mut results = Vec::new();
+        let mut total = 0usize;
+        for chunk in scope.chunks(pages::MAX_PAGES) {
+            for (page, text) in self
+                .workspace
+                .read_pages(&tab, chunk, usize::MAX, self.cancel)?
+            {
+                let haystack = if match_case {
+                    text.clone()
+                } else {
+                    text.to_lowercase()
+                };
+                for (offset, _) in haystack.match_indices(&needle) {
+                    let end = offset + needle.len();
+                    let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+                    if whole_word
+                        && !(boundary(haystack[..offset].chars().next_back())
+                            && boundary(haystack[end..].chars().next()))
+                    {
+                        continue;
+                    }
+                    total += 1;
+                    if results.len() < limit {
+                        let start = haystack[..offset]
+                            .char_indices()
+                            .rev()
+                            .nth(60)
+                            .map_or(0, |(i, _)| i);
+                        let stop = haystack[end..]
+                            .char_indices()
+                            .nth(60)
+                            .map_or(haystack.len(), |(i, _)| end + i);
+                        let excerpt = text.get(start..stop).unwrap_or_default().replace('\n', " ");
+                        results.push(json!({"page": page, "excerpt": excerpt}));
+                    }
+                }
+            }
+            cancelled(self.cancel)?;
+        }
+        Ok(
+            json!({"tabId": tab.tab_id, "query": query, "totalMatches": total,
+            "results": results, "searchedPageCount": scope.len(),
+            "truncated": total > results.len()}),
+        )
+    }
+}
+
+fn require_pdf(tab: &TabView) -> Result<(), String> {
+    match tab.kind {
+        Kind::Pdf if tab.path.is_some() => Ok(()),
+        Kind::Pdf => Err(format!(
+            "Tab {} does not expose a readable PDF path yet.",
+            tab.tab_id
+        )),
+        _ => Err(format!(
+            "Tab {} is a {} document; convert/open it as PDF first.",
+            tab.tab_id,
+            if tab.kind == Kind::Djvu {
+                "djvu"
+            } else {
+                "empty"
+            }
+        )),
+    }
+}
+
+fn availability(template: &Value, tab: Option<&TabView>) -> Value {
+    let id = template["id"].as_str().unwrap_or_default();
+    let kind = template["availabilityKind"].as_str().unwrap_or_default();
+    if !NATIVE.contains(&id) {
+        return json!({"available": false, "reason": NOT_YET});
+    }
+    if kind == "always" {
+        return json!({"available": true});
+    }
+    let Some(tab) = tab else {
+        return json!({"available": false, "reason": "No target tab is available."});
+    };
+    let reason = if !tab.has_document() {
+        Some(format!(
+            "Tab {} does not have an open document.",
+            tab.tab_id
+        ))
+    } else if kind.contains("pdf") && tab.kind != Kind::Pdf {
+        Some(format!(
+            "Tab {} is a djvu document; convert/open it as PDF first.",
+            tab.tab_id
+        ))
+    } else if kind.starts_with("renderer") && tab.opening {
+        Some(format!(
+            "Workspace for tab {} is not attached yet.",
+            tab.tab_id
+        ))
+    } else {
+        None
+    };
+    reason.map_or_else(
+        || json!({"available": true}),
+        |reason| json!({"available": false, "reason": reason}),
+    )
+}
+
+fn descriptor(template: &Value, tab: Option<&TabView>, full: bool) -> Value {
+    let mut d = Map::new();
+    for key in ["id", "domain", "title", "summary", "risk"] {
+        d.insert(key.into(), template[key].clone());
+    }
+    if full {
+        d.insert("inputSchema".into(), template["inputSchema"].clone());
+        if let Some(output) = template.get("outputSchema") {
+            d.insert("outputSchema".into(), output.clone());
+        }
+        d.insert("policy".into(), template["policy"].clone());
+        if let Some(r) = template.get("resourceTemplates") {
+            d.insert("resourceTemplates".into(), r.clone());
+        }
+    } else {
+        d.insert("policy".into(), template["policy"].clone());
+    }
+    d.insert("availability".into(), availability(template, tab));
+    if !full {
+        d.insert("hasInputSchema".into(), true.into());
+        d.insert(
+            "hasOutputSchema".into(),
+            template.get("outputSchema").is_some().into(),
+        );
+        d.insert(
+            "hasResourceTemplates".into(),
+            template.get("resourceTemplates").is_some().into(),
+        );
+    }
+    Value::Object(d)
+}
+
+fn open_documents(view: &WorkspaceView) -> Value {
+    let documents: Vec<Value> = view
+        .tabs
+        .iter()
+        .filter(|t| t.has_document())
+        .map(|t| {
+            let tab = t.to_json();
+            json!({"tabId": tab["tabId"], "paneId": tab["paneId"],
+                "isActive": view.active_tab.as_deref() == Some(&t.tab_id),
+                "fileName": tab["fileName"], "originalPath": tab["originalPath"], "kind": tab["kind"],
+                "currentPage": tab["currentPage"], "totalPages": tab["totalPages"],
+                "isDirty": tab["isDirty"], "readiness": tab["readiness"]})
+        })
+        .collect();
+    let snapshot = view.to_json();
+    json!({
+        "workspaceMode": snapshot["summary"]["mode"],
+        "hasOpenDocument": !documents.is_empty(),
+        "documentCount": documents.len(),
+        "activePaneId": view.active_pane,
+        "activeTabId": view.active_tab,
+        "activeDocument": documents.iter().find(|d| d["isActive"] == true).cloned(),
+        "documents": documents,
+        "recentFilesResolved": true,
+        "recentFileCount": view.recent.len(),
+        "recentFiles": snapshot["recentFiles"],
+        "panes": snapshot["panes"],
+    })
+}
+
+fn readiness(view: &WorkspaceView, tab: Option<String>) -> Value {
+    let snapshot = view.to_json();
+    let tabs: Vec<Value> = snapshot["tabs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| tab.as_deref().is_none_or(|id| t["tabId"] == id))
+        .cloned()
+        .collect();
+    json!({"activePaneId": view.active_pane, "activeTabId": view.active_tab, "tabs": tabs})
+}
+
+fn page_param(params: &Value) -> Result<u64, String> {
+    params
+        .get("page")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .map(|n| n.trunc().max(1.0) as u64)
+        .ok_or_else(|| "page must be a finite number.".into())
+}
+
+fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, String> {
+    let requested = params["id"].as_str().map(str::trim).unwrap_or_default();
+    let id = alias(requested);
+    let template = template(id).ok_or_else(|| format!("Unknown EVB capability: {requested}"))?;
+    let risk = template["risk"].as_str().unwrap_or_default();
+    if read_only && risk != "read" {
+        return Err(format!(
+            "Capability {id} is {risk}; use evb_run_action for non-read capabilities."
+        ));
+    }
+    match template["policy"][cx.caller.kind()].as_str() {
+        Some("allow") => {}
+        Some("confirm") => {
+            return Err(format!(
+                "Capability {id} requires explicit user confirmation for {} MCP callers.",
+                cx.caller.kind()
+            ));
+        }
+        _ => {
+            return Err(format!(
+                "Capability {id} is not allowed for {} MCP callers.",
+                cx.caller.kind()
+            ));
+        }
+    }
+    let input = params.get("input").cloned().unwrap_or_else(|| json!({}));
+    let mut action = input.clone();
+    if let Some(object) = action.as_object_mut() {
+        for key in ["tabId", "windowId"] {
+            if let Some(value) = params.get(key) {
+                object.insert(key.into(), value.clone());
+            }
+        }
+    }
+    let dry_run = params.get("dryRun") == Some(&Value::Bool(true));
+    if !NATIVE.contains(&id) {
+        return Err(format!(
+            "Capability {id} is not available in this EVB Viewer build yet."
+        ));
+    }
+    if dry_run && matches!(id, "view.activate_tab" | "view.go_to_page") {
+        let (_, tab) = cx.target(&action)?;
+        let mut result =
+            json!({"actionId": id, "dryRun": true, "wouldRun": true, "targetTabId": tab.tab_id});
+        if id == "view.go_to_page" {
+            result["page"] = page_param(&action)?.into();
+        }
+        return Ok(result);
+    }
+    match id {
+        "workspace.snapshot" => Ok(cx.view(window_of(&action))?.to_json()),
+        "document.open_documents" => Ok(open_documents(&cx.view(window_of(&action))?)),
+        "document.readiness" => Ok(readiness(&cx.view(window_of(&action))?, tab_of(&action))),
+        "document.search" => cx.search(&action),
+        "document.read_pages" => cx.read_pages(&action),
+        "view.activate_tab" => {
+            let tab_id = tab_of(&action).ok_or("tabId is required.")?;
+            cx.run(&action, Command::ActivateTab { tab_id })
+        }
+        "view.go_to_page" => {
+            let page = page_param(&action)?;
+            cx.run(
+                &action,
+                Command::GoToPage {
+                    tab_id: tab_of(&action),
+                    page,
+                },
+            )
+        }
+        "file.save" => {
+            if dry_run {
+                let (_, tab) = cx.target(&action)?;
+                return Ok(
+                    json!({"actionId": id, "dryRun": true, "wouldRun": tab.has_document(), "targetTabId": tab.tab_id}),
+                );
+            }
+            cx.run(
+                &action,
+                Command::Save {
+                    tab_id: tab_of(&action),
+                },
+            )
+        }
+        _ => Err(format!(
+            "Capability {id} is not available in this EVB Viewer build yet."
+        )),
+    }
+}
+
+fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
+    let uri = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or("uri is required.")?;
+    let window = window_of(params);
+    let rest = uri
+        .strip_prefix("evb://")
+        .ok_or_else(|| format!("Invalid EVB resource URI: {uri}"))?;
+    let parts: Vec<String> = rest
+        .split('/')
+        .map(decode)
+        .collect::<Result<_, _>>()
+        .map_err(|()| format!("Invalid EVB resource URI: {uri}"))?;
+    let text = |mime: &str, text: String| json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]});
+    match parts.as_slice() {
+        [host, current] if host == "workspace" && current == "current" => {
+            let snapshot = cx.view(window)?.to_json();
+            Ok(text(
+                "application/json",
+                serde_json::to_string_pretty(&snapshot).unwrap_or_default(),
+            ))
+        }
+        [host, tab, kind, rest @ ..] if host == "document" => {
+            let mut target = json!({"tabId": tab});
+            if let Some(window) = window {
+                target["windowId"] = window.into();
+            }
+            match (kind.as_str(), rest) {
+                ("page", [page]) => {
+                    let page = page
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(|p| pages::normalize(&json!(p), None))
+                        .ok_or_else(|| format!("Invalid EVB document page resource URI: {uri}"))?;
+                    target["pages"] = json!([page]);
+                    let result = cx.read_pages(&target)?;
+                    let body = result["pages"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    Ok(text("text/plain", body))
+                }
+                ("text-status" | "ocr-status", []) => Err(
+                    "resources/read text-status is not available in this EVB Viewer MCP session."
+                        .into(),
+                ),
+                (
+                    "annotations" | "notes" | "toc" | "bookmarks" | "page-labels"
+                    | "page-numbering" | "opening-page",
+                    [],
+                ) => {
+                    cx.target(&target)?;
+                    Err(format!(
+                        "The {kind} resource is not available in this EVB Viewer build yet."
+                    ))
+                }
+                _ => Err(format!("Unknown EVB document resource kind: {kind}")),
+            }
+        }
+        [host, ..] => Err(format!("Unknown EVB resource host: {host}")),
+        [] => Err(format!("Invalid EVB resource URI: {uri}")),
+    }
+}
+
+fn decode(part: &str) -> Result<String, ()> {
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = part.get(i + 1..i + 3).ok_or(())?;
+            out.push(u8::from_str_radix(hex, 16).map_err(|_| ())?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn list_resources(cx: &Context) -> Result<Value, String> {
+    let view = cx.view(None)?;
+    let mut resources = vec![
+        json!({"name": "evb_workspace_current", "title": "EVB Viewer current workspace",
+        "uri": "evb://workspace/current",
+        "description": "Live JSON snapshot of EVB Viewer panes, tabs, active document when present, page numbers, and readiness hints.",
+        "mimeType": "application/json"}),
+    ];
+    for tab in view
+        .tabs
+        .iter()
+        .filter(|t| t.kind == Kind::Pdf && t.has_document())
+    {
+        let safe: String = tab
+            .tab_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let encoded: String = url::form_urlencoded::byte_serialize(tab.tab_id.as_bytes()).collect();
+        resources.push(json!({"name": format!("evb_document_{safe}_page_text"),
+            "title": format!("{} page text", tab.file_name.clone().unwrap_or_else(|| tab.tab_id.clone())),
+            "uri": format!("evb://document/{encoded}/page/{}", tab.current_page.unwrap_or(1)),
+            "description": "Extracted text of the current page of this open EVB Viewer tab.",
+            "mimeType": "text/plain"}));
+    }
+    Ok(json!({"resources": resources}))
+}
+
+fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> {
+    let window = window_of(params);
+    let data = match name {
+        "evb_list_capabilities" => {
+            let view = cx.view(window)?;
+            let target_id = tab_of(params).or_else(|| view.active_tab.clone());
+            let target = target_id.as_deref().and_then(|id| view.tab(id));
+            let domain = params.get("domain").and_then(Value::as_str);
+            let full = params.get("detail") == Some(&json!("full"));
+            let capabilities: Vec<Value> = contract()
+                .capabilities
+                .iter()
+                .filter(|t| domain.is_none_or(|d| t["domain"] == d))
+                .map(|t| descriptor(t, target, full))
+                .collect();
+            json!({"activeTabId": view.active_tab, "targetTabId": target.map(|t| t.tab_id.clone()),
+                "domain": domain, "detail": if full { "full" } else { "compact" },
+                "capabilityCount": capabilities.len(), "capabilities": capabilities})
+        }
+        "evb_describe_capability" => {
+            let requested = params["id"].as_str().map(str::trim).unwrap_or_default();
+            let id = alias(requested);
+            let template =
+                template(id).ok_or_else(|| format!("Unknown EVB capability: {requested}"))?;
+            let view = cx.view(window)?;
+            let target_id = tab_of(params).or_else(|| view.active_tab.clone());
+            let target = target_id.as_deref().and_then(|id| view.tab(id));
+            let mut result = json!({"activeTabId": view.active_tab,
+                "targetTabId": target.map(|t| t.tab_id.clone()),
+                "capability": descriptor(template, target, true)});
+            if requested != id {
+                result["requestedId"] = requested.into();
+            }
+            result
+        }
+        "evb_read_resource" => read_resource(params, cx)?,
+        "evb_run_action" => run_action(params, cx, false)?,
+        "evb_read_action" => run_action(params, cx, true)?,
+        "evb_job_status" => json!({"ok": true,
+            "jobId": params.get("jobId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+            "status": "not-found", "tracked": false,
+            "message": "No tracked EVB MCP job was found. OCR progress is available through evb_run_action with id ocr.status; other EVB MCP actions complete inline or expose progress in the EVB Viewer UI."}),
+        "evb_workspace_snapshot" => cx.view(window)?.to_json(),
+        "evb_viewer_open_documents" => open_documents(&cx.view(window)?),
+        "evb_document_readiness" => readiness(&cx.view(window)?, tab_of(params)),
+        "evb_inspect_document_text" => {
+            cx.target(params)?;
+            return Err(
+                "evb_inspect_document_text is not available in this EVB Viewer MCP session.".into(),
+            );
+        }
+        "evb_search_document" | "evb_viewer_search_open_document" => cx.search(params)?,
+        "evb_read_document_pages" => cx.read_pages(params)?,
+        "evb_activate_tab" => {
+            let tab_id = tab_of(params).ok_or("tabId is required.")?;
+            cx.run(params, Command::ActivateTab { tab_id })?
+        }
+        "evb_go_to_page" => {
+            let page = page_param(params)?;
+            cx.run(
+                params,
+                Command::GoToPage {
+                    tab_id: tab_of(params),
+                    page,
+                },
+            )?
+        }
+        _ => return Err(format!("Unknown tool: {name}")),
+    };
+    Ok(tool_result(data))
+}
+
+fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
+    let tool = contract()
+        .tools
+        .iter()
+        .find(|t| t["name"] == name)
+        .ok_or_else(|| format!("Unknown tool: {name}"))?;
+    let mut arguments = arguments.clone();
+    if arguments.is_null() {
+        arguments = json!({});
+    }
+    let label = format!("{name} arguments");
+    if matches!(name, "evb_run_action" | "evb_read_action") {
+        let requested = arguments
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !arguments.is_object() {
+            return Err(format!(
+                "{label} did not match its advertised schema: / Expected object"
+            ));
+        }
+        if template(alias(requested)).is_none() {
+            return Err(format!(
+                "{label} did not match its advertised schema: /id Unknown capability id"
+            ));
+        }
+        let mut canonical = arguments.clone();
+        canonical["id"] = alias(requested).into();
+        if canonical.get("input").is_none() {
+            canonical["input"] = json!({});
+        }
+        let option = tool["inputSchema"]["oneOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["properties"]["id"]["const"] == canonical["id"]);
+        match option {
+            Some(schema) => schema::validate(&label, &canonical, schema)?,
+            None => {
+                return Err(format!(
+                    "Capability {} is {}; use evb_run_action for non-read capabilities.",
+                    canonical["id"].as_str().unwrap_or_default(),
+                    template(alias(requested))
+                        .map_or("", |t| t["risk"].as_str().unwrap_or_default())
+                ));
+            }
+        }
+        return Ok(arguments);
+    }
+    schema::validate(&label, &arguments, &tool["inputSchema"])?;
+    Ok(arguments)
+}
+
+fn tools_for(caller: &Caller) -> Vec<Value> {
+    let c = contract();
+    c.tools
+        .iter()
+        .map(|tool| {
+            match (
+                caller,
+                c.internal_overrides
+                    .get(tool["name"].as_str().unwrap_or_default()),
+            ) {
+                (Caller::Internal { .. }, Some(over)) => {
+                    let mut tool = tool.clone();
+                    tool["description"] = over["description"].clone();
+                    tool["annotations"] = over["annotations"].clone();
+                    tool
+                }
+                _ => tool.clone(),
+            }
+        })
+        .collect()
+}
+
+/// One JSON-RPC message. `None` for a notification.
+pub fn process(request: &Value, cx: &Context) -> Option<Value> {
+    let Some(object) = request.as_object() else {
+        return Some(error_response(
+            Value::Null,
+            -32600,
+            "Invalid JSON-RPC request.",
+        ));
+    };
+    let id = match object.get("id") {
+        Some(id @ (Value::String(_) | Value::Number(_) | Value::Null)) => id.clone(),
+        _ => Value::Null,
+    };
+    let notification = !object.contains_key("id");
+    let method = object
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if method.is_empty() {
+        return Some(error_response(id, -32600, "JSON-RPC method is required."));
+    }
+    let params = object.get("params").cloned().unwrap_or(Value::Null);
+    let params = if params.is_object() {
+        params
+    } else {
+        json!({})
+    };
+    let c = contract();
+    let result = match method {
+        "notifications/initialized" => return None,
+        "ping" => Ok(json!({})),
+        "initialize" => {
+            let version = params["protocolVersion"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&c.protocol_version);
+            Ok(json!({
+                "protocolVersion": version,
+                "capabilities": c.advertised,
+                "serverInfo": {"name": cx.identity.name, "title": cx.identity.title, "version": cx.identity.version},
+                "instructions": c.instructions,
+                "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
+                    "userDataPath": cx.identity.user_data_path,
+                    "mcp": {"host": "127.0.0.1", "port": cx.identity.port}}},
+            }))
+        }
+        "tools/list" => Ok(json!({"tools": tools_for(&cx.caller)})),
+        "tools/call" => {
+            let name = params["name"].as_str().unwrap_or_default();
+            if name.is_empty() {
+                return Some(error_response(
+                    id,
+                    -32602,
+                    "tools/call requires params.name.",
+                ));
+            }
+            let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+            // An embedded provider is limited to the assistant tools even if
+            // its CLI ignored the restriction it was launched with.
+            if matches!(cx.caller, Caller::Internal { .. })
+                && !c.assistant_tools.iter().any(|t| t == name)
+            {
+                return Some(result_response(
+                    id,
+                    tool_error(
+                        "EVB Assistant may only use EVB Viewer MCP tools.",
+                        &arguments,
+                    ),
+                ));
+            }
+            let outcome =
+                validate_tool(name, &arguments).and_then(|args| call_tool(name, &args, cx));
+            Ok(outcome.unwrap_or_else(|error| tool_error(&error, &arguments)))
+        }
+        "resources/list" => list_resources(cx),
+        "resources/templates/list" => Ok(json!({"resourceTemplates": c.resource_templates})),
+        "resources/read" => read_resource(&params, cx),
+        "prompts/list" => Ok(json!({"prompts": c.prompts})),
+        "prompts/get" => {
+            let name = params["name"].as_str().map(str::trim).unwrap_or_default();
+            match (
+                c.prompts.iter().find(|p| p["name"] == name),
+                c.prompt_texts.get(name),
+            ) {
+                (Some(prompt), Some(text)) => {
+                    let topic = params["arguments"]["topic"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("<topic>");
+                    let text = text.as_str().unwrap_or_default().replace("{topic}", topic);
+                    Ok(json!({"description": prompt["description"],
+                        "messages": [{"role": "user", "content": {"type": "text", "text": text}}]}))
+                }
+                _ if name.is_empty() => Err("prompts/get requires params.name.".into()),
+                _ => Err(format!("Unknown prompt: {name}")),
+            }
+        }
+        _ if notification => return None,
+        _ => {
+            return Some(error_response(
+                id,
+                -32601,
+                &format!("Method not found: {method}"),
+            ));
+        }
+    };
+    if notification {
+        return None;
+    }
+    Some(match result {
+        Ok(result) => result_response(id, result),
+        Err(message) => error_response(id, -32603, &message),
+    })
+}
+
+/// A batch or a single message, as the HTTP handler receives it.
+pub fn process_body(body: &[u8], cx: &Context) -> (u16, Option<Value>) {
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return (
+            400,
+            Some(error_response(
+                Value::Null,
+                -32700,
+                "Invalid JSON-RPC request body.",
+            )),
+        );
+    };
+    match parsed {
+        Value::Array(items) => {
+            if items.len() > 32 {
+                return (
+                    400,
+                    Some(error_response(
+                        Value::Null,
+                        -32600,
+                        "JSON-RPC batch is too large.",
+                    )),
+                );
+            }
+            let responses: Vec<Value> = items.iter().filter_map(|item| process(item, cx)).collect();
+            if responses.is_empty() {
+                (202, None)
+            } else {
+                (200, Some(Value::Array(responses)))
+            }
+        }
+        single => match process(&single, cx) {
+            Some(response) => (200, Some(response)),
+            None => (202, None),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

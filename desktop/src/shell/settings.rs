@@ -20,6 +20,9 @@ pub const LABELS: &[&str] = &[
     "settings.defaultZoom",
     "settings.defaultScrollMode",
     "settings.rememberDocumentView",
+    // M23: the two separate opt-ins of section 12.1, both off by default.
+    "settings.assistantPanel",
+    "settings.agentMcp",
     "common.close",
 ];
 const SCALES: &[(&str, &str, f32)] = &[
@@ -39,6 +42,10 @@ pub struct Preferences {
     pub zoom: usize,
     /// `rememberDocumentView`: a normal open starts where the reader left the same bytes (M14).
     pub remember_view: bool,
+    /// `assistantPanelEnabled`: the in-app assistant (M23).
+    pub assistant: bool,
+    /// `agentMcpEnabled`: the external MCP server (M23).
+    pub agent_mcp: bool,
     scale: usize,
 }
 
@@ -57,6 +64,8 @@ impl Preferences {
                 .position(|&id| data["defaultZoomPreset"] == id)
                 .unwrap_or(0),
             remember_view: data["rememberDocumentView"] == true,
+            assistant: data["assistantPanelEnabled"] == true,
+            agent_mcp: data["agentMcpEnabled"] == true,
             scale: SCALES
                 .iter()
                 .position(|(id, _, _)| data["uiScale"] == *id)
@@ -84,6 +93,8 @@ impl Preferences {
             4 if self.continuous => "settings.scrollContinuous",
             4 => "settings.scrollPageByPage",
             5 => return if self.remember_view { "✓" } else { "—" },
+            6 => return if self.assistant { "✓" } else { "—" },
+            7 => return if self.agent_mcp { "✓" } else { "—" },
             _ => return "",
         };
         self.strings.text(key)
@@ -97,6 +108,8 @@ impl Preferences {
             3 => self.zoom = next(self.zoom, delta, ZOOMS.len()),
             4 => self.continuous = !self.continuous,
             5 => self.remember_view = !self.remember_view,
+            6 => self.assistant = !self.assistant,
+            7 => self.agent_mcp = !self.agent_mcp,
             _ => {}
         }
     }
@@ -124,6 +137,8 @@ impl Preferences {
             3 => data["defaultZoomPreset"] = ZOOMS[self.zoom].into(),
             4 => data["defaultContinuousScroll"] = self.continuous.into(),
             5 => data["rememberDocumentView"] = self.remember_view.into(),
+            6 => data["assistantPanelEnabled"] = self.assistant.into(),
+            7 => data["agentMcpEnabled"] = self.agent_mcp.into(),
             _ => {}
         }
     }
@@ -261,6 +276,25 @@ impl Settings {
         }
         Preferences::migrate(&mut store.data);
         store.data["nativeUpdateCohort"] = cookie.into();
+        store.pending = true;
+        Self::flush(cx);
+    }
+
+    /// The stored object, for readers of fields this projection does not own.
+    pub fn raw(&self) -> &Value {
+        &self.data
+    }
+
+    /// M23: the UTC periods of an accepted usage count, as `persistPeriods` writes them.
+    pub fn record_usage((day, week, month): (String, String, String), cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if !store.writable || store.path.is_none() {
+            return;
+        }
+        Preferences::migrate(&mut store.data);
+        store.data["usageCountLastSentDay"] = day.into();
+        store.data["usageCountLastSentWeek"] = week.into();
+        store.data["usageCountLastSentMonth"] = month.into();
         store.pending = true;
         Self::flush(cx);
     }
