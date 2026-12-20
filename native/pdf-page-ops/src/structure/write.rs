@@ -116,18 +116,61 @@ pub(super) fn save(
             })?;
         }
     }
-    for chunk in packed.chunks(ObjectStream::builder().get_max_objects()) {
-        last = last.checked_add(1).ok_or("PDF object id overflow")?;
+    write_object_streams(&packed, &mut last, &mut entries, &mut out)?;
+    write_xref(doc, entries, last, out.offset, &mut out)
+}
+
+fn write_object_streams(
+    packed: &[(ObjectId, &Object)],
+    last: &mut u32,
+    entries: &mut Vec<XrefRow>,
+    out: &mut Count<impl Write>,
+) -> Result<()> {
+    let max_objects = ObjectStream::builder().get_max_objects();
+    #[cfg(not(target_family = "wasm"))]
+    if packed.len() > max_objects {
+        use rayon::prelude::*;
+
+        let chunks: Vec<&[(ObjectId, &Object)]> = packed.chunks(max_objects).collect();
+        let mut pack_ids = Vec::with_capacity(chunks.len());
+        for _ in 0..chunks.len() {
+            *last = last.checked_add(1).ok_or("PDF object id overflow")?;
+            pack_ids.push(*last);
+        }
+        let built: Vec<std::result::Result<Stream, String>> = chunks
+            .par_iter()
+            .map(|chunk| {
+                let mut pack = ObjectStream::builder().build();
+                for &(id, obj) in *chunk {
+                    pack.add_object(id, obj.clone())
+                        .map_err(|e| e.to_string())?;
+                }
+                pack.to_stream_object().map_err(|e| e.to_string())
+            })
+            .collect();
+        for ((chunk, pack_id), stream_res) in chunks.into_iter().zip(pack_ids).zip(built) {
+            let stream = stream_res.map_err(Box::<dyn std::error::Error>::from)?;
+            for (i, &(id, _)) in chunk.iter().enumerate() {
+                entries.push((id, (2, u64::from(pack_id), u16::try_from(i)?)));
+            }
+            entries.push(((pack_id, 0), (1, out.offset, 0)));
+            crate::write_indirect_object(out, (pack_id, 0), &stream.into())?;
+        }
+        return Ok(());
+    }
+
+    for chunk in packed.chunks(max_objects) {
+        *last = last.checked_add(1).ok_or("PDF object id overflow")?;
         let mut pack = ObjectStream::builder().build();
         // Document's BTreeMap and lopdf's pack both use object id order.
         for (i, &(id, obj)) in chunk.iter().enumerate() {
-            entries.push((id, (2, u64::from(last), u16::try_from(i)?)));
+            entries.push((id, (2, u64::from(*last), u16::try_from(i)?)));
             pack.add_object(id, obj.clone())?;
         }
-        entries.push(((last, 0), (1, out.offset, 0)));
-        crate::write_indirect_object(&mut out, (last, 0), &pack.to_stream_object()?.into())?;
+        entries.push(((*last, 0), (1, out.offset, 0)));
+        crate::write_indirect_object(out, (*last, 0), &pack.to_stream_object()?.into())?;
     }
-    write_xref(doc, entries, last, out.offset, &mut out)
+    Ok(())
 }
 
 fn write_raw_stream_object<S: ByteSource>(
@@ -166,13 +209,13 @@ fn write_raw_stream_object<S: ByteSource>(
     Ok(())
 }
 
-pub(super) fn save_modern_indexed<S: ByteSource>(
+pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
     doc: &Document,
     reals: &Reals,
     source: &S,
     raw: impl Fn(ObjectId) -> Option<(u64, u64)>,
     recompress_streams: bool,
-    output: &mut impl Write,
+    output: &mut W,
 ) -> Result<()> {
     let output = io::BufWriter::with_capacity(1 << 20, output);
     let mut out = Count {
@@ -185,6 +228,199 @@ pub(super) fn save_modern_indexed<S: ByteSource>(
     let mut entries = Vec::new();
     let mut packed = Vec::new();
     let mut last = doc.max_id;
+    #[cfg(not(target_family = "wasm"))]
+    if recompress_streams {
+        use rayon::prelude::*;
+
+        const RECOMPRESS_BATCH_BYTES: usize = 32 * 1024 * 1024;
+        const RECOMPRESS_BATCH_STREAMS: usize = 64;
+
+        enum PendingItem<'d> {
+            RecompressSource {
+                id: ObjectId,
+                dict: &'d Dictionary,
+                kind: RecompressStreamKind,
+                raw: Vec<u8>,
+                offset: u64,
+                raw_len: u64,
+            },
+            RecompressLoaded {
+                id: ObjectId,
+                stream: &'d Stream,
+                kind: RecompressStreamKind,
+            },
+            RawStream {
+                id: ObjectId,
+                dict: &'d Dictionary,
+                offset: u64,
+                raw_len: u64,
+            },
+            Direct {
+                id: ObjectId,
+                obj: &'d Object,
+            },
+        }
+
+        let mut batch: Vec<PendingItem<'_>> = Vec::new();
+        let mut batch_recompress_count = 0usize;
+        let mut batch_bytes = 0usize;
+
+        let flush_batch = |batch: &mut Vec<PendingItem<'_>>,
+                           entries: &mut Vec<XrefRow>,
+                           out: &mut Count<io::BufWriter<&mut W>>|
+         -> Result<()> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let mut job_indices = Vec::new();
+            for (idx, item) in batch.iter().enumerate() {
+                if matches!(
+                    item,
+                    PendingItem::RecompressSource { .. } | PendingItem::RecompressLoaded { .. }
+                ) {
+                    job_indices.push(idx);
+                }
+            }
+            let run_item = |item: &PendingItem<'_>| match item {
+                PendingItem::RecompressSource {
+                    dict, kind, raw, ..
+                } => recompress_stream_bytes(doc, dict, kind, raw),
+                PendingItem::RecompressLoaded { stream, kind, .. } => {
+                    recompress_stream_bytes(doc, &stream.dict, kind, &stream.content)
+                }
+                _ => unreachable!(),
+            };
+            let job_results: Vec<(usize, std::result::Result<Option<Stream>, String>)> =
+                if job_indices.len() <= 1 {
+                    job_indices
+                        .into_iter()
+                        .map(|idx| (idx, run_item(&batch[idx])))
+                        .collect()
+                } else {
+                    job_indices
+                        .into_par_iter()
+                        .map(|idx| (idx, run_item(&batch[idx])))
+                        .collect()
+                };
+            let mut results_iter = job_results.into_iter().peekable();
+            for (idx, item) in batch.drain(..).enumerate() {
+                match item {
+                    PendingItem::RecompressSource {
+                        id,
+                        dict,
+                        offset,
+                        raw_len,
+                        ..
+                    } => {
+                        let (job_idx, res) = results_iter.next().expect("job result aligned");
+                        debug_assert_eq!(job_idx, idx);
+                        entries.push((id, (1, out.offset, id.1)));
+                        if let Some(recompressed) =
+                            res.map_err(Box::<dyn std::error::Error>::from)?
+                        {
+                            write_indirect_object_with_spelling(
+                                out,
+                                id,
+                                &Object::Stream(recompressed),
+                                |path, value| lookup_real_spelling(reals, id, path, value),
+                            )?;
+                        } else {
+                            write_raw_stream_object(out, id, dict, reals, source, offset, raw_len)?;
+                        }
+                    }
+                    PendingItem::RecompressLoaded { id, stream, .. } => {
+                        let (_, res) = results_iter.next().expect("job result aligned");
+                        entries.push((id, (1, out.offset, id.1)));
+                        if let Some(updated) = res.map_err(Box::<dyn std::error::Error>::from)? {
+                            write_indirect_object_with_spelling(
+                                out,
+                                id,
+                                &Object::Stream(updated),
+                                |path, value| lookup_real_spelling(reals, id, path, value),
+                            )?;
+                        } else {
+                            write_indirect_object_with_spelling(
+                                out,
+                                id,
+                                &Object::Stream(stream.clone()),
+                                |path, value| lookup_real_spelling(reals, id, path, value),
+                            )?;
+                        }
+                    }
+                    PendingItem::RawStream {
+                        id,
+                        dict,
+                        offset,
+                        raw_len,
+                    } => {
+                        entries.push((id, (1, out.offset, id.1)));
+                        write_raw_stream_object(out, id, dict, reals, source, offset, raw_len)?;
+                    }
+                    PendingItem::Direct { id, obj } => {
+                        entries.push((id, (1, out.offset, id.1)));
+                        write_indirect_object_with_spelling(out, id, obj, |path, value| {
+                            lookup_real_spelling(reals, id, path, value)
+                        })?;
+                    }
+                }
+            }
+            Ok(())
+        };
+
+        for (&id, obj) in &doc.objects {
+            if !reals.contains_key(&id) && ObjectStream::can_be_compressed(id, obj, doc) {
+                packed.push((id, obj));
+                continue;
+            }
+            if let Object::Stream(stream) = obj {
+                if let Some((offset, raw_len)) = raw(id) {
+                    if let Some(kind) = classify_recompress_stream(doc, &stream.dict) {
+                        let len_usize = usize::try_from(raw_len)?;
+                        let mut buf = vec![0u8; len_usize];
+                        if len_usize > 0 {
+                            source.read_at(offset, &mut buf).map_err(io_domain_error)?;
+                        }
+                        batch_bytes = batch_bytes.saturating_add(len_usize);
+                        batch_recompress_count += 1;
+                        batch.push(PendingItem::RecompressSource {
+                            id,
+                            dict: &stream.dict,
+                            kind,
+                            raw: buf,
+                            offset,
+                            raw_len,
+                        });
+                    } else {
+                        batch.push(PendingItem::RawStream {
+                            id,
+                            dict: &stream.dict,
+                            offset,
+                            raw_len,
+                        });
+                    }
+                } else if let Some(kind) = classify_recompress_stream(doc, &stream.dict) {
+                    batch_bytes = batch_bytes.saturating_add(stream.content.len());
+                    batch_recompress_count += 1;
+                    batch.push(PendingItem::RecompressLoaded { id, stream, kind });
+                } else {
+                    batch.push(PendingItem::Direct { id, obj });
+                }
+            } else {
+                batch.push(PendingItem::Direct { id, obj });
+            }
+            if batch_recompress_count >= RECOMPRESS_BATCH_STREAMS
+                || batch_bytes >= RECOMPRESS_BATCH_BYTES
+            {
+                flush_batch(&mut batch, &mut entries, &mut out)?;
+                batch_recompress_count = 0;
+                batch_bytes = 0;
+            }
+        }
+        flush_batch(&mut batch, &mut entries, &mut out)?;
+        write_object_streams(&packed, &mut last, &mut entries, &mut out)?;
+        return write_xref(doc, entries, last, out.offset, &mut out);
+    }
+
     for (&id, obj) in &doc.objects {
         if !reals.contains_key(&id) && ObjectStream::can_be_compressed(id, obj, doc) {
             packed.push((id, obj));
@@ -233,16 +469,7 @@ pub(super) fn save_modern_indexed<S: ByteSource>(
             lookup_real_spelling(reals, id, path, value)
         })?;
     }
-    for chunk in packed.chunks(ObjectStream::builder().get_max_objects()) {
-        last = last.checked_add(1).ok_or("PDF object id overflow")?;
-        let mut pack = ObjectStream::builder().build();
-        for (i, &(id, obj)) in chunk.iter().enumerate() {
-            entries.push((id, (2, u64::from(last), u16::try_from(i)?)));
-            pack.add_object(id, obj.clone())?;
-        }
-        entries.push(((last, 0), (1, out.offset, 0)));
-        crate::write_indirect_object(&mut out, (last, 0), &pack.to_stream_object()?.into())?;
-    }
+    write_object_streams(&packed, &mut last, &mut entries, &mut out)?;
     write_xref(doc, entries, last, out.offset, &mut out)
 }
 

@@ -210,8 +210,8 @@ fn import<S: ByteSource>(
 ) -> Result<()> {
     let doc = input.document();
     let source_reals = input.reals();
-    let mut mapped = HashMap::new();
-    let mut pending = Vec::new();
+    let mut mapped = HashMap::with_capacity(doc.objects.len().min(65_536));
+    let mut pending = Vec::with_capacity(256);
     let mut copy = |obj: Object, target: &mut Document, pending: &mut Vec<_>| {
         map_page_object_references(obj, (!primary).then_some(doc), &mut |id| {
             if let Some(&new) = pages.get(&id) {

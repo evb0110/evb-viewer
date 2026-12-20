@@ -8,6 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 struct Oracle {
@@ -24,7 +25,9 @@ impl Drop for Oracle {
 
 impl Oracle {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("evb-structure-{}", std::process::id()));
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("evb-structure-{}-{id}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         Self {
             dir,
