@@ -2,7 +2,7 @@
 // server core, so the native server answers with the same names, schemas,
 // prompts and instructions. Run from the repository root with dependencies
 // installed: node desktop/scripts/export-mcp-contract.mjs
-// It writes desktop/src/assistant/mcp/contract.json.
+// It writes desktop/src/assistant/mcp/contract.json; the commit hook formats it.
 import { registerHooks } from 'node:module';
 import { readFileSync, writeFileSync } from 'node:fs';
 

@@ -1648,7 +1648,7 @@ No stage, because they do not change desktop behaviour: #2503 and #2504 (chunkin
 | Notices for the native graph | 0 | 60,000 | 150,000 | Estimate for the license texts of the locked Cargo graphs; `THIRD_PARTY_NOTICES.md` today is 14,508 bytes, 5,324 compressed | M26 |
 | Updater and network | 0 | 150,000 | 1,500,000 | Expected: WinHTTP and WinTrust through `windows-sys`, with `sha2` and `serde_json` already linked. Upper: a portable rustls stack | M26 |
 | Authenticode signatures | 0 | 50,000 | 100,000 | Signed executables, installer and uninstaller | M26 |
-| Optional providers | 0 | 0 | 0 | No Node, SDK or bridge ships (AS5, settled in M23): every provider is its separately installed CLI over its documented stdio interface. The embedded MCP contract adds 303,121 bytes uncompressed, 31,055 gzip, counted in the feature UI | M23 |
+| Optional providers | 0 | 0 | 0 | No Node, SDK or bridge ships (AS5, settled in M23): every provider is its separately installed CLI over its documented stdio interface. The embedded MCP contract adds 448,263 bytes uncompressed, 35,714 gzip, counted in the feature UI | M23 |
 | **Total** | **21,028,440** | **27,088,810** | **72,163,616** | G01 is 50,000,000 | |
 
 Largest unknowns, in order: the feature UI (5.6 to 48.4 MB, the line count and the bytes per line both unmeasured beyond M09), the updater's TLS stack (0.15 to 1.5 MB), engine growth in M12–M22. The G01 allowance after the engine and the wrapper is 33,286,817 bytes, of which the UI, launcher and runtime use 4,315,257.
