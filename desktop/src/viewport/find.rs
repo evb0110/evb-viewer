@@ -285,6 +285,8 @@ impl Viewer {
         let ordinal = hit.match_index;
         found.current = Some(index);
         found.reveal = true;
+        // The painted match moved: the next rest reports it.
+        self.rested = false;
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar
                 .focuses

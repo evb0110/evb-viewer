@@ -743,12 +743,16 @@ impl Viewer {
         }
     }
 
-    /// Whether keyboard focus is on the sidebar's own controls.
+    /// Whether keyboard focus is on the sidebar's own controls or its query,
+    /// whose text never reaches the document's shortcuts or log.
     pub(super) fn sidebar_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|s| s.open && s.focuses.contains_focused(window, cx))
+        self.tab.sidebar.as_ref().is_some_and(|s| {
+            s.open
+                && (s.focuses.contains_focused(window, cx)
+                    || s.query
+                        .as_ref()
+                        .is_some_and(|q| q.focus_handle(cx).contains_focused(window, cx)))
+        })
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
