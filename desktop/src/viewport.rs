@@ -1705,7 +1705,7 @@ impl Render for Viewer {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
-                if viewer.can_drop() {
+                if viewer.accepts_input() {
                     application::submit(paths.paths().to_vec(), cx);
                 }
             }))

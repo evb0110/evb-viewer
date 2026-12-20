@@ -417,6 +417,13 @@ impl Viewer {
                     .map(|action| (text(cx, action.descriptor().1), action.hint()))
                     .collect(),
             ),
+            Panel::ConfirmClose { .. } => (
+                "tabs.confirmCloseWindowDirtyTitle",
+                vec![
+                    (text(cx, "common.cancel"), "Esc".to_owned()),
+                    (text(cx, "tabs.discardChanges"), String::new()),
+                ],
+            ),
             Panel::Page(_) => ("annotations.page", vec![]),
         };
         let title = text(cx, title);
@@ -461,6 +468,14 @@ impl Viewer {
                             })),
                     ),
             );
+        if matches!(dialog.panel, Panel::ConfirmClose { .. }) {
+            panel = panel.child(
+                div()
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(text(cx, "tabs.confirmCloseWindowDirtyDescription")),
+            );
+        }
         if matches!(dialog.panel, Panel::Settings)
             && let Some(key) = settings.error
         {

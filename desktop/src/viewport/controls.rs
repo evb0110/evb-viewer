@@ -26,6 +26,10 @@ enum Panel {
         target: Option<u64>,
     },
     Settings,
+    ConfirmClose {
+        target: u64,
+        whole_window: bool,
+    },
     Page(Entity<Field>),
 }
 
@@ -110,7 +114,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn can_drop(&self) -> bool {
+    pub(super) fn accepts_input(&self) -> bool {
         !self.editor.busy() && !self.controls.picker && self.controls.dialog.is_none()
     }
 
@@ -135,6 +139,34 @@ impl Viewer {
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
         }
+    }
+
+    pub(super) fn may_close(
+        &mut self,
+        whole_window: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.accepts_input() || cx.global::<Settings>().saving {
+            return false;
+        }
+        let Some(document) = &self.document else {
+            return true;
+        };
+        if !self.editor.composing() && !document.edits.as_ref().is_some_and(PilotEdit::dirty) {
+            return true;
+        }
+        // Use the same keyboard and focus owner as Settings. GPUI's fallback
+        // prompt on Linux requires a click even to cancel a window close.
+        self.show_panel(
+            Panel::ConfirmClose {
+                target: document.id,
+                whole_window,
+            },
+            window,
+            cx,
+        );
+        false
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -318,6 +350,23 @@ impl Viewer {
             Panel::Settings if index + 1 == LABELS.len() => self.dismiss(window, cx),
             Panel::Settings => Settings::change(index, delta, cx),
             Panel::Page(_) => self.commit_page(window, cx),
+            Panel::ConfirmClose {
+                target,
+                whole_window,
+            } => {
+                let discard =
+                    index == 1 && self.document.as_ref().is_some_and(|doc| doc.id == *target);
+                let whole_window = *whole_window;
+                self.dismiss(window, cx);
+                if discard {
+                    self.close(cx);
+                    if whole_window {
+                        window.remove_window();
+                    } else {
+                        window.focus(&self.focus, cx);
+                    }
+                }
+            }
             Panel::Commands { actions, target } => {
                 let Some(&action) = actions.get(index) else {
                     return;
@@ -341,6 +390,7 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Settings => LABELS.len(),
+                Panel::ConfirmClose { .. } => 2,
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,
             };
@@ -373,6 +423,7 @@ impl Viewer {
                     action,
                     Action::Reader(Command::Settings | Command::OpenFile | Command::Fullscreen)
                         | Action::Menu
+                        | Action::Close
                 )
             {
                 return false;

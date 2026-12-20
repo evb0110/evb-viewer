@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
-    PromptLevel, Role, SharedString, Window, div, prelude::*, px,
+    Role, SharedString, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::Path;
@@ -96,56 +96,6 @@ impl Viewer {
     fn edit_snapshot(&self) -> Option<(&Document, PilotEdit)> {
         let document = self.document.as_ref()?;
         Some((document, document.edits.clone()?))
-    }
-
-    pub(super) fn may_close(
-        &mut self,
-        whole_window: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.editor.busy || cx.global::<crate::shell::settings::Settings>().saving {
-            return false;
-        }
-        let dirty = self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .is_some_and(PilotEdit::dirty);
-        if !dirty && !self.editor.composing() {
-            return true;
-        }
-        self.editor.busy = true;
-        let strings = cx.global::<Settings>().active.strings.clone();
-        let choice = window.prompt(
-            PromptLevel::Warning,
-            strings.text("tabs.confirmCloseWindowDirtyTitle"),
-            Some(strings.text("tabs.confirmCloseWindowDirtyDescription")),
-            &[
-                strings.text("common.cancel"),
-                strings.text("tabs.discardChanges"),
-            ],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let discard = matches!(choice.await, Ok(1));
-            let _ = this.update_in(cx, |viewer, window, cx| {
-                viewer.editor.busy = false;
-                if discard {
-                    viewer.close(cx);
-                    if whole_window {
-                        window.remove_window();
-                    } else {
-                        window.focus(&viewer.focus, cx);
-                    }
-                } else if let Some(draft) = &viewer.editor.draft {
-                    window.focus(&draft.field.focus_handle(cx), cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        false
     }
 
     pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
