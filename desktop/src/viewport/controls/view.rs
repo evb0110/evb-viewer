@@ -667,6 +667,9 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Ocr(_)) {
             return Some(self.ocr_overlay(dialog, window, cx));
         }
+        if matches!(dialog.panel, Panel::Crop(_)) {
+            return Some(self.crop_overlay(dialog, window, cx));
+        }
         let (title, rows) = match &dialog.panel {
             Panel::Settings => {
                 let mut rows = LABELS
@@ -724,7 +727,7 @@ impl Viewer {
                 ],
             ),
             Panel::Page(_) => ("annotations.page", vec![]),
-            Panel::Ocr(_) => unreachable!("rendered above"),
+            Panel::Ocr(_) | Panel::Crop(_) => unreachable!("rendered above"),
         };
         let title = text(cx, title);
         let mut panel = div()

@@ -214,12 +214,13 @@ fn note_rect(page: PageBox, [x, y]: [f64; 2]) -> [f64; 4] {
 }
 
 impl Viewer {
-    /// Editing starts once the bytes' annotations are in the history.
+    /// Editing starts once the bytes' annotations are in the history, and waits while a page
+    /// operation runs (M18).
     pub(super) fn editable(&self) -> bool {
         self.document
             .as_ref()
             .and_then(|doc| doc.edits.as_ref())
-            .is_some_and(PilotEdit::ready)
+            .is_some_and(PilotEdit::editable)
     }
 
     fn edit_snapshot(&self) -> Option<(&Document, PilotEdit)> {

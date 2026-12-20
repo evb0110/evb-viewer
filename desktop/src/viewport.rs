@@ -19,6 +19,7 @@ mod export;
 mod figures;
 mod find;
 mod health;
+mod pages;
 mod reader;
 mod review;
 mod styles;
@@ -1904,6 +1905,10 @@ impl Viewer {
                 .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
             "notice": self.editor.notice_json(),
+            // M18: the page list's selection and the open dialog.
+            "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
+            "pageCount": self.pages().len(),
+            "dialog": self.dialog_json(cx),
         });
         if let Some(Document {
             source: Source::Djvu(view),

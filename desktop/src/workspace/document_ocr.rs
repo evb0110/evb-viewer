@@ -22,7 +22,7 @@ impl SharedDocument {
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
-        if self.saving {
+        if self.saving || self.paging {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
@@ -53,6 +53,10 @@ impl SharedDocument {
                 let finish = match event {
                     Event::Phase(phase) => {
                         let _ = this.update(cx, |document, cx| {
+                            // The candidate's check: a page operation now makes it stale (M18's lane).
+                            if phase == run::Phase::Validating {
+                                session::log(json!({"event": "ocr-validating"}), cx);
+                            }
                             if matches!(document.ocr.status, Status::Running(_)) {
                                 document.ocr.status = Status::Running(phase);
                                 cx.notify();
@@ -124,7 +128,7 @@ impl SharedDocument {
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
-        if self.saving || self.correcting || self.ocr.active() {
+        if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
         let edits = self.edits.clone()?;

@@ -23,6 +23,7 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+mod crop;
 mod ocr;
 mod view;
 
@@ -43,6 +44,8 @@ enum Panel {
     Page(Entity<Field>),
     /// A12 (M20): OCR of the document.
     Ocr(Box<ocr::OcrDialog>),
+    /// A03 (M18): crop margins and the pages they apply to.
+    Crop(crop::CropDialog),
 }
 
 struct Dialog {
@@ -65,6 +68,11 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    /// A file picker of this view is open (M18's insert and extract pickers).
+    pub(super) fn set_picker(&mut self, open: bool) {
+        self.picker = open;
+    }
+
     pub(super) fn entering_page(&self) -> bool {
         // Typed text belongs to the dialog's field.
         matches!(
@@ -334,12 +342,34 @@ impl Viewer {
         .detach();
     }
 
+    /// The open dialog for the diagnostic log: its kind, its rows by id and the selected row, so a
+    /// lane walks it with real keys (M18).
+    pub(super) fn dialog_json(&self, cx: &App) -> serde_json::Value {
+        let Some(dialog) = &self.controls.dialog else {
+            return serde_json::Value::Null;
+        };
+        let (kind, rows): (&str, Vec<String>) = match &dialog.panel {
+            Panel::Commands { actions, .. } => (
+                "commands",
+                actions
+                    .iter()
+                    .map(|action| action.descriptor().0.to_owned())
+                    .collect(),
+            ),
+            Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
+            Panel::Crop(_) => ("crop", Vec::new()),
+            Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
+            _ => ("other", Vec::new()),
+        };
+        json!({"panel": kind, "rows": rows, "selected": dialog.selected})
+    }
+
     pub(super) fn platform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.document.as_ref().map(|doc| doc.id);
         self.dispatch(action, Origin::Platform, target, window, cx);
     }
 
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         action: Action,
         source: Origin,
@@ -459,6 +489,18 @@ impl Viewer {
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ExportDocx) => self.export_docx(cx),
+            Reader(Crop) => {
+                let dialog = crop::CropDialog::new(self.page_targets(), self.page, self.pages());
+                self.show_panel(Panel::Crop(dialog), window, cx);
+            }
+            RotatePagesClockwise => self.rotate_pages(true, cx),
+            RotatePagesCounterclockwise => self.rotate_pages(false, cx),
+            DeletePages => self.delete_pages(cx),
+            ExtractPages => self.extract_pages(cx),
+            InsertPagesBefore => self.insert_pages(true, cx),
+            InsertPagesAfter => self.insert_pages(false, cx),
+            MovePagesUp => self.move_pages_by(false, cx),
+            MovePagesDown => self.move_pages_by(true, cx),
             NewTab | NextTab | PreviousTab | NewPaneRight | NewPaneDown | SplitRight
             | SplitDown | MoveTabToNewWindow | MergeWindows | Quit => {
                 cx.emit(super::TabEvent::Workspace(action));
@@ -474,6 +516,12 @@ impl Viewer {
                         ZoomToArea,
                         RotateLeft,
                         RotateRight,
+                        RotatePagesClockwise,
+                        RotatePagesCounterclockwise,
+                        DeletePages,
+                        ExtractPages,
+                        InsertPagesBefore,
+                        InsertPagesAfter,
                         Copy,
                         SelectAll,
                         Find,
@@ -565,6 +613,7 @@ impl Viewer {
             }
             Panel::Page(_) => self.commit_page(window, cx),
             Panel::Ocr(_) => {}
+            Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
             Panel::ConfirmClose {
                 target,
                 scope,
@@ -618,6 +667,10 @@ impl Viewer {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
+        // A key in a dialog changes what it shows: the next settled frame is a new rest.
+        if self.controls.dialog.is_some() {
+            self.rested = false;
+        }
         if matches!(
             self.controls.dialog.as_ref().map(|d| &d.panel),
             Some(Panel::Ocr(_))
@@ -633,6 +686,7 @@ impl Viewer {
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,
+                Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             // The history waits for the question's answer instead of changing under it (E018).

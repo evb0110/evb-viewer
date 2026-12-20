@@ -8,7 +8,8 @@
 //! a command can still restore them, so undo after a save recreates the annotation without its retired
 //! object reference.
 //!
-//! The semantic comparison is `semantic.rs`. Left to M18: page-scoped reads and page renumbering.
+//! The semantic comparison is `semantic.rs`. A page operation (M18) takes the read of its result as the
+//! live state, and its Undo swaps the state before back (`take_pages`, `exchange`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -237,6 +238,18 @@ pub struct AnnotationStore {
     removed: HashMap<String, PersistenceIdentity>,
     retained: HashMap<String, u32>,
     read_whole_document: bool,
+    read_revision: Option<String>,
+}
+
+/// The live annotations of one side of a page operation (M18): what Undo and Redo of its file entry swap,
+/// as Electron's `snapshotState` and `exchangeState` do. The saved file's baseline, the Save frontiers and
+/// what history retains are the document's, not a side's, and stay.
+#[derive(Clone, Default)]
+pub struct PageState {
+    order: Vec<String>,
+    entities: HashMap<String, Entity>,
+    working: HashMap<String, SavedEntry>,
+    removed: HashMap<String, PersistenceIdentity>,
     read_revision: Option<String>,
 }
 
@@ -850,6 +863,49 @@ impl AnnotationStore {
         }
         self.prune_unretained_saved_deletions();
         Ok(())
+    }
+
+    /// M18: a page operation's result becomes the live state. Every edit was written into its bytes
+    /// before the operation, so the read of those bytes, `parsed`, is every live annotation, each on the
+    /// page and in the geometry the result gives it, and none unsaved against them. An annotation on a
+    /// removed page is not in the read and leaves. Returns the state before, which Undo swaps back.
+    pub fn take_pages(
+        &mut self,
+        parsed: Vec<Entity>,
+        read_revision: Option<String>,
+    ) -> Result<PageState, Error> {
+        let mut next = PageState {
+            read_revision,
+            ..PageState::default()
+        };
+        for entity in parsed {
+            let id = entity.id().to_owned();
+            // Revisions only grow, so a Save frontier taken before can never claim the new state.
+            let revision = self.entities.get(&id).map_or(0, |live| live.revision + 1);
+            let entity = Entity {
+                revision,
+                persisted_revision: revision,
+                deleted: false,
+                ..entity
+            };
+            next.working.insert(id.clone(), entity.entry());
+            if next.entities.insert(id.clone(), entity).is_some() {
+                return Err(Error::DuplicateParse(id));
+            }
+            next.order.push(id);
+        }
+        self.exchange(&mut next);
+        self.read_whole_document = true;
+        Ok(next)
+    }
+
+    /// Swaps the live state with `other`: one side of a page operation for the other.
+    pub fn exchange(&mut self, other: &mut PageState) {
+        std::mem::swap(&mut self.order, &mut other.order);
+        std::mem::swap(&mut self.entities, &mut other.entities);
+        std::mem::swap(&mut self.working, &mut other.working);
+        std::mem::swap(&mut self.removed, &mut other.removed);
+        std::mem::swap(&mut self.read_revision, &mut other.read_revision);
     }
 
     /// Applies one read of the whole document as one transaction. Parsed entities are the saved baseline

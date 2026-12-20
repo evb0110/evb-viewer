@@ -1,0 +1,602 @@
+//! Page operations (M18, section 9.2), after Electron's `runPageMutation` (`pageOpsMainBindings.ts`).
+//!
+//! One operation is one working revision and one undoable file entry. It is frozen on the UI thread
+//! (`begin_pages`) and runs on a worker that holds the document's directory, as a Save does: the
+//! unsaved annotation edits are written into a private copy of the current bytes first (Electron's
+//! `saveAnnotationsForPageMutation`), the engine edits that copy, the result must reopen with the page
+//! count the operation predicts, and the read of its annotations is taken before the store commits it.
+//! A failure at any point before the commit leaves the document's bytes, its history and the original
+//! untouched (G08). The UI thread then records the entry with its page-identity delta (`finish_pages`):
+//! the read becomes the live annotations, and Undo swaps the state before back, so the edits are unsaved
+//! again over the bytes that lack them.
+//!
+//! Extraction writes a new file and leaves the document as it is; its unsaved edits go into the copy.
+//!
+//! Page numbers: the operation and the map take zero-based pages, the engine's page lists are one-based
+//! (`deletePages`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
+//! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
+use super::{Error, PilotEdit, Removal, Slot, ensure_directory, kinds, store_error, write};
+use crate::{
+    engine::{self, Scratch},
+    history::{
+        annotations::Entity,
+        pages::{PageMap, Slot as PageSlot},
+    },
+    layout::PageBox,
+    store::directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// Crop margins in PDF points, each side cut from the page's crop box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Margins {
+    pub top: f64,
+    pub bottom: f64,
+    pub left: f64,
+    pub right: f64,
+}
+
+impl Margins {
+    /// `normalizeCropMargins`: finite, not negative.
+    pub fn valid(&self) -> bool {
+        [self.top, self.bottom, self.left, self.right]
+            .iter()
+            .all(|side| side.is_finite() && *side >= 0.)
+    }
+}
+
+/// One page operation on the document. Pages are zero-based.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageOp {
+    /// Turns the pages by 90, 180 or 270 degrees clockwise.
+    Rotate {
+        pages: Vec<u32>,
+        angle: u16,
+    },
+    Delete {
+        pages: Vec<u32>,
+    },
+    /// Moves the pages together into the slot before original page `insert_at` (the page count for
+    /// the end), as a drag in the page list does.
+    Move {
+        pages: Vec<u32>,
+        insert_at: u32,
+    },
+    /// Inserts every page of the PDF `source` after the first `after` pages.
+    Insert {
+        after: u32,
+        source: PathBuf,
+    },
+    Crop {
+        pages: Vec<u32>,
+        margins: Margins,
+    },
+    RemoveCrop {
+        pages: Vec<u32>,
+    },
+}
+
+impl PageOp {
+    /// The diagnostic name and the `errors.pageOps` key of its failure.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Rotate { .. } => "rotate",
+            Self::Delete { .. } => "delete",
+            Self::Move { .. } => "reorder",
+            Self::Insert { .. } => "insert",
+            Self::Crop { .. } => "crop",
+            Self::RemoveCrop { .. } => "removeCrop",
+        }
+    }
+}
+
+/// A page operation frozen on the UI thread; `run` does the work on a worker.
+pub struct PageTicket {
+    op: PageOp,
+    source: PathBuf,
+    revision: String,
+    document: Arc<Slot>,
+    /// The page count the view showed: a different document refuses the operation.
+    count: u32,
+    deletes: Vec<Removal>,
+    written: Vec<Entity>,
+    pages: Arc<[PageBox]>,
+    /// What history names already; the store keeps it with both sides of the new entry.
+    kept: BTreeSet<u64>,
+    generation: u64,
+}
+
+/// A committed operation, waiting for the UI thread to record it.
+pub struct Committed {
+    before: u64,
+    after: u64,
+    map: PageMap,
+    parsed: Vec<Entity>,
+}
+
+pub struct PagesDone {
+    generation: u64,
+    result: Result<Option<Committed>, Error>,
+}
+
+/// What one operation did, for the user.
+#[derive(Debug, PartialEq)]
+pub enum Paged {
+    Done,
+    /// The engine found nothing to change (a crop removal on uncropped pages).
+    Unchanged,
+}
+
+fn modified_at() -> String {
+    let seconds = super::now() / 1000;
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "D:{year:04}{month:02}{day:02}{:02}{:02}{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+fn one_based(pages: &[u32]) -> Vec<u32> {
+    pages.iter().map(|page| page + 1).collect()
+}
+
+fn failed(op: &PageOp, error: impl std::fmt::Display) -> Error {
+    Error::new(op.name(), error)
+}
+
+impl PilotEdit {
+    /// Whether an edit may start now: the bytes' annotations are read and no page operation runs.
+    pub fn editable(&self) -> bool {
+        self.imported && !self.paging
+    }
+
+    /// Holds every edit while a page operation runs: the read of its result replaces the live state.
+    pub fn set_paging(&mut self, paging: bool) {
+        self.paging = paging;
+    }
+
+    /// The page map of the latest change of the bytes, if a page operation or its Undo made it.
+    pub fn moved(&self) -> Option<Arc<PageMap>> {
+        self.moved
+            .as_ref()
+            .filter(|(bytes, _)| *bytes == self.bytes)
+            .map(|(_, map)| map.clone())
+    }
+
+    /// Freezes `op` against the byte revision `revision` the view read, whose pages are `pages`.
+    pub fn begin_pages(
+        &self,
+        op: PageOp,
+        revision: &str,
+        pages: Arc<[PageBox]>,
+    ) -> Result<PageTicket, Error> {
+        if !self.imported {
+            return Err(failed(
+                &op,
+                "The document's annotations are still being read",
+            ));
+        }
+        let plan = self.history.pending_plan();
+        let (deleted, written): (Vec<Entity>, Vec<Entity>) =
+            plan.expected.into_iter().partition(|entity| entity.deleted);
+        Ok(PageTicket {
+            count: pages.len() as u32,
+            op,
+            source: self.source.clone(),
+            revision: revision.to_owned(),
+            document: self.document.clone(),
+            deletes: deleted.into_iter().map(Removal::of).collect(),
+            written,
+            pages,
+            kept: self.history.file_revisions(),
+            generation: self.generation,
+        })
+    }
+
+    /// Records a finished operation on the history the document holds now. Nothing changed it in
+    /// between: editing waits while an operation runs.
+    pub fn finish_pages(&mut self, done: PagesDone) -> Result<Paged, Error> {
+        let Some(committed) = done.result? else {
+            return Ok(Paged::Unchanged);
+        };
+        debug_assert_eq!(
+            done.generation, self.generation,
+            "an edit ran during a page operation"
+        );
+        let Committed {
+            before,
+            after,
+            map,
+            parsed,
+        } = committed;
+        let map = Arc::new(map);
+        self.history
+            .record_pages(
+                before,
+                after,
+                (*map).clone(),
+                parsed,
+                Some(format!("r{after}")),
+            )
+            .map_err(|error| Error::new("history", error))?;
+        self.unpublished = true;
+        self.generation += 1;
+        self.bytes += 1;
+        self.moved = Some((self.bytes, map));
+        Ok(Paged::Done)
+    }
+}
+
+impl Removal {
+    fn of(entity: Entity) -> Self {
+        Self {
+            identity: super::Identity {
+                name: entity.identity.id,
+                page_index: entity.page_index,
+            },
+            pdf_ref: entity.identity.pdf_ref,
+        }
+    }
+}
+
+/// The current bytes with every unsaved edit in them, read where `input` is: `input` itself when there
+/// is none. The private copy lives in the returned scratch.
+fn with_edits(
+    input: &Path,
+    deletes: &[Removal],
+    written: &[Entity],
+    pages: &[PageBox],
+) -> Result<(Option<Scratch>, PathBuf), Error> {
+    if deletes.is_empty() && written.is_empty() {
+        return Ok((None, input.to_owned()));
+    }
+    let (scratch, output, _) = write(input, deletes, written, pages, None)?;
+    Ok((Some(scratch), output))
+}
+
+/// The page count of the PDF at `path`, reopened by the engine.
+fn page_count(path: &Path) -> Result<u32, Error> {
+    Ok(engine::read_page_sizes(path)?.page_count)
+}
+
+/// The engine job of `op` on a `count`-page document, its inputs after the edited one, and its map.
+fn job(op: &PageOp, count: u32) -> Result<(Value, Vec<PathBuf>, PageMap), Error> {
+    let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
+    let mutation = |payload: Value| {
+        let mut payload = payload;
+        payload["modifiedAt"] = modified_at().into();
+        json!({"kind": "pdf-operation", "options": {
+            "operation": "saveMutationsReported", "afterPage": 0, "payload": payload}})
+    };
+    let map_error = |error| failed(op, error);
+    Ok(match op {
+        PageOp::Rotate { pages, angle } => {
+            if ![90, 180, 270].contains(angle) {
+                return Err(failed(op, "Invalid rotation"));
+            }
+            let map = PageMap::touch(count, pages).map_err(map_error)?;
+            let rotations: Vec<Value> = pages
+                .iter()
+                .map(|page| json!({"pageIndex": page, "angle": angle}))
+                .collect();
+            (
+                mutation(json!({"pageRotations": rotations})),
+                Vec::new(),
+                map,
+            )
+        }
+        PageOp::Crop { pages, margins } => {
+            if !margins.valid() {
+                return Err(failed(op, "Invalid crop margins"));
+            }
+            let map = PageMap::touch(count, pages).map_err(map_error)?;
+            let crops: Vec<Value> = pages
+                .iter()
+                .map(|page| {
+                    json!({"pageIndex": page, "top": margins.top, "bottom": margins.bottom,
+                        "left": margins.left, "right": margins.right})
+                })
+                .collect();
+            (mutation(json!({"pageCrops": crops})), Vec::new(), map)
+        }
+        PageOp::RemoveCrop { pages } => {
+            let map = PageMap::touch(count, pages).map_err(map_error)?;
+            (
+                mutation(json!({"pageCropRemovals": pages})),
+                Vec::new(),
+                map,
+            )
+        }
+        PageOp::Delete { pages } => {
+            let map = PageMap::delete(count, pages).map_err(map_error)?;
+            (structure("deletePages", one_based(pages)), Vec::new(), map)
+        }
+        PageOp::Move { pages, insert_at } => {
+            let map = PageMap::move_pages(count, pages, *insert_at).map_err(map_error)?;
+            let order = map
+                .slots()
+                .iter()
+                .map(|slot| match slot {
+                    PageSlot::From(page) => page + 1,
+                    PageSlot::Inserted => unreachable!("a move inserts nothing"),
+                })
+                .collect();
+            (structure("reorderPages", order), Vec::new(), map)
+        }
+        PageOp::Insert { after, source } => {
+            let inserted = page_count(source)?;
+            let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
+            let job = json!({"kind": "pdf-operation",
+                "options": {"operation": "insertPages", "afterPage": after}});
+            (job, vec![source.clone()], map)
+        }
+    })
+}
+
+impl PageTicket {
+    /// Runs the operation and commits its result as the working revision. Runs on a worker, holding
+    /// the document's directory.
+    pub fn run(self) -> PagesDone {
+        let generation = self.generation;
+        PagesDone {
+            generation,
+            result: self.commit(),
+        }
+    }
+
+    fn commit(self) -> Result<Option<Committed>, Error> {
+        let Self {
+            op,
+            source,
+            revision,
+            document,
+            count,
+            deletes,
+            written,
+            pages,
+            mut kept,
+            ..
+        } = self;
+        let mut slot = document.directory.lock().unwrap();
+        crate::store::drill::delay_at("page-operation");
+        let directory = ensure_directory(&mut slot, document.store.as_ref(), &source, &revision)?;
+        let state = directory.state();
+        let expected = state.current.as_ref().map(|current| current.id);
+        let lease = directory.lease_current();
+        let input = match (&lease, &state.destination) {
+            (Some(lease), _) => lease.path.clone(),
+            (None, Some(destination)) => PathBuf::from(destination),
+            (None, None) => source.clone(),
+        };
+        let (_edited, base) = with_edits(&input, &deletes, &written, &pages)?;
+        if page_count(&base)? != count {
+            return Err(Error::new(
+                "revision",
+                "The document changed. Nothing was changed.",
+            ));
+        }
+        let (job, extra, map) = job(&op, count)?;
+        let inputs: Vec<&Path> = std::iter::once(base.as_path())
+            .chain(extra.iter().map(PathBuf::as_path))
+            .collect();
+        let scratch = Scratch::create()?;
+        let result = engine::run(&inputs, &scratch, job).map_err(|error| failed(&op, error))?;
+        let Some(output) = result.output else {
+            return Ok(None);
+        };
+        // The result must reopen with the pages the operation predicts.
+        let predicted = map.next_count();
+        if result.report["pageCount"].as_u64() != Some(u64::from(predicted))
+            || page_count(&output)? != predicted
+        {
+            return Err(failed(&op, "The edited PDF did not reopen as expected"));
+        }
+        let parsed = kinds::read(&output)?;
+        drop(lease);
+        let mutation = Mutation {
+            change: Change::Rewrite {
+                source: Source::Path(&output),
+                imported: false,
+                open_only: false,
+                destination: None,
+            },
+            // Every edit is in the new bytes; a note being written stops a page operation earlier.
+            drafts: DraftsAfter::Clear,
+            // Page numbers and geometry change: search and selection read the text afresh.
+            inherit_text_identity: false,
+        };
+        let before = expected.unwrap_or(1);
+        match directory.mutate(expected, mutation).map_err(store_error)? {
+            MutationResult::Committed(committed) => {
+                kept.extend([before, committed.id]);
+                directory
+                    .retain(&kept.into_iter().collect::<Vec<_>>())
+                    .map_err(store_error)?;
+                Ok(Some(Committed {
+                    before,
+                    after: committed.id,
+                    map,
+                    parsed,
+                }))
+            }
+            MutationResult::Stale { .. } | MutationResult::Conflict => Err(Error::new(
+                "revision",
+                "The document changed. Nothing was changed.",
+            )),
+        }
+    }
+}
+
+/// Extraction to a new PDF (`handlePageOpsExtract`), frozen on the UI thread.
+pub struct ExtractTicket {
+    pages: Vec<u32>,
+    destination: PathBuf,
+    source: PathBuf,
+    document: Arc<Slot>,
+    count: u32,
+    deletes: Vec<Removal>,
+    written: Vec<Entity>,
+    view_pages: Arc<[PageBox]>,
+}
+
+/// The name Extract proposes: `name (1-3,5).pdf`, after `formatPageRange`.
+pub fn extract_name(document: &Path, pages: &[u32]) -> String {
+    let stem = document
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".into());
+    let mut sorted = one_based(pages);
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < sorted.len() {
+        let start = sorted[index];
+        let mut end = start;
+        while index + 1 < sorted.len() && sorted[index + 1] == end + 1 {
+            index += 1;
+            end = sorted[index];
+        }
+        runs.push(if start == end {
+            start.to_string()
+        } else {
+            format!("{start}-{end}")
+        });
+        index += 1;
+    }
+    format!("{stem} ({}).pdf", runs.join(","))
+}
+
+impl PilotEdit {
+    /// Freezes an extraction of `pages` into `destination`; a name without `.pdf` gets it.
+    pub fn begin_extract(
+        &self,
+        pages: Vec<u32>,
+        destination: PathBuf,
+        view_pages: Arc<[PageBox]>,
+    ) -> Result<ExtractTicket, Error> {
+        let destination = match destination.extension() {
+            Some(extension) if extension.eq_ignore_ascii_case("pdf") => destination,
+            _ => {
+                let mut name = destination.into_os_string();
+                name.push(".pdf");
+                PathBuf::from(name)
+            }
+        };
+        if crate::store::fsio::same_file(&destination, &self.source())
+            || crate::store::fsio::same_file(&destination, &self.source)
+        {
+            return Err(Error::new(
+                "extract",
+                "Choose another name: the extracted pages cannot replace this document.",
+            ));
+        }
+        let plan = self.history.pending_plan();
+        let (deleted, written): (Vec<Entity>, Vec<Entity>) =
+            plan.expected.into_iter().partition(|entity| entity.deleted);
+        Ok(ExtractTicket {
+            count: view_pages.len() as u32,
+            pages,
+            destination,
+            source: self.source.clone(),
+            document: self.document.clone(),
+            deletes: deleted.into_iter().map(Removal::of).collect(),
+            written,
+            view_pages,
+        })
+    }
+}
+
+impl ExtractTicket {
+    /// Writes the new file: the current bytes with the unsaved edits, then the chosen pages, published
+    /// in one step once complete. The document is not changed. Runs on a worker.
+    pub fn run(self) -> Result<PathBuf, Error> {
+        let lease = {
+            let slot = self.document.directory.lock().unwrap();
+            match slot.as_ref() {
+                Some(directory) => directory
+                    .lease_current()
+                    .map(|lease| (lease.path.clone(), Some(lease)))
+                    .or_else(|| {
+                        directory
+                            .state()
+                            .destination
+                            .map(|destination| (PathBuf::from(destination), None))
+                    }),
+                None => None,
+            }
+        };
+        let (input, _lease) = lease.unwrap_or_else(|| (self.source.clone(), None));
+        let (_edited, base) = with_edits(&input, &self.deletes, &self.written, &self.view_pages)?;
+        if page_count(&base)? != self.count {
+            return Err(Error::new(
+                "revision",
+                "The document changed. Nothing was written.",
+            ));
+        }
+        let mut pages = self.pages.clone();
+        pages.sort_unstable();
+        pages.dedup();
+        if pages.len() != self.pages.len() || pages.last() >= Some(&self.count) || pages.is_empty()
+        {
+            return Err(Error::new("extract", "Invalid pages"));
+        }
+        let scratch = Scratch::create()?;
+        let job = json!({"kind": "pdf-operation",
+            "options": {"operation": "extractPages", "pages": one_based(&pages)}});
+        let result = engine::run(&[base.as_path()], &scratch, job)?;
+        let output = result
+            .output
+            .ok_or_else(|| Error::new("extract", "No PDF was produced"))?;
+        if page_count(&output)? != pages.len() as u32 {
+            return Err(Error::new(
+                "extract",
+                "The new PDF did not reopen as expected",
+            ));
+        }
+        let temp = crate::store::replace::sibling_temp(&self.destination);
+        let published = std::fs::copy(&output, &temp)
+            .and_then(|_| std::fs::File::open(&temp)?.sync_all())
+            .and_then(|()| crate::ocr::export::publish(&temp, &self.destination));
+        if let Err(error) = published {
+            let _ = std::fs::remove_file(&temp);
+            return Err(Error::new("extract", error));
+        }
+        Ok(self.destination)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_extract_name_lists_runs_and_the_modified_date_is_a_pdf_date() {
+        assert_eq!(
+            extract_name(Path::new("/home/example/book.pdf"), &[4, 0, 1, 2, 6]),
+            "book (1-3,5,7).pdf"
+        );
+        let date = modified_at();
+        assert!(
+            date.starts_with("D:") && date.ends_with('Z') && date.len() == 17,
+            "{date}"
+        );
+    }
+}

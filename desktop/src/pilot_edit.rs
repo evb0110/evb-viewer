@@ -38,6 +38,10 @@ pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
 pub use ocr::Adopted;
+mod pages;
+pub use pages::{Margins, PageOp, Paged, PagesDone, extract_name};
+#[cfg(test)]
+mod page_process_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
@@ -148,6 +152,10 @@ pub struct PilotEdit {
     imported: bool,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
+    /// A page operation runs: editing waits for its result (M18).
+    paging: bool,
+    /// The page map of the change that made `bytes` current, when a page operation or its Undo made it.
+    moved: Option<(u64, Arc<crate::history::pages::PageMap>)>,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -326,6 +334,8 @@ impl PilotEdit {
             generation: 0,
             imported: false,
             bytes: 0,
+            paging: false,
+            moved: None,
         }
     }
 
