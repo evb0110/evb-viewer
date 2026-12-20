@@ -5,11 +5,18 @@ use crate::{
     engine,
     layout::PageBox,
     pilot_edit::{PilotEdit, Saved},
+    store::Store,
 };
 use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf};
 
 const NOTE: &str = "ܫܠܳܡܳܐ · שלום · café";
+
+fn fixture_store() -> Store {
+    let path = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+    assert!(path.is_absolute());
+    Store::open(&path).unwrap()
+}
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and a fresh PILOT_EDIT_DIR with original.pdf"]
@@ -22,7 +29,7 @@ fn saved_undo_and_redo() {
         rotation: 0,
         user_unit: 1.,
     };
-    let mut session = PilotEdit::new(source.clone());
+    let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
     session
         .highlight(
             0,
@@ -170,7 +177,7 @@ fn page() -> PageBox {
 #[test]
 #[ignore = "requires evb-engine beside the test executable"]
 fn refused_drafts_leave_history_and_redo_intact() {
-    let mut session = PilotEdit::new("unused.pdf".into());
+    let mut session = PilotEdit::new("unused.pdf".into(), None);
     let rect = [10., 20., 100., 70.];
     session
         .free_text(0, page(), rect, 12., "ܫܠܳܡܳܐ · שלום · café")
@@ -220,7 +227,7 @@ fn a_held_destination_refuses_save_and_saves_after_release() {
         names.sort();
         names
     };
-    let mut session = PilotEdit::new(book.clone());
+    let mut session = PilotEdit::new(book.clone(), Some(fixture_store()));
     session
         .highlight(0, page(), &[[30., 100., 110., 100., 30., 90., 110., 90.]])
         .unwrap();

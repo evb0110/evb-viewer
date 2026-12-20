@@ -63,11 +63,17 @@ mod tests {
             document: Some((7, 3)),
             note: Some((
                 "left".into(),
-                NoteDraft {
-                    page: 3,
-                    rect: [0., 0., 50., 50.],
-                    text: "first".into(),
-                },
+                NoteDraft::new(
+                    2,
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 100., 100.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    },
+                    [0., 0., 50., 50.],
+                    14.,
+                )
+                .unwrap(),
             )),
         };
         assert!(!answers.covers(&changes));

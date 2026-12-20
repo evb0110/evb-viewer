@@ -1,0 +1,91 @@
+{
+  "annotationRecovery": {
+    "artifactId": "document-drafts",
+    "documentInstanceId": "document-independent-instance",
+    "workingCopyRef": "/tmp/copied/document-store/documents/book/document.pdf",
+    "workingByteRevision": "2",
+    "annotationMutationGeneration": 3,
+    "payload": {
+      "version": 3,
+      "annotationReadRevision": "2",
+      "changedFields": {
+        "new-label": ["kind", "pageIndex", "deleted", "author", "text", "rect", "rotation", "fontSize", "color"],
+        "new-mark": ["kind", "pageIndex", "deleted", "author", "subtype", "contents", "quadPoints", "color", "opacity"]
+      },
+      "heldFields": {},
+      "annotationMutationGeneration": 3,
+      "entities": [
+        {
+          "pageIndex": 0,
+          "author": "Pilot",
+          "createdAt": 1000,
+          "modifiedAt": null,
+          "revision": 0,
+          "persistedRevision": -1,
+          "deleted": false,
+          "kind": "text-box",
+          "identity": {
+            "id": "new-label"
+          },
+          "text": "",
+          "rect": {
+            "left": 0.1,
+            "top": 0.2,
+            "width": 0.4,
+            "height": 0.1
+          },
+          "fontSize": 12,
+          "rotation": 0,
+          "color": "#223344"
+        },
+        {
+          "pageIndex": 0,
+          "author": "Pilot",
+          "createdAt": 1000,
+          "modifiedAt": null,
+          "revision": 0,
+          "persistedRevision": -1,
+          "deleted": false,
+          "kind": "text-markup",
+          "identity": {
+            "id": "new-mark"
+          },
+          "subtype": "Highlight",
+          "contents": "Highlight comment",
+          "quadPoints": [
+            {
+              "left": 0.1,
+              "top": 0.2,
+              "width": 0.4,
+              "height": 0.1
+            },
+            {
+              "left": 0.1,
+              "top": 0.35,
+              "width": 0.4,
+              "height": 0.1
+            }
+          ],
+          "opacity": 0.3,
+          "color": "#ffee23"
+        }
+      ],
+      "drafts": [
+        {
+          "annotationId": "new-label",
+          "kind": "text-box",
+          "canonicalRevision": 0,
+          "text": "Untouched ܫܠܳܡܳܐ հայերեն",
+          "geometry": {
+            "left": 0.1,
+            "top": 0.5,
+            "width": 0.4,
+            "height": 0.1
+          },
+          "generation": 5
+        }
+      ],
+      "metadata": {}
+    }
+  }
+}
