@@ -43,6 +43,7 @@ enum Job {
     Write {
         window: String,
         stored: Box<Stored>,
+        written: Option<oneshot::Sender<bool>>,
         tag: Option<&'static str>,
     },
     Remove {
@@ -72,16 +73,24 @@ impl Writer {
                         Job::Write {
                             window,
                             stored,
+                            written,
                             tag,
                         } => {
                             let closed = shut.lock().unwrap();
                             if closed.contains(&window) {
                                 continue;
                             }
-                            if let Err(error) = store.write(&window, &stored) {
+                            let result = store.write(&window, &stored);
+                            if let Err(error) = &result {
                                 eprintln!(
                                     "evb-viewer-next: cannot write a workspace checkpoint: {error}"
                                 );
+                            }
+                            if let Some(written) = written {
+                                let _ = written.send(result.is_ok());
+                            }
+                            if result.is_err() {
+                                continue;
                             }
                             tag
                         }
@@ -267,11 +276,18 @@ pub fn documents(cx: &App) -> impl Iterator<Item = Entity<SharedDocument>> + use
 }
 
 /// Queues `stored` as `window`'s checkpoint. `tag` names a crash drill point.
-pub fn checkpoint(window: &str, stored: Stored, tag: Option<&'static str>, cx: &App) {
+pub fn checkpoint(
+    window: &str,
+    stored: Stored,
+    tag: Option<&'static str>,
+    written: Option<oneshot::Sender<bool>>,
+    cx: &App,
+) {
     if let Some(writer) = &cx.global::<Session>().writer {
         let _ = writer.sender.send(Job::Write {
             window: window.to_owned(),
             stored: Box::new(stored),
+            written,
             tag,
         });
     }

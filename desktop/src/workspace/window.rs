@@ -111,6 +111,7 @@ pub fn seeds(
 }
 
 struct Incoming {
+    written: Option<oneshot::Receiver<bool>>,
     source: WindowHandle<WorkspaceWindow>,
     from: String,
 }
@@ -506,9 +507,7 @@ impl WorkspaceWindow {
                     self.checkpoint_due = true;
                     self.write_checkpoint_now(cx);
                 }
-                if let Some(incoming) = self.incoming.remove(tab) {
-                    self.arrived(tab, incoming, ok, window, cx);
-                }
+                self.arrived(tab, ok, window, cx);
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
         }
@@ -840,9 +839,11 @@ impl WorkspaceWindow {
             self.remove_tab(&tab, window, cx);
         }
         self.activate(&id, window, cx);
+        let (written, receipt) = oneshot::channel();
         self.incoming.insert(
             id.clone(),
             Incoming {
+                written: Some(receipt),
                 source,
                 from: from.clone(),
             },
@@ -853,37 +854,50 @@ impl WorkspaceWindow {
             cx,
         );
         self.checkpoint_due = true;
-        self.write_tagged(Some("transfer-destination-written"), cx);
+        self.write_checkpoint(Some("transfer-destination-written"), Some(written), cx);
         // A tab whose view is already open (a blank one) answers at once.
         if self.tabs[&id].read(cx).settled() {
             let ok = self.tabs[&id].read(cx).opened_ok();
-            if let Some(incoming) = self.incoming.remove(&id) {
-                self.arrived(&id, incoming, ok, window, cx);
-            }
+            self.arrived(&id, ok, window, cx);
         }
     }
 
-    /// The destination's view opened, or failed: the source decides.
-    fn arrived(
-        &mut self,
-        tab: &str,
-        incoming: Incoming,
-        ok: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let me = window.window_handle().downcast::<WorkspaceWindow>();
+    /// Keep the source and the provisional marker until the destination
+    /// both opens the view and durably records the handover. A late reply
+    /// may refer to an earlier attempt to move the same tab.
+    fn arrived(&mut self, tab: &str, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(incoming) = self.incoming.get_mut(tab) else {
+            return;
+        };
+        let Some(receipt) = incoming.written.take() else {
+            return;
+        };
+        let Some(me) = window.window_handle().downcast::<WorkspaceWindow>() else {
+            return;
+        };
+        let viewer = self.tabs[tab].entity_id();
         let tab = tab.to_owned();
         let source = incoming.source;
-        cx.defer(move |cx| {
-            let committed = source
-                .update(cx, |workspace, window, cx| {
-                    workspace.decide(&tab, ok, window, cx)
-                })
-                .unwrap_or(false);
-            if let Some(me) = me {
+        cx.spawn(async move |_, cx| {
+            let ok = ok && receipt.await.unwrap_or(false);
+            cx.update(|cx| {
+                if !me.read(cx).is_ok_and(|workspace| {
+                    workspace.incoming.contains_key(&tab)
+                        && workspace
+                            .tabs
+                            .get(&tab)
+                            .is_some_and(|v| v.entity_id() == viewer)
+                }) {
+                    return;
+                }
+                let committed = source
+                    .update(cx, |workspace, window, cx| {
+                        workspace.decide(&tab, ok, window, cx)
+                    })
+                    .unwrap_or(false);
                 let _ = me.update(cx, |workspace, window, cx| {
                     if committed {
+                        workspace.incoming.remove(&tab);
                         workspace.sync_context(cx);
                         workspace.checkpoint_due = true;
                         workspace.write_tagged(Some("transfer-committed"), cx);
@@ -892,8 +906,9 @@ impl WorkspaceWindow {
                         workspace.abandon_incoming(&tab, window, cx);
                     }
                 });
-            }
-        });
+            });
+        })
+        .detach();
     }
 
     /// The source's decision: commit drops the tab here; otherwise it stays, with a notice.
@@ -1069,6 +1084,15 @@ impl WorkspaceWindow {
     }
 
     fn write_tagged(&mut self, tag: Option<&'static str>, cx: &mut Context<Self>) {
+        self.write_checkpoint(tag, None, cx);
+    }
+
+    fn write_checkpoint(
+        &mut self,
+        tag: Option<&'static str>,
+        written: Option<oneshot::Sender<bool>>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.checkpoint_due || !session::persists(cx) {
             return;
         }
@@ -1089,7 +1113,7 @@ impl WorkspaceWindow {
                 cx,
             );
         }
-        session::checkpoint(&self.id, stored, tag, cx);
+        session::checkpoint(&self.id, stored, tag, written, cx);
     }
 
     fn pane_element(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
