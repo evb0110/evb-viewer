@@ -649,7 +649,7 @@ impl Viewer {
                         .replace("{end}", &last.to_string())
                 };
                 format!(
-                    "{summary} · {}",
+                    "{} · {summary}",
                     strings
                         .text(key)
                         .replace("{current}", &position.to_string())
@@ -671,6 +671,9 @@ impl Viewer {
                     .aria_label(status.clone())
                     .text_sm()
                     .text_color(theme.muted)
+                    // One line, so the rows below never move as it changes;
+                    // the whole text is the status's accessible label.
+                    .truncate()
                     .child(status),
             );
         let shown = found.is_some_and(|f| !f.results.is_empty());
