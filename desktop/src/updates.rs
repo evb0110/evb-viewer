@@ -84,7 +84,7 @@ pub enum State {
     Idle,
     Checking,
     Available(Box<Candidate>),
-    Downloading(ReleaseTag),
+    Downloading { tag: ReleaseTag, percent: u8 },
     Ready(ReleaseTag),
     Preserving(ReleaseTag),
     Held { tag: ReleaseTag, reason: String },
@@ -164,8 +164,14 @@ pub struct Completion {
     result: Result<Done, Refusal>,
 }
 
+pub struct Progress {
+    attempt: Weak<()>,
+    percent: u8,
+}
+
 enum Done {
     Checked(Box<Selection>),
+    Retry(Box<Candidate>, Refusal),
     Staged,
     Prepared(Result<Release, String>),
     Cancelled,
@@ -344,7 +350,7 @@ impl Updates {
     }
 
     pub fn cancel_check(&mut self) -> bool {
-        if !matches!(self.state, State::Checking | State::Downloading(_)) {
+        if !matches!(self.state, State::Checking | State::Downloading { .. }) {
             return false;
         }
         self.attempt = Arc::new(());
@@ -353,25 +359,51 @@ impl Updates {
     }
 
     /// Offer metadata first. Starting a download is a separate user action.
-    pub fn download(&mut self) -> Option<Job> {
+    pub fn download(&mut self, mut report: impl FnMut(Progress) + Send + 'static) -> Option<Job> {
         let State::Available(candidate) = &self.state else {
             return None;
         };
         let engine = self.engine.clone()?;
         let candidate = candidate.clone();
-        self.state = State::Downloading(candidate.tag.clone());
+        self.attempt = Arc::new(());
+        let attempt = Arc::downgrade(&self.attempt);
+        self.state = State::Downloading {
+            tag: candidate.tag.clone(),
+            percent: 0,
+        };
         Some(Job {
-            attempt: Arc::downgrade(&self.attempt),
+            attempt: attempt.clone(),
             work: Box::new(move || {
-                engine.updater.stage(
+                match engine.updater.stage(
                     &engine.request(),
                     &candidate,
                     engine.installer.dir(),
                     engine.installer.verifier(),
-                )?;
-                Ok(Done::Staged)
+                    |percent| {
+                        report(Progress {
+                            attempt: attempt.clone(),
+                            percent,
+                        })
+                    },
+                ) {
+                    Ok(_) => Ok(Done::Staged),
+                    Err(error) if error.disposition() == Disposition::Retry => {
+                        Ok(Done::Retry(candidate, error))
+                    }
+                    Err(error) => Err(error),
+                }
             }),
         })
+    }
+
+    pub fn advance(&mut self, progress: Progress) -> bool {
+        if let State::Downloading { percent, .. } = &mut self.state
+            && progress.attempt.ptr_eq(&Arc::downgrade(&self.attempt))
+        {
+            *percent = progress.percent;
+            return true;
+        }
+        false
     }
 
     pub fn finish(&mut self, completion: Completion) -> Event {
@@ -426,8 +458,12 @@ impl Updates {
                 self.state = State::Available(Box::new(candidate));
                 Ok(Event::Available)
             }
+            Done::Retry(candidate, refusal) => {
+                self.state = State::Available(candidate);
+                Ok(Event::Refused(refusal))
+            }
             Done::Staged => {
-                let State::Downloading(tag) = &self.state else {
+                let State::Downloading { tag, .. } = &self.state else {
                     return Ok(Event::Stale);
                 };
                 self.state = State::Ready(tag.clone());

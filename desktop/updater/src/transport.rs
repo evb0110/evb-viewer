@@ -177,6 +177,7 @@ impl Transport {
         route: Route<'_>,
         expected: u64,
         sink: &mut dyn Write,
+        mut progress: impl FnMut(u8),
     ) -> Result<(), TransportError> {
         let mut response = self.call(url, route, &[], DOWNLOAD_TIMEOUT)?;
         let status = response.status().as_u16();
@@ -195,6 +196,7 @@ impl Transport {
         let mut reader = response.body_mut().as_reader().take(expected + 1);
         let mut buffer = vec![0_u8; 256 * 1024];
         let mut received = 0_u64;
+        let mut reported = 0;
         loop {
             let read = reader
                 .read(&mut buffer)
@@ -210,6 +212,13 @@ impl Transport {
             }
             sink.write_all(&buffer[..read])
                 .map_err(|error| TransportError::Unavailable(format!("writing {url}: {error}")))?;
+            // The authenticated asset size is bounded to 1 GiB. Report only
+            // whole percentage changes, even on a fragmented connection.
+            let percent = (received * 100 / expected) as u8;
+            if percent > reported {
+                reported = percent;
+                progress(percent);
+            }
         }
         if received != expected {
             return Err(TransportError::Length(format!(

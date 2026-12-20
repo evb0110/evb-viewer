@@ -250,12 +250,14 @@ impl Updater {
     /// Downloads the candidate into `dir`, then rechecks eligibility and the
     /// GitHub record, re-hashes the bytes on disk and verifies the publisher.
     /// A verified copy of the same release already in `dir` is reused.
+    /// Progress reports transferred bytes only. Even 100% is not an install grant.
     pub fn stage(
         &self,
         request: &CheckRequest<'_>,
         candidate: &Candidate,
         dir: &Path,
         verifier: &dyn PublisherVerifier,
+        progress: impl FnMut(u8),
     ) -> Result<VerifiedStage, Refusal> {
         let lock = StageLock::acquire(dir)?;
         let sealed = discard_on_refusal(dir, || {
@@ -272,7 +274,7 @@ impl Updater {
             }
             if !self.holds(dir, candidate)? {
                 clear_stage(dir)?;
-                self.download(candidate, dir)?;
+                self.download(candidate, dir, progress)?;
                 write_receipt(dir, candidate)?;
             }
             let request = CheckRequest {
@@ -530,7 +532,12 @@ impl Updater {
             ))
     }
 
-    fn download(&self, candidate: &Candidate, dir: &Path) -> Result<(), Refusal> {
+    fn download(
+        &self,
+        candidate: &Candidate,
+        dir: &Path,
+        progress: impl FnMut(u8),
+    ) -> Result<(), Refusal> {
         let asset = &candidate.artifact;
         let partial = dir.join(format!("{}.partial", asset.name));
         let file = File::create_new(&partial).map_err(storage)?;
@@ -540,6 +547,7 @@ impl Updater {
             Route::Origins(&self.endpoints.github_asset_origins),
             asset.size,
             &mut sink,
+            progress,
         );
         let (file, sha256, sha512) = sink.finish();
         let failure = match result {
