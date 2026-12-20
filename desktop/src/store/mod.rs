@@ -125,6 +125,10 @@ impl Store {
         Ok(Self { root })
     }
 
+    #[allow(
+        dead_code,
+        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+    )]
     pub fn root(&self) -> &Path {
         &self.root
     }

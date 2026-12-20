@@ -1,57 +1,60 @@
 #!/usr/bin/env node
-// Disposable installer for evb-viewer-next under the development identity of
-// D12, by the D18 route: electron-builder --prepackaged over a native app
-// directory (docs/gpui-migration.md, M09). It builds the installer shapes the
-// shipping app uses, NSIS per user on Windows, DMG and update ZIP on macOS and
-// deb on Linux, with no file associations, update feed or signing identity.
-//
-// Usage: node desktop/scripts/package.mjs --bin DIR --out DIR
-// DIR holds the release binaries for this host: evb-viewer-next and evb-engine;
-// on Windows also evb-windows-job-launcher.exe and vcruntime140.dll, and on
-// macOS pdf-print-dialog. Run it on the system the installer is for.
+// Build one installer set for the host. Next stays the default. Direct builds
+// require an explicit identity and matching compile-time pins. Nothing here
+// publishes, promotes a release, or modifies the input binaries.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { parse as parseYaml } from 'yaml';
+import { linuxFloor, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
+import { prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
+import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(desktop);
-const { Arch, Platform, build } = createRequire(path.join(root, 'package.json'))('electron-builder');
-
-/** @param {string} flag */
-function option(flag) {
-    const index = process.argv.indexOf(flag);
-    const value = index === -1 ? undefined : process.argv[index + 1];
-    if (!value) {
-        throw new Error(`usage: package.mjs --bin DIR --out DIR (missing ${flag})`);
-    }
-    return path.resolve(value);
+const require = createRequire(import.meta.url);
+const { Arch, Platform, build } = require('electron-builder');
+const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+const { values } = parseArgs({
+    options: {
+        bin: { type: 'string' },
+        out: { type: 'string' },
+        identity: { type: 'string' },
+        version: { type: 'string' },
+    },
+});
+if (!values.bin || !values.out) {
+    throw new Error('usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|store --version V]');
 }
-
-const bin = option('--bin');
-const out = option('--out');
-const version = /^version = "(.+)"$/mu.exec(readFileSync(path.join(desktop, 'Cargo.toml'), 'utf8'))?.[1];
-const productName = 'EVB Viewer Next';
-const executableName = 'evb-viewer-next';
-const files = {
-    darwin: ['evb-viewer-next', 'evb-engine', 'pdf-print-dialog'],
-    linux: ['evb-viewer-next', 'evb-engine'],
-    win32: ['evb-viewer-next.exe', 'evb-engine.exe', 'evb-windows-job-launcher.exe', 'vcruntime140.dll'],
-}[process.platform];
-if (!files || !version) {
-    throw new Error(`Unsupported platform ${process.platform} or no version in desktop/Cargo.toml`);
-}
-
-// electron-builder reads the package identity from a project directory, so
-// the installer gets its own, apart from the Electron app's package.json.
+const bin = path.resolve(values.bin);
+const out = path.resolve(values.out);
+const plan = hostPackagePlan(values);
+const { appId, productName, packageName, version, executable, prefix, identity } = plan;
+const preview = identity === 'next';
+const store = identity === 'store';
+const mac = process.platform === 'darwin';
+const windows = process.platform === 'win32';
+const shipping = parseYaml(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'));
 const stage = path.join(out, 'stage');
-rmSync(out, { recursive: true, force: true });
-mkdirSync(stage, { recursive: true });
+const installers = path.join(out, 'installers');
+const prepackaged = path.join(stage, mac ? productName + '.app' : 'app');
+const payload = mac ? path.join(prepackaged, 'Contents', 'MacOS') : prepackaged;
+const resources = mac ? path.join(prepackaged, 'Contents', 'Resources') : path.join(prepackaged, 'resources');
+const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const report = (file) => JSON.parse(execFileSync(file, ['--build-info'], { encoding: 'utf8', timeout: 15000, windowsHide: true }));
+const readVersion = (file) => execFileSync(file, ['--version'], { encoding: 'utf8', timeout: 15000, windowsHide: true }).trim();
+
+reserveOutput(out);
+mkdirSync(payload, { recursive: true });
+mkdirSync(resources, { recursive: true });
 writeFileSync(
     path.join(stage, 'package.json'),
     JSON.stringify({
-        name: executableName,
+        name: packageName,
         productName,
         version,
         description: productName,
@@ -63,116 +66,114 @@ writeFileSync(
 for (const icon of ['icon.icns', 'icon.ico', 'icon.png']) {
     copyFileSync(path.join(root, 'resources', icon), path.join(stage, icon));
 }
-
-/** The app directory electron-builder packages as is. */
-let prepackaged;
-if (process.platform === 'darwin') {
-    prepackaged = path.join(stage, `${productName}.app`);
-    const contents = path.join(prepackaged, 'Contents');
-    mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
-    mkdirSync(path.join(contents, 'Resources'));
-    copyFileSync(path.join(stage, 'icon.icns'), path.join(contents, 'Resources', 'icon.icns'));
-    // LSUIElement stays unset: GPUI makes a windowed app a regular one (section 17, M02).
-    writeFileSync(
-        path.join(contents, 'Info.plist'),
-        `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleDisplayName</key><string>${productName}</string>
-<key>CFBundleExecutable</key><string>${executableName}</string>
-<key>CFBundleIconFile</key><string>icon.icns</string>
-<key>CFBundleIdentifier</key><string>com.evb.viewer.next</string>
-<key>CFBundleName</key><string>${productName}</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>${version}</string>
-<key>CFBundleVersion</key><string>${version}</string>
-<key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSHighResolutionCapable</key><true/>
-</dict></plist>
-`,
-    );
-    for (const file of files) {
-        cpSync(path.join(bin, file), path.join(contents, 'MacOS', file));
+for (const [source, destination] of plan.files) {
+    const input = path.join(bin, source);
+    const stat = lstatSync(input);
+    if (!stat.isFile() || !stat.size) {
+        throw new Error('Invalid native payload file ' + source);
     }
-    // Ad hoc: a sealed bundle without a signing identity (no notarization, M26).
-    execFileSync('codesign', ['--force', '--deep', '--sign', '-', prepackaged], { stdio: 'inherit' });
-} else {
-    prepackaged = path.join(stage, 'app');
-    // The deb target always writes its AppArmor profile (/etc/apparmor.d/<executable>,
-    // scoped to this install path) into resources/, as in an Electron app directory.
-    mkdirSync(path.join(prepackaged, 'resources'), { recursive: true });
-    for (const file of files) {
-        cpSync(path.join(bin, file), path.join(prepackaged, file));
-    }
+    copyFileSync(input, path.join(payload, destination));
 }
-
-/** The newest glibc symbol version the Linux binaries need, for the deb's libc6 floor. */
-function glibcFloor() {
-    const versions = execFileSync('objdump', ['-T', ...files.map((file) => path.join(bin, file))], { encoding: 'utf8' })
-        .match(/GLIBC_[0-9.]+/gu)
-        ?.map((tag) => tag.slice('GLIBC_'.length).split('.').map(Number));
-    const newest = versions?.sort((a, b) => a[0] - b[0] || (a[1] ?? 0) - (b[1] ?? 0)).at(-1);
-    if (!newest) {
-        throw new Error('No glibc symbol versions in the Linux binaries');
+const app = path.join(payload, executable + plan.extension);
+const checkBinaries = () => {
+    if (windows) {
+        checkWindowsPayload(plan, payload);
     }
-    return newest.join('.');
+    verifyBuild(plan, 'evb-viewer-next', report(app));
+    if (readVersion(app) !== version) {
+        throw new Error('The native viewer reports a different version');
+    }
+    if (plan.helper) {
+        verifyBuild(plan, plan.helper, report(path.join(payload, plan.helper + plan.extension)));
+    }
+};
+checkBinaries();
+
+const notices = path.join(resources, 'THIRD-PARTY-NOTICES.txt');
+const generator = path.join(desktop, 'scripts', 'notices.mjs');
+execFileSync(process.execPath, [generator, notices], { stdio: 'inherit' });
+execFileSync(process.execPath, [generator, '--check', notices], { stdio: 'inherit' });
+if (mac) {
+    prepareMacBundle({ plan, stage, prepackaged, resources, payload, shipping, builder });
+}
+const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, builder, stage, payload, app }) : undefined;
+checkBinaries();
+
+function debOptions() {
+    const symbols = plan.files
+        .map(([, name]) => execFileSync('objdump', ['-T', path.join(payload, name)], { encoding: 'utf8', maxBuffer: 16 << 20 }))
+        .join('\n');
+    const floor = linuxFloor(symbols, preview);
+    return {
+        packageName,
+        // electron-builder's defaults chmod chrome-sandbox and install a
+        // Chromium user-namespace policy. GPUI ships neither component.
+        afterInstall: path.join(desktop, 'scripts/deb/postinst.tpl'),
+        afterRemove: path.join(desktop, 'scripts/deb/postrm.tpl'),
+        fpm: ['--exclude', '*/resources/apparmor-profile'],
+        depends: [
+            'libc6 (>= ' + floor + ')',
+            'libxcb1',
+            'libxkbcommon0',
+            'libxkbcommon-x11-0',
+            'libwayland-client0',
+            'libvulkan1',
+            'libfontconfig1',
+            'libfreetype6',
+        ],
+        recommends: ['mesa-vulkan-drivers', 'xdg-desktop-portal', 'xdg-desktop-portal-backend'],
+    };
 }
 
 const config = {
-    appId: 'com.evb.viewer.next',
+    appId,
     productName,
-    copyright: 'Copyright © 2026 Eugene Barsky',
-    // Required by electron-builder's configuration; --prepackaged never reads Electron.
-    electronVersion: '44.9.1',
-    directories: { output: path.join(out, 'installers') },
-    artifactName: 'EVB-Viewer-Next-${version}-${arch}.${ext}',
+    copyright: shipping.copyright,
+    // The builder requires an Electron version even with --prepackaged.
+    electronVersion: require('electron/package.json').version,
+    directories: { output: installers },
+    artifactName: prefix + '-${version}-${arch}.${ext}',
     publish: null,
-    mac: { identity: null, icon: 'icon.icns', minimumSystemVersion: '14.0', target: ['dmg', 'zip'] },
-    dmg: { format: 'ULFO', writeUpdateInfo: false },
-    // The shipping per-user NSIS shape, without build/installer.nsh: its
-    // Explorer Combine key belongs to the installed EVB Viewer (U0).
-    // Per platform: on macOS electron-builder names the bundle after it, and
-    // the bundle stays "EVB Viewer Next.app" with this executable inside.
-    win: {
-        artifactName: 'EVB-Viewer-Next-${version}-${arch}-setup.${ext}',
-        executableName,
-        icon: 'icon.ico',
-        signAndEditExecutable: false,
-        target: ['nsis'],
+    ...(!preview && { fileAssociations: shipping.fileAssociations }),
+    mac: {
+        identity: null,
+        notarize: false,
+        icon: 'icon.icns',
+        minimumSystemVersion: shipping.mac.minimumSystemVersion,
+        target: ['dmg', 'zip'],
     },
-    // No elevate.exe: it serves electron-updater's per-machine installs (M26).
-    nsis: { oneClick: false, allowToChangeInstallationDirectory: true, perMachine: false, packElevateHelper: false },
+    dmg: { format: shipping.dmg.format, writeUpdateInfo: false },
+    win: {
+        artifactName: prefix + '-${version}-${arch}-setup.${ext}',
+        executableName: executable,
+        icon: 'icon.ico',
+        signExecutable: Boolean(platformPackagerFactory),
+        forceCodeSigning: Boolean(platformPackagerFactory),
+        target: [store ? 'appx' : 'nsis'],
+        ...(plan.expected.windowsPublisher && { signtoolOptions: { publisherName: [plan.expected.windowsPublisher] } }),
+    },
+    ...(store && { appx: shipping.appx }),
+    nsis: {
+        oneClick: false,
+        allowToChangeInstallationDirectory: true,
+        perMachine: false,
+        packElevateHelper: false,
+        ...(plan.direct && { include: path.join(root, shipping.nsis.include) }),
+    },
     linux: {
         icon: 'icon.png',
-        category: 'Office',
-        executableName,
-        maintainer: 'Eugene Barsky <34789976+evb0110@users.noreply.github.com>',
-        vendor: 'Eugene Barsky',
-        synopsis: 'PDF and DjVu document viewer (native preview)',
+        category: shipping.linux.category,
+        executableName: executable,
+        maintainer: shipping.linux.maintainer,
+        vendor: shipping.linux.vendor,
+        synopsis: shipping.linux.synopsis + (preview ? ' (native preview)' : ''),
+        desktop: shipping.linux.desktop,
         target: ['deb'],
     },
-    // What the binaries load: libxcb and xkbcommon linked, Wayland, Vulkan and
-    // fonts opened at run time, the engine libc only. Not Electron's GTK set.
-    deb:
-        process.platform === 'linux'
-            ? {
-                  depends: [
-                      `libc6 (>= ${glibcFloor()})`,
-                      'libxcb1',
-                      'libxkbcommon0',
-                      'libxkbcommon-x11-0',
-                      'libwayland-client0',
-                      'libvulkan1',
-                      'libfontconfig1',
-                      'libfreetype6',
-                  ],
-                  recommends: ['mesa-vulkan-drivers'],
-              }
-            : undefined,
+    deb: process.platform === 'linux' ? debOptions() : undefined,
 };
 
-// As the shipping afterPack hook does: Nsis7z silently skips PE entries in
-// BCJ2 streams, so the NSIS payload uses BCJ.
+// Nsis7z silently skips PE files in BCJ2 streams. Match the shipping afterPack hook.
 process.env.ELECTRON_BUILDER_7Z_FILTER = 'BCJ';
 const platform = { darwin: Platform.MAC, linux: Platform.LINUX, win32: Platform.WINDOWS }[process.platform];
 const arch = { arm64: Arch.arm64, x64: Arch.x64 }[process.arch];
@@ -181,7 +182,58 @@ const artifacts = await build({
     prepackaged,
     targets: platform.createTarget(null, arch),
     config,
+    publish: 'never',
+    platformPackagerFactory,
 });
+checkBinaries();
+const metadata = updateMetadata(plan, installers);
+if (metadata) {
+    writeFileSync(path.join(installers, metadata.name), metadata.text, { flag: 'wx' });
+}
+if (mac && plan.direct) {
+    verifyMacPackages({ plan, installers, prepackaged, stage, root });
+}
+if (windows && plan.direct) {
+    verifyWindowsInstaller(plan, installers);
+}
+if (process.platform === 'linux') {
+    const file = path.join(installers, prefix + '-' + version + '-' + (process.arch === 'x64' ? 'amd64' : 'arm64') + '.deb');
+    for (const [field, expected] of Object.entries({
+        Package: packageName,
+        Version: version.replace('-', '~'),
+        Architecture: process.arch === 'x64' ? 'amd64' : 'arm64',
+    })) {
+        if (execFileSync('dpkg-deb', ['--field', file, field], { encoding: 'utf8' }).trim() !== expected) {
+            throw new Error('Unexpected Debian ' + field);
+        }
+    }
+    const control = path.join(stage, 'control');
+    execFileSync('dpkg-deb', ['--control', file, control]);
+    const scripts = ['postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
+    const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
+    if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
+        throw new Error('Unexpected Chromium sandbox integration in native Debian package');
+    }
+}
+const files = Object.fromEntries(plan.files.map(([, name]) => [name, sha256(path.join(payload, name))]));
+writeFileSync(
+    path.join(out, 'native-package.json'),
+    JSON.stringify(
+        {
+            schemaVersion: 1,
+            identity,
+            appId,
+            version,
+            platform: plan.platform,
+            arch: plan.arch,
+            files,
+            notices: sha256(notices),
+        },
+        null,
+        2,
+    ) + '\n',
+    { flag: 'wx' },
+);
 for (const artifact of artifacts.filter((file) => existsSync(file) && !file.endsWith('.blockmap'))) {
     console.log(artifact);
 }

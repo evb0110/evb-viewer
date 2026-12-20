@@ -1,0 +1,243 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { parse } from 'yaml';
+import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
+import { macBundleInfo, selectDeveloperId } from './package-macos.mjs';
+import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { linuxFloor, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
+import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
+
+const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
+const version = '0.0.1-nightly.20261220.2';
+const team = 'ABCDE12345';
+const env = {
+    GITHUB_WORKFLOW_REF: 'evb0110/evb-viewer/.github/workflows/release.yml@refs/heads/main',
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_REF_PROTECTED: 'true',
+    GITHUB_SHA: '3'.repeat(40),
+    EVB_RELEASE_TARGET_SHA: '3'.repeat(40),
+    EVB_RELEASE_DRY_RUN: 'true',
+    RUNNER_ENVIRONMENT: 'github-hosted',
+    RUNNER_OS: 'macOS',
+    EVB_RELEASE_CHANNEL: 'nightly',
+    EVB_NATIVE_DRILL: 'true',
+    EVB_RELEASE_DESKTOP: 'rehearsal',
+    EVB_MACOS_DEVELOPER_TEAM_ID: team,
+};
+const targets = [
+    ['darwin', 'arm64'],
+    ['linux', 'x64'],
+    ['linux', 'arm64'],
+    ['win32', 'x64'],
+    ['win32', 'arm64'],
+];
+const rehearsal = (platform, arch, extra = {}) => packagePlan({ identity: 'rehearsal', platform, arch, version, env, ...extra });
+const scratch = (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'native-package-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+};
+
+test('Next stays isolated by default for all five targets', () => {
+    for (const [platform, arch] of targets) {
+        const next = packagePlan({ platform, arch, developmentVersion: '0.1.0', env });
+        assert.equal(next.appId, 'com.evb.viewer.next');
+        assert.equal(next.executable, 'evb-viewer-next');
+        assert.equal(next.helper, undefined);
+        assert.equal(next.expected.release, false);
+        assert.equal(next.expected.macTeam, null);
+        assert.equal(next.expected.windowsPublisher, null);
+        assert.equal(updateMetadata(next, ''), undefined);
+        assert.equal(macBundleInfo(next, shipping).CFBundleDocumentTypes, undefined);
+    }
+});
+
+test('production identities preserve executable names and legacy associations', () => {
+    for (const [platform, arch] of targets) {
+        const plan = rehearsal(platform, arch);
+        assert.equal(plan.appId, shipping.appId);
+        assert.equal(plan.productName, shipping.productName);
+        assert.equal(plan.executable, platform === 'linux' ? 'evb-viewer' : 'EVB Viewer');
+        assert.equal(plan.packageName, 'evb-viewer');
+        assert.equal(plan.expected.distribution, 'direct');
+        assert.equal(plan.expected.rehearsal, platform !== 'linux');
+        assert.equal(plan.files[0][1], plan.executable + plan.extension);
+    }
+    const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
+    assert.equal(info.CFBundleShortVersionString, version);
+    assert.equal(info.CFBundleVersion, version);
+    assert.equal(info.CFBundleExecutable, 'EVB Viewer');
+    assert.equal(info.LSMinimumSystemVersion, '14.0');
+    assert.deepEqual(
+        info.CFBundleDocumentTypes.flatMap((entry) => entry.CFBundleTypeExtensions),
+        ['pdf', 'djvu', 'djv', 'jp2'],
+    );
+    assert.equal(info.UTImportedTypeDeclarations[0].UTTypeIdentifier, 'com.lizardtech.djvu');
+    assert.equal(info.LSUIElement, undefined);
+});
+
+test('rehearsal, Store validation and Nightly versions cannot cross lanes', () => {
+    const win = (patch) => rehearsal('win32', 'x64', patch);
+    const real = { identity: 'nightly', version: '0.1.631-nightly.20261220.1' };
+    assert.throws(() => win({ version: real.version }));
+    assert.throws(() => win({ version: '0.0.1-nightly.20260231.1' }));
+    assert.throws(() => win({ identity: 'next', developmentVersion: '0.1.0' }));
+    assert.throws(() => win({ identity: 'stable', version: '0.1.631' }));
+    assert.throws(() => win({ identity: 'nightly' }));
+    assert.throws(() => win({ ...real, env: {} }));
+    assert.throws(() => win({ ...real, env: { ...env, EVB_NATIVE_DRILL: 'false' } }));
+    assert.throws(() => win(real));
+    const hosted = {
+        ...env,
+        RUNNER_OS: 'Windows',
+        EVB_RELEASE_VERSION: real.version,
+        EVB_RELEASE_DRY_RUN: 'false',
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_DESKTOP: 'native',
+    };
+    assert.throws(() => win({ ...real, env: { ...env, RUNNER_OS: 'Windows' } }));
+    assert.equal(win({ ...real, env: hosted }).expected.rehearsal, false);
+    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'rehearsal'));
+    for (const patch of [
+        { EVB_RELEASE_DESKTOP: 'electron' },
+        { EVB_RELEASE_VERSION: version },
+        { EVB_RELEASE_DRY_RUN: 'true' },
+        { EVB_NATIVE_DRILL: 'true' },
+        { EVB_REHEARSAL_ORIGIN: 'https://127.0.0.1' },
+        { EVB_REHEARSAL_CA_DER: '/tmp/private' },
+        { GITHUB_SHA: '4'.repeat(40) },
+        { EVB_RELEASE_CHANNEL: 'stable' },
+    ]) {
+        assert.throws(() => win({ ...real, env: { ...hosted, ...patch } }));
+    }
+    assert.throws(() => win({ identity: 'store' }));
+    const store = win({ identity: 'store', version: '0.1.631' });
+    assert.equal(store.expected.distribution, 'store');
+    assert.equal(store.helper, undefined);
+    assert.equal(updateMetadata(store, ''), undefined);
+    assert.throws(() => rehearsal('darwin', 'x64'));
+    assert.throws(() => rehearsal('linux', 'ia32'));
+    assert.throws(() => rehearsal('darwin', 'arm64', { env: {} }));
+});
+
+test('compiled identity is checked independently for viewer and helper', () => {
+    for (const [platform, arch] of targets) {
+        const plan = rehearsal(platform, arch);
+        for (const binary of ['evb-viewer-next', plan.helper].filter(Boolean)) {
+            const info = { ...plan.expected, binary, fixture: false, debug: false };
+            assert.deepEqual(verifyBuild(plan, binary, info), info);
+            for (const [key, value] of Object.entries(info)) {
+                const wrong = typeof value === 'boolean' ? !value : 'other';
+                assert.throws(() => verifyBuild(plan, binary, { ...info, [key]: wrong }), key);
+            }
+            assert.throws(() => verifyBuild(plan, binary, { ...info, unexpected: true }));
+            assert.throws(() => verifyBuild(plan, binary, {}));
+        }
+    }
+});
+
+test('staging never replaces an existing directory, file or link', (t) => {
+    const root = scratch(t);
+    const output = path.join(root, 'nested', 'build');
+    reserveOutput(output);
+    const keep = path.join(output, 'keep');
+    writeFileSync(keep, 'old');
+    assert.throws(() => reserveOutput(output));
+    assert.throws(() => reserveOutput(keep));
+    const link = path.join(root, 'link');
+    symlinkSync(output, link, 'junction');
+    assert.throws(() => reserveOutput(link));
+    assert.equal(readFileSync(keep, 'utf8'), 'old');
+});
+
+test('Linux checks the newest glibc import of the entire payload numerically', () => {
+    assert.equal(linuxFloor('GLIBC_2.9 GLIBC_2.2.5 GLIBC_2.35 GLIBC_PRIVATE', false), '2.35');
+    assert.equal(linuxFloor('GLIBC_2.2.5', false), '2.2.5');
+    assert.equal(linuxFloor('GLIBC_2.43', true), '2.43');
+    assert.throws(() => linuxFloor('GLIBC_2.35.1', false));
+    assert.throws(() => linuxFloor('GLIBC_2.35 GLIBC_2.36', false));
+    assert.throws(() => linuxFloor('GLIBC_PRIVATE', true));
+});
+
+test('each legacy feed describes the actual bytes and one architecture', (t) => {
+    const dir = scratch(t);
+    const names = new Set();
+    for (const [platform, arch] of targets) {
+        const plan = rehearsal(platform, arch);
+        if (platform === 'linux') {
+            assert.equal(updateMetadata(plan, dir), undefined);
+            continue;
+        }
+        const name = 'EVB-Viewer-' + version + '-' + arch + (platform === 'darwin' ? '.zip' : '-setup.exe');
+        const file = path.join(dir, name);
+        const bytes = Buffer.from(name);
+        assert.throws(() => updateMetadata(plan, dir));
+        writeFileSync(file, '');
+        assert.throws(() => updateMetadata(plan, dir));
+        writeFileSync(file, bytes);
+        const metadata = updateMetadata(plan, dir);
+        names.add(metadata.name);
+        const parsed = parse(metadata.text);
+        const sha512 = createHash('sha512').update(bytes).digest('base64');
+        assert.equal(parsed.version, version);
+        assert.equal(parsed.path, name);
+        assert.equal(parsed.sha512, sha512);
+        assert.deepEqual(parsed.files, [{ url: name, size: bytes.length, sha512 }]);
+        if (platform === 'darwin') {
+            assert.deepEqual(parseMacUpdaterFileEntries(metadata.name, metadata.text), parsed.files);
+        }
+    }
+    assert.deepEqual(names, new Set(['latest-mac.yml', 'latest-win-x64.yml', 'latest-win-arm64.yml']));
+});
+
+test('the Windows 10 system imports cover GPUI and exclude redistributable libraries', () => {
+    const pattern = nativeSystemDllPattern();
+    for (const name of ['kernel32.dll', 'COMBASE.DLL', 'dcomp.dll', 'icuuc.dll', 'UIAutomationCore.dll']) {
+        assert.match(name, pattern);
+    }
+    for (const name of ['vcruntime140.dll', 'msvcp140.dll', 'icuuc.dll.bak', 'notdcomp.dll']) {
+        assert.doesNotMatch(name, pattern);
+    }
+});
+
+test('private signing requires a protected hosted drill, with the exact enrolled identity', () => {
+    requireSigningRunner(env, 'macOS', 'rehearsal');
+    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS', 'rehearsal'));
+    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS', 'rehearsal'));
+    for (const key of [
+        'GITHUB_REF',
+        'GITHUB_REF_PROTECTED',
+        'GITHUB_SHA',
+        'EVB_RELEASE_TARGET_SHA',
+        'EVB_RELEASE_DRY_RUN',
+        'GITHUB_WORKFLOW_REF',
+        'GITHUB_EVENT_NAME',
+        'RUNNER_OS',
+        'RUNNER_ENVIRONMENT',
+        'EVB_RELEASE_CHANNEL',
+        'EVB_NATIVE_DRILL',
+        'EVB_RELEASE_DESKTOP',
+    ]) {
+        assert.throws(() => requireSigningRunner({ ...env, [key]: '' }, 'macOS', 'rehearsal'));
+    }
+    const thumbprint = 'A'.repeat(40);
+    const line = '1) ' + thumbprint + ' "Developer ID Application: Test (' + team + ')"';
+    assert.equal(selectDeveloperId(line, team), thumbprint);
+    assert.throws(() => selectDeveloperId(line, 'ZZZZZ00000'));
+    assert.throws(() => selectDeveloperId(line + '\n' + line, team));
+    assert.throws(() => selectDeveloperId(line.replace('Application', 'Installer'), team));
+    const win = rehearsal('win32', 'x64');
+    const enrolled = rehearsal('win32', 'x64', { env: { EVB_WINDOWS_UPDATER_PUBLISHER: 'Example' } });
+    const credentials = { ...env, RUNNER_OS: 'Windows', WIN_CSC_LINK: 'test', WIN_CSC_KEY_PASSWORD: 'test' };
+    assert.equal(windowsSigning(win, {}), false);
+    assert.equal(windowsSigning(enrolled, credentials), true);
+    assert.throws(() => windowsSigning(enrolled, {}));
+    assert.throws(() => windowsSigning(win, credentials));
+    assert.throws(() => windowsSigning(enrolled, { ...credentials, WIN_CSC_KEY_PASSWORD: '' }));
+    assert.throws(() => windowsSigning(win, { CSC_LINK: 'unexpected' }));
+});

@@ -1,0 +1,1183 @@
+//! Portable tests for the Windows update launcher's handoff decisions.
+//! The Win32 mechanisms and the selector's recheck are replaced by recording
+//! fakes; the files, locks and result records are real.
+
+use std::cell::{Cell, RefCell};
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use evb_updater::windows::{
+    APP_EXECUTABLE, AppExit, AuthenticodeVerifier, HANDOFF_FILE, Handoff, HandoffChannel,
+    InstallerExit, LAUNCHER_EXECUTABLE, LOCK_FILE, Outcome, Platform, RESULT_FILE, Recheck,
+    StagedInstaller, Timeouts, installation_image, installer_directory, nsis_arguments,
+    run_handoff,
+};
+use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
+
+const VERSION: &str = "0.1.700-nightly.20261220.1";
+const PUBLISHER: &str = "Example Publisher";
+const ENROLLED: PublisherPolicy = PublisherPolicy::WindowsAuthenticode {
+    publisher: PUBLISHER,
+};
+const UNENROLLED: PublisherPolicy = PublisherPolicy::WindowsUnenrolled;
+
+fn installer_name() -> String {
+    format!("EVB-Viewer-{VERSION}-x64-setup.exe")
+}
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    staging: PathBuf,
+    install: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("staging");
+        // Spaces and Cyrillic, as in real per-user profile paths.
+        let install = root
+            .path()
+            .join("Тест User")
+            .join("Programs")
+            .join("EVB Viewer");
+        fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(&install).unwrap();
+        for dir in [&install, &staging] {
+            fs::write(dir.join(LAUNCHER_EXECUTABLE), b"this launcher").unwrap();
+        }
+        fs::write(install.join(APP_EXECUTABLE), b"old app").unwrap();
+        fs::write(staging.join(installer_name()), b"MZ staged installer").unwrap();
+        let fixture = Self {
+            _root: root,
+            staging,
+            install,
+        };
+        fixture.write_handoff(serde_json::json!({}));
+        fixture
+    }
+
+    /// Writes `handoff.json` with `overrides` merged over valid defaults.
+    fn write_handoff(&self, overrides: serde_json::Value) {
+        let mut handoff = serde_json::json!({
+            "schema": 1,
+            "app_pid": 4242,
+            "install_dir": self.install,
+            "channel": "nightly",
+            "cohort": "07070707-0707-4707-8707-070707070707",
+        });
+        for (key, value) in overrides.as_object().unwrap() {
+            handoff[key] = value.clone();
+        }
+        fs::write(
+            self.staging.join(HANDOFF_FILE),
+            serde_json::to_vec(&handoff).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn run(&self, platform: &FakePlatform, selector: &dyn Recheck) -> Outcome {
+        let timeouts = Timeouts {
+            app_exit: Duration::from_secs(1),
+            residual: Duration::from_millis(30),
+            installer: Duration::from_secs(1),
+            poll: Duration::from_millis(5),
+        };
+        run_handoff(&self.staging, platform, selector, timeouts)
+    }
+
+    fn result(&self) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(self.staging.join(RESULT_FILE)).unwrap()).unwrap()
+    }
+
+    fn canonical_install(&self) -> PathBuf {
+        fs::canonicalize(&self.install).unwrap()
+    }
+}
+
+struct FakePlatform {
+    app: AppExit,
+    /// Processes reported inside the installation, one list per poll.
+    residual: RefCell<Vec<Vec<PathBuf>>>,
+    locked: Cell<Option<&'static str>>,
+    installer_exit: InstallerExit,
+    signer: &'static str,
+    app_signer: &'static str,
+    replace_app: Option<bool>,
+    check_startup: Option<PathBuf>,
+    fail_launch: bool,
+    events: RefCell<Vec<String>>,
+    installer_args: RefCell<Vec<[String; 3]>>,
+    launches: RefCell<Vec<PathBuf>>,
+    verified: RefCell<Vec<PathBuf>>,
+}
+
+impl FakePlatform {
+    fn new() -> Self {
+        Self {
+            app: AppExit::Exited,
+            residual: RefCell::new(Vec::new()),
+            locked: Cell::new(None),
+            installer_exit: InstallerExit::Code(0),
+            signer: PUBLISHER,
+            app_signer: PUBLISHER,
+            replace_app: None,
+            check_startup: None,
+            fail_launch: false,
+            events: RefCell::new(Vec::new()),
+            installer_args: RefCell::new(Vec::new()),
+            launches: RefCell::new(Vec::new()),
+            verified: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn ran_installer(&self) -> bool {
+        !self.installer_args.borrow().is_empty()
+    }
+
+    fn event(&self, event: &str) {
+        self.events.borrow_mut().push(event.to_owned());
+    }
+}
+
+impl Platform for FakePlatform {
+    fn wait_for_app_exit(
+        &self,
+        pid: u32,
+        app_exe: &Path,
+        _timeout: Duration,
+    ) -> io::Result<AppExit> {
+        assert_eq!(pid, 4242);
+        assert!(app_exe.ends_with(APP_EXECUTABLE));
+        self.event("wait-app");
+        Ok(self.app)
+    }
+
+    fn processes_inside(&self, _dir: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut residual = self.residual.borrow_mut();
+        Ok(if residual.is_empty() {
+            Vec::new()
+        } else {
+            residual.remove(0)
+        })
+    }
+
+    fn is_locked(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.locked.get().is_some_and(|name| path.ends_with(name)))
+    }
+
+    fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String> {
+        self.verified.borrow_mut().push(path.to_owned());
+        let actual = if path.ends_with(APP_EXECUTABLE) {
+            self.app_signer
+        } else {
+            self.signer
+        };
+        if actual == publisher {
+            Ok(())
+        } else {
+            Err("signed by a different publisher".to_owned())
+        }
+    }
+
+    fn run_installer(
+        &self,
+        installer: &Path,
+        args: &[String; 3],
+        _timeout: Duration,
+    ) -> io::Result<InstallerExit> {
+        assert_eq!(fs::read(installer).unwrap(), b"MZ staged installer");
+        let staging = installer.parent().unwrap();
+        if staging.join("stage.json").exists() {
+            assert_eq!(
+                evb_updater::Updater::discard(staging),
+                Err(Refusal::Busy),
+                "real selector must still own the verified stage during execution"
+            );
+            #[cfg(windows)]
+            assert!(fs::OpenOptions::new().write(true).open(installer).is_err());
+        }
+        self.event("run-installer");
+        self.installer_args.borrow_mut().push(args.clone());
+        if self
+            .replace_app
+            .unwrap_or(self.installer_exit == InstallerExit::Code(0))
+        {
+            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            fs::write(dir.join(APP_EXECUTABLE), b"new app").unwrap();
+        }
+        Ok(self.installer_exit)
+    }
+
+    fn launch_app(&self, app_exe: &Path) -> io::Result<()> {
+        if let Some(dir) = &self.check_startup {
+            let lock = File::open(dir.join(LOCK_FILE))?;
+            assert!(
+                lock.try_lock().is_ok(),
+                "startup would see the launcher as still active"
+            );
+            assert!(
+                dir.join(RESULT_FILE).is_file(),
+                "startup must see the result"
+            );
+        }
+        if self.fail_launch {
+            return Err(io::Error::other("spawn failed"));
+        }
+        self.event("launch");
+        self.launches.borrow_mut().push(app_exe.to_owned());
+        Ok(())
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// Stands in for `Updater::recheck`: calls the launcher's verifier the way
+/// `seal` does for an enrolled policy and records what it was asked.
+struct FakeSelector {
+    refusal: Option<Refusal>,
+    policy: PublisherPolicy,
+    artifact: Option<PathBuf>,
+    requests: RefCell<Vec<(PathBuf, HandoffChannel, Option<String>)>>,
+    stage_alive: std::rc::Rc<Cell<bool>>,
+}
+
+impl FakeSelector {
+    fn new(policy: PublisherPolicy) -> Self {
+        Self {
+            refusal: None,
+            policy,
+            artifact: None,
+            requests: RefCell::new(Vec::new()),
+            stage_alive: std::rc::Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn refusing(refusal: Refusal) -> Self {
+        Self {
+            refusal: Some(refusal),
+            ..Self::new(UNENROLLED)
+        }
+    }
+}
+
+struct FakeStage {
+    tag: ReleaseTag,
+    path: PathBuf,
+    alive: std::rc::Rc<Cell<bool>>,
+}
+
+impl StagedInstaller for FakeStage {
+    fn version(&self) -> &str {
+        self.tag.version()
+    }
+
+    fn installer(&self) -> &Path {
+        assert!(self.alive.get());
+        &self.path
+    }
+}
+
+impl Drop for FakeStage {
+    fn drop(&mut self) {
+        self.alive.set(false);
+    }
+}
+
+impl Recheck for FakeSelector {
+    fn policy(&self) -> PublisherPolicy {
+        self.policy
+    }
+
+    fn recheck(
+        &self,
+        staging: &Path,
+        handoff: &Handoff,
+        verifier: &dyn PublisherVerifier,
+    ) -> Result<Box<dyn StagedInstaller>, Refusal> {
+        self.requests.borrow_mut().push((
+            staging.to_owned(),
+            handoff.channel,
+            handoff.cohort.clone(),
+        ));
+        if let Some(refusal) = &self.refusal {
+            return Err(refusal.clone());
+        }
+        let path = self
+            .artifact
+            .clone()
+            .unwrap_or_else(|| staging.join(installer_name()));
+        if self.policy != UNENROLLED {
+            verifier
+                .verify(&path, &staging.join("scratch"), &self.policy)
+                .map_err(Refusal::Publisher)?;
+        }
+        self.stage_alive.set(true);
+        Ok(Box::new(FakeStage {
+            tag: ReleaseTag::parse_version(VERSION).unwrap(),
+            path,
+            alive: self.stage_alive.clone(),
+        }))
+    }
+}
+
+#[test]
+fn installs_silently_into_the_existing_directory_and_relaunches() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    let selector = FakeSelector::new(UNENROLLED);
+
+    let outcome = fixture.run(&platform, &selector);
+
+    assert_eq!(
+        outcome,
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+    let staging = fs::canonicalize(&fixture.staging).unwrap();
+    assert_eq!(
+        *selector.requests.borrow(),
+        [(
+            staging,
+            HandoffChannel::Nightly,
+            Some("07070707-0707-4707-8707-070707070707".to_owned())
+        )]
+    );
+    let install = fixture.canonical_install();
+    let expected = installer_directory(&install).unwrap();
+    assert_eq!(
+        *platform.installer_args.borrow(),
+        [[
+            "--updated".to_owned(),
+            "/S".to_owned(),
+            format!("/D={expected}")
+        ]]
+    );
+    assert_eq!(
+        *platform.events.borrow(),
+        ["wait-app", "run-installer", "launch"]
+    );
+    assert_eq!(*platform.launches.borrow(), [install.join(APP_EXECUTABLE)]);
+    assert!(
+        !selector.stage_alive.get(),
+        "the stage is released after the installer exits"
+    );
+    assert!(
+        platform.verified.borrow().is_empty(),
+        "unenrolled builds run no publisher check"
+    );
+    let result = fixture.result();
+    assert_eq!(result["outcome"], "installed");
+    assert_eq!(result["version"], VERSION);
+}
+
+#[test]
+fn enrolled_build_checks_the_pin_on_installer_and_installed_app() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(ENROLLED));
+
+    assert_eq!(
+        outcome,
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+    let verified = platform.verified.borrow();
+    assert_eq!(verified.len(), 2);
+    assert!(verified[0].ends_with(installer_name()));
+    assert_eq!(
+        verified[1],
+        fixture.canonical_install().join(APP_EXECUTABLE)
+    );
+}
+
+#[test]
+fn enrolled_build_rejects_another_signer_and_keeps_the_working_version() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        signer: "Someone Else",
+        ..FakePlatform::new()
+    };
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(ENROLLED));
+
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Rejected {
+                discarded: true,
+                relaunched: true,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(!platform.ran_installer());
+    assert_eq!(
+        fs::read(fixture.install.join(APP_EXECUTABLE)).unwrap(),
+        b"old app"
+    );
+    assert_eq!(*platform.events.borrow(), ["wait-app", "launch"]);
+}
+
+#[test]
+fn installed_executable_from_another_signer_is_not_started() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        app_signer: "Someone Else",
+        ..FakePlatform::new()
+    };
+    let outcome = fixture.run(&platform, &FakeSelector::new(ENROLLED));
+    assert!(
+        matches!(outcome, Outcome::InstalledUnverified { .. }),
+        "{outcome:?}"
+    );
+    assert!(platform.launches.borrow().is_empty());
+}
+
+#[test]
+fn relaunch_can_read_the_result_and_is_not_blocked_by_the_handoff_probe() {
+    for exit in [0, 2] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform {
+            installer_exit: InstallerExit::Code(exit),
+            check_startup: Some(fixture.staging.clone()),
+            ..FakePlatform::new()
+        };
+        fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+        assert_eq!(platform.launches.borrow().len(), 1);
+        assert!(
+            !fixture.staging.join(HANDOFF_FILE).exists(),
+            "the request cannot be replayed"
+        );
+    }
+}
+
+#[test]
+fn failed_or_noop_install_never_starts_the_wrong_binary() {
+    for code in [0, 2] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform {
+            installer_exit: InstallerExit::Code(code),
+            replace_app: Some(code != 0),
+            ..FakePlatform::new()
+        };
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+        if code == 0 {
+            assert!(
+                matches!(outcome, Outcome::InstalledUnverified { .. }),
+                "{outcome:?}"
+            );
+        } else {
+            assert_eq!(
+                outcome,
+                Outcome::InstallerFailed {
+                    code,
+                    relaunched: false
+                }
+            );
+        }
+        assert!(platform.launches.borrow().is_empty());
+    }
+}
+
+#[test]
+fn stale_launcher_cannot_update_or_restart_a_different_installation() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.install.join(LAUNCHER_EXECUTABLE),
+        b"different version",
+    )
+    .unwrap();
+    let platform = FakePlatform::new();
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Rejected {
+                relaunched: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(platform.events.borrow().is_empty());
+}
+
+#[test]
+fn failed_spawn_corrects_the_result_on_disk() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        fail_launch: true,
+        ..FakePlatform::new()
+    };
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert!(matches!(outcome, Outcome::InstalledUnverified { .. }));
+    assert_eq!(fixture.result()["outcome"], "installed-unverified");
+}
+
+#[test]
+fn malformed_or_missing_pins_fail_closed_in_the_verifier() {
+    let platform = FakePlatform {
+        signer: "CN=Example Publisher",
+        ..FakePlatform::new()
+    };
+    let verifier = AuthenticodeVerifier {
+        platform: &platform,
+    };
+    for pin in [
+        "CN=Example Publisher",
+        " Example Publisher",
+        "Example\nPublisher",
+        "",
+    ] {
+        let policy = PublisherPolicy::WindowsAuthenticode { publisher: pin };
+        assert!(
+            verifier
+                .verify(Path::new("setup.exe"), Path::new("scratch"), &policy)
+                .is_err(),
+            "{pin:?}"
+        );
+    }
+    assert!(
+        verifier
+            .verify(Path::new("setup.exe"), Path::new("scratch"), &UNENROLLED)
+            .is_err()
+    );
+    let mac = PublisherPolicy::MacDeveloperId {
+        team_id: "ABCDE12345",
+        bundle_id: "com.evb.viewer",
+    };
+    assert!(
+        verifier
+            .verify(Path::new("setup.exe"), Path::new("scratch"), &mac)
+            .is_err()
+    );
+    assert!(platform.verified.borrow().is_empty());
+}
+
+#[test]
+fn handoff_cannot_carry_a_pin_digest_or_path_to_run() {
+    for field in [
+        "publisher",
+        "publisherName",
+        "sha256",
+        "installer",
+        "skip_verification",
+    ] {
+        let fixture = Fixture::new();
+        fixture.write_handoff(serde_json::json!({ field: "Attacker" }));
+        let platform = FakePlatform::new();
+        let selector = FakeSelector::new(UNENROLLED);
+
+        let outcome = fixture.run(&platform, &selector);
+
+        assert!(
+            matches!(outcome, Outcome::Rejected { .. }),
+            "{field}: {outcome:?}"
+        );
+        assert!(selector.requests.borrow().is_empty());
+        assert!(!platform.ran_installer());
+    }
+}
+
+#[test]
+fn malformed_handoff_is_rejected_before_anything_runs() {
+    for overrides in [
+        serde_json::json!({ "schema": 2 }),
+        serde_json::json!({ "channel": "beta" }),
+        serde_json::json!({ "install_dir": "relative\\EVB Viewer" }),
+        serde_json::json!({ "app_pid": -1 }),
+        serde_json::json!({ "app_pid": 0 }),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write_handoff(overrides.clone());
+        let platform = FakePlatform::new();
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Rejected {
+                    relaunched: false,
+                    ..
+                }
+            ),
+            "{overrides}: {outcome:?}"
+        );
+        assert!(platform.events.borrow().is_empty());
+    }
+}
+
+#[test]
+fn refusals_map_to_retry_discard_or_unsupported() {
+    let cases = [
+        (
+            Refusal::Unavailable("api.github.com rate limit".to_owned()),
+            "deferred",
+        ),
+        (
+            Refusal::Integrity("staged bytes no longer match".to_owned()),
+            "rejected",
+        ),
+        (
+            Refusal::Withdrawn {
+                staged: ReleaseTag::parse_version(VERSION).unwrap(),
+                now: None,
+            },
+            "rejected",
+        ),
+        (
+            Refusal::UnsupportedTrustPath("no running version was compiled into the launcher"),
+            "rejected",
+        ),
+    ];
+    for (refusal, expected) in cases {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+
+        let outcome = fixture.run(&platform, &FakeSelector::refusing(refusal.clone()));
+
+        assert_eq!(fixture.result()["outcome"], expected, "{refusal:?}");
+        assert_eq!(fixture.result()["relaunched"], true, "{refusal:?}");
+        assert!(!platform.ran_installer(), "{outcome:?}");
+        let discarded = matches!(
+            outcome,
+            Outcome::Rejected {
+                discarded: true,
+                ..
+            }
+        );
+        assert_eq!(
+            discarded,
+            matches!(refusal, Refusal::Integrity(_) | Refusal::Withdrawn { .. }),
+            "{refusal:?}"
+        );
+    }
+}
+
+#[test]
+fn selector_busy_writes_no_result() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::refusing(Refusal::Busy));
+
+    assert_eq!(outcome, Outcome::Busy);
+    assert!(!fixture.staging.join(RESULT_FILE).exists());
+}
+
+#[test]
+fn installer_outside_the_staging_directory_is_not_run() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    let elsewhere = fixture.install.join("setup.exe");
+    fs::write(&elsewhere, b"MZ staged installer").unwrap();
+    let selector = FakeSelector {
+        artifact: Some(elsewhere),
+        ..FakeSelector::new(UNENROLLED)
+    };
+
+    let outcome = fixture.run(&platform, &selector);
+
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Rejected {
+                relaunched: true,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(!platform.ran_installer());
+}
+
+#[test]
+fn staging_inside_the_installation_is_refused() {
+    let fixture = Fixture::new();
+    let nested = fixture.install.join("pending");
+    fs::create_dir_all(&nested).unwrap();
+    fs::copy(
+        fixture.staging.join(HANDOFF_FILE),
+        nested.join(HANDOFF_FILE),
+    )
+    .unwrap();
+    fs::copy(
+        fixture.staging.join(LAUNCHER_EXECUTABLE),
+        nested.join(LAUNCHER_EXECUTABLE),
+    )
+    .unwrap();
+    let platform = FakePlatform::new();
+    let selector = FakeSelector::new(UNENROLLED);
+
+    let outcome = run_handoff(&nested, &platform, &selector, Timeouts::default());
+
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Rejected {
+                relaunched: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(selector.requests.borrow().is_empty());
+    assert!(!platform.ran_installer());
+}
+
+#[test]
+fn installation_without_the_app_executable_is_refused() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.install.join(APP_EXECUTABLE)).unwrap();
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Rejected {
+                relaunched: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(platform.events.borrow().is_empty());
+}
+
+#[test]
+fn app_that_does_not_exit_defers_and_nothing_else_happens() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        app: AppExit::StillRunning,
+        ..FakePlatform::new()
+    };
+    let selector = FakeSelector::new(UNENROLLED);
+
+    let outcome = fixture.run(&platform, &selector);
+
+    assert_eq!(
+        outcome,
+        Outcome::Deferred {
+            reason: "the app did not exit".to_owned(),
+            relaunched: false
+        }
+    );
+    assert_eq!(*platform.events.borrow(), ["wait-app"]);
+    assert!(selector.requests.borrow().is_empty());
+}
+
+#[test]
+fn reused_process_id_counts_as_exited() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        app: AppExit::NotRunning,
+        ..FakePlatform::new()
+    };
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(
+        outcome,
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+}
+
+#[test]
+fn lingering_worker_defers_and_restarts_the_working_version() {
+    let fixture = Fixture::new();
+    let worker = fixture.install.join("resources").join("evb-engine.exe");
+    let platform = FakePlatform::new();
+    *platform.residual.borrow_mut() = vec![vec![worker]; 1000];
+    let selector = FakeSelector::new(UNENROLLED);
+
+    let outcome = fixture.run(&platform, &selector);
+
+    assert_eq!(
+        outcome,
+        Outcome::Deferred {
+            reason: "evb-engine.exe is still running from the installation".to_owned(),
+            relaunched: true
+        }
+    );
+    assert!(!platform.ran_installer());
+    assert!(!selector.stage_alive.get());
+}
+
+#[test]
+fn worker_that_exits_within_the_wait_lets_the_install_proceed() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    *platform.residual.borrow_mut() = vec![vec![
+        fixture.install.join("resources").join("evb-engine.exe"),
+    ]];
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(
+        outcome,
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+}
+
+#[test]
+fn locked_executable_defers_installation() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    platform.locked.set(Some(APP_EXECUTABLE));
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(
+        outcome,
+        Outcome::Deferred {
+            reason: format!("{APP_EXECUTABLE} is still in use"),
+            relaunched: true
+        }
+    );
+    assert!(!platform.ran_installer());
+}
+
+#[test]
+fn failed_installer_starts_the_working_version_again() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        installer_exit: InstallerExit::Code(2),
+        ..FakePlatform::new()
+    };
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(
+        outcome,
+        Outcome::InstallerFailed {
+            code: 2,
+            relaunched: true
+        }
+    );
+    assert_eq!(
+        *platform.events.borrow(),
+        ["wait-app", "run-installer", "launch"]
+    );
+}
+
+#[test]
+fn reboot_request_leaves_the_app_closed() {
+    for code in [3010, 1641] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform {
+            installer_exit: InstallerExit::Code(code),
+            ..FakePlatform::new()
+        };
+
+        let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+        assert_eq!(
+            outcome,
+            Outcome::RebootRequired {
+                version: VERSION.to_owned(),
+                code
+            }
+        );
+        assert!(platform.launches.borrow().is_empty());
+    }
+}
+
+#[test]
+fn installer_that_outlives_the_wait_is_left_alone() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform {
+        installer_exit: InstallerExit::TimedOut,
+        ..FakePlatform::new()
+    };
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(outcome, Outcome::InstallerStillRunning);
+    assert!(platform.launches.borrow().is_empty());
+}
+
+#[test]
+fn second_launcher_on_the_same_staging_directory_is_busy() {
+    let fixture = Fixture::new();
+    let held = File::create(fixture.staging.join(LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    let platform = FakePlatform::new();
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(outcome, Outcome::Busy);
+    assert!(platform.events.borrow().is_empty());
+    assert!(!fixture.staging.join(RESULT_FILE).exists());
+    drop(held);
+
+    // Once released, a retry runs normally.
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(
+        outcome,
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+}
+
+#[test]
+fn nsis_directory_argument_is_last_unquoted_and_local() {
+    assert_eq!(
+        nsis_arguments(r"C:\Users\Тест User\AppData\Local\Programs\evb-viewer"),
+        [
+            "--updated".to_owned(),
+            "/S".to_owned(),
+            r"/D=C:\Users\Тест User\AppData\Local\Programs\evb-viewer".to_owned()
+        ]
+    );
+    assert_eq!(
+        installer_directory(Path::new(r"\\?\D:\Apps\EVB Viewer")).unwrap(),
+        r"D:\Apps\EVB Viewer"
+    );
+    assert!(installer_directory(Path::new(r"\\?\UNC\server\share\EVB Viewer")).is_err());
+    assert!(installer_directory(Path::new(r"\\server\share\EVB Viewer")).is_err());
+}
+
+#[test]
+fn installation_containment_ignores_case_separators_and_prefixes() {
+    let path_is_inside = |path: &str, dir: &str| installation_image(path.into(), dir).is_some();
+    let dir = r"\\?\C:\Users\Тест\AppData\Local\Programs\EVB Viewer";
+    assert!(path_is_inside(
+        r"c:\users\тест\appdata\local\programs\evb viewer\resources\evb-engine.exe",
+        dir
+    ));
+    assert!(path_is_inside(
+        r"C:/Users/Тест/AppData/Local/Programs/EVB Viewer/EVB Viewer.exe",
+        dir
+    ));
+    assert!(!path_is_inside(
+        r"C:\Users\Тест\AppData\Local\Programs\EVB Viewer Next\EVB Viewer.exe",
+        dir
+    ));
+    assert!(!path_is_inside(
+        r"C:\Users\Тест\Downloads\EVB Viewer.exe",
+        dir
+    ));
+    assert!(!path_is_inside(dir, dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn installation_containment_resolves_an_alias_in_the_reported_image() {
+    // Model the two spellings returned by Windows for a process started
+    // under an 8.3 temp path. The installation is already canonical.
+    let fixture = Fixture::new();
+    let dir = fixture.canonical_install();
+    let alias = fixture._root.path().join("PROGRA~1");
+    std::os::unix::fs::symlink(dir.parent().unwrap(), &alias).unwrap();
+    let image = alias.join("EVB Viewer").join(APP_EXECUTABLE);
+    assert_eq!(
+        installation_image(image, dir.to_str().unwrap()),
+        Some(dir.join(APP_EXECUTABLE))
+    );
+    let other = alias.join("EVB Viewer Next");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join(APP_EXECUTABLE), b"another app").unwrap();
+    assert!(installation_image(other.join(APP_EXECUTABLE), dir.to_str().unwrap()).is_none());
+}
+
+#[test]
+fn common_name_allows_the_release_policys_literal_comma() {
+    let signer = "Éditions EVB, Inc.";
+    let platform = FakePlatform {
+        signer,
+        ..FakePlatform::new()
+    };
+    let policy = PublisherPolicy::WindowsAuthenticode { publisher: signer };
+    let verifier = AuthenticodeVerifier {
+        platform: &platform,
+    };
+    assert_eq!(
+        verifier
+            .verify(Path::new("setup.exe"), Path::new("scratch"), &policy)
+            .unwrap(),
+        signer
+    );
+}
+
+#[test]
+fn a_locked_worker_resource_or_another_app_instance_prevents_install() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.install.join("resources")).unwrap();
+    fs::write(fixture.install.join("resources/worker.dll"), b"locked").unwrap();
+    let platform = FakePlatform::new();
+    platform.locked.set(Some("worker.dll"));
+    let selector = FakeSelector::new(UNENROLLED);
+    let outcome = fixture.run(&platform, &selector);
+    assert!(
+        matches!(outcome, Outcome::Deferred { ref reason, .. } if reason.contains("worker.dll"))
+    );
+    assert!(!platform.ran_installer());
+
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    *platform.residual.borrow_mut() = vec![vec![fixture.install.join(APP_EXECUTABLE)]; 1000];
+    let outcome = fixture.run(&platform, &selector);
+    assert!(matches!(
+        outcome,
+        Outcome::Deferred {
+            relaunched: false,
+            ..
+        }
+    ));
+    assert!(!platform.ran_installer());
+    assert!(platform.launches.borrow().is_empty());
+}
+
+#[cfg(feature = "fixture")]
+#[path = "selector/server.rs"]
+mod server;
+
+/// Run with EVB_APP_VERSION=0.1.699 for the upgrade and bad REST digest
+/// cases. The same test without a build version must stop before any request.
+#[cfg(feature = "fixture")]
+#[test]
+fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use evb_updater::{Arch, Os, Target, Updater, fixture::FixtureConfig};
+    use serde_json::json;
+    use server::{Response, Server};
+    use sha2::{Digest, Sha256, Sha512};
+
+    let sha256 = |input: &[u8]| -> String {
+        Sha256::digest(input)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let server = Server::new();
+    let selector = Updater::fixture(FixtureConfig {
+        origin: server.origin.clone(),
+        ca_der: server.ca.clone(),
+        target: Target {
+            os: Os::Windows,
+            arch: Arch::X64,
+        },
+        policy: UNENROLLED,
+    })
+    .unwrap();
+    let tag = format!("v{VERSION}");
+    let name = installer_name();
+    let bytes = b"MZ staged installer";
+    let sha512 = STANDARD.encode(Sha512::digest(bytes));
+    let feed = format!(
+        "version: {VERSION}\nfiles:\n  - url: {name}\n    sha512: {sha512}\n    size: {}\npath: {name}\nsha512: {sha512}\n",
+        bytes.len()
+    );
+    let metadata = "latest-win-x64.yml";
+    let download = format!("/gh/evb0110/evb-viewer/releases/download/{tag}");
+    let rest = format!("/api/repos/evb0110/evb-viewer/releases/tags/{tag}");
+    server.set("/landing/api/releases/latest", Response::status(503));
+    server.set(
+        "/landing/api/releases/latest?channel=nightly",
+        Response::ok(json!({"release":{"tag":tag}}).to_string()),
+    );
+    server.redirect(&format!("{download}/{metadata}"), 302, "/assets/feed");
+    server.set("/assets/feed", Response::ok(feed.as_bytes()));
+    for valid in [true, false] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+        let assets = [(metadata, feed.as_bytes()), (name.as_str(), bytes.as_slice())].map(|(asset, content)| {
+            let digest = if !valid && asset == name { "0".repeat(64) } else { sha256(content) };
+            json!({"name": asset, "size": content.len(), "state": "uploaded", "digest": format!("sha256:{digest}"),
+                "browser_download_url": format!("{}{download}/{asset}", server.origin)})
+        });
+        server.set(
+            &rest,
+            Response::ok(
+                json!({"tag_name":tag,"draft":false,"prerelease":true,"assets":assets}).to_string(),
+            ),
+        );
+        let receipt = json!({"schema":1,"tag":tag,"artifact":name,"size":bytes.len(),
+            "sha256":sha256(bytes),"sha512":sha512});
+        fs::write(fixture.staging.join("stage.json"), receipt.to_string()).unwrap();
+        let outcome = fixture.run(&platform, &selector);
+        match ReleaseTag::this_build() {
+            None => {
+                assert!(
+                    matches!(
+                        outcome,
+                        Outcome::Rejected {
+                            discarded: false,
+                            ..
+                        }
+                    ),
+                    "{outcome:?}"
+                );
+                assert!(server.requests().is_empty());
+            }
+            Some(running) if running >= ReleaseTag::parse_version(VERSION).unwrap() => {
+                assert!(
+                    matches!(
+                        outcome,
+                        Outcome::Rejected {
+                            discarded: true,
+                            ..
+                        }
+                    ),
+                    "{outcome:?}"
+                );
+                assert!(server.requests().is_empty());
+            }
+            Some(_) if valid => {
+                assert_eq!(
+                    outcome,
+                    Outcome::Installed {
+                        version: VERSION.into()
+                    }
+                );
+                assert!(platform.ran_installer());
+                assert!(server.requests().iter().any(|(path, headers)| {
+                    path.ends_with("?channel=nightly")
+                        && headers
+                            .contains("evb_release_cohort=07070707-0707-4707-8707-070707070707")
+                }));
+                assert!(platform.verified.borrow().is_empty());
+                continue;
+            }
+            Some(_) => {
+                assert!(
+                    matches!(
+                        outcome,
+                        Outcome::Rejected {
+                            discarded: true,
+                            ..
+                        }
+                    ),
+                    "{outcome:?}"
+                );
+                assert!(!fixture.staging.join(&name).exists());
+                assert_eq!(
+                    server
+                        .requests()
+                        .iter()
+                        .filter(|(path, _)| *path == rest)
+                        .count(),
+                    2
+                );
+            }
+        }
+        assert!(!platform.ran_installer());
+    }
+}

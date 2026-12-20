@@ -109,7 +109,7 @@ export function assertStableReturnFeed(source, version, installer, sha512) {
 }
 
 /** @param {string} file @param {string} publisher @param {NodeJS.ProcessEnv} env */
-function verifyAuthenticode(file, publisher, env) {
+export function verifyAuthenticode(file, publisher, env) {
     const signature = execFileSync(
         'powershell.exe',
         [

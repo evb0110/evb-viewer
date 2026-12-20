@@ -139,6 +139,18 @@ struct State {
     on_held: Option<Held>,
     deadlines: [Option<Instant>; 3],
     watchdog: bool,
+    #[cfg(test)]
+    clock_override: Option<Instant>,
+}
+
+impl State {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.clock_override {
+            return now;
+        }
+        Instant::now()
+    }
 }
 
 struct Inner {
@@ -400,9 +412,8 @@ impl Inner {
 
     /// Arms `clock` once and makes sure the watchdog runs.
     fn arm(self: &Arc<Self>, state: &mut State, clock: Clock, after: Duration) {
-        let deadline = &mut state.deadlines[slot(clock)];
-        if deadline.is_none() {
-            *deadline = Some(Instant::now() + after);
+        if state.deadlines[slot(clock)].is_none() {
+            state.deadlines[slot(clock)] = Some(state.now() + after);
         }
         if !state.watchdog {
             state.watchdog = true;
@@ -421,7 +432,7 @@ impl Inner {
             if state.exited {
                 return;
             }
-            let now = Instant::now();
+            let now = state.now();
             let next = [Clock::Graceful, Clock::Fatal, Clock::System]
                 .into_iter()
                 .filter_map(|clock| state.deadlines[slot(clock)].map(|at| (at, clock)))
@@ -555,27 +566,41 @@ mod tests {
 
     #[test]
     fn the_graceful_clock_counts_from_settled_preservation() {
-        // Preservation takes 150 ms. Cleanup overruns: a hung step uses its
-        // share of the 200 ms deadline, then three log flushes run 80 ms each.
-        let run = run(
-            |_| {
-                // Its own bound lets preservation take the full 150 ms.
-                let mut step = busy(Duration::from_millis(150));
-                step.timeout = Some(Duration::from_secs(1));
-                vec![step]
-            },
-            |_| {
-                let mut steps = vec![busy(Duration::from_secs(5))];
-                for _ in 0..3 {
-                    let mut flush = busy(Duration::from_secs(5));
-                    flush.after_deadline = true;
-                    steps.push(flush);
-                }
-                steps
-            },
-        );
+        // Hold each phase at its entry until the test advances the clock.
+        // The only real timeout is a backstop for a missing transition.
+        let timeout = Duration::from_secs(10);
+        let (entered, phase) = mpsc::channel();
+        let pause = move |_: Context| {
+            let (release, resume) = mpsc::channel();
+            entered.send(release).unwrap();
+            resume.recv_timeout(timeout).unwrap();
+            Vec::new()
+        };
+        let run = run(pause.clone(), pause);
+        let inner = &run.coordinator.inner;
+        inner.lock().clock_override = Some(run.started);
         run.coordinator.request_quit(Reason::Graceful, None, None);
-        let (exit, elapsed) = run.exit();
+
+        let preservation = phase.recv_timeout(timeout).expect("preservation");
+        let settled = run.started + Duration::from_secs(5);
+        {
+            let mut state = inner.lock();
+            assert_eq!(state.deadlines[slot(Clock::Graceful)], None);
+            state.clock_override = Some(settled);
+        }
+        preservation.send(()).unwrap();
+
+        let cleanup = phase.recv_timeout(timeout).expect("cleanup");
+        {
+            let mut state = inner.lock();
+            let deadline = settled + SCALED.graceful();
+            assert_eq!(state.deadlines[slot(Clock::Graceful)], Some(deadline));
+            assert!(!state.exited);
+            state.clock_override = Some(deadline);
+            inner.wake.notify_all();
+        }
+        let (exit, _) = run.exit();
+        cleanup.send(()).unwrap();
         assert_eq!(
             exit,
             Exit::Forced {
@@ -583,9 +608,6 @@ mod tests {
                 code: 1
             }
         );
-        // 150 ms of preservation, then the 230 ms clock.
-        assert!(elapsed >= Duration::from_millis(380), "{elapsed:?}");
-        assert!(elapsed < Duration::from_millis(380 + 240), "{elapsed:?}");
     }
 
     #[test]

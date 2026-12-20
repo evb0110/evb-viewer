@@ -1,0 +1,317 @@
+//! One open document, shared by every view of it (linked views, section 7.1 "Splits"): the single owner
+//! of its edit history, its store directory and the bytes its views read. A view keeps its own page,
+//! zoom and presentation tiles; the edits are this entity's, so an Undo in one view replays once for
+//! all, and a Save started in one view settles against what the history holds when it ends (row 3 of
+//! section 3.6).
+//!
+//! Unsaved work is kept for a crash as drafts in the document's directory, written on a worker after
+//! each change and coalesced while one write runs.
+use super::session;
+use crate::{
+    application::grant::Grant,
+    engine::Error,
+    pilot_edit::{NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
+    store::{fsio, lease::ReadLease},
+};
+use gpui::{App, AppContext, Context, Entity};
+use std::path::{Path, PathBuf};
+
+pub struct SharedDocument {
+    /// Unique for the process; the key of each view's navigation history.
+    pub key: u64,
+    grant: Option<Grant>,
+    /// The file as opened.
+    path: PathBuf,
+    // UI projections of the store. Painting a tab, serializing a window
+    // and switching views must not wait for a publication's directory lock.
+    destination: PathBuf,
+    directory: Option<String>,
+    /// The revision its first view read: the first drafts or Save checks the file still has it.
+    revision: String,
+    pub edits: Option<PilotEdit>,
+    /// Bumped when the bytes the views read change: each view reopens at `view_path`.
+    pub generation: u64,
+    /// The working revision a view reads while it holds edits the destination lacks.
+    working: Option<std::sync::Arc<ReadLease>>,
+    pub saving: bool,
+    pub requires_save_as: bool,
+    views: usize,
+    notes: NoteDrafts,
+    drafts: Drafts,
+    persist: bool,
+}
+
+#[derive(Default)]
+struct Drafts {
+    /// Invalidated when Save or final close takes ownership of the directory.
+    permit: std::sync::Arc<()>,
+    writing: bool,
+    again: bool,
+    /// What the directory holds: the history generation and the note.
+    stored: Option<(u64, NoteDrafts)>,
+}
+
+impl SharedDocument {
+    pub fn new(path: PathBuf, revision: String, edits: Option<PilotEdit>, cx: &mut App) -> Self {
+        Self {
+            key: session::next_key(cx),
+            grant: None,
+            destination: edits
+                .as_ref()
+                .map_or_else(|| path.clone(), PilotEdit::source),
+            directory: edits.as_ref().and_then(PilotEdit::directory_id),
+            path,
+            revision,
+            working: edits
+                .as_ref()
+                .and_then(PilotEdit::working)
+                .map(std::sync::Arc::new),
+            requires_save_as: edits.as_ref().is_some_and(PilotEdit::needs_save_as),
+            edits,
+            generation: 0,
+            saving: false,
+            views: 0,
+            notes: NoteDrafts::new(),
+            drafts: Drafts::default(),
+            persist: session::persists(cx),
+        }
+    }
+
+    /// Whether `grant` names this document: the same file, or its destination after a Save As or a
+    /// recovery that reads a working revision.
+    pub fn shows(&self, grant: &Grant) -> bool {
+        if self
+            .grant
+            .as_ref()
+            .is_some_and(|own| own.same_document(grant))
+        {
+            return true;
+        }
+        let destination = self.destination();
+        fsio::same_file(&destination, &grant.path) || fsio::same_file(&self.path, &grant.path)
+    }
+
+    pub fn adopt_grant(&mut self, grant: &Grant) {
+        if self.grant.is_none() {
+            self.grant = Some(grant.clone());
+        }
+    }
+
+    /// Where Save publishes: the destination once the store has one, else the file as opened.
+    pub fn destination(&self) -> PathBuf {
+        self.destination.clone()
+    }
+
+    pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {
+        self.working.clone()
+    }
+
+    /// The bytes a view opens.
+    pub fn view_path(&self) -> PathBuf {
+        self.working
+            .as_ref()
+            .map_or_else(|| self.destination(), |lease| lease.path.clone())
+    }
+
+    pub fn name(&self) -> String {
+        self.destination()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.edits.as_ref().is_some_and(PilotEdit::dirty)
+    }
+
+    pub fn directory(&self) -> Option<String> {
+        self.directory.clone()
+    }
+
+    pub fn views(&self) -> usize {
+        self.views
+    }
+
+    pub fn attach(&mut self) {
+        self.views += 1;
+    }
+
+    /// A view closed. The last one retires the directory when nothing is unsaved, or when the reader
+    /// discarded the changes, so no later start offers them again.
+    pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.views = self.views.saturating_sub(1);
+        if self.views > 0 || self.saving {
+            return;
+        }
+        if !discarded && (self.dirty() || !self.notes.is_empty()) {
+            return;
+        }
+        // Now, not on a worker: a quit that follows must not leave discarded work to come back.
+        self.drafts = Drafts::default();
+        if let Some(edits) = &self.edits {
+            self.working = None;
+            if let Err(error) = edits.retire(discarded) {
+                eprintln!(
+                    "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
+                );
+            }
+        }
+        session::forget(cx.entity_id(), cx);
+    }
+
+    /// Replaces the history after a change made in one view; every view projects it.
+    pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
+        // Commit an admitted composition and its edit in one draft write.
+        self.notes.remove(tab);
+        self.edits = Some(edits);
+        self.persist_drafts(cx);
+        cx.notify();
+    }
+
+    /// A view can only change its own composition. An idle linked view,
+    /// including a view in another window, cannot erase a different draft.
+    pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
+        if self.notes.get(tab) == note.as_ref() {
+            return;
+        }
+        if let Some(note) = note {
+            self.notes.insert(tab.to_owned(), note);
+        } else {
+            self.notes.remove(tab);
+        }
+        self.persist_drafts(cx);
+    }
+
+    pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
+        self.notes.get(tab)
+    }
+
+    fn persist_drafts(&mut self, cx: &mut Context<Self>) {
+        let Some(edits) = &self.edits else {
+            return;
+        };
+        // A save writes a frozen revision. Only its settlement knows the
+        // working revision the next set of drafts belongs to.
+        if !self.persist || self.saving {
+            return;
+        }
+        // Even a return to the previous text needs a follow-up when an
+        // intervening write is still about to replace it.
+        if self.drafts.writing {
+            self.drafts.again = true;
+            return;
+        }
+        let wanted = (edits.generation(), self.notes.clone());
+        if self.drafts.stored.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.drafts.writing = true;
+        let edits = edits.clone();
+        let revision = self.revision.clone();
+        let notes = self.notes.clone();
+        let permit = std::sync::Arc::downgrade(&self.drafts.permit);
+        let writer = permit.clone();
+        let task = cx.background_executor().spawn(async move {
+            edits.store_drafts(&revision, edits.drafts(&notes), &writer)?;
+            Ok::<_, Error>(edits.directory_id())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            if permit.strong_count() == 0 {
+                return;
+            }
+            let _ = this.update(cx, |document, cx| {
+                document.drafts.writing = false;
+                match result {
+                    Ok(directory) => {
+                        document.directory = directory;
+                        document.drafts.stored = Some(wanted);
+                    }
+                    Err(error) => session::log(
+                        serde_json::json!({"event": "drafts-refused", "code": error.code}),
+                        cx,
+                    ),
+                }
+                if std::mem::take(&mut document.drafts.again) {
+                    document.persist_drafts(cx);
+                }
+                // The directory may be new: the window checkpoints name it.
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// S1 of a Save from any view. `None` when one is already running.
+    pub fn begin_save(
+        &mut self,
+        save_as: Option<&Path>,
+        revision: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Result<SaveTicket, Error>> {
+        if self.saving {
+            return None;
+        }
+        let ticket = self.edits.as_mut()?.begin_save(save_as, revision);
+        self.saving = ticket.is_ok();
+        if self.saving {
+            self.drafts = Drafts::default();
+        }
+        cx.notify();
+        Some(ticket)
+    }
+
+    /// S5: settles the Save on the history as it is now. Views reopen at the bytes that hold the edits.
+    pub fn finish_save(&mut self, done: SaveDone, cx: &mut Context<Self>) -> Result<String, Error> {
+        self.saving = false;
+        let edits = self.edits.as_mut().expect("a Save ran on edits");
+        let result = edits.finish_save(done);
+        self.destination = edits.source();
+        self.directory = edits.directory_id();
+        let working = edits.working();
+        let changed_bytes = result.is_ok() || working.is_some();
+        self.working = working.map(std::sync::Arc::new);
+        self.requires_save_as = edits.needs_save_as();
+        if changed_bytes {
+            self.generation += 1;
+        }
+        self.drafts.stored = None;
+        self.persist_drafts(cx);
+        cx.notify();
+        result.map(|saved| match saved {
+            crate::pilot_edit::Saved::Done => "Saved".to_owned(),
+            crate::pilot_edit::Saved::KeptOriginal(kept) => format!(
+                "Saved. Another program changed the file meanwhile; its version was kept as {}",
+                kept.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            crate::pilot_edit::Saved::Unacknowledged => {
+                "Saved. Recording the save failed; it is checked again on the next start."
+                    .to_owned()
+            }
+        })
+    }
+}
+
+/// The document `grant` names, if a view already shows it.
+pub fn find(grant: &Grant, cx: &App) -> Option<Entity<SharedDocument>> {
+    session::documents(cx).find(|document| document.read(cx).shows(grant))
+}
+
+/// A recovered document: its directory reopened after a crash, its drafts in the history.
+pub fn recovered(
+    source: PathBuf,
+    edits: PilotEdit,
+    notes: NoteDrafts,
+    cx: &mut App,
+) -> Entity<SharedDocument> {
+    let revision = String::new();
+    let entity = cx.new(|cx| {
+        let mut document = SharedDocument::new(source, revision, Some(edits), cx);
+        document.notes = notes.clone();
+        let generation = document.edits.as_ref().map_or(0, PilotEdit::generation);
+        document.drafts.stored = Some((generation, notes));
+        document
+    });
+    session::register(&entity, cx);
+    entity
+}

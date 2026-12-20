@@ -1,0 +1,450 @@
+//! Code identity checks through the system's own tools (`/usr/bin/codesign`,
+//! `/usr/sbin/spctl`), the same checks `scripts/release/verify-macos-signature.sh`
+//! runs on the release runner. Nothing is relaxed: the requirement always
+//! names the pinned team, and the installed bundle's designated requirement
+//! must hold too, so an update keeps the identity macOS already trusts.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::bundle::{self, BundleInfo};
+use super::process::run_tool;
+use super::{Error, HELPER_EXECUTABLE, HELPER_IDENTIFIER, Reason};
+use crate::{PublisherPolicy, PublisherVerifier};
+
+const CODESIGN: &str = "/usr/bin/codesign";
+const SPCTL: &str = "/usr/sbin/spctl";
+const CODESIGN_TIMEOUT: Duration = Duration::from_secs(120);
+/// `spctl` may ask Apple's notarization service; it never prompts.
+const SPCTL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Developer ID Application leaf issued under Apple's Developer ID CA, for one team.
+fn developer_id(team: &str) -> String {
+    format!(
+        "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and \
+         certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\""
+    )
+}
+
+/// Requirement text is built only from values that cannot quote or escape.
+fn is_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trust {
+    DeveloperId {
+        team: &'static str,
+        bundle_id: &'static str,
+    },
+    /// Ad-hoc test bundles: no Developer ID anchor, team or Gatekeeper check.
+    /// Identifier, installed requirement, strict nested validity and the
+    /// hardened runtime still apply. Only exists in fixture builds, which are
+    /// a `compile_error!` when optimized.
+    #[cfg(feature = "fixture")]
+    Fixture { bundle_id: &'static str },
+}
+
+impl Trust {
+    fn bundle_id(self) -> &'static str {
+        match self {
+            Self::DeveloperId { bundle_id, .. } => bundle_id,
+            #[cfg(feature = "fixture")]
+            Self::Fixture { bundle_id } => bundle_id,
+        }
+    }
+
+    pub(crate) fn subject(self) -> String {
+        match self {
+            Self::DeveloperId { team, .. } => team.to_owned(),
+            #[cfg(feature = "fixture")]
+            Self::Fixture { .. } => "fixture".to_owned(),
+        }
+    }
+
+    fn identified(self, identifier: &str) -> String {
+        match self {
+            Self::DeveloperId { team, .. } => {
+                format!("identifier \"{identifier}\" and {}", developer_id(team))
+            }
+            #[cfg(feature = "fixture")]
+            Self::Fixture { .. } => format!("identifier \"{identifier}\""),
+        }
+    }
+
+    pub(crate) fn app_requirement(self) -> String {
+        self.identified(self.bundle_id())
+    }
+
+    pub(crate) fn helper_requirement(self) -> String {
+        self.identified(HELPER_IDENTIFIER)
+    }
+
+    /// Every other piece of Mach-O code in the bundle.
+    pub(crate) fn nested_requirement(self) -> Option<String> {
+        match self {
+            Self::DeveloperId { team, .. } => Some(developer_id(team)),
+            #[cfg(feature = "fixture")]
+            Self::Fixture { .. } => None,
+        }
+    }
+
+    pub(super) fn assesses(self) -> bool {
+        matches!(self, Self::DeveloperId { .. })
+    }
+}
+
+/// The macOS [`PublisherVerifier`]. It reads the installed bundle's signature
+/// but never writes to it.
+#[derive(Clone, Debug)]
+pub struct MacVerifier {
+    installed: PathBuf,
+    #[cfg(feature = "fixture")]
+    fixture: bool,
+}
+
+impl MacVerifier {
+    /// Production verification against the installed bundle at `installed`.
+    pub fn new(installed: PathBuf) -> Self {
+        Self {
+            installed,
+            #[cfg(feature = "fixture")]
+            fixture: false,
+        }
+    }
+
+    /// Accepts ad-hoc signed test bundles; see [`Trust::Fixture`].
+    #[cfg(feature = "fixture")]
+    pub fn fixture(installed: PathBuf) -> Self {
+        Self {
+            installed,
+            fixture: true,
+        }
+    }
+
+    pub fn installed(&self) -> &Path {
+        &self.installed
+    }
+
+    pub(crate) fn trust(&self, policy: &PublisherPolicy) -> Result<Trust, Error> {
+        let PublisherPolicy::MacDeveloperId { team_id, bundle_id } = *policy else {
+            return Err(Error::new(
+                Reason::Untrusted,
+                "not a macOS Developer ID policy",
+            ));
+        };
+        let team_ok = team_id.len() == 10
+            && team_id
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
+        if !team_ok || !is_identifier(bundle_id) {
+            return Err(Error::new(
+                Reason::Untrusted,
+                "malformed macOS publisher pin",
+            ));
+        }
+        #[cfg(feature = "fixture")]
+        if self.fixture {
+            return Ok(Trust::Fixture { bundle_id });
+        }
+        Ok(Trust::DeveloperId {
+            team: team_id,
+            bundle_id,
+        })
+    }
+
+    /// The installed bundle's designated requirement. Read once before the
+    /// swap: afterwards the installed path holds the candidate.
+    pub(crate) fn installed_requirement(&self) -> Result<String, Error> {
+        designated_requirement(&self.installed)
+    }
+
+    /// Full check of an app bundle: identity, the pinned and the installed
+    /// requirement, nested code, hardened runtime and, in production, Gatekeeper.
+    pub(crate) fn verify_bundle(
+        &self,
+        candidate: &Path,
+        trust: Trust,
+        installed: &str,
+    ) -> Result<BundleInfo, Error> {
+        if !candidate
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(Error::new(Reason::Untrusted, "bundle is not a directory"));
+        }
+        let info = bundle::info(candidate)?;
+        if info.identifier != trust.bundle_id() {
+            return Err(Error::new(
+                Reason::Untrusted,
+                format!("bundle identifier is {}", info.identifier),
+            ));
+        }
+        let requirement = format!("({}) and ({installed})", trust.app_requirement());
+        verify_code(candidate, Some(&requirement), true).map_err(|detail| {
+            Error::new(
+                Reason::Untrusted,
+                format!("bundle signature or identity refused: {detail}"),
+            )
+        })?;
+        let main = candidate.join("Contents/MacOS").join(&info.executable);
+        let helper = candidate.join("Contents/MacOS").join(HELPER_EXECUTABLE);
+        self.verify_helper(&helper, trust)?;
+        if !hardened_arm64(&main)? {
+            return Err(Error::new(
+                Reason::Untrusted,
+                "main executable lacks the hardened runtime",
+            ));
+        }
+        let nested = trust.nested_requirement();
+        for code in bundle::macho_files(candidate)
+            .map_err(|error| Error::io("listing bundle code", error))?
+        {
+            if code == main || code == helper {
+                continue;
+            }
+            verify_code(&code, nested.as_deref(), false).map_err(|detail| {
+                let relative = code.strip_prefix(candidate).unwrap_or(&code).display();
+                Error::new(
+                    Reason::Untrusted,
+                    format!("nested code {relative} refused: {detail}"),
+                )
+            })?;
+        }
+        if trust.assesses() {
+            assess(candidate)?;
+        }
+        Ok(info)
+    }
+
+    /// The helper copy the app is about to start, or the running helper itself.
+    pub(crate) fn verify_helper(&self, helper: &Path, trust: Trust) -> Result<(), Error> {
+        if !helper
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return Err(Error::new(Reason::Untrusted, "missing update helper"));
+        }
+        verify_code(helper, Some(&trust.helper_requirement()), false).map_err(|detail| {
+            Error::new(
+                Reason::Untrusted,
+                format!("update helper refused: {detail}"),
+            )
+        })?;
+        if !hardened_arm64(helper)? {
+            return Err(Error::new(
+                Reason::Untrusted,
+                "update helper lacks the hardened runtime",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl PublisherVerifier for MacVerifier {
+    fn verify(
+        &self,
+        artifact: &Path,
+        scratch: &Path,
+        policy: &PublisherPolicy,
+    ) -> Result<String, String> {
+        let trust = self.trust(policy).map_err(|error| error.to_string())?;
+        let staged = bundle::extract(artifact, scratch).map_err(|error| error.to_string())?;
+        let installed = self
+            .installed_requirement()
+            .map_err(|error| error.to_string())?;
+        let info = self
+            .verify_bundle(&staged, trust, &installed)
+            .map_err(|error| error.to_string())?;
+        let expected = format!("EVB-Viewer-{}-arm64.zip", info.version);
+        if artifact.file_name() != Some(OsStr::new(&expected)) {
+            return Err("bundle version does not match the authenticated ZIP name".into());
+        }
+        Ok(trust.subject())
+    }
+}
+
+/// `codesign --verify --strict [--deep] [-R=requirement]`. Returns codesign's
+/// message on refusal.
+fn verify_code(path: &Path, requirement: Option<&str>, deep: bool) -> Result<(), String> {
+    let requirement = requirement.map(|text| format!("-R={text}"));
+    let mut args: Vec<&OsStr> = vec![
+        OsStr::new("--verify"),
+        OsStr::new("--strict"),
+        OsStr::new("--verbose=1"),
+    ];
+    if deep {
+        args.push(OsStr::new("--deep"));
+    }
+    if let Some(requirement) = &requirement {
+        args.push(OsStr::new(requirement));
+    }
+    args.push(path.as_os_str());
+    let output = run_tool(CODESIGN, &args, CODESIGN_TIMEOUT)
+        .map_err(|error| format!("codesign did not run: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(last_line(&output.stderr))
+    }
+}
+
+/// The designated requirement macOS uses for this code's identity.
+fn designated_requirement(path: &Path) -> Result<String, Error> {
+    let args = [OsStr::new("-d"), OsStr::new("-r-"), path.as_os_str()];
+    let output = run_tool(CODESIGN, &args, CODESIGN_TIMEOUT)
+        .map_err(|error| Error::io("codesign", error))?;
+    let requirement = output
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("designated => "))
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match (output.status.success(), requirement) {
+        (true, Some(requirement)) => Ok(requirement.to_owned()),
+        _ => Err(Error::new(
+            Reason::Untrusted,
+            format!(
+                "installed bundle has no designated requirement: {}",
+                last_line(&output.stderr)
+            ),
+        )),
+    }
+}
+
+/// Parses the `CodeDirectory … flags=0x10000(runtime)` line of `codesign -dv`.
+fn runtime_flag(details: &str) -> bool {
+    let flags = details
+        .lines()
+        .filter(|line| line.starts_with("CodeDirectory "))
+        .find_map(|line| {
+            line.split_whitespace()
+                .find_map(|field| field.strip_prefix("flags="))
+        })
+        .and_then(|field| {
+            field
+                .split_once('(')
+                .map(|(_, names)| names.trim_end_matches(')'))
+        })
+        .unwrap_or("");
+    flags.split(',').any(|flag| flag == "runtime")
+}
+
+fn hardened_arm64(path: &Path) -> Result<bool, Error> {
+    let args = [
+        OsStr::new("-d"),
+        OsStr::new("--verbose=2"),
+        OsStr::new("--arch"),
+        OsStr::new("arm64"),
+        path.as_os_str(),
+    ];
+    let output = run_tool(CODESIGN, &args, CODESIGN_TIMEOUT)
+        .map_err(|error| Error::io("codesign", error))?;
+    if !output.status.success() {
+        return Err(Error::new(
+            Reason::Untrusted,
+            format!("unsigned code: {}", last_line(&output.stderr)),
+        ));
+    }
+    Ok(runtime_flag(&output.stderr))
+}
+
+/// Gatekeeper's own decision, which includes notarization.
+fn assess(path: &Path) -> Result<(), Error> {
+    let args = [
+        OsStr::new("--assess"),
+        OsStr::new("--type"),
+        OsStr::new("execute"),
+        OsStr::new("--verbose=2"),
+        path.as_os_str(),
+    ];
+    let output =
+        run_tool(SPCTL, &args, SPCTL_TIMEOUT).map_err(|error| Error::io("spctl", error))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Error::new(
+            Reason::Untrusted,
+            format!(
+                "Gatekeeper refused the bundle: {}",
+                last_line(&output.stderr)
+            ),
+        ))
+    }
+}
+
+fn last_line(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("no output")
+        .trim()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_requirements_pin_team_identifier_and_developer_id() {
+        let trust = Trust::DeveloperId {
+            team: "ABCDE12345",
+            bundle_id: "com.evb.viewer",
+        };
+        let app = trust.app_requirement();
+        assert!(app.starts_with("identifier \"com.evb.viewer\" and anchor apple generic and "));
+        assert!(app.contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists"));
+        assert!(app.ends_with("certificate leaf[subject.OU] = \"ABCDE12345\""));
+        assert!(
+            trust.helper_requirement().starts_with(
+                "identifier \"com.evb.viewer.update-helper\" and anchor apple generic"
+            )
+        );
+        assert_eq!(
+            trust.nested_requirement().as_deref(),
+            Some(developer_id("ABCDE12345").as_str())
+        );
+        assert!(trust.assesses());
+    }
+
+    #[test]
+    fn policy_pins_are_validated_before_use() {
+        let verifier = MacVerifier::new(PathBuf::from("/Applications/EVB Viewer.app"));
+        let policy = |team_id, bundle_id| PublisherPolicy::MacDeveloperId { team_id, bundle_id };
+        assert!(
+            verifier
+                .trust(&policy("ABCDE12345", "com.evb.viewer"))
+                .is_ok()
+        );
+        assert!(
+            verifier
+                .trust(&policy("abcde12345", "com.evb.viewer"))
+                .is_err()
+        );
+        assert!(
+            verifier
+                .trust(&policy("ABCDE1234", "com.evb.viewer"))
+                .is_err()
+        );
+        assert!(
+            verifier
+                .trust(&policy("ABCDE12345", "com.evb.viewer\" or true"))
+                .is_err()
+        );
+        assert!(verifier.trust(&PublisherPolicy::WindowsUnenrolled).is_err());
+    }
+
+    #[test]
+    fn signing_flags_come_from_the_code_directory_line() {
+        let details = "Executable=/x\nIdentifier=com.evb.viewer\nCodeDirectory v=20500 size=308 flags=0x10002(adhoc,runtime) hashes=3+3 location=embedded\n";
+        assert!(runtime_flag(details));
+        let details = "CodeDirectory v=20500 size=308 flags=0x0(none) hashes=3+3\n";
+        assert!(!runtime_flag(details));
+        assert!(!runtime_flag("Identifier=runtime\n"));
+    }
+}

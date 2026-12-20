@@ -1,0 +1,344 @@
+//! Win32 mechanisms for the update launcher: process waits by handle,
+//! process enumeration, share-mode locks, Authenticode and process start.
+
+use std::ffi::c_void;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
+    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    CERT_NAME_ATTR_TYPE, CertGetNameStringW, szOID_COMMON_NAME,
+};
+use windows_sys::Win32::Security::WinTrust::{
+    CRYPT_PROVIDER_SGNR, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
+    WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, WTD_REVOKE_WHOLECHAIN,
+    WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    WaitForSingleObject,
+};
+
+use super::{AppExit, InstallerExit, Platform, installation_image, open_image};
+
+pub struct WindowsPlatform;
+
+pub(super) fn sharing_violation(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(code) if code == ERROR_SHARING_VIOLATION as i32 || code == ERROR_LOCK_VIOLATION as i32
+    )
+}
+
+fn owned(handle: HANDLE) -> Option<OwnedHandle> {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        None
+    } else {
+        // SAFETY: a valid handle this process just opened and owns.
+        Some(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+}
+
+fn image_path(process: &OwnedHandle) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 32_768];
+    let mut length = buffer.len() as u32;
+    // SAFETY: the buffer and its length describe writable memory.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..length as usize],
+    )))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+/// Valid Authenticode signature, full-chain revocation checked, signer common
+/// name equal to `publisher`. Verifies the already open, write-denied handle.
+fn verify_authenticode(file: &File, path: &Path, publisher: &str) -> Result<(), String> {
+    let path = wide(path);
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: path.as_ptr(),
+        hFile: file.as_raw_handle(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+        ..Default::default()
+    };
+    data.Anonymous.pFile = &mut file_info;
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    // SAFETY: `data` points at `file_info` and `path`, which outlive both calls.
+    let status = unsafe {
+        WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&raw mut data).cast::<c_void>(),
+        )
+    };
+    let result = if status != 0 {
+        Err(format!(
+            "Authenticode verification failed (0x{:08x})",
+            status as u32
+        ))
+    } else {
+        // SAFETY: the state data stays valid until WTD_STATEACTION_CLOSE below.
+        unsafe { signer_common_name(data.hWVTStateData) }.and_then(|name| {
+            if name == publisher {
+                Ok(())
+            } else {
+                Err("signed by a different publisher".to_owned())
+            }
+        })
+    };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    // SAFETY: releases the state opened by the verify call.
+    unsafe {
+        WinVerifyTrust(
+            std::ptr::null_mut(),
+            &mut action,
+            (&raw mut data).cast::<c_void>(),
+        )
+    };
+    result
+}
+
+// windows-sys exposes CRYPT_PROVIDER_DATA only with the optional catalog
+// and SIP features. We only pass this opaque pointer between WinTrust calls.
+#[link(name = "wintrust")]
+unsafe extern "system" {
+    fn WTHelperProvDataFromStateData(state: HANDLE) -> *mut c_void;
+    fn WTHelperGetProvSignerFromChain(
+        provider: *mut c_void,
+        signer: u32,
+        countersigner: i32,
+        counter_index: u32,
+    ) -> *mut CRYPT_PROVIDER_SGNR;
+}
+
+/// # Safety
+/// `state` must be live WinVerifyTrust state data.
+unsafe fn signer_common_name(state: HANDLE) -> Result<String, String> {
+    let missing = || "no signer certificate".to_owned();
+    let provider = unsafe { WTHelperProvDataFromStateData(state) };
+    if provider.is_null() {
+        return Err(missing());
+    }
+    let signer = unsafe { WTHelperGetProvSignerFromChain(provider, 0, 0, 0) };
+    if signer.is_null()
+        || unsafe { (*signer).csCertChain } == 0
+        || unsafe { (*signer).pasCertChain }.is_null()
+    {
+        return Err(missing());
+    }
+    let certificate = unsafe { (*(*signer).pasCertChain).pCert };
+    if certificate.is_null() {
+        return Err(missing());
+    }
+    let oid = szOID_COMMON_NAME.cast::<c_void>();
+    let length = unsafe {
+        CertGetNameStringW(
+            certificate,
+            CERT_NAME_ATTR_TYPE,
+            0,
+            oid,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let mut buffer = vec![0u16; length as usize];
+    let written = unsafe {
+        CertGetNameStringW(
+            certificate,
+            CERT_NAME_ATTR_TYPE,
+            0,
+            oid,
+            buffer.as_mut_ptr(),
+            length,
+        )
+    };
+    // `written` counts the terminating NUL; 1 means no common name.
+    if written <= 1 || written != length {
+        return Err("signer certificate has no common name".to_owned());
+    }
+    String::from_utf16(&buffer[..written as usize - 1])
+        .map_err(|_| "signer common name is not valid UTF-16".to_owned())
+}
+
+impl Platform for WindowsPlatform {
+    fn wait_for_app_exit(
+        &self,
+        pid: u32,
+        app_exe: &Path,
+        timeout: Duration,
+    ) -> io::Result<AppExit> {
+        // SAFETY: plain handle request; null on failure.
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        let Some(process) = owned(raw) else {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                Ok(AppExit::NotRunning)
+            } else {
+                Err(error)
+            };
+        };
+        // A reused id belongs to another program: do not wait on it.
+        match image_path(&process) {
+            Ok(image) if !same_file(&image, app_exe) => return Ok(AppExit::NotRunning),
+            _ => {}
+        }
+        let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: `process` is a live handle with SYNCHRONIZE access.
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), millis) } {
+            WAIT_OBJECT_0 => Ok(AppExit::Exited),
+            WAIT_TIMEOUT => Ok(AppExit::StillRunning),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    fn processes_inside(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        let dir = dir
+            .to_str()
+            .ok_or_else(|| io::Error::other("installation directory is not valid Unicode"))?;
+        // SAFETY: snapshot of all processes; INVALID_HANDLE_VALUE on failure.
+        let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })
+            .ok_or_else(io::Error::last_os_error)?;
+        // SAFETY: no arguments.
+        let own_pid = unsafe { GetCurrentProcessId() };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = Vec::new();
+        // SAFETY: `entry` is initialised with its size, as both calls require.
+        if unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        loop {
+            if entry.th32ProcessID != own_pid && entry.th32ProcessID != 0 {
+                // SAFETY: query-only handle; null when the process is gone or protected.
+                let raw = unsafe {
+                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
+                };
+                if let Some(image) = owned(raw)
+                    .and_then(|process| image_path(&process).ok())
+                    .and_then(|image| installation_image(image, dir))
+                {
+                    found.push(image);
+                }
+            }
+            // SAFETY: as above.
+            if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+                let error = io::Error::last_os_error();
+                return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                    Ok(found)
+                } else {
+                    Err(error)
+                };
+            }
+        }
+    }
+
+    fn is_locked(&self, path: &Path) -> io::Result<bool> {
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(path)
+        {
+            Ok(_) => Ok(false),
+            Err(error) if sharing_violation(&error) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String> {
+        // Readers, including the loader and the NSIS stub, may share; writers,
+        // renames and deletion are refused while this handle is open.
+        let file =
+            open_image(path).map_err(|error| format!("opening {}: {error}", path.display()))?;
+        verify_authenticode(&file, path, publisher)
+    }
+
+    fn run_installer(
+        &self,
+        installer: &Path,
+        args: &[String; 3],
+        timeout: Duration,
+    ) -> io::Result<InstallerExit> {
+        let [updated, silent, directory] = args;
+        // `/D=` is parsed raw by NSIS: last, unquoted, spaces allowed.
+        let mut child = Command::new(installer)
+            .arg(updated)
+            .arg(silent)
+            .raw_arg(directory)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+        // Only a spawn error means no installer was started. If the wait
+        // fails, exit is unconfirmed and it is unsafe to launch either app.
+        let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the child owns this live process handle until we return.
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), millis) } != WAIT_OBJECT_0 {
+            return Ok(InstallerExit::TimedOut);
+        }
+        Ok(match child.try_wait() {
+            Ok(Some(status)) => {
+                InstallerExit::Code(status.code().map_or(-1, |code| i64::from(code as u32)))
+            }
+            _ => InstallerExit::TimedOut,
+        })
+    }
+
+    fn launch_app(&self, app_exe: &Path) -> io::Result<()> {
+        let mut command = Command::new(app_exe);
+        if let Some(dir) = app_exe.parent() {
+            command.current_dir(dir);
+        }
+        // The app is a GUI program; the flag only keeps a console from appearing.
+        command.creation_flags(CREATE_NO_WINDOW).spawn().map(drop)
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}

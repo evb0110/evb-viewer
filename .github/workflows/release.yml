@@ -32,6 +32,11 @@ on:
         required: false
         default: false
         type: boolean
+      native_drill:
+        description: Rehearse only the native installers on a private feed, without uploading or publishing (Nightly dry runs only).
+        required: false
+        default: false
+        type: boolean
       android:
         description: Include Android in an isolated release drill (test signing only).
         required: false
@@ -61,6 +66,7 @@ jobs:
       contents: read
     outputs:
       channel: ${{ steps.resolve.outputs.channel }}
+      desktop: ${{ steps.resolve.outputs.desktop }}
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       target_sha: ${{ steps.resolve.outputs.target_sha }}
@@ -83,12 +89,29 @@ jobs:
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
+          NATIVE_DRILL: ${{ inputs.native_drill }}
+          # D24. Change this in a reviewed commit only after M27 and the
+          # installed upgrade and recovery checks. No dispatch override.
+          NIGHTLY_DESKTOP: electron
           REF: ${{ github.ref }}
           RUN_ID: ${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
           drill=false
+          desktop=electron
+          if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true ) ]]; then
+            echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
+            exit 1
+          fi
+          if [[ "${NATIVE_DRILL:-false}" == true ]]; then
+            desktop=rehearsal
+          elif [[ "$EVB_RELEASE_CHANNEL" == nightly && "$DRY_RUN" != true ]]; then
+            case "$NIGHTLY_DESKTOP" in
+              electron|native) desktop="$NIGHTLY_DESKTOP" ;;
+              *) echo '::error::Invalid Nightly desktop selection.'; exit 1 ;;
+            esac
+          fi
           case "$EVB_RELEASE_CHANNEL" in
             stable)
               if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REF" == refs/heads/main &&
@@ -187,6 +210,7 @@ jobs:
           fi
           {
             echo "channel=$EVB_RELEASE_CHANNEL"
+            echo "desktop=$desktop"
             echo "tag=$TAG"
             echo "version=${TAG#v}"
             echo "target_sha=$TARGET_SHA"
@@ -265,6 +289,7 @@ jobs:
             exit 1
           fi
       - name: Select Android packaging
+        if: ${{ steps.resolve.outputs.desktop != 'rehearsal' }}
         id: android
         shell: bash
         env:
@@ -302,6 +327,7 @@ jobs:
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Validate mirror credentials
+        if: ${{ steps.resolve.outputs.desktop != 'rehearsal' }}
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
           MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
@@ -317,7 +343,7 @@ jobs:
   prepare_shared:
     name: Build shared WASM, renderer, and Electron JS
     needs: gate
-    if: ${{ needs.gate.outputs.public_release != 'true' }}
+    if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop != 'rehearsal' }}
     runs-on: ubuntu-26.04
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     timeout-minutes: 25
@@ -445,7 +471,7 @@ jobs:
   package:
     name: Package (${{ matrix.os }}, ${{ matrix.platform }}, ${{ matrix.arch }})
     needs: [gate]
-    if: ${{ needs.gate.outputs.public_release != 'true' }}
+    if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop == 'electron' }}
     runs-on: ${{ matrix.os }}
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     timeout-minutes: 60
@@ -1156,6 +1182,173 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
 
+  # Rehearsals build the same matrix but never export the private clients.
+  package_native:
+    name: Native Nightly (${{ matrix.os }}, ${{ matrix.arch }})
+    needs: [gate]
+    if: >-
+      ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.channel == 'nightly' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
+          ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run && needs.gate.outputs.drill == 'true') ||
+           (needs.gate.outputs.desktop == 'native' && !inputs.native_drill && !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
+    runs-on: ${{ matrix.os }}
+    environment: nightly
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    outputs:
+      mac_arm64: ${{ steps.binding.outputs.mac_arm64 }}
+      win_x64: ${{ steps.binding.outputs.win_x64 }}
+      win_arm64: ${{ steps.binding.outputs.win_arm64 }}
+      linux_x64: ${{ steps.binding.outputs.linux_x64 }}
+      linux_arm64: ${{ steps.binding.outputs.linux_arm64 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: mac
+            arch: arm64
+          - os: windows-2022
+            platform: win
+            arch: x64
+          - os: windows-11-arm
+            platform: win
+            arch: arm64
+          - os: ubuntu-22.04
+            platform: linux
+            arch: x64
+          - os: ubuntu-22.04-arm
+            platform: linux
+            arch: arm64
+    env:
+      EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
+      EVB_NATIVE_DRILL: ${{ inputs.native_drill }}
+      EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
+      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
+      EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
+      EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
+      EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
+      EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout the validated workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.gate.outputs.target_sha }}
+      - name: Setup native packaging environment
+        uses: ./.github/actions/setup-release-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          needs-system-fpm: ${{ matrix.platform == 'linux' }}
+          apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          skip-install-scripts: 'true'
+          electron-cache: 'false'
+      - name: Install pinned engine and desktop toolchains
+        run: |
+          (cd native && rustup toolchain install --profile minimal)
+          (cd desktop && rustup toolchain install --profile minimal && rustup component add llvm-tools)
+      - name: Restore dependencies without caching native release binaries
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: |
+            native -> target
+            desktop -> target
+          shared-key: native-rehearsal-${{ matrix.platform }}-${{ matrix.arch }}
+          save-if: 'false'
+      - name: Configure Linux packaging
+        if: runner.os == 'Linux'
+        run: |
+          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+          if [ "$EVB_RELEASE_TARGET_ARCH" = arm64 ]; then
+            find node_modules -path '*/app-builder-bin/linux/arm64/app-builder' -type f -exec chmod +x {} +
+          fi
+      - name: Verify signed Stable return path for native Windows
+        if: runner.os == 'Windows' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/assert-windows-publisher.mjs stable-return
+      - name: Import the Developer ID certificate and prepare notarization
+        if: runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          bash scripts/release/configure-macos-signing.sh
+          bash scripts/release/import-macos-codesign-certificate.sh
+      - name: Send stapler traffic over TCP
+        if: runner.os == 'macOS'
+        run: |
+          echo "block return out quick proto udp from any to any port 443" | sudo pfctl -f -
+          sudo pfctl -E
+      - name: Build native installers and exercise the private feed during rehearsals
+        env:
+          WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+        run: node --import tsx scripts/release/rehearsal/nativeDrill.ts
+
+      - name: Upload only the public native Nightly installers and binding
+        if: ${{ needs.gate.outputs.desktop == 'native' && needs.gate.outputs.drill == 'false' && !inputs.native_drill && !inputs.dry_run }}
+        id: upload_native
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: native-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: native-nightly-assets/
+          if-no-files-found: error
+      - name: Expose this native package artifact ID
+        if: ${{ steps.upload_native.outcome == 'success' }}
+        id: binding
+        env:
+          ARTIFACT_ID: ${{ steps.upload_native.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+  desktop_packages:
+    name: Select the complete desktop matrix
+    needs: [gate, package, package_native]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop != 'rehearsal' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      ids: ${{ steps.select.outputs.ids }}
+    steps:
+      - name: Require exactly one successful producer and five distinct artifacts
+        id: select
+        env:
+          DESKTOP: ${{ needs.gate.outputs.desktop }}
+          ELECTRON_RESULT: ${{ needs.package.result }}
+          NATIVE_RESULT: ${{ needs.package_native.result }}
+          ELECTRON_IDS: ${{ toJSON(needs.package.outputs) }}
+          NATIVE_IDS: ${{ toJSON(needs.package_native.outputs) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$DESKTOP/$ELECTRON_RESULT/$NATIVE_RESULT" in
+            electron/success/skipped) export MATRIX="$ELECTRON_IDS" ;;
+            native/skipped/success) export MATRIX="$NATIVE_IDS" ;;
+            *) echo '::error::Expected exactly the selected desktop matrix.'; exit 1 ;;
+          esac
+          node -e '
+            const outputs = JSON.parse(process.env.MATRIX);
+            const keys = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"];
+            const ids = keys.map(key => outputs[key]);
+            if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== keys.length) {
+              throw new Error("Missing or duplicated desktop artifact ID");
+            }
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "ids=" + ids.join(",") + "\n");
+          '
+
   package_android:
     name: Package signed Android APK and web update
     needs: [gate, prepare_shared]
@@ -1265,8 +1458,8 @@ jobs:
 
   finalize:
     name: Validate assets, checksum, mirror, promote
-    needs: [gate, package, prepare_shared, package_android]
-    if: ${{ always() && needs.gate.result == 'success' }}
+    needs: [gate, desktop_packages, prepare_shared, package_android]
+    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && needs.gate.outputs.desktop != 'rehearsal' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
@@ -1295,7 +1488,7 @@ jobs:
           echo '::error::The selected Android package did not pass; nothing will be published.'
           exit 1
       - name: Require verified shared build and complete desktop matrix
-        if: ${{ needs.gate.outputs.public_release != 'true' && (needs.package.result != 'success' || needs.prepare_shared.result != 'success') }}
+        if: ${{ needs.gate.outputs.public_release != 'true' && (needs.desktop_packages.result != 'success' || needs.prepare_shared.result != 'success') }}
         run: |
           echo '::error::The desktop matrix and shared build must succeed before publication.'
           exit 1
@@ -1343,7 +1536,7 @@ jobs:
           skip-install-scripts: 'true'
       - name: Start exact-SHA push CI verdict lookup
         id: ci_verdict_start
-        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -1370,10 +1563,10 @@ jobs:
           printf '%s\n' "$pid" > "$verdict_dir/pid"
           echo "Started background exact-SHA CI verdict lookup (pid $pid)."
       - name: Download package matrix
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          artifact-ids: ${{ needs.package.outputs.mac_arm64 }},${{ needs.package.outputs.win_x64 }},${{ needs.package.outputs.win_arm64 }},${{ needs.package.outputs.linux_x64 }},${{ needs.package.outputs.linux_arm64 }},${{ needs.package_android.outputs.artifact_id }}
+          artifact-ids: ${{ needs.desktop_packages.outputs.ids }},${{ needs.package_android.outputs.artifact_id }}
           github-token: ${{ github.token }}
           path: artifacts
           merge-multiple: false
@@ -1385,7 +1578,7 @@ jobs:
           github-token: ${{ github.token }}
           path: .tmp/android-release-blobs
       - name: Flatten final package set
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1393,8 +1586,8 @@ jobs:
           mkdir final-assets shared-bindings
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
-            if [[ "$name" == shared-build-binding-*.json ]]; then
-              test ! -e "shared-bindings/$name" || { echo "::error::Duplicate shared build binding $name"; exit 1; }
+            if [[ "$name" == shared-build-binding-*.json || "$name" == native-build-binding-*.json ]]; then
+              test ! -e "shared-bindings/$name" || { echo "::error::Duplicate release build binding $name"; exit 1; }
               mv "$file" "shared-bindings/$name"
             else
               test ! -e "final-assets/$name" || { echo "::error::Duplicate asset $name"; exit 1; }
@@ -1404,19 +1597,22 @@ jobs:
           rm -rf artifacts
           mv final-assets artifacts
       - name: Download shared Store inputs
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ needs.prepare_shared.outputs.artifact_id }}
           github-token: ${{ github.token }}
           path: artifacts
       - name: Verify shared Store inputs before publication
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
           PREPARE_SHARED_RESULT: ${{ needs.prepare_shared.result }}
+          DESKTOP: ${{ needs.gate.outputs.desktop }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
           ANDROID_EXPECTED: ${{ needs.gate.outputs.android }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
           EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
@@ -1427,12 +1623,18 @@ jobs:
             echo "::error::Shared build job must succeed before publication (saw $PREPARE_SHARED_RESULT)."
             exit 1
           fi
+          if [[ "$DESKTOP" == native ]]; then
+            node --input-type=module -e '
+              import {verifyNativeMatrix} from "./scripts/release/nativeArtifacts.ts";
+              await verifyNativeMatrix(process.env.TARGET_SHA, process.env.RELEASE_VERSION, "artifacts", "shared-bindings");
+            '
+          fi
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
             const expectedSha = process.env.EVB_WASM_ARCHIVE_SHA256 || "";
             const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
-            const expectedLegs = ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
+            const expectedLegs = process.env.DESKTOP === "native" ? [] : ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
             if (process.env.ANDROID_EXPECTED === "true") expectedLegs.push("android-arm64");
             for (const leg of expectedLegs) {
               const file = path.join("shared-bindings", "shared-build-binding-" + leg + ".json");
@@ -1479,7 +1681,7 @@ jobs:
           fi
           printf '%s  %s\n' "$EVB_WASM_ARCHIVE_SHA256" artifacts/release-shared-build.tar | sha256sum --check -
       - name: Validate final updater artifacts
-        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
           EVB_RELEASE_HAS_MAC_SIGNING: ${{ needs.gate.outputs.public_release == 'true' || (secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '') }}
           EVB_RELEASE_REQUIRE_ANDROID: ${{ needs.gate.outputs.android }}
@@ -1566,7 +1768,7 @@ jobs:
           fi
       - name: Revalidate channel frontier under the publication lock
         id: frontier
-        if: ${{ needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1585,7 +1787,7 @@ jobs:
             exit 1
           fi
       - name: Create release tag for the verified candidate
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && inputs.candidate_sha != '' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1620,7 +1822,7 @@ jobs:
             echo "Created release tag ${TAG} at ${TARGET_SHA}."
           fi
       - name: Generate and verify checksums
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         shell: bash
         run: |
           if [ '${{ steps.finalize_caps.outputs.zero_dep }}' = 'true' ]; then
@@ -1635,7 +1837,7 @@ jobs:
         run: node scripts/release/release-checksums.mjs verify artifacts
       - name: Create or reuse draft release
         id: draft
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1671,7 +1873,7 @@ jobs:
           fi
       - name: Start mirror staging
         id: mirror_stage_start
-        if: ${{ steps.finalize_caps.outputs.zero_dep == 'true' && (needs.package.result == 'success' || needs.gate.outputs.public_release == 'true') }}
+        if: ${{ steps.finalize_caps.outputs.zero_dep == 'true' && (needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true') }}
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
           MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
@@ -1710,7 +1912,7 @@ jobs:
           printf '%s\n' "$pid" > "$stage_dir/pid"
           echo "Started background S3 mirror staging (pid $pid)."
       - name: Upload immutable assets to draft release
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1725,7 +1927,7 @@ jobs:
             node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/*
           fi
       - name: Attest final release assets
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/*
@@ -1769,7 +1971,7 @@ jobs:
           rc="$(cat "$stage_dir/exit-code")"
           exit "$rc"
       - name: Probe staged Android CAS over public HTTP
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' && needs.gate.outputs.android == 'true' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' && needs.gate.outputs.android == 'true' && needs.gate.outputs.drill != 'true' }}
         env:
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
@@ -1785,7 +1987,7 @@ jobs:
           NODE
       - name: Promote real release draft
         id: promote
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
@@ -1797,7 +1999,7 @@ jobs:
           fi
       - name: Activate mirror transaction
         id: mirror_stage
-        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
           MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}

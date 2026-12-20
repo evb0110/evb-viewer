@@ -1,0 +1,133 @@
+//! Inspect unmodified bytes first. Only the recover pass may open a document for writing.
+use super::{Sandbox, json_file};
+use crate::store::{
+    directory::DocumentDirectory,
+    fsio,
+    manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Revision},
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::Path;
+
+fn digest(bytes: &[u8]) -> String {
+    crate::store::witness::hex(&Sha256::digest(bytes))
+}
+
+fn prefix(dir: &Path, revision: &Revision) -> String {
+    let bytes = fs::read(dir.join(&revision.file)).unwrap();
+    digest(&bytes[..usize::try_from(revision.length).unwrap()])
+}
+
+fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
+    assert!(manifest::is_store_id(id));
+    let dir = sandbox.store.root().join(DOCUMENTS_DIR).join(id);
+    let raw = manifest::decode_bytes(&fs::read(dir.join(MANIFEST_NAME)).unwrap()).unwrap();
+    // Recovery can settle an earlier save even when the current destination differs.
+    sandbox.path(raw.destination.as_deref().unwrap());
+    for record in raw
+        .pending_publish
+        .iter()
+        .chain(raw.unsettled.iter().flatten())
+    {
+        sandbox.path(&record.destination);
+        if let Some(temp) = &record.temp {
+            sandbox.path(temp);
+        }
+    }
+    let doc = recover.then(|| DocumentDirectory::open(&sandbox.store, id).unwrap());
+    let manifest = doc
+        .as_ref()
+        .map(DocumentDirectory::snapshot)
+        .unwrap_or(&raw);
+    let current = manifest.current.as_ref().unwrap();
+    let destination = manifest.destination.as_deref().unwrap();
+    let relative = sandbox.path(destination);
+    let committed = prefix(&dir, current);
+    let state = doc.as_ref().map(DocumentDirectory::state);
+    if let Some(open) = &doc {
+        assert!(!state.as_ref().unwrap().damaged);
+        assert_eq!(digest(&open.read(0, current.length).unwrap()), committed);
+    }
+    let drafts = manifest.drafts.as_ref().map(|name| {
+        let data = match &state {
+            Some(state) => state.drafts.clone().unwrap(),
+            None => json_file(&dir.join(name)),
+        };
+        let draft = &data["annotationRecovery"];
+        assert_eq!(draft["workingByteRevision"], current.id.to_string());
+        assert_eq!(draft["workingCopyRef"], json!(dir.join("document.pdf")));
+        let mut payload = draft["payload"].clone();
+        assert!(payload.is_object());
+        payload.sort_all_objects();
+        digest(&serde_json::to_vec(&payload).unwrap())
+    });
+    let history = manifest
+        .history
+        .iter()
+        .filter_map(|item| item.as_file())
+        .map(|revision| json!({"id":revision.id, "digest":prefix(&dir, revision)}))
+        .collect::<Vec<_>>();
+    json!({
+        "id":id, "destination":relative, "destinationDigest":digest(&fs::read(destination).unwrap()),
+        "current":committed, "revision":current.id, "history":history, "drafts":drafts,
+        "dirty":state.map_or_else(|| manifest.is_dirty(), |state| state.dirty),
+        "pendingPublish":manifest.pending_publish.is_some(),
+        "unsettled":manifest.unsettled.as_ref().map_or(0, Vec::len),
+    })
+}
+
+// Until the workspace owner is wired in, check the fixture's versioned envelope and
+// references independently. This does not claim startup collection or UI restoration.
+pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
+    let recover = match mode {
+        "inspect" => false,
+        "recover" => true,
+        _ => panic!("unknown reader mode"),
+    };
+    let user = &sandbox.user;
+    let settings_path = user.join("settings.json");
+    let present = settings_path.try_exists().unwrap();
+    let settings = if present {
+        let settings = json_file(&settings_path);
+        assert_eq!(settings["version"], 2);
+        settings
+    } else {
+        Value::Null
+    };
+    let recent_path = user.join("recentFiles.json");
+    let mut recent = Vec::new();
+    if recent_path.try_exists().unwrap() {
+        let data = json_file(&recent_path);
+        assert_eq!(data["version"], 1);
+        for entry in data["files"].as_array().unwrap() {
+            recent.push(sandbox.path(entry["originalPath"].as_str().unwrap()));
+        }
+    }
+    let workspaces = sandbox.store.root().join("workspaces");
+    let mut references = Vec::new();
+    for name in fsio::list(&workspaces).unwrap() {
+        let checkpoint = json_file(&workspaces.join(name));
+        assert_eq!(checkpoint["version"], 1);
+        for tab in checkpoint["tabs"].as_object().unwrap().values() {
+            references.push(tab["directory"].as_str().unwrap().to_owned());
+        }
+    }
+    references.sort();
+    let mut ids = fsio::list(&sandbox.store.root().join(DOCUMENTS_DIR)).unwrap();
+    ids.sort();
+    assert_eq!(references, ids, "unclaimed or missing document");
+    let documents = ids
+        .iter()
+        .map(|id| document(sandbox, id, recover))
+        .collect::<Vec<_>>();
+    json!({
+        "version":1, "reader":"native", "mode":mode, "documents":documents,
+        "checkpoints":references, "removedDocuments":0, "recentFiles":recent,
+        "settings":{
+            "present":present, "author":settings["authorName"] == "Round Trip",
+            "nightly":settings["updateChannel"] == "nightly", "recovery":null,
+            "extension":settings["nativeRoundTripPreference"] == json!({"version":1, "enabled":true}),
+        },
+    })
+}

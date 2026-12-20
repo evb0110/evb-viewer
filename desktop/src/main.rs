@@ -14,7 +14,11 @@
 //! job supervisor's lifecycle checks against the real engine. M11 queues
 //! file activations before opening the workspace and uses the M12 store's
 //! witnesses to track which revision the user granted. M13: `history` is the
-//! document's semantic history and Save frontier; Save publishes through the store.
+//! document's semantic history and Save frontier. Save publishes through the store.
+//! M14: `workspace` owns windows, panes, tabs, tab transfer, linked views, recent
+//! files and reading positions, crash checkpoints, and the start-up claim and restore.
+//! M26: `--version` and `--build-info` inspect the compiled package before
+//! opening a profile, launching a helper or starting the window system.
 //! M07: `--pilot-stdio [FILE]` takes the measurement harness's input over
 //! inherited pipes, and `--teardown-check LOG [CYCLES]` opens and closes a
 //! second window beside an idle first one.
@@ -41,24 +45,37 @@ mod pilot_process;
 mod print;
 mod probe;
 mod profile_inspect;
+#[cfg(test)]
+#[path = "../tests/roundtrip/adapter.rs"]
+mod roundtrip;
 pub mod selection;
 mod session;
 mod shell;
-// Save calls the store; reopening and recovery (M14) call the rest. Tests use all of it.
-#[cfg_attr(not(test), allow(dead_code))]
 mod store;
 mod text_layout;
 mod tiles;
-mod version;
 mod view_check;
 mod viewport;
 mod viewport_djvu;
+mod workspace;
 
+use evb_desktop::version;
 use std::path::PathBuf;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if let Some(flag @ ("--version" | "--build-info")) = first.as_deref().and_then(|a| a.to_str()) {
+        if args.next().is_some() {
+            eprintln!("{flag} takes no arguments");
+            std::process::exit(2);
+        }
+        match flag {
+            "--version" => println!("{}", version::APP_VERSION),
+            _ => println!("{}", version::build_info(env!("CARGO_BIN_NAME"))),
+        }
+        return;
+    }
     if first.as_deref() == Some("--probe".as_ref()) {
         let log = args.next().map(PathBuf::from);
         let origin = args.next().and_then(|origin| {

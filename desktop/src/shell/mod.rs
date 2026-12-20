@@ -4,12 +4,19 @@ pub mod icons;
 pub mod settings;
 pub mod theme;
 
+use crate::application::update;
 use gpui::{App, Menu, MenuItem, Window, actions};
 use settings::Settings;
 
-actions!(workspace, [Open, Preferences, Fullscreen, Close]);
+actions!(
+    workspace,
+    [Open, Preferences, Fullscreen, Close, CheckForUpdates]
+);
 
 pub fn install(cx: &mut App) {
+    if update::supported(cx) {
+        cx.on_action(|_: &CheckForUpdates, cx| update::perform(update::Command::Check, cx));
+    }
     menus(cx);
     // A native text field handles Escape as an action before key-down
     // bubbles. In Zen mode the first Escape belongs to the window instead.
@@ -27,19 +34,40 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
-pub fn menus(cx: &App) {
-    let strings = &cx.global::<Settings>().active.strings;
+pub fn menus(cx: &mut App) {
+    let strings = cx.global::<Settings>().active.strings.clone();
     let label = |key| strings.text(key).to_owned();
-    cx.set_menus([
-        Menu::new(crate::version::product_name())
-            .items([MenuItem::action(label("toolbar.settings"), Preferences)]),
-        Menu::new(label("menu.file")).items([
-            MenuItem::action(label("menu.openFile"), Open),
-            MenuItem::action(label("common.close"), Close),
-        ]),
-        Menu::new(label("menu.view"))
-            .items([MenuItem::action(label("toolbar.fullscreen"), Fullscreen)]),
-    ]);
+    let mut app_items = vec![MenuItem::action(label("toolbar.settings"), Preferences)];
+    if update::supported(cx) {
+        app_items.push(MenuItem::action(
+            label("menu.checkForUpdates"),
+            CheckForUpdates,
+        ));
+    }
+    // M14: tabs, panes, recent files and windows.
+    let workspace = cx
+        .has_global::<crate::workspace::session::Session>()
+        .then(|| crate::workspace::actions::items(cx, label));
+    let (file, view, window) = match workspace {
+        Some(items) => (items.file, items.view, Some(items.window)),
+        None => (Vec::new(), Vec::new(), None),
+    };
+    let mut menus = vec![
+        Menu::new(crate::version::product_name()).items(app_items),
+        Menu::new(label("menu.file")).items(
+            [MenuItem::action(label("menu.openFile"), Open)]
+                .into_iter()
+                .chain(file)
+                .chain([MenuItem::action(label("menu.closeTab"), Close)]),
+        ),
+        Menu::new(label("menu.view")).items(
+            [MenuItem::action(label("toolbar.fullscreen"), Fullscreen)]
+                .into_iter()
+                .chain(view),
+        ),
+    ];
+    menus.extend(window);
+    cx.set_menus(menus);
 }
 
 pub fn fullscreen(window: &Window) -> bool {

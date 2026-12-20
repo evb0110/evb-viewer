@@ -1,0 +1,623 @@
+//! Process-wide update admission (D12, D18, sections 3.6, 10.3 and 13).
+//! Run jobs away from the UI. Serialize their completions, quit decisions
+//! and mutation admission through the same owner. A worker can prepare a
+//! cancellable handoff. Only the owner can charge it and release it.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+
+use evb_updater::health::{
+    CandidateStatus, HealthError, HealthStore, INSTALL_HANDOFF_GRACE_MS, LaunchReport,
+    LegacyStartup, StartTicket,
+};
+use evb_updater::{
+    Candidate, Channel, CheckRequest, Disposition, Distribution, NightlyProbe, PublisherPolicy,
+    PublisherVerifier, Refusal, ReleaseTag, Selection, Updater, VerifiedStage,
+};
+
+#[cfg(target_os = "macos")]
+#[path = "updates/macos.rs"]
+mod macos;
+#[cfg(any(windows, test))]
+#[path = "updates/windows.rs"]
+mod windows;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Disabled {
+    DevelopmentIdentity,
+    UnrecognizedPackaging,
+    Store,
+    NoReleaseVersion,
+    Health(String),
+    Unsupported(Refusal),
+    Handoff(String),
+}
+
+fn admit(pin: Option<&str>, version: Option<ReleaseTag>) -> Result<ReleaseTag, Disabled> {
+    match pin {
+        None | Some("") => Err(Disabled::DevelopmentIdentity),
+        Some("store") => Err(Disabled::Store),
+        Some("direct") => version.ok_or(Disabled::NoReleaseVersion),
+        Some(_) => Err(Disabled::UnrecognizedPackaging),
+    }
+}
+
+fn compiled_admission() -> Result<ReleaseTag, Disabled> {
+    let version = ReleaseTag::this_build().filter(|v| v.version() == crate::version::APP_VERSION);
+    admit(option_env!("EVB_APP_DISTRIBUTION"), version)
+}
+
+pub struct Settings {
+    /// Supplied by the single-instance profile owner.
+    pub profile_dir: PathBuf,
+    pub channel: Channel,
+    pub cohort: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct StartupReport {
+    pub legacy: Option<LegacyStartup>,
+    pub candidate: CandidateStatus,
+    pub previous_handoff: Option<PreviousHandoff>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum PreviousHandoff {
+    Finalizing,
+    Windows {
+        outcome: String,
+        relaunched: Option<bool>,
+    },
+    #[cfg(target_os = "macos")]
+    Mac(evb_updater::macos::Outcome),
+}
+
+pub enum Launch {
+    Run(Box<Updates>),
+    /// Exit before showing UI or counting an old-version startup.
+    YieldToInstaller,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum State {
+    Disabled(Disabled),
+    Idle,
+    Checking,
+    Available(Box<Candidate>),
+    Downloading(ReleaseTag),
+    Ready(ReleaseTag),
+    Preserving(ReleaseTag),
+    Held { tag: ReleaseTag, reason: String },
+    Rechecking(ReleaseTag),
+    Exiting(ReleaseTag),
+    Suppressed(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Event {
+    Stale,
+    UpToDate(Option<ReleaseTag>),
+    NoFeed(ReleaseTag),
+    Available,
+    Ready,
+    Suppressed,
+    Refused(Refusal),
+    /// The marker or handoff failed. Stay in the app.
+    InstallFailed(String),
+    /// The installer has been released. Exit now.
+    Exit,
+}
+
+/// A dropped preparation must never install, including after a late completion.
+type Release = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+trait Installer: Send + Sync {
+    fn dir(&self) -> &Path;
+    fn verifier(&self) -> &dyn PublisherVerifier;
+    fn running(&self) -> bool;
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String>;
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        request: CheckRequest<'_>,
+        policy: &PublisherPolicy,
+    ) -> Result<Release, String>;
+}
+
+#[derive(Clone)]
+struct Engine {
+    updater: Arc<Updater>,
+    installer: Arc<dyn Installer>,
+    running: ReleaseTag,
+    channel: Channel,
+    cohort: Option<String>,
+}
+
+impl Engine {
+    fn request(&self) -> CheckRequest<'_> {
+        CheckRequest {
+            running: &self.running,
+            channel: self.channel,
+            cohort: self.cohort.as_deref(),
+        }
+    }
+}
+
+/// Each new attempt invalidates all prior tickets and completions, even
+/// when retrying the very same release.
+#[derive(Clone)]
+pub struct PreservationTicket(Weak<()>);
+
+pub enum InstallStep {
+    Stale,
+    Held,
+    Recheck(Job),
+}
+
+pub struct Job {
+    attempt: Weak<()>,
+    work: Box<dyn FnOnce() -> Result<Done, Refusal> + Send>,
+}
+
+pub struct Completion {
+    attempt: Weak<()>,
+    result: Result<Done, Refusal>,
+}
+
+enum Done {
+    Checked(Box<Selection>),
+    Staged,
+    Prepared(Result<Release, String>),
+    Cancelled,
+}
+
+impl Job {
+    pub fn run(self) -> Completion {
+        let result = if self.attempt.strong_count() == 0 {
+            Ok(Done::Cancelled)
+        } else {
+            (self.work)()
+        };
+        Completion {
+            attempt: self.attempt,
+            result,
+        }
+    }
+}
+
+struct Health {
+    store: HealthStore,
+    ticket: StartTicket,
+    report: StartupReport,
+}
+
+pub struct Updates {
+    health: Option<Health>,
+    engine: Option<Engine>,
+    state: State,
+    attempt: Arc<()>,
+}
+
+impl Updates {
+    /// The only production constructor. The release, distribution, endpoints
+    /// and trust policy are all build inputs. Call once before the first window.
+    pub fn start(settings: Settings) -> Launch {
+        Self::assemble(
+            compiled_admission(),
+            settings,
+            || Updater::for_this_build(Distribution::Direct),
+            platform_installer,
+        )
+    }
+
+    fn assemble(
+        admission: Result<ReleaseTag, Disabled>,
+        settings: Settings,
+        updater: impl FnOnce() -> Result<Updater, Refusal>,
+        installer: impl FnOnce() -> Result<Arc<dyn Installer>, String>,
+    ) -> Launch {
+        let disabled = |reason| {
+            Launch::Run(Box::new(Self {
+                health: None,
+                engine: None,
+                state: State::Disabled(reason),
+                attempt: Arc::new(()),
+            }))
+        };
+        let running = match admission {
+            Ok(running) => running,
+            Err(reason) => return disabled(reason),
+        };
+        let store = HealthStore::new(settings.profile_dir);
+        let installer = installer();
+        if store
+            .pending_install_handoff(running.version(), INSTALL_HANDOFF_GRACE_MS, || {
+                installer.as_ref().is_ok_and(|i| i.running())
+            })
+            .is_some()
+        {
+            return Launch::YieldToInstaller;
+        }
+        // Let the macOS helper resolve any interrupted exchange before
+        // allowing the selector to discard or stage another update.
+        let recovery = installer.and_then(|i| i.recover(&running).map(|previous| (i, previous)));
+        let startup = match store.record_startup(running.version()) {
+            Ok(startup) => startup,
+            Err(error) => return disabled(Disabled::Health(error.to_string())),
+        };
+        let mut previous_handoff = None;
+        let handoff = recovery.map(|(installer, previous)| {
+            let applied = startup.legacy.as_ref().is_some_and(|l| l.installation_applied)
+                || matches!(&previous, Some(PreviousHandoff::Windows { outcome, .. }) if outcome == "installed");
+            if applied && previous != Some(PreviousHandoff::Finalizing) {
+                let _ = Updater::discard(installer.dir());
+            }
+            previous_handoff = previous;
+            installer
+        });
+        let (engine, state) = match (updater(), handoff) {
+            (Err(reason), _) => (None, State::Disabled(Disabled::Unsupported(reason))),
+            (_, Err(error)) => (None, State::Disabled(Disabled::Handoff(error))),
+            (Ok(updater), Ok(installer)) => (
+                Some(Engine {
+                    updater: Arc::new(updater),
+                    installer,
+                    running,
+                    channel: settings.channel,
+                    cohort: settings.cohort,
+                }),
+                State::Idle,
+            ),
+        };
+        let report = StartupReport {
+            legacy: startup.legacy,
+            candidate: startup.candidate,
+            previous_handoff,
+        };
+        Launch::Run(Box::new(Self {
+            health: Some(Health {
+                store,
+                ticket: startup.ticket,
+                report,
+            }),
+            engine,
+            state,
+            attempt: Arc::new(()),
+        }))
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn startup_report(&self) -> Option<&StartupReport> {
+        self.health.as_ref().map(|h| &h.report)
+    }
+
+    /// Persist the latest rollout cohort with the user's track preference.
+    pub fn cohort(&self) -> Option<&str> {
+        self.engine.as_ref()?.cohort.as_deref()
+    }
+
+    pub fn channel(&self) -> Option<Channel> {
+        self.engine.as_ref().map(|engine| engine.channel)
+    }
+
+    /// Leave a Stable selection and any verified bytes intact until the
+    /// service actually offers a Nightly feed for this machine.
+    pub fn probe_nightly(
+        &self,
+    ) -> Option<impl FnOnce() -> Result<Option<NightlyProbe>, Refusal> + Send + 'static> {
+        let engine = self.engine.clone()?;
+        Some(move || engine.updater.probe_nightly(engine.cohort.as_deref()))
+    }
+
+    pub fn accepts_mutations(&self) -> bool {
+        !matches!(
+            self.state,
+            State::Preserving(_) | State::Held { .. } | State::Rechecking(_) | State::Exiting(_)
+        )
+    }
+
+    pub fn check(&mut self) -> Option<Job> {
+        self.check_with(None)
+    }
+
+    pub fn check_with(&mut self, probe: Option<NightlyProbe>) -> Option<Job> {
+        if !matches!(
+            self.state,
+            State::Idle | State::Available(_) | State::Suppressed(_)
+        ) {
+            return None;
+        }
+        let engine = self.engine.clone()?;
+        let finalizing =
+            self.startup_report()?.previous_handoff == Some(PreviousHandoff::Finalizing);
+        self.attempt = Arc::new(());
+        self.state = State::Checking;
+        Some(Job {
+            attempt: Arc::downgrade(&self.attempt),
+            work: Box::new(move || {
+                if finalizing
+                    && engine
+                        .installer
+                        .recover(&engine.running)
+                        .map_err(Refusal::Storage)?
+                        == Some(PreviousHandoff::Finalizing)
+                {
+                    return Err(Refusal::Busy);
+                }
+                let selection = match probe {
+                    Some(probe) if engine.channel == Channel::Nightly => {
+                        engine.updater.check_after_opt_in(&engine.running, probe)?
+                    }
+                    _ => engine.updater.check(&engine.request())?,
+                };
+                Ok(Done::Checked(Box::new(selection)))
+            }),
+        })
+    }
+
+    /// A track change invalidates a staged offer and any pending check.
+    pub fn set_channel(&mut self, channel: Channel) -> bool {
+        if !self.accepts_mutations() {
+            return false;
+        }
+        let Some(engine) = &mut self.engine else {
+            return false;
+        };
+        if engine.channel != channel {
+            engine.channel = channel;
+            self.attempt = Arc::new(());
+            self.state = State::Idle;
+        }
+        true
+    }
+
+    /// Remove just the offer. A later manual check may offer the same tag.
+    pub fn dismiss_offer(&mut self) {
+        if matches!(self.state, State::Available(_)) {
+            self.state = State::Idle;
+        }
+    }
+
+    pub fn cancel_check(&mut self) -> bool {
+        if !matches!(self.state, State::Checking | State::Downloading(_)) {
+            return false;
+        }
+        self.attempt = Arc::new(());
+        self.state = State::Idle;
+        true
+    }
+
+    /// Offer metadata first. Starting a download is a separate user action.
+    pub fn download(&mut self) -> Option<Job> {
+        let State::Available(candidate) = &self.state else {
+            return None;
+        };
+        let engine = self.engine.clone()?;
+        let candidate = candidate.clone();
+        self.state = State::Downloading(candidate.tag.clone());
+        Some(Job {
+            attempt: Arc::downgrade(&self.attempt),
+            work: Box::new(move || {
+                engine.updater.stage(
+                    &engine.request(),
+                    &candidate,
+                    engine.installer.dir(),
+                    engine.installer.verifier(),
+                )?;
+                Ok(Done::Staged)
+            }),
+        })
+    }
+
+    pub fn finish(&mut self, completion: Completion) -> Event {
+        if !completion.attempt.ptr_eq(&Arc::downgrade(&self.attempt)) {
+            Event::Stale
+        } else {
+            match self.apply(completion.result) {
+                Ok(event) => event,
+                Err(refusal) => {
+                    self.state = if refusal.disposition() == Disposition::Unsupported {
+                        self.engine = None;
+                        State::Disabled(Disabled::Unsupported(refusal.clone()))
+                    } else {
+                        State::Idle
+                    };
+                    Event::Refused(refusal)
+                }
+            }
+        }
+    }
+
+    fn apply(&mut self, result: Result<Done, Refusal>) -> Result<Event, Refusal> {
+        let (Some(engine), Some(health)) = (&mut self.engine, &self.health) else {
+            return Ok(Event::Stale);
+        };
+        match result? {
+            Done::Cancelled => Ok(Event::Stale),
+            Done::Checked(selection) => {
+                self.state = State::Idle;
+                let candidate = match *selection {
+                    Selection::UpToDate { latest, cohort } => {
+                        engine.cohort = cohort;
+                        return Ok(Event::UpToDate(latest));
+                    }
+                    Selection::NoFeed { tag, cohort } => {
+                        engine.cohort = cohort;
+                        return Ok(Event::NoFeed(tag));
+                    }
+                    Selection::Available(candidate) => candidate,
+                };
+                engine.cohort = candidate.cohort.clone();
+                if let Some(version) = health
+                    .store
+                    .suppressed_version(engine.running.version())
+                    .map_err(|e| Refusal::Storage(e.to_string()))?
+                    && version == candidate.tag.version()
+                {
+                    Updater::discard(engine.installer.dir())?;
+                    self.state = State::Suppressed(version);
+                    return Ok(Event::Suppressed);
+                }
+                self.state = State::Available(Box::new(candidate));
+                Ok(Event::Available)
+            }
+            Done::Staged => {
+                let State::Downloading(tag) = &self.state else {
+                    return Ok(Event::Stale);
+                };
+                self.state = State::Ready(tag.clone());
+                Ok(Event::Ready)
+            }
+            Done::Prepared(prepared) => {
+                let State::Rechecking(tag) = &self.state else {
+                    return Ok(Event::Stale);
+                };
+                let tag = tag.clone();
+                self.state = State::Idle;
+                let release = match prepared {
+                    Ok(release) => release,
+                    Err(reason) => return Ok(Event::InstallFailed(reason)),
+                };
+                let commit = match health.store.commit_install(tag.version()) {
+                    Ok(commit) => commit,
+                    Err(error) => return Ok(Event::InstallFailed(error.to_string())),
+                };
+                if let Err(mut reason) = release() {
+                    if let Err(error) = health.store.retract_install(commit) {
+                        reason.push_str(&format!(", retraction failed: {error}"));
+                    }
+                    return Ok(Event::InstallFailed(reason));
+                }
+                self.state = State::Exiting(tag);
+                Ok(Event::Exit)
+            }
+        }
+    }
+
+    /// Stop new mutations and provider effects before taking any snapshots.
+    pub fn begin_install(&mut self) -> Option<PreservationTicket> {
+        let State::Ready(tag) = &self.state else {
+            return None;
+        };
+        self.state = State::Preserving(tag.clone());
+        self.attempt = Arc::new(());
+        Some(PreservationTicket(Arc::downgrade(&self.attempt)))
+    }
+
+    pub fn retry_preservation(&mut self) -> Option<PreservationTicket> {
+        let State::Held { tag, .. } = &self.state else {
+            return None;
+        };
+        self.state = State::Ready(tag.clone());
+        self.begin_install()
+    }
+
+    pub fn cancel_install(&mut self) -> bool {
+        match &self.state {
+            State::Preserving(tag) | State::Held { tag, .. } => {
+                self.state = State::Ready(tag.clone())
+            }
+            // A recheck may have discarded the stage. A fresh check can reuse verified bytes.
+            State::Rechecking(_) => self.state = State::Idle,
+            _ => return false,
+        }
+        self.attempt = Arc::new(());
+        true
+    }
+
+    pub fn preservation_finished(
+        &mut self,
+        ticket: PreservationTicket,
+        result: Result<(), String>,
+    ) -> InstallStep {
+        let (State::Preserving(tag), Some(engine)) = (&self.state, self.engine.clone()) else {
+            return InstallStep::Stale;
+        };
+        if !ticket.0.ptr_eq(&Arc::downgrade(&self.attempt)) {
+            return InstallStep::Stale;
+        }
+        let tag = tag.clone();
+        if let Err(reason) = result {
+            self.state = State::Held { tag, reason };
+            return InstallStep::Held;
+        }
+        self.state = State::Rechecking(tag.clone());
+        let attempt = ticket.0;
+        InstallStep::Recheck(Job {
+            attempt: attempt.clone(),
+            work: Box::new(move || {
+                let request = engine.request();
+                let stage = engine.updater.recheck(
+                    &request,
+                    engine.installer.dir(),
+                    engine.installer.verifier(),
+                )?;
+                if stage.tag() != &tag {
+                    return Err(Refusal::Storage(
+                        "the staged release changed during preservation".into(),
+                    ));
+                }
+                if attempt.strong_count() == 0 {
+                    return Ok(Done::Cancelled);
+                }
+                Ok(Done::Prepared(engine.installer.prepare(
+                    stage,
+                    request,
+                    engine.updater.policy(),
+                )))
+            }),
+        })
+    }
+
+    pub fn record_launch(&self) -> Option<Result<LaunchReport, HealthError>> {
+        self.health
+            .as_ref()
+            .map(|h| h.store.record_launch(&h.ticket))
+    }
+
+    pub fn record_session_inspected(
+        &self,
+        documents: u32,
+    ) -> Option<Result<CandidateStatus, HealthError>> {
+        self.health
+            .as_ref()
+            .map(|h| h.store.record_session_inspected(&h.ticket, documents))
+    }
+
+    /// Ordinary quit or Event::Exit, only once exit is irrevocable.
+    pub fn record_clean_shutdown(&self) -> Option<Result<CandidateStatus, HealthError>> {
+        self.health
+            .as_ref()
+            .map(|h| h.store.record_clean_shutdown(&h.ticket))
+    }
+}
+
+fn platform_installer() -> Result<Arc<dyn Installer>, String> {
+    #[cfg(windows)]
+    {
+        windows::for_this_process()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::for_this_process()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err("no direct installer for this system".into())
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn lock_held(path: &Path) -> bool {
+    match std::fs::File::open(path) {
+        Ok(file) => file.try_lock().is_err(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(test)]
+#[path = "updates/tests.rs"]
+mod tests;

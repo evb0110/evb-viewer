@@ -1,6 +1,7 @@
 //! The command snapshot is shared by buttons, the compact menu and the
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, LABELS, Origin, Panel, Settings, Status, Viewer, application};
+use crate::application::update;
 use crate::shell::{commands::Focus, icons, theme::Theme};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
@@ -107,7 +108,7 @@ impl Viewer {
     ) -> AnyElement {
         use Action::{Edit, Menu, Reader, RotateLeft, RotateRight, ZoomOut};
         use Command::*;
-        let focus = self.focus_state(window);
+        let focus = self.focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -334,6 +335,58 @@ impl Viewer {
         Some(row.into_any_element())
     }
 
+    pub(in crate::viewport) fn update_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (message, error) = update::notice(cx)?;
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .bg(theme.overlay)
+            .text_sm()
+            .text_color(theme.primary)
+            .child(
+                div()
+                    .id("update-status")
+                    .role(if error { Role::Alert } else { Role::Status })
+                    .aria_label(message.clone())
+                    .text_color(if error { theme.warning } else { theme.text })
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(message),
+            );
+        if update::supported(cx) {
+            bar = bar.child(
+                div()
+                    .id("show-updates")
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .child(text(cx, "settings.updates"))
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        if viewer.controls.dialog.is_none() {
+                            viewer.show_panel(Panel::Updates, window, cx);
+                        }
+                    })),
+            );
+        }
+        Some(
+            bar.child(
+                div()
+                    .id("dismiss-update")
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .aria_label(text(cx, "common.dismiss"))
+                    .child("×")
+                    .on_click(|_, _, cx| update::dismiss(cx)),
+            )
+            .into_any_element(),
+        )
+    }
+
     pub(in crate::viewport) fn overlay(
         &self,
         window: &Window,
@@ -402,14 +455,28 @@ impl Viewer {
             );
         };
         let (title, rows) = match &dialog.panel {
-            Panel::Settings => (
-                "toolbar.settings",
-                LABELS
+            Panel::Settings => {
+                let mut rows = LABELS
                     .iter()
                     .enumerate()
                     .map(|(i, key)| (text(cx, key), settings.active.value(i).to_owned()))
-                    .collect::<Vec<_>>(),
-            ),
+                    .collect::<Vec<_>>();
+                if update::supported(cx) {
+                    rows.insert(
+                        LABELS.len() - 1,
+                        (text(cx, "settings.updates"), "›".to_owned()),
+                    );
+                }
+                ("toolbar.settings", rows)
+            }
+            Panel::Updates => {
+                let mut rows = update::Command::ALL
+                    .into_iter()
+                    .map(|command| (text(cx, command.label()), command.value(cx)))
+                    .collect::<Vec<_>>();
+                rows.push((text(cx, "common.close"), "Esc".to_owned()));
+                ("settings.updates", rows)
+            }
             Panel::Commands { actions, .. } => (
                 "toolbar.appMenu",
                 actions
@@ -468,6 +535,26 @@ impl Viewer {
                             })),
                     ),
             );
+        if matches!(dialog.panel, Panel::Updates) {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(theme.muted)
+                    .child(text(cx, "updates.channelHelp")),
+            );
+            if let Some((message, error)) = update::notice(cx) {
+                panel = panel.child(
+                    div()
+                        .id("update-dialog-status")
+                        .role(if error { Role::Alert } else { Role::Status })
+                        .aria_label(message.clone())
+                        .text_color(if error { theme.warning } else { theme.primary })
+                        .whitespace_normal()
+                        .child(message),
+                );
+            }
+        }
         if matches!(dialog.panel, Panel::ConfirmClose { .. }) {
             panel = panel.child(
                 div()
@@ -527,11 +614,21 @@ impl Viewer {
                     .track_focus(&self.controls.modal);
                 for (index, (label, value)) in rows.into_iter().enumerate() {
                     let selected = index == dialog.selected;
+                    let disabled = matches!(dialog.panel, Panel::Updates)
+                        && update::Command::ALL
+                            .get(index)
+                            .is_some_and(|command| !command.enabled(cx));
                     let row = div()
                         .id(("choice", index))
                         .role(Role::Button)
                         .aria_label(SharedString::from(format!("{label} {value}")))
                         .aria_selected(selected)
+                        .when(disabled, |s| {
+                            s.opacity(0.45).aria_description(text(
+                                cx,
+                                "scanCleanup.settingsBadges.values.disabled",
+                            ))
+                        })
                         .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
                         .flex()
                         .flex_none()
@@ -541,8 +638,9 @@ impl Viewer {
                         .px_2()
                         .py_2()
                         .gap_3()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.selected))
+                        .when(!disabled, |s| {
+                            s.cursor_pointer().hover(move |s| s.bg(theme.selected))
+                        })
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default()
                         })
@@ -554,9 +652,11 @@ impl Viewer {
                                 .whitespace_normal()
                                 .child(value),
                         )
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                            viewer.activate_row(index, 1, window, cx)
-                        }));
+                        .when(!disabled, |s| {
+                            s.on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                                viewer.activate_row(index, 1, window, cx)
+                            }))
+                        });
                     list = list.child(row);
                 }
                 panel = panel.child(list);
