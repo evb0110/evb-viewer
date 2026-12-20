@@ -26,6 +26,7 @@ const NATIVE: &[&str] = &[
     "document.readiness",
     "document.search",
     "document.read_pages",
+    "page_labels.read",
     "view.activate_tab",
     "view.go_to_page",
     "file.save",
@@ -302,6 +303,18 @@ impl Context<'_> {
         }
         cancelled(self.cancel)?;
         Ok(result)
+    }
+
+    fn page_labels(&self, params: &Value) -> Result<Value, String> {
+        let (_, tab) = self.target(params)?;
+        require_pdf(&tab)?;
+        let (Some(labels), Some(total)) = (tab.page_labels, tab.total_pages.filter(|n| *n > 0))
+        else {
+            return Err(format!("Page labels are not ready for tab {}.", tab.tab_id));
+        };
+        let snapshot = labels.agent_snapshot(total as usize);
+        cancelled(self.cancel)?;
+        Ok(snapshot)
     }
 
     fn read_pages(&self, params: &Value) -> Result<Value, String> {
@@ -613,6 +626,7 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
         "document.readiness" => Ok(readiness(&cx.view(window_of(&action))?, tab_of(&action))),
         "document.search" => cx.search(&action),
         "document.read_pages" => cx.read_pages(&action),
+        "page_labels.read" => cx.page_labels(&action),
         "view.activate_tab" => {
             let tab_id = tab_of(&action).ok_or("tabId is required.")?;
             cx.run(&action, Command::ActivateTab { tab_id })
@@ -696,11 +710,14 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
                     "resources/read text-status is not available in this EVB Viewer MCP session."
                         .into(),
                 ),
-                (
-                    "annotations" | "notes" | "toc" | "bookmarks" | "page-labels"
-                    | "page-numbering" | "opening-page",
-                    [],
-                ) => {
+                ("page-labels" | "page-numbering", []) => {
+                    let mut data = cx.page_labels(&target)?;
+                    data["uri"] = uri.into();
+                    data["tabId"] = tab.clone().into();
+                    data["status"] = "ready".into();
+                    Ok(text("application/json", data.to_string()))
+                }
+                ("annotations" | "notes" | "toc" | "bookmarks" | "opening-page", []) => {
                     cx.target(&target)?;
                     Err(format!(
                         "The {kind} resource is not available in this EVB Viewer build yet."

@@ -2,6 +2,8 @@
 //! `readCatalog` reports, formatted and looked up as `pdfPageLabels.ts` and
 //! `pdfPageLabelFormatting.ts` do. A document without labels, or with only
 //! the implicit decimal 1, 2, 3, takes ordinals alone.
+mod snapshot;
+
 use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -42,7 +44,8 @@ pub struct CatalogRange {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageLabels {
-    segments: Vec<Segment>,
+    // Snapshots cross the MCP bridge without copying every range on the UI thread.
+    segments: std::sync::Arc<[Segment]>,
 }
 
 fn roman(mut number: u64, upper: bool) -> String {
@@ -354,7 +357,11 @@ impl PageLabels {
         let implicit = matches!(segments.as_slice(), [only]
             if only.style == Some(Style::Decimal) && only.prefix.is_empty() && only.start_number == 1);
         Self {
-            segments: if implicit { Vec::new() } else { segments },
+            segments: if implicit {
+                Default::default()
+            } else {
+                segments.into()
+            },
         }
     }
 
@@ -391,7 +398,7 @@ impl PageLabels {
         };
         let candidate = fold(input);
         let mut found = None;
-        for segment in &self.segments {
+        for segment in self.segments.iter() {
             for page in segment.presented_candidates(input, folded) {
                 if !(segment.start_page..=segment.end_page).contains(&page)
                     || fold(&segment.display(page)) != candidate
@@ -416,7 +423,7 @@ impl PageLabels {
             }
         };
         let candidate = fold(input);
-        for segment in &self.segments {
+        for segment in self.segments.iter() {
             if segment.style.is_none() {
                 if fold(&segment.prefix) == candidate {
                     return Some(segment.start_page);

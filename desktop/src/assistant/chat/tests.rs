@@ -80,8 +80,10 @@ impl Rig {
     fn key(&self, instance: &str, tab: &str) -> Key {
         Key {
             instance: instance.into(),
-            tab: tab.into(),
-            document: self.guard(tab).instance,
+            owner: DocumentTab {
+                tab: tab.into(),
+                document: self.guard(tab).instance,
+            },
         }
     }
 
@@ -299,7 +301,7 @@ fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     // The user opens another book in the same tab while the reply streams.
     rig.fake.view.lock().unwrap().tabs[0].instance = Some(77);
-    let live = |tab: &str, document: Option<u64>| tab != "tab-a" || document == Some(77);
+    let live = |owner: &DocumentTab| owner.tab != "tab-a" || owner.document == Some(77);
     rig.chats.retain_documents(&live);
     assert!(rig.chats.get(&key).is_none());
     assert!(gone(pid));
