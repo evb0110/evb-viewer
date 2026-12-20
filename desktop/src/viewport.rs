@@ -104,6 +104,8 @@ struct Document {
     edits: Option<PilotEdit>,
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     _pump: Task<()>,
+    /// Keeps the store's working revision readable while the view shows it.
+    working: Option<crate::store::lease::ReadLease>,
 }
 
 impl Document {
@@ -531,6 +533,7 @@ impl Viewer {
             edits,
             changed_pages: Default::default(),
             _pump: pump,
+            working: None,
         });
         self.status = Status::Open;
         self.page = 1;
@@ -1690,12 +1693,15 @@ impl Render for Viewer {
                             keys.extend(key);
                         }
                         if let Some(document) = &entity.read(cx).document {
+                            let overlay = document
+                                .edits
+                                .as_ref()
+                                .and_then(PilotEdit::highlight_overlay);
                             document.text.paint(
                                 window,
-                                document
-                                    .edits
+                                overlay
                                     .as_ref()
-                                    .and_then(PilotEdit::highlight_overlay),
+                                    .map(|(number, quads)| (*number, quads.as_slice())),
                             );
                         }
                         if entity.read(cx).pilot.is_some() {

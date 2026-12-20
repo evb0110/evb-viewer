@@ -118,42 +118,43 @@ fn scale_gray_li(src: &Gray, sx: f32, sy: f32) -> Gray {
             (xpm >> 4, xpm & 0x0f)
         })
         .collect();
+    let interior_wd = cols.iter().take_while(|&&(xp, _)| xp <= wm2).count();
+    let ws_u = src.w;
+    let wd_u = wd as usize;
     for i in 0..hd {
         let ypm = (scy * i as f32) as i32;
         let (yp, yf) = (ypm >> 4, ypm & 0x0f);
-        for j in 0..wd {
-            let (xp, xf) = cols[j as usize];
-            let g = |x: i32, y: i32| src.at(x as usize, y as usize) as i32;
-            let v00v = g(xp, yp);
-            let (v01v, v10v, v11v);
-            if xp > wm2 || yp > hm2 {
-                if yp > hm2 && xp <= wm2 {
-                    v01v = v00v;
-                    v10v = g(xp + 1, yp);
-                    v11v = v10v;
-                } else if xp > wm2 && yp <= hm2 {
-                    v01v = g(xp, yp + 1);
-                    v10v = v00v;
-                    v11v = v01v;
-                } else {
-                    v10v = v00v;
-                    v01v = v00v;
-                    v11v = v00v;
-                }
-            } else {
-                v10v = g(xp + 1, yp);
-                v01v = g(xp, yp + 1);
-                v11v = g(xp + 1, yp + 1);
+        let ypu = yp as usize;
+        let dst_row = &mut d.data[i as usize * wd_u..(i as usize + 1) * wd_u];
+        if yp <= hm2 {
+            let r0 = &src.data[ypu * ws_u..(ypu + 1) * ws_u];
+            let r1 = &src.data[(ypu + 1) * ws_u..(ypu + 2) * ws_u];
+            let wy0 = 16 - yf;
+            let wy1 = yf;
+            for (dst, &(xp, xf)) in dst_row[..interior_wd].iter_mut().zip(&cols[..interior_wd]) {
+                let xpu = xp as usize;
+                let wx0 = 16 - xf;
+                let top = wx0 * r0[xpu] as i32 + xf * r0[xpu + 1] as i32;
+                let bot = wx0 * r1[xpu] as i32 + xf * r1[xpu + 1] as i32;
+                *dst = ((wy0 * top + wy1 * bot + 128) >> 8) as u8;
             }
-            let v00 = (16 - xf) * (16 - yf) * v00v;
-            let v10 = xf * (16 - yf) * v10v;
-            let v01 = (16 - xf) * yf * v01v;
-            let v11 = xf * yf * v11v;
-            d.set(
-                j as usize,
-                i as usize,
-                ((v00 + v01 + v10 + v11 + 128) / 256) as u8,
-            );
+            for (dst, &(xp, _)) in dst_row[interior_wd..].iter_mut().zip(&cols[interior_wd..]) {
+                let xpu = xp as usize;
+                let v00v = r0[xpu] as i32;
+                let v01v = r1[xpu] as i32;
+                *dst = ((16 * (wy0 * v00v + wy1 * v01v) + 128) >> 8) as u8;
+            }
+        } else {
+            let r0 = &src.data[ypu * ws_u..(ypu + 1) * ws_u];
+            for (dst, &(xp, xf)) in dst_row[..interior_wd].iter_mut().zip(&cols[..interior_wd]) {
+                let xpu = xp as usize;
+                let wx0 = 16 - xf;
+                let top = wx0 * r0[xpu] as i32 + xf * r0[xpu + 1] as i32;
+                *dst = ((16 * top + 128) >> 8) as u8;
+            }
+            for (dst, &(xp, _)) in dst_row[interior_wd..].iter_mut().zip(&cols[interior_wd..]) {
+                *dst = r0[xp as usize];
+            }
         }
     }
     d
@@ -228,47 +229,86 @@ fn scale_area_map(src: &Gray, sx: f32, sy: f32) -> Gray {
     let scx = 16.0f32 * ws as f32 / wd as f32;
     let scy = 16.0f32 * hs as f32 / hd as f32;
     let (wm2, hm2) = (ws - 2, hs - 2);
-    let g = |x: i32, y: i32| src.at(x as usize, y as usize) as i32;
-    for i in 0..hd {
-        let yu = (scy * i as f32) as i32;
-        let yl = (scy as f64 * (i as f64 + 1.0)) as i32;
-        let (yup, yuf, ylp, ylf) = (yu >> 4, yu & 0x0f, yl >> 4, yl & 0x0f);
-        let dely = ylp - yup;
-        for j in 0..wd {
+    struct AreaCol {
+        xup: usize,
+        xuf_inv: i32,
+        xlp: usize,
+        xlf: i32,
+        x_span: i32,
+        in_bounds: bool,
+    }
+    let cols: Vec<AreaCol> = (0..wd)
+        .map(|j| {
             let xu = (scx * j as f32) as i32;
             let xl = (scx as f64 * (j as f64 + 1.0)) as i32;
             let (xup, xuf, xlp, xlf) = (xu >> 4, xu & 0x0f, xl >> 4, xl & 0x0f);
             let delx = xlp - xup;
-            if xlp > wm2 || ylp > hm2 {
-                d.set(j as usize, i as usize, g(xup, yup) as u8);
-                continue;
+            let xuf_inv = 16 - xuf;
+            AreaCol {
+                xup: xup as usize,
+                xuf_inv,
+                xlp: xlp as usize,
+                xlf,
+                x_span: xuf_inv + 16 * (delx - 1) + xlf,
+                in_bounds: xlp <= wm2,
             }
-            let area = ((16 - xuf) + 16 * (delx - 1) + xlf) * ((16 - yuf) + 16 * (dely - 1) + ylf);
-            let v00 = (16 - xuf) * (16 - yuf) * g(xup, yup);
-            let v10 = xlf * (16 - yuf) * g(xlp, yup);
-            let v01 = (16 - xuf) * ylf * g(xup, yup + dely);
-            let v11 = xlf * ylf * g(xlp, yup + dely);
-            let mut vin = 0;
-            for k in 1..dely {
-                for m in 1..delx {
-                    vin += 256 * g(xup + m, yup + k);
+        })
+        .collect();
+    let interior_wd = cols.iter().take_while(|c| c.in_bounds).count();
+    let ws_u = src.w;
+    let wd_u = wd as usize;
+    for i in 0..hd {
+        let yu = (scy * i as f32) as i32;
+        let yl = (scy as f64 * (i as f64 + 1.0)) as i32;
+        let (yup, yuf, ylp, ylf) = (yu >> 4, yu & 0x0f, yl >> 4, yl & 0x0f);
+        let dst_row = &mut d.data[i as usize * wd_u..(i as usize + 1) * wd_u];
+        let yupu = yup as usize;
+        let src_top = &src.data[yupu * ws_u..(yupu + 1) * ws_u];
+        if ylp > hm2 {
+            for (dst, col) in dst_row.iter_mut().zip(&cols) {
+                *dst = src_top[col.xup];
+            }
+            continue;
+        }
+        let dely = ylp - yup;
+        let ylpu = ylp as usize;
+        let yuf_inv = 16 - yuf;
+        let y_span = yuf_inv + 16 * (dely - 1) + ylf;
+        let src_bot = &src.data[ylpu * ws_u..(ylpu + 1) * ws_u];
+        for (dst, col) in dst_row[..interior_wd].iter_mut().zip(&cols[..interior_wd]) {
+            let xup = col.xup;
+            let xlp = col.xlp;
+            let xuf_inv = col.xuf_inv;
+            let xlf = col.xlf;
+            let area = col.x_span * y_span;
+            let v00 = xuf_inv * yuf_inv * src_top[xup] as i32;
+            let v10 = xlf * yuf_inv * src_top[xlp] as i32;
+            let v01 = xuf_inv * ylf * src_bot[xup] as i32;
+            let v11 = xlf * ylf * src_bot[xlp] as i32;
+            let mut top_sum = 0i32;
+            let mut bot_sum = 0i32;
+            for x in xup + 1..xlp {
+                top_sum += src_top[x] as i32;
+                bot_sum += src_bot[x] as i32;
+            }
+            let mut left_sum = 0i32;
+            let mut right_sum = 0i32;
+            let mut mid_sum = 0i32;
+            for y in yupu + 1..ylpu {
+                let row = &src.data[y * ws_u..(y + 1) * ws_u];
+                left_sum += row[xup] as i32;
+                right_sum += row[xlp] as i32;
+                for &px in &row[xup + 1..xlp] {
+                    mid_sum += px as i32;
                 }
             }
-            let mut vmid = 0;
-            for k in 1..dely {
-                vmid += (16 - xuf) * 16 * g(xup, yup + k);
-            }
-            for k in 1..dely {
-                vmid += xlf * 16 * g(xlp, yup + k);
-            }
-            for m in 1..delx {
-                vmid += 16 * (16 - yuf) * g(xup + m, yup);
-            }
-            for m in 1..delx {
-                vmid += 16 * ylf * g(xup + m, yup + dely);
-            }
-            let val = (v00 + v01 + v10 + v11 + vin + vmid + 128) / area;
-            d.set(j as usize, i as usize, val as u8);
+            let vmid =
+                (xuf_inv * left_sum + xlf * right_sum + yuf_inv * top_sum + ylf * bot_sum) << 4;
+            let val = (v00 + v01 + v10 + v11 + (mid_sum << 8) + vmid + 128) / area;
+            *dst = val as u8;
+        }
+        for (dst, col) in dst_row[interior_wd..].iter_mut().zip(&cols[interior_wd..]) {
+            *dst = src_top[col.xup];
         }
     }
     d
@@ -371,22 +411,40 @@ fn unsharp_2d(src: &Gray, hw: usize, fract: f32) -> Gray {
     } else {
         (1.0f64 / 25.0) as f32
     };
-    for i in hw..h - hw {
-        let rows: Vec<&[f32]> = (0..=2 * hw)
-            .map(|k| &f[(i + k - hw) * w + hw..(i + k - hw) * w + w - hw])
-            .collect();
-        let s = &src.data[i * w + hw..i * w + w - hw];
-        let o = &mut d.data[i * w + hw..i * w + w - hw];
-        for j in 0..w - 2 * hw {
-            let mut acc = rows[0][j];
-            for r in &rows[1..] {
-                acc += r[j];
+    let inner_w = w - 2 * hw;
+    if hw == 1 {
+        for i in 1..h - 1 {
+            let r0 = &f[(i - 1) * w + 1..(i - 1) * w + 1 + inner_w];
+            let r1 = &f[i * w + 1..i * w + 1 + inner_w];
+            let r2 = &f[(i + 1) * w + 1..(i + 1) * w + 1 + inner_w];
+            let s = &src.data[i * w + 1..i * w + 1 + inner_w];
+            let o = &mut d.data[i * w + 1..i * w + 1 + inner_w];
+            for j in 0..inner_w {
+                let acc = (r0[j] + r1[j]) + r2[j];
+                let val = norm * acc;
+                let sval = s[j] as i32;
+                let t = sval as f32 + fract * (sval as f32 - val);
+                let ival = ((t as f64) + 0.5) as i32;
+                o[j] = ival.clamp(0, 255) as u8;
             }
-            let val = norm * acc;
-            let sval = s[j] as i32;
-            let t = sval as f32 + fract * (sval as f32 - val);
-            let ival = ((t as f64) + 0.5) as i32;
-            o[j] = ival.clamp(0, 255) as u8;
+        }
+    } else {
+        for i in hw..h - hw {
+            let r0 = &f[(i - 2) * w + hw..(i - 2) * w + hw + inner_w];
+            let r1 = &f[(i - 1) * w + hw..(i - 1) * w + hw + inner_w];
+            let r2 = &f[i * w + hw..i * w + hw + inner_w];
+            let r3 = &f[(i + 1) * w + hw..(i + 1) * w + hw + inner_w];
+            let r4 = &f[(i + 2) * w + hw..(i + 2) * w + hw + inner_w];
+            let s = &src.data[i * w + hw..i * w + hw + inner_w];
+            let o = &mut d.data[i * w + hw..i * w + hw + inner_w];
+            for j in 0..inner_w {
+                let acc = (((r0[j] + r1[j]) + r2[j]) + r3[j]) + r4[j];
+                let val = norm * acc;
+                let sval = s[j] as i32;
+                let t = sval as f32 + fract * (sval as f32 - val);
+                let ival = ((t as f64) + 0.5) as i32;
+                o[j] = ival.clamp(0, 255) as u8;
+            }
         }
     }
     d
@@ -422,4 +480,163 @@ pub fn prepare(
     }
     let input = netinput::prepare_pix_input(&scaled, (target_height, 0, 1), int_mode, rng)?;
     Ok(Prepared { input, scale })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synth_gray(w: usize, h: usize) -> Gray {
+        let mut data = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                data[y * w + x] = ((x * 37 + y * 53 + (x ^ y) * 11) % 256) as u8;
+            }
+        }
+        Gray { w, h, data }
+    }
+
+    fn scale_gray_li_ref(src: &Gray, sx: f32, sy: f32) -> Gray {
+        let (ws, hs) = (src.w as i32, src.h as i32);
+        let wd = ((sx * ws as f32) as f64 + 0.5) as i32;
+        let hd = ((sy * hs as f32) as f64 + 0.5) as i32;
+        let mut d = Gray::new(wd as usize, hd as usize);
+        let scx = 16.0f32 * ws as f32 / wd as f32;
+        let scy = 16.0f32 * hs as f32 / hd as f32;
+        let (wm2, hm2) = (ws - 2, hs - 2);
+        let g = |x: i32, y: i32| src.at(x as usize, y as usize) as i32;
+        for i in 0..hd {
+            let ypm = (scy * i as f32) as i32;
+            let (yp, yf) = (ypm >> 4, ypm & 0x0f);
+            for j in 0..wd {
+                let xpm = (scx * j as f32) as i32;
+                let (xp, xf) = (xpm >> 4, xpm & 0x0f);
+                let v00v = g(xp, yp);
+                let (v01v, v10v, v11v) = if xp > wm2 || yp > hm2 {
+                    if yp > hm2 && xp <= wm2 {
+                        let v10 = g(xp + 1, yp);
+                        (v00v, v10, v10)
+                    } else if xp > wm2 && yp <= hm2 {
+                        let v01 = g(xp, yp + 1);
+                        (v01, v00v, v01)
+                    } else {
+                        (v00v, v00v, v00v)
+                    }
+                } else {
+                    (g(xp, yp + 1), g(xp + 1, yp), g(xp + 1, yp + 1))
+                };
+                let v00 = (16 - xf) * (16 - yf) * v00v;
+                let v10 = xf * (16 - yf) * v10v;
+                let v01 = (16 - xf) * yf * v01v;
+                let v11 = xf * yf * v11v;
+                d.set(
+                    j as usize,
+                    i as usize,
+                    ((v00 + v01 + v10 + v11 + 128) / 256) as u8,
+                );
+            }
+        }
+        d
+    }
+
+    fn scale_area_map_ref(src: &Gray, sx: f32, sy: f32) -> Gray {
+        let (ws, hs) = (src.w as i32, src.h as i32);
+        let wd = ((sx * ws as f32) as f64 + 0.5) as i32;
+        let hd = ((sy * hs as f32) as f64 + 0.5) as i32;
+        let mut d = Gray::new(wd as usize, hd as usize);
+        let scx = 16.0f32 * ws as f32 / wd as f32;
+        let scy = 16.0f32 * hs as f32 / hd as f32;
+        let (wm2, hm2) = (ws - 2, hs - 2);
+        let g = |x: i32, y: i32| src.at(x as usize, y as usize) as i32;
+        for i in 0..hd {
+            let yu = (scy * i as f32) as i32;
+            let yl = (scy as f64 * (i as f64 + 1.0)) as i32;
+            let (yup, yuf, ylp, ylf) = (yu >> 4, yu & 0x0f, yl >> 4, yl & 0x0f);
+            let dely = ylp - yup;
+            for j in 0..wd {
+                let xu = (scx * j as f32) as i32;
+                let xl = (scx as f64 * (j as f64 + 1.0)) as i32;
+                let (xup, xuf, xlp, xlf) = (xu >> 4, xu & 0x0f, xl >> 4, xl & 0x0f);
+                let delx = xlp - xup;
+                if xlp > wm2 || ylp > hm2 {
+                    d.set(j as usize, i as usize, g(xup, yup) as u8);
+                    continue;
+                }
+                let area =
+                    ((16 - xuf) + 16 * (delx - 1) + xlf) * ((16 - yuf) + 16 * (dely - 1) + ylf);
+                let v00 = (16 - xuf) * (16 - yuf) * g(xup, yup);
+                let v10 = xlf * (16 - yuf) * g(xlp, yup);
+                let v01 = (16 - xuf) * ylf * g(xup, yup + dely);
+                let v11 = xlf * ylf * g(xlp, yup + dely);
+                let mut vin = 0;
+                for k in 1..dely {
+                    for m in 1..delx {
+                        vin += 256 * g(xup + m, yup + k);
+                    }
+                }
+                let mut vmid = 0;
+                for k in 1..dely {
+                    vmid += (16 - xuf) * 16 * g(xup, yup + k);
+                }
+                for k in 1..dely {
+                    vmid += xlf * 16 * g(xlp, yup + k);
+                }
+                for m in 1..delx {
+                    vmid += 16 * (16 - yuf) * g(xup + m, yup);
+                }
+                for m in 1..delx {
+                    vmid += 16 * ylf * g(xup + m, yup + dely);
+                }
+                let val = (v00 + v01 + v10 + v11 + vin + vmid + 128) / area;
+                d.set(j as usize, i as usize, val as u8);
+            }
+        }
+        d
+    }
+
+    #[test]
+    fn scale_and_unsharp_match_reference() {
+        let src = synth_gray(113, 67);
+        for &(sx, sy) in &[(0.83f32, 0.83f32), (1.31, 1.31), (1.75, 0.91)] {
+            assert_eq!(scale_gray_li(&src, sx, sy), scale_gray_li_ref(&src, sx, sy));
+        }
+        for &(sx, sy) in &[(0.33f32, 0.33f32), (0.61, 0.47), (0.19, 0.68)] {
+            assert_eq!(
+                scale_area_map(&src, sx, sy),
+                scale_area_map_ref(&src, sx, sy)
+            );
+        }
+        // Check unsharp_2d for both hw=1 and hw=2 on tiny and normal dimensions.
+        for &(w, h) in &[(3usize, 3usize), (5, 5), (31, 19)] {
+            let g = synth_gray(w, h);
+            for &(hw, fract) in &[(1usize, 0.2f32), (2, 0.4)] {
+                let got = unsharp_2d(&g, hw, fract);
+                assert_eq!((got.w, got.h), (w, h));
+                if w > 2 * hw && h > 2 * hw {
+                    let norm = if hw == 1 {
+                        (1.0f64 / 9.0) as f32
+                    } else {
+                        (1.0f64 / 25.0) as f32
+                    };
+                    for i in hw..h - hw {
+                        for j in hw..w - hw {
+                            let mut acc = 0.0f32;
+                            for dy in 0..=2 * hw {
+                                let y = i + dy - hw;
+                                let mut row_sum = 0i32;
+                                for dx in 0..=2 * hw {
+                                    row_sum += g.at(j + dx - hw, y) as i32;
+                                }
+                                acc += row_sum as f32;
+                            }
+                            let sval = g.at(j, i) as i32;
+                            let t = sval as f32 + fract * (sval as f32 - norm * acc);
+                            let expected = (((t as f64) + 0.5) as i32).clamp(0, 255) as u8;
+                            assert_eq!(got.at(j, i), expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

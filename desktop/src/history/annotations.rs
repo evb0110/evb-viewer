@@ -1,0 +1,1019 @@
+//! The canonical annotations of one document and their save frontier: `annotationStore.ts`,
+//! `annotationEntityTable.ts` and `annotationPersistenceIdentityLedger.ts`.
+//!
+//! Each entity has a `revision`, bumped by every accepted change, and a `persisted_revision`, the revision
+//! the working bytes hold. Save freezes a frontier (the revisions and saved entries at that moment);
+//! acknowledging it marks exactly those revisions persisted and binds the PDF object references the writer
+//! reports. A later edit keeps a higher revision and stays dirty. Deleted entities stay as tombstones while
+//! a command can still restore them, so undo after a save recreates the annotation without its retired
+//! object reference.
+//!
+//! Left to M17: kind-specific field normalization (text, quantized geometry, colours), shape stable-key
+//! aliases, foreign records, replies, page-scoped reads and page renumbering.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    TextBox,
+    Note,
+    TextMarkup,
+    PlacedImage,
+    Shape,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    pub id: String,
+    /// The PDF object the working bytes hold it under, `N G R` or the writer's compact form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_ref: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entity {
+    pub kind: Kind,
+    pub identity: Identity,
+    pub page_index: u32,
+    pub revision: i64,
+    pub persisted_revision: i64,
+    pub deleted: bool,
+    #[serde(default)]
+    pub author: Option<String>,
+    /// A shape the writer created without an object reference yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub materialized: bool,
+    /// The kind's own fields, as the TypeScript entity names them.
+    #[serde(flatten)]
+    pub fields: Map<String, Value>,
+}
+
+/// Fields no semantic comparison reads: writer timestamps change in a round trip, and the recovery graph
+/// and selected text are compared on their own.
+const NOT_SEMANTIC: [&str; 5] = [
+    "createdAt",
+    "modifiedAt",
+    "recoveryData",
+    "selectedText",
+    "replies",
+];
+const NOT_AUTHORED: [&str; 4] = ["kind", "pageIndex", "deleted", "author"];
+
+impl Entity {
+    pub fn is_dirty(&self) -> bool {
+        self.revision > self.persisted_revision
+    }
+
+    fn id(&self) -> &str {
+        &self.identity.id
+    }
+
+    fn record(&self) -> Map<String, Value> {
+        match serde_json::to_value(self) {
+            Ok(Value::Object(map)) => map,
+            _ => unreachable!("an entity serializes to an object"),
+        }
+    }
+
+    fn from_record(record: Map<String, Value>) -> Self {
+        serde_json::from_value(Value::Object(record)).expect("a record of an entity")
+    }
+
+    fn canonical(&self) -> BTreeMap<String, Value> {
+        let mut canonical: BTreeMap<String, Value> = self
+            .fields
+            .iter()
+            .filter(|(key, _)| !NOT_SEMANTIC.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        canonical.insert("kind".into(), serde_json::to_value(self.kind).unwrap());
+        canonical.insert("pageIndex".into(), self.page_index.into());
+        canonical.insert("deleted".into(), self.deleted.into());
+        canonical.insert(
+            "author".into(),
+            self.author
+                .as_deref()
+                .map(str::trim)
+                .filter(|author| !author.is_empty())
+                .into(),
+        );
+        canonical
+    }
+
+    pub fn fingerprint(&self) -> String {
+        serde_json::to_string(&self.canonical()).unwrap()
+    }
+
+    fn entry(&self) -> SavedEntry {
+        SavedEntry {
+            kind: self.kind,
+            deleted: self.deleted,
+            fingerprint: self.fingerprint(),
+        }
+    }
+
+    /// The authored fields still at the value `fingerprint` holds.
+    fn unchanged_since(&self, fingerprint: &str) -> BTreeSet<String> {
+        let base: BTreeMap<String, Value> = serde_json::from_str(fingerprint).unwrap_or_default();
+        self.canonical()
+            .into_iter()
+            .filter(|(key, value)| {
+                !NOT_AUTHORED.contains(&key.as_str()) && base.get(key) == Some(value)
+            })
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    fn with_pdf_ref(mut self, pdf_ref: Option<String>) -> Self {
+        self.identity.pdf_ref = pdf_ref;
+        self
+    }
+}
+
+/// What the saved file (or the working bytes) hold of one annotation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedEntry {
+    kind: Kind,
+    deleted: bool,
+    fingerprint: String,
+}
+
+/// One annotation's change: absent before a creation, absent after a removal.
+#[derive(Clone, Debug)]
+struct Change {
+    id: String,
+    before: Option<Entity>,
+    after: Option<Entity>,
+}
+
+/// One history command: the changes one accepted edit made.
+#[derive(Clone, Debug)]
+pub struct AnnotationCommand {
+    changes: Vec<Change>,
+    pub ids: BTreeSet<String>,
+    pub bytes: u64,
+}
+
+/// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
+#[derive(Debug)]
+pub struct Frontier {
+    key: u64,
+    pub token: Option<String>,
+    revisions: Vec<(String, i64)>,
+}
+
+/// An object the writer reported for a saved annotation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Binding {
+    pub annotation_id: String,
+    pub pdf_ref: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    Duplicate(String),
+    NotNew,
+    Unknown(String),
+    Deleted(String),
+    /// The document revision changed, or the frontier was already acknowledged or never issued here.
+    Stale,
+    UnexpectedBinding(String),
+    ConflictingBinding(String),
+    DuplicateParse(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Duplicate(id) => write!(f, "Duplicate AnnotationId {id}"),
+            Self::NotNew => write!(
+                f,
+                "New annotations must start at revision 0 with persistedRevision -1"
+            ),
+            Self::Unknown(id) => write!(f, "Unknown annotation {id}"),
+            Self::Deleted(id) => write!(f, "Annotation {id} is deleted"),
+            Self::Stale => write!(
+                f,
+                "staleRevisionError: document revision changed or annotation save frontier lost its authority"
+            ),
+            Self::UnexpectedBinding(id) => {
+                write!(f, "Unexpected persisted annotation identity {id}")
+            }
+            Self::ConflictingBinding(id) => {
+                write!(f, "Conflicting persisted annotation identity for {id}")
+            }
+            Self::DuplicateParse(id) => write!(f, "Duplicate parsed AnnotationId {id}"),
+        }
+    }
+}
+
+/// What the last acknowledged save wrote for an entity an undo took out of the store.
+#[derive(Clone, Debug)]
+struct PersistenceIdentity {
+    persisted_revision: i64,
+    pdf_ref: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct AnnotationStore {
+    /// Store order: replacing an entity keeps its place, removing and adding it again moves it last.
+    order: Vec<String>,
+    entities: HashMap<String, Entity>,
+    saved: HashMap<String, SavedEntry>,
+    /// What the working bytes hold: a refused publication can put edits there that the saved file lacks.
+    working: HashMap<String, SavedEntry>,
+    frontiers: HashMap<u64, HashMap<String, SavedEntry>>,
+    next_frontier: u64,
+    /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
+    removed: HashMap<String, PersistenceIdentity>,
+    retained: HashMap<String, u32>,
+    read_whole_document: bool,
+    read_revision: Option<String>,
+}
+
+fn rebase_identity(mut identity: Identity, pdf_ref: Option<String>) -> Identity {
+    identity.pdf_ref = pdf_ref;
+    identity
+}
+
+/// The TypeScript estimate of a command's retained bytes. Shared subobjects count once there; here each
+/// side counts in full, so the estimate is an upper bound of the TypeScript one.
+fn estimate(value: &Value, depth: u32) -> u64 {
+    const OBJECT: u64 = 32;
+    const SLOT: u64 = 8;
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 8,
+        Value::String(text) => 16 + text.encode_utf16().count() as u64 * 2,
+        _ if depth >= 12 => OBJECT,
+        Value::Array(items) => {
+            OBJECT
+                + items
+                    .iter()
+                    .map(|item| SLOT + estimate(item, depth + 1))
+                    .sum::<u64>()
+        }
+        Value::Object(map) => {
+            OBJECT
+                + map
+                    .iter()
+                    .map(|(key, item)| {
+                        SLOT + key.encode_utf16().count() as u64 * 2 + estimate(item, depth + 1)
+                    })
+                    .sum::<u64>()
+        }
+    }
+}
+
+fn estimate_changes(changes: &[Change]) -> u64 {
+    let side = |entity: &Option<Entity>| {
+        entity
+            .as_ref()
+            .map_or(Value::Null, |entity| Value::Object(entity.record()))
+    };
+    32 + changes
+        .iter()
+        .map(|change| {
+            let record = serde_json::json!({
+                "id": change.id,
+                "before": side(&change.before),
+                "after": side(&change.after),
+            });
+            estimate(&record, 0)
+        })
+        .sum::<u64>()
+}
+
+/// Undo and Redo replay only the fields the command changed; every other field keeps its live value.
+fn replay_onto(live: Option<&Entity>, change: &Change, undo: bool) -> Option<Entity> {
+    let target = if undo { &change.before } else { &change.after };
+    let (Some(live), Some(_), Some(before), Some(after)) =
+        (live, target, &change.before, &change.after)
+    else {
+        return target.clone();
+    };
+    let mut merged = live.record();
+    let pair = [before.record(), after.record()];
+    let captured = &pair[usize::from(!undo)];
+    let keys: BTreeSet<&String> = pair.iter().flat_map(Map::keys).collect();
+    for key in keys {
+        if pair[0].get(key) == pair[1].get(key) {
+            continue;
+        }
+        match captured.get(key) {
+            Some(value) => {
+                merged.insert(key.clone(), value.clone());
+            }
+            None => {
+                merged.remove(key);
+            }
+        }
+    }
+    Some(Entity::from_record(merged))
+}
+
+/// A re-read reads bytes that hold no unsaved edit: a field still at the working baseline takes the
+/// parse, a field changed since keeps the edit.
+fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) -> Entity {
+    let Some(base) = base.filter(|base| base.kind == current.kind && parsed.kind == current.kind)
+    else {
+        return current.clone();
+    };
+    let mut unchanged = current.unchanged_since(&base.fingerprint);
+    if current.kind == Kind::TextBox {
+        if !unchanged.contains("rect") || !unchanged.contains("rotation") {
+            unchanged.remove("rect");
+            unchanged.remove("rotation");
+        }
+        unchanged.extend(["frame".to_owned(), "readOnly".to_owned()]);
+    }
+    if current.kind == Kind::TextMarkup
+        && unchanged.contains("quadPoints")
+        && parsed
+            .fields
+            .get("selectedText")
+            .is_some_and(|text| text.as_str().is_some_and(|text| !text.is_empty()))
+    {
+        unchanged.insert("selectedText".into());
+    }
+    unchanged.extend(["replies".to_owned(), "recoveryData".to_owned()]);
+    let mut merged = current.record();
+    let read = parsed.record();
+    for key in unchanged {
+        match read.get(&key) {
+            Some(value) => {
+                merged.insert(key, value.clone());
+            }
+            None => {
+                merged.remove(&key);
+            }
+        }
+    }
+    Entity::from_record(merged)
+}
+
+fn differs(entity: Option<&Entity>, saved: Option<&SavedEntry>) -> bool {
+    let current = entity.filter(|entity| !entity.deleted);
+    let held = saved.filter(|saved| !saved.deleted);
+    match (current, held) {
+        (None, None) => false,
+        (Some(entity), Some(saved)) => {
+            entity.kind != saved.kind || entity.fingerprint() != saved.fingerprint
+        }
+        _ => true,
+    }
+}
+
+impl AnnotationStore {
+    /// Every entity in store order, tombstones included.
+    pub fn list(&self) -> impl Iterator<Item = &Entity> {
+        self.order.iter().map(|id| &self.entities[id])
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Entity> {
+        self.entities.get(id)
+    }
+
+    /// The entities whose revision the working bytes do not hold.
+    pub fn dirty_entities(&self) -> Vec<&Entity> {
+        self.list().filter(|entity| entity.is_dirty()).collect()
+    }
+
+    /// Whether the live annotations differ from what the saved file holds; tombstones hold nothing.
+    pub fn has_changes_since_saved_baseline(&self) -> bool {
+        self.entities
+            .iter()
+            .any(|(id, entity)| differs(Some(entity), self.saved.get(id)))
+            || self
+                .saved
+                .iter()
+                .any(|(id, saved)| !self.entities.contains_key(id) && differs(None, Some(saved)))
+    }
+
+    fn set(&mut self, entity: Entity) {
+        let id = entity.identity.id.clone();
+        if self.entities.insert(id.clone(), entity).is_none() {
+            self.order.push(id);
+        }
+    }
+
+    fn remove(&mut self, id: &str) -> bool {
+        if self.entities.remove(id).is_some() {
+            self.order.retain(|other| other != id);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn set_saved(&mut self, id: &str, entry: Option<SavedEntry>) {
+        match entry {
+            Some(entry) => self.saved.insert(id.to_owned(), entry),
+            None => self.saved.remove(id),
+        };
+    }
+
+    fn replace(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            match change.after {
+                Some(after) => self.set(after),
+                None => {
+                    self.remove(&change.id);
+                }
+            }
+        }
+    }
+
+    fn tombstones(&self) -> Vec<String> {
+        self.list()
+            .filter(|entity| entity.deleted)
+            .map(|entity| entity.id().to_owned())
+            .collect()
+    }
+
+    /// Takes an entity from outside history, such as a recovered draft.
+    pub fn import(&mut self, entity: Entity, preserve_saved_baseline: bool) {
+        let update_saved = entity.persisted_revision >= 0 && !preserve_saved_baseline;
+        let was_clean = update_saved && !self.has_changes_since_saved_baseline();
+        if self
+            .get(entity.id())
+            .is_some_and(|current| current.revision > entity.revision)
+        {
+            return;
+        }
+        let entry = entity.entry();
+        let id = entity.id().to_owned();
+        self.set(entity);
+        if update_saved {
+            self.working.insert(id.clone(), entry.clone());
+            if was_clean {
+                self.set_saved(&id, Some(entry));
+                self.adopt_current_as_saved();
+            }
+        }
+    }
+
+    /// While nothing differs from the saved file, makes it hold every tombstone and forget what the store
+    /// no longer holds.
+    fn adopt_current_as_saved(&mut self) {
+        if self.has_changes_since_saved_baseline() {
+            return;
+        }
+        for id in self.tombstones() {
+            let entry = self.entities[&id].entry();
+            self.set_saved(&id, Some(entry));
+        }
+        self.saved.retain(|id, _| self.entities.contains_key(id));
+    }
+
+    pub fn create(&mut self, entity: Entity) -> Result<AnnotationCommand, Error> {
+        if self.entities.contains_key(entity.id()) {
+            return Err(Error::Duplicate(entity.id().to_owned()));
+        }
+        if entity.revision != 0 || entity.persisted_revision != -1 {
+            return Err(Error::NotNew);
+        }
+        Ok(self.commit(vec![Change {
+            id: entity.id().to_owned(),
+            before: None,
+            after: Some(entity),
+        }]))
+    }
+
+    /// Changes the kind's fields; identity and page are not fields.
+    pub fn update(
+        &mut self,
+        id: &str,
+        patch: Map<String, Value>,
+        now: i64,
+    ) -> Result<AnnotationCommand, Error> {
+        self.change(id, now, |entity| entity.fields.extend(patch))
+    }
+
+    pub fn delete(&mut self, id: &str, now: i64) -> Result<AnnotationCommand, Error> {
+        self.change(id, now, |entity| entity.deleted = true)
+    }
+
+    fn change(
+        &mut self,
+        id: &str,
+        now: i64,
+        edit: impl FnOnce(&mut Entity),
+    ) -> Result<AnnotationCommand, Error> {
+        let before = self
+            .entities
+            .get(id)
+            .ok_or_else(|| Error::Unknown(id.to_owned()))?;
+        if before.deleted {
+            return Err(Error::Deleted(id.to_owned()));
+        }
+        let mut after = before.clone();
+        edit(&mut after);
+        after.revision = before.revision + 1;
+        after.fields.insert("modifiedAt".into(), now.into());
+        Ok(self.commit(vec![Change {
+            id: id.to_owned(),
+            before: Some(before.clone()),
+            after: Some(after),
+        }]))
+    }
+
+    fn commit(&mut self, changes: Vec<Change>) -> AnnotationCommand {
+        let applied = changes
+            .iter()
+            .map(|change| Change {
+                id: change.id.clone(),
+                before: self.entities.get(&change.id).cloned(),
+                after: change.after.clone(),
+            })
+            .collect();
+        self.apply(applied, false);
+        let ids: BTreeSet<String> = changes.iter().map(|change| change.id.clone()).collect();
+        self.retain(&ids);
+        AnnotationCommand {
+            bytes: estimate_changes(&changes),
+            changes,
+            ids,
+        }
+    }
+
+    /// Replays a command's intent onto the live entities.
+    pub fn replay(&mut self, command: &AnnotationCommand, undo: bool) {
+        let ordered: Vec<&Change> = if undo {
+            command.changes.iter().rev().collect()
+        } else {
+            command.changes.iter().collect()
+        };
+        let changes = ordered
+            .into_iter()
+            .map(|change| {
+                let live = self.entities.get(&change.id);
+                Change {
+                    id: change.id.clone(),
+                    before: live.cloned(),
+                    after: replay_onto(live, change, undo),
+                }
+            })
+            .collect();
+        self.apply(changes, true);
+    }
+
+    fn apply(&mut self, changes: Vec<Change>, replay: bool) {
+        let changes = if replay {
+            self.rebase_replay(changes)
+        } else {
+            changes
+        };
+        let applied = changes
+            .into_iter()
+            .map(|change| {
+                let Some(after) = change.after else {
+                    return change;
+                };
+                let revision = if replay {
+                    change
+                        .before
+                        .as_ref()
+                        .map_or(-1, |before| before.revision)
+                        .max(after.revision)
+                        .max(after.persisted_revision)
+                        + 1
+                } else {
+                    after.revision
+                };
+                let matches_saved = (after.persisted_revision >= 0
+                    || (after.deleted && after.identity.pdf_ref.is_none()))
+                    && self
+                        .saved
+                        .get(&change.id)
+                        .is_some_and(|saved| saved.fingerprint == after.fingerprint());
+                let mut next = Entity {
+                    revision,
+                    persisted_revision: if matches_saved {
+                        revision
+                    } else {
+                        after.persisted_revision
+                    },
+                    ..after
+                };
+                if !self.entities.contains_key(&change.id) && self.read_whole_document {
+                    next.identity.pdf_ref = None;
+                    next.persisted_revision = -1;
+                }
+                Change {
+                    after: Some(next),
+                    ..change
+                }
+            })
+            .collect();
+        self.replace(applied);
+    }
+
+    /// Puts the persistence identity of record on each replayed snapshot: history holds clones taken
+    /// before a save acknowledged them, and must not bring back their persistence state.
+    fn rebase_replay(&mut self, changes: Vec<Change>) -> Vec<Change> {
+        changes
+            .into_iter()
+            .map(|change| {
+                let live = self.entities.get(&change.id).cloned();
+                let after = self.rebase(change.after, live.as_ref());
+                match &after {
+                    Some(_) => {
+                        self.removed.remove(&change.id);
+                    }
+                    None => {
+                        if let Some(persisted) = self.identity_of(&change.id, live.as_ref())
+                            && (persisted.persisted_revision >= 0 || persisted.pdf_ref.is_some())
+                        {
+                            self.removed.insert(change.id.clone(), persisted);
+                        }
+                    }
+                }
+                Change { after, ..change }
+            })
+            .collect()
+    }
+
+    fn rebase(&self, snapshot: Option<Entity>, live: Option<&Entity>) -> Option<Entity> {
+        let Some(snapshot) = snapshot else {
+            // Undo of a creation a save materialized: a persisted deletion, so the next save removes it.
+            return live
+                .filter(|live| {
+                    !live.deleted
+                        && (live.persisted_revision >= 0 || live.identity.pdf_ref.is_some())
+                })
+                .map(|live| Entity {
+                    deleted: true,
+                    ..live.clone()
+                });
+        };
+        let Some(persisted) = self.identity_of(snapshot.id(), live) else {
+            return Some(snapshot);
+        };
+        // Undoing a saved delete restores a live transient: the retired revision never makes it clean.
+        let restored_after_saved_delete = live.is_some_and(|live| {
+            live.deleted
+                && !snapshot.deleted
+                && live.persisted_revision >= 0
+                && live.identity.pdf_ref.is_none()
+        });
+        Some(Entity {
+            persisted_revision: if restored_after_saved_delete {
+                -1
+            } else {
+                persisted.persisted_revision
+            },
+            identity: rebase_identity(snapshot.identity.clone(), persisted.pdf_ref),
+            ..snapshot
+        })
+    }
+
+    fn identity_of(&self, id: &str, live: Option<&Entity>) -> Option<PersistenceIdentity> {
+        match live {
+            Some(live) => Some(PersistenceIdentity {
+                persisted_revision: live.persisted_revision,
+                pdf_ref: live.identity.pdf_ref.clone(),
+            }),
+            None => self.removed.get(id).cloned(),
+        }
+    }
+
+    fn retain(&mut self, ids: &BTreeSet<String>) {
+        for id in ids {
+            *self.retained.entry(id.clone()).or_default() += 1;
+        }
+    }
+
+    /// A command left history: its targets are released, and a saved deletion nothing can restore goes.
+    pub fn release(&mut self, ids: &BTreeSet<String>) {
+        for id in ids {
+            if let Some(count) = self.retained.get_mut(id) {
+                *count -= 1;
+                if *count == 0 {
+                    self.retained.remove(id);
+                }
+            }
+        }
+        self.prune_unretained_saved_deletions();
+    }
+
+    fn prune_unretained_saved_deletions(&mut self) {
+        for id in self.tombstones() {
+            if self.entities[&id].is_dirty() || self.retained.contains_key(&id) {
+                continue;
+            }
+            self.remove(&id);
+            self.saved.remove(&id);
+            self.working.remove(&id);
+            self.removed.remove(&id);
+        }
+    }
+
+    /// Freezes what this Save writes, against the byte revision `token` names.
+    pub fn begin_save(&mut self, token: Option<String>) -> Frontier {
+        let entities: Vec<&Entity> = self.list().collect();
+        let frontier = Frontier {
+            key: self.next_frontier,
+            token,
+            revisions: entities
+                .iter()
+                .map(|entity| (entity.id().to_owned(), entity.revision))
+                .collect(),
+        };
+        let saved = entities
+            .iter()
+            .map(|entity| (entity.id().to_owned(), entity.entry()))
+            .collect();
+        self.frontiers.insert(self.next_frontier, saved);
+        self.next_frontier += 1;
+        frontier
+    }
+
+    /// Marks exactly the frontier's revisions persisted and binds the reported objects. With
+    /// `preserve_saved_baseline` only the working bytes hold them: a refused publication after the
+    /// working commit (S2a), so the document stays changed until a Save or Save As publishes it.
+    pub fn mark_persisted(
+        &mut self,
+        frontier: &Frontier,
+        bindings: &[Binding],
+        token: Option<&str>,
+        preserve_saved_baseline: bool,
+    ) -> Result<(), Error> {
+        if !self.frontiers.contains_key(&frontier.key) || frontier.token.as_deref() != token {
+            return Err(Error::Stale);
+        }
+        let mut alias: HashMap<&str, Option<&str>> = HashMap::new();
+        for (id, _) in &frontier.revisions {
+            if self.entities.contains_key(id) {
+                let existing = alias.get(id.as_str()).copied();
+                alias.insert(
+                    id,
+                    match existing {
+                        Some(other) if other != Some(id.as_str()) => None,
+                        _ => Some(id),
+                    },
+                );
+            }
+        }
+        let mut bound: HashMap<String, String> = HashMap::new();
+        let mut refs = BTreeSet::new();
+        for binding in bindings {
+            let external = binding.annotation_id.trim();
+            let Some(Some(id)) = alias.get(external).copied() else {
+                return Err(Error::UnexpectedBinding(binding.annotation_id.clone()));
+            };
+            let pdf_ref = binding.pdf_ref.trim();
+            if pdf_ref.is_empty() || bound.contains_key(id) || !refs.insert(pdf_ref.to_owned()) {
+                return Err(Error::ConflictingBinding(external.to_owned()));
+            }
+            bound.insert(id.to_owned(), pdf_ref.to_owned());
+        }
+        let saved = self.frontiers.remove(&frontier.key).unwrap();
+        let mut updates = Vec::new();
+        for (id, revision) in &frontier.revisions {
+            let Some(entity) = self.entities.get(id) else {
+                continue;
+            };
+            let pdf_ref = if saved.get(id).is_some_and(|entry| entry.deleted) {
+                None
+            } else {
+                bound
+                    .get(id)
+                    .cloned()
+                    .or_else(|| entity.identity.pdf_ref.clone())
+            };
+            let after = Entity {
+                persisted_revision: *revision,
+                ..entity.clone().with_pdf_ref(pdf_ref)
+            };
+            updates.push(Change {
+                id: id.clone(),
+                before: Some(entity.clone()),
+                after: Some(after),
+            });
+        }
+        self.replace(updates);
+        for (id, entry) in &saved {
+            self.working.insert(id.clone(), entry.clone());
+        }
+        if !preserve_saved_baseline {
+            for (id, entry) in saved {
+                self.set_saved(&id, Some(entry));
+            }
+        }
+        for (id, _) in &frontier.revisions {
+            self.removed.remove(id);
+        }
+        self.prune_unretained_saved_deletions();
+        Ok(())
+    }
+
+    /// Applies one read of the whole document as one transaction. Parsed entities are the saved baseline
+    /// (with `preserve_saved_baseline`, only the working bytes'). A dirty entity or tombstone takes the
+    /// parsed object reference and merges field by field. Returns the ids the read removed, whose
+    /// commands the caller forgets.
+    pub fn replace_from_document(
+        &mut self,
+        parsed: Vec<Entity>,
+        preserve_saved_baseline: bool,
+        read_revision: Option<String>,
+    ) -> Result<BTreeSet<String>, Error> {
+        let scoped: Vec<String> = self.order.clone();
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut fingerprint_buckets: Option<HashMap<String, BTreeSet<String>>> = None;
+        let mut parsed_by_id: Vec<(String, Entity)> = Vec::new();
+        for mut entity in parsed {
+            let mut id = entity.id().to_owned();
+            if !self.entities.contains_key(&id) {
+                let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {
+                    let pdf_ref = pdf_ref.trim();
+                    (!pdf_ref.is_empty())
+                        .then(|| {
+                            self.list().find(|current| {
+                                !current.deleted
+                                    && !used.contains(current.id())
+                                    && current.identity.pdf_ref.as_deref() == Some(pdf_ref)
+                            })
+                        })
+                        .flatten()
+                        .map(|current| current.id().to_owned())
+                });
+                let matched = by_reference.or_else(|| {
+                    let buckets = fingerprint_buckets.get_or_insert_with(|| {
+                        let mut buckets: HashMap<String, BTreeSet<String>> = HashMap::new();
+                        for id in &scoped {
+                            let current = &self.entities[id];
+                            if current.deleted
+                                || used.contains(id)
+                                || !(current.persisted_revision >= 0 || current.kind == Kind::Shape)
+                            {
+                                continue;
+                            }
+                            buckets
+                                .entry(current.fingerprint())
+                                .or_default()
+                                .insert(id.clone());
+                        }
+                        buckets
+                    });
+                    buckets
+                        .get(&entity.fingerprint())
+                        .filter(|bucket| bucket.len() == 1)
+                        .and_then(|bucket| bucket.first().cloned())
+                });
+                if let Some(matched) = matched {
+                    id = matched;
+                    entity.identity.id = id.clone();
+                }
+            }
+            if parsed_by_id.iter().any(|(other, _)| *other == id) {
+                return Err(Error::DuplicateParse(id));
+            }
+            used.insert(id.clone());
+            if let Some(buckets) = &mut fingerprint_buckets {
+                for bucket in buckets.values_mut() {
+                    bucket.remove(&id);
+                }
+            }
+            parsed_by_id.push((id, entity));
+        }
+        let parsed_of = |id: &str| {
+            parsed_by_id
+                .iter()
+                .find(|(other, _)| other == id)
+                .map(|(_, entity)| entity)
+        };
+
+        let mut next: Vec<Entity> = Vec::new();
+        let mut next_saved: Vec<(String, Option<SavedEntry>)> = self
+            .saved
+            .keys()
+            .filter(|id| !self.entities.contains_key(*id))
+            .map(|id| (id.clone(), None))
+            .collect();
+        let mut forgotten = BTreeSet::new();
+        for id in &scoped {
+            let current = &self.entities[id];
+            let parsed = parsed_of(id);
+            let saved = self.saved.get(id).cloned();
+            if preserve_saved_baseline {
+                let reconciled = match parsed {
+                    None => current.clone(),
+                    Some(parsed) if !current.deleted && !current.is_dirty() => Entity {
+                        revision: current.revision,
+                        ..parsed.clone()
+                    },
+                    Some(parsed) => merge_reread(current, parsed, self.working.get(id)),
+                };
+                let represented =
+                    parsed.is_some_and(|parsed| parsed.fingerprint() == reconciled.fingerprint());
+                let keeps_saved_delete = parsed.is_none()
+                    && current.deleted
+                    && saved.as_ref().is_some_and(|saved| saved.deleted);
+                next.push(Entity {
+                    identity: rebase_identity(
+                        current.identity.clone(),
+                        parsed.and_then(|parsed| parsed.identity.pdf_ref.clone()),
+                    ),
+                    persisted_revision: if represented || keeps_saved_delete {
+                        current.revision
+                    } else {
+                        -1
+                    },
+                    ..reconciled
+                });
+                next_saved.push((id.clone(), saved));
+                continue;
+            }
+            let Some(parsed) = parsed else {
+                // A committed deletion is absent from the parse by design; its command target stays.
+                if current.deleted
+                    && current.persisted_revision >= 0
+                    && !current.is_dirty()
+                    && self.retained.contains_key(id)
+                {
+                    next_saved.push((id.clone(), Some(current.entry())));
+                    next.push(current.clone());
+                    continue;
+                }
+                let materialized_local_shape_tombstone = current.kind == Kind::Shape
+                    && current.deleted
+                    && current.identity.pdf_ref.is_none()
+                    && current.materialized;
+                if current.is_dirty() && !materialized_local_shape_tombstone {
+                    next.push(current.clone());
+                    next_saved.push((id.clone(), saved));
+                } else {
+                    forgotten.insert(id.clone());
+                    next_saved.push((id.clone(), None));
+                }
+                continue;
+            };
+            let parsed_entry = parsed.entry();
+            if current.is_dirty() {
+                let merged = merge_reread(current, parsed, self.working.get(id));
+                next.push(merged.with_pdf_ref(parsed.identity.pdf_ref.clone()));
+            } else {
+                next.push(Entity {
+                    identity: Identity {
+                        id: id.clone(),
+                        ..parsed.identity.clone()
+                    },
+                    revision: current.revision,
+                    persisted_revision: current.revision,
+                    ..parsed.clone()
+                });
+            }
+            next_saved.push((id.clone(), Some(parsed_entry)));
+        }
+        for (id, parsed) in &parsed_by_id {
+            if self.entities.contains_key(id) {
+                continue;
+            }
+            if preserve_saved_baseline && self.retained.contains_key(id) {
+                // A creation undone out of the store stays absent even if an older checkpoint holds it.
+                next.push(Entity {
+                    deleted: true,
+                    revision: 1,
+                    persisted_revision: 0,
+                    ..parsed.clone()
+                });
+                next_saved.push((id.clone(), self.saved.get(id).cloned()));
+                continue;
+            }
+            let inserted = Entity {
+                revision: 0,
+                persisted_revision: 0,
+                deleted: false,
+                ..parsed.clone()
+            };
+            next_saved.push((id.clone(), Some(inserted.entry())));
+            next.push(inserted);
+        }
+
+        for id in &forgotten {
+            self.remove(id);
+            self.removed.remove(id);
+        }
+        for entity in next {
+            self.set(entity);
+        }
+        for (id, entry) in next_saved {
+            self.set_saved(&id, entry);
+        }
+        self.working = parsed_by_id
+            .iter()
+            .map(|(id, entity)| (id.clone(), entity.entry()))
+            .collect();
+        if preserve_saved_baseline {
+            self.removed.clear();
+        }
+        self.read_whole_document = true;
+        self.read_revision = read_revision;
+        Ok(forgotten)
+    }
+}
