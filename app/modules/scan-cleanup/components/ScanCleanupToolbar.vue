@@ -327,7 +327,7 @@ const detectionCancelLabel = computed(() =>
         minmax(min-content, 1fr);
     gap: var(--app-space-7xl);
     overflow: hidden;
-    padding: var(--app-space-3xl) var(--app-space-7xl);
+    padding: var(--app-toolbar-padding-block) var(--app-space-7xl);
 }
 
 .scan-cleanup-toolbar-zone,
