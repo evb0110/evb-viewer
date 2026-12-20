@@ -274,6 +274,15 @@ impl Field {
         }
     }
 
+    /// Empties a single-line field, such as a query, keeping its kind and focus.
+    pub fn clear_text(&mut self, cx: &mut Context<Self>) {
+        if self.text.is_empty() || self.mode == Mode::Pending {
+            return;
+        }
+        *self = Self::new(self.focus_handle.clone(), self.mode, self.width);
+        cx.notify();
+    }
+
     /// Discard the transaction, including composition and both undo stacks.
     /// A submitted draft belongs to the worker until its reply arrives.
     pub fn clear(&mut self, cx: &mut Context<Self>) -> bool {

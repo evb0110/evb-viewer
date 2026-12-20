@@ -16,6 +16,9 @@ use crate::{
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
 
+#[path = "document_ocr.rs"]
+mod ocr;
+
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
@@ -41,6 +44,8 @@ pub struct SharedDocument {
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: bool,
+    /// The document's OCR settings and run (M20).
+    pub ocr: crate::ocr::session::Session,
 }
 
 #[derive(Default)]
@@ -77,6 +82,7 @@ impl SharedDocument {
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: false,
+            ocr: Default::default(),
         }
     }
 
@@ -195,7 +201,11 @@ impl SharedDocument {
     /// discarded the changes, so no later start offers them again.
     pub fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.views = self.views.saturating_sub(1);
-        if self.views > 0 || self.saving {
+        if self.views == 0 {
+            self.ocr.cancel();
+        }
+        // An OCR result being committed settles like a Save: its directory stays for the next start.
+        if self.views > 0 || self.saving || self.ocr.applying() {
             return;
         }
         if !discarded && (self.dirty() || !self.notes.is_empty()) {
@@ -218,6 +228,11 @@ impl SharedDocument {
     pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
+        // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
+        if self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes()) {
+            self.working = edits.working().map(std::sync::Arc::new);
+            self.generation += 1;
+        }
         self.edits = Some(edits);
         self.persist_drafts(cx);
         cx.notify();
@@ -307,6 +322,12 @@ impl SharedDocument {
     ) -> Option<Result<SaveTicket, Error>> {
         if self.saving {
             return None;
+        }
+        if self.ocr.applying() {
+            return Some(Err(Error::new(
+                "busy",
+                "OCR is applying its result. Save again in a moment.",
+            )));
         }
         let ticket = self.edits.as_mut()?.begin_save(save_as, revision, pages);
         self.saving = ticket.is_ok();

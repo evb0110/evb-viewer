@@ -208,13 +208,6 @@ impl Pages {
             Self::Ranges(ranges) => ranges.iter().map(|(a, b)| b - a + 1).sum(),
         }
     }
-
-    pub fn first(&self) -> u32 {
-        match self {
-            Self::All { .. } => 1,
-            Self::Ranges(ranges) => ranges.first().map_or(0, |range| range.0),
-        }
-    }
 }
 
 fn parse_part(part: &str) -> Option<(u64, u64)> {

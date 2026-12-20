@@ -105,6 +105,19 @@ impl Config {
     }
 }
 
+/// The process's supervisor, shared by every window: created, and its
+/// predecessors' scratch swept, on first use.
+pub fn app() -> io::Result<Supervisor> {
+    static APP: std::sync::OnceLock<Supervisor> = std::sync::OnceLock::new();
+    if let Some(supervisor) = APP.get() {
+        return Ok(supervisor.clone());
+    }
+    let created = Supervisor::new(Config::for_app()?);
+    let supervisor = APP.get_or_init(|| created).clone();
+    supervisor.sweep();
+    Ok(supervisor)
+}
+
 /// Engines that may run at once: half the logical cores, at least one, as
 /// BASE `resolveMainJobBrokerCapacity` bounds native processes by cores.
 pub fn native_process_capacity() -> usize {

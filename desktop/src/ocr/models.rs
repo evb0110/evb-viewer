@@ -213,10 +213,6 @@ impl Models {
         }
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.shared.dir
-    }
-
     /// Where the engine reads `code`'s model.
     pub fn path(&self, code: &str) -> PathBuf {
         self.shared.dir.join(format!("{code}.traineddata"))
@@ -395,6 +391,11 @@ pub fn valid_traineddata(path: &Path) -> bool {
     readable > 0
 }
 
+/// A file's SHA-256 in hex; `None` when it cannot be read or `cancel` stops it.
+pub fn hash(path: &Path, cancel: &dyn Fn() -> bool) -> Option<String> {
+    hash_file(path, cancel).ok().flatten()
+}
+
 fn hash_file(path: &Path, cancel: &dyn Fn() -> bool) -> io::Result<Option<String>> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -457,7 +458,7 @@ impl Shared {
         if before.is_some() && self.lock().verified.get(&path) == before.as_ref() {
             return Ok(true);
         }
-        let digest = hash_file(&path, &|| cancel.is_cancelled()).ok().flatten();
+        let digest = hash(&path, &|| cancel.is_cancelled());
         let after = identity(&path);
         match (digest, before, after) {
             (Some(digest), Some(before), Some(after))

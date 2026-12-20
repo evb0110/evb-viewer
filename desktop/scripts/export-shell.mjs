@@ -109,9 +109,9 @@ const shortCode = (code) => {
         return null;
     }
 };
-const languageRows = ocr.AVAILABLE_OCR_LANGUAGES.map(({ code, script, direction }) => {
+const languageRows = ocr.AVAILABLE_OCR_LANGUAGES.map(({ code, script }) => {
     const short = shortCode(code);
-    return `Language { code: ${JSON.stringify(code)}, script: ${JSON.stringify(script)}, rtl: ${direction === 'rtl'}, name_key: ${JSON.stringify(OCR_LANGUAGE_NAME_KEYS[code])}, english: ${JSON.stringify(OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES[code])}, short: ${short ? `Some(${JSON.stringify(short)})` : 'None'} },`;
+    return `Language { code: ${JSON.stringify(code)}, script: ${JSON.stringify(script)}, name_key: ${JSON.stringify(OCR_LANGUAGE_NAME_KEYS[code])}, english: ${JSON.stringify(OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES[code])}, short: ${short ? `Some(${JSON.stringify(short)})` : 'None'} },`;
 });
 const modelRows = ocr.OCR_MODEL_CODES.map(
     (code) =>

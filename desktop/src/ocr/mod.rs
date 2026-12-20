@@ -3,4 +3,8 @@
 //! models, language order or decoding settings.
 pub mod chooser;
 pub mod models;
+#[cfg(test)]
+mod process_tests;
 pub mod registry;
+pub mod run;
+pub mod session;
