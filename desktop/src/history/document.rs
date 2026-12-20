@@ -186,6 +186,16 @@ impl DocumentHistory {
         Ok(())
     }
 
+    pub fn batch(
+        &mut self,
+        edits: Vec<(String, Map<String, Value>, bool)>,
+        now: i64,
+    ) -> Result<(), Error> {
+        let command = self.annotations.batch(edits, now)?;
+        self.record(command);
+        Ok(())
+    }
+
     pub fn delete(&mut self, id: &str, now: i64) -> Result<(), Error> {
         let command = self.annotations.delete(id, now)?;
         self.record(command);

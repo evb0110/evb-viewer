@@ -207,6 +207,10 @@ pub(super) struct Tab {
     opened_ok: bool,
     settle_running: bool,
     page_seen: usize,
+    /// The reading position the settle debounce last saw (page, scroll, zoom) and when it last
+    /// changed: `watchDebounced` over the viewport, the navigation and the current page.
+    settle_mark: Option<(usize, i64, i64, u64)>,
+    settle_from: Option<Instant>,
 }
 
 impl Viewer {
@@ -730,15 +734,39 @@ impl Viewer {
             self.tab.page_seen = self.page;
             self.last_input = Instant::now();
         }
+        let mark = (
+            self.page,
+            self.scroll.left.round() as i64,
+            self.scroll.top.round() as i64,
+            self.scale(self.viewport).to_bits(),
+        );
+        if self.tab.settle_mark != Some(mark) {
+            self.tab.settle_mark = Some(mark);
+            self.tab.settle_from = Some(Instant::now());
+        }
         if self.tab.settle_running {
             return;
         }
         self.tab.settle_running = true;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(navigation::SETTLE).await;
+                // Wake when a second has passed since the position last moved, not on whole seconds.
+                let remaining = this
+                    .update(cx, |viewer, _| {
+                        viewer.tab.settle_from.map_or(navigation::SETTLE, |from| {
+                            navigation::SETTLE.saturating_sub(from.elapsed())
+                        })
+                    })
+                    .unwrap_or_default();
+                cx.background_executor()
+                    .timer(remaining.max(std::time::Duration::from_millis(10)))
+                    .await;
                 let done = this.update(cx, |viewer, cx| {
-                    if viewer.last_input.elapsed() < navigation::SETTLE {
+                    if viewer
+                        .tab
+                        .settle_from
+                        .is_some_and(|from| from.elapsed() < navigation::SETTLE)
+                    {
                         return false;
                     }
                     viewer.tab.settle_running = false;

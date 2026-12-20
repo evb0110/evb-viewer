@@ -517,12 +517,116 @@ impl PilotEdit {
             return Err(Error::new("markup", "Unknown text markup"));
         }
         let (_, lines) = geometry::markers(page, quads)?;
+        if subtype == "Highlight" {
+            return self.highlight(page_index, lines, color, opacity);
+        }
         self.create(
             Kind::TextMarkup,
             page_index,
             json!({ "subtype": subtype, "quadPoints": lines, "contents": "",
                 "color": color, "opacity": opacity }),
         )
+    }
+
+    /// A new highlight joins the live highlights of the same page and colour its rectangles overlap,
+    /// directly or through one another (`buildHighlightSelectionPlan`): the preferred one takes the
+    /// union, which never overlaps itself so its alpha applies once, and the rest are deleted, all as
+    /// one undoable command.
+    fn highlight(
+        &mut self,
+        page_index: u32,
+        lines: Vec<geometry::Rect>,
+        color: &str,
+        opacity: f64,
+    ) -> Result<String, Error> {
+        let same_color = |value: Option<&Value>| {
+            value
+                .and_then(Value::as_str)
+                .is_some_and(|other| other.eq_ignore_ascii_case(color))
+        };
+        let candidates: Vec<(&Entity, Vec<geometry::Rect>)> = self
+            .live()
+            .filter(|entity| {
+                entity.kind == Kind::TextMarkup
+                    && entity.page_index == page_index
+                    && entity.fields.get("subtype").and_then(Value::as_str) == Some("Highlight")
+                    && same_color(entity.fields.get("color"))
+            })
+            .filter_map(|entity| {
+                let rects: Vec<geometry::Rect> =
+                    serde_json::from_value(entity.fields.get("quadPoints")?.clone()).ok()?;
+                Some((entity, rects))
+            })
+            .collect();
+        let mut joined = vec![false; candidates.len()];
+        let mut frontier = lines.clone();
+        while let Some(rect) = frontier.pop() {
+            for (index, (_, rects)) in candidates.iter().enumerate() {
+                if !joined[index] && rects.iter().any(|other| geometry::overlaps(&rect, other)) {
+                    joined[index] = true;
+                    frontier.extend(rects.iter().copied());
+                }
+            }
+        }
+        let mut connected: Vec<&Entity> = candidates
+            .iter()
+            .zip(&joined)
+            .filter(|(_, joined)| **joined)
+            .map(|((entity, _), _)| *entity)
+            .collect();
+        let union = geometry::union(
+            candidates
+                .iter()
+                .zip(&joined)
+                .filter(|(_, joined)| **joined)
+                .flat_map(|((_, rects), _)| rects.iter().copied())
+                .chain(lines),
+        );
+        if connected.is_empty() {
+            return self.create(
+                Kind::TextMarkup,
+                page_index,
+                json!({ "subtype": "Highlight", "quadPoints": union, "contents": "",
+                    "color": color, "opacity": opacity }),
+            );
+        }
+        // `preferredHighlightIdentity`: a saved one first, then the oldest, then by identity.
+        connected.sort_by(|a, b| {
+            let persisted = |e: &Entity| e.identity.pdf_ref.is_some() || e.persisted_revision >= 0;
+            let created = |e: &Entity| e.fields.get("createdAt").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            persisted(b)
+                .cmp(&persisted(a))
+                .then(created(a).cmp(&created(b)))
+                .then(a.identity.id.cmp(&b.identity.id))
+        });
+        let contents = connected
+            .iter()
+            .find_map(|entity| {
+                entity
+                    .fields
+                    .get("contents")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+            })
+            .unwrap_or("")
+            .to_owned();
+        let canonical = connected[0].identity.id.clone();
+        let mut patch = serde_json::Map::new();
+        patch.insert("color".into(), color.into());
+        patch.insert("opacity".into(), opacity.into());
+        patch.insert("contents".into(), contents.into());
+        patch.insert("quadPoints".into(), json!(union));
+        let mut edits = vec![(canonical.clone(), patch, false)];
+        edits.extend(
+            connected[1..]
+                .iter()
+                .map(|entity| (entity.identity.id.clone(), serde_json::Map::new(), true)),
+        );
+        self.history
+            .batch(edits, now())
+            .map_err(|error| Error::new("history", error))?;
+        self.generation += 1;
+        Ok(canonical)
     }
 
     /// Creates an annotation of `kind` with its canonical `fields` and returns its identity. The entry

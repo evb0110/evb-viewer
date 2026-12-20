@@ -135,3 +135,108 @@ pub(crate) fn markers(page: PageBox, quads: &[[f64; 8]]) -> Result<(Rect, Vec<Re
         .ok_or_else(|| Error::new("selection", "Select text to highlight"))?;
     Ok((bounds, lines))
 }
+
+/// Whether two marker rectangles share area (strictly: touching edges do not).
+pub(crate) fn overlaps(a: &Rect, b: &Rect) -> bool {
+    a.left < b.left + b.width
+        && b.left < a.left + a.width
+        && a.top < b.top + b.height
+        && b.top < a.top + a.height
+}
+
+/// An axis-aligned union of `rects` whose rectangles never overlap (`unionTextMarkupGeometry`): bands
+/// between successive edges, each split into its covered runs, with equal runs of adjacent bands joined.
+pub(crate) fn union(rects: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
+    let round = |v: f64| (v * 1e6).round() / 1e6;
+    let rects: Vec<[f64; 4]> = rects
+        .into_iter()
+        .map(|r| {
+            [
+                round(r.left),
+                round(r.top),
+                round(r.left + r.width),
+                round(r.top + r.height),
+            ]
+        })
+        .filter(|[l, t, r, b]| r - l > 1e-9 && b - t > 1e-9)
+        .collect();
+    let mut ys: Vec<f64> = rects.iter().flat_map(|r| [r[1], r[3]]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
+    let mut out: Vec<Rect> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for band in ys.windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        let mut runs: Vec<[f64; 2]> = rects
+            .iter()
+            .filter(|r| r[1] <= top && bottom <= r[3])
+            .map(|r| [r[0], r[2]])
+            .collect();
+        runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut merged: Vec<[f64; 2]> = Vec::new();
+        for run in runs {
+            match merged.last_mut() {
+                Some(last) if run[0] <= last[1] => last[1] = last[1].max(run[1]),
+                _ => merged.push(run),
+            }
+        }
+        let mut next = Vec::new();
+        for [left, right] in merged {
+            let joined = open.iter().copied().find(|&i| {
+                let r = &out[i];
+                r.left == left && r.left + r.width == right && (r.top + r.height - top).abs() < 1e-9
+            });
+            match joined {
+                Some(i) => {
+                    out[i].height = bottom - out[i].top;
+                    next.push(i);
+                }
+                None => {
+                    out.push(Rect {
+                        left,
+                        top,
+                        width: right - left,
+                        height: bottom - top,
+                    });
+                    next.push(out.len() - 1);
+                }
+            }
+        }
+        open = next;
+    }
+    out
+}
+
+#[cfg(test)]
+mod union_tests {
+    use super::{Rect, overlaps, union};
+
+    fn r(left: f64, top: f64, width: f64, height: f64) -> Rect {
+        Rect { left, top, width, height }
+    }
+
+    #[test]
+    fn an_expanded_highlight_becomes_one_rectangle_and_disjoint_lines_stay_apart() {
+        let first = r(0.1, 0.1, 0.2, 0.02);
+        let wider = r(0.1, 0.1, 0.3, 0.02);
+        assert!(overlaps(&first, &wider));
+        assert_eq!(union([first, wider]), vec![wider]);
+        let below = r(0.1, 0.2, 0.2, 0.02);
+        assert!(!overlaps(&first, &below));
+        assert_eq!(union([first, below]), vec![first, below]);
+        // Touching edges are not an overlap.
+        assert!(!overlaps(&first, &r(0.3, 0.1, 0.1, 0.02)));
+    }
+
+    #[test]
+    fn crossing_rectangles_split_into_bands_that_never_overlap() {
+        let out = union([r(0.0, 0.0, 0.4, 0.2), r(0.2, 0.1, 0.4, 0.2)]);
+        for (i, a) in out.iter().enumerate() {
+            for b in &out[i + 1..] {
+                assert!(!overlaps(a, b), "{a:?} {b:?}");
+            }
+        }
+        let area: f64 = out.iter().map(|r| r.width * r.height).sum();
+        assert!((area - (0.08 + 0.08 - 0.02)).abs() < 1e-9, "{area}");
+    }
+}
