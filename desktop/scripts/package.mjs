@@ -63,8 +63,9 @@ writeFileSync(
         license: 'MIT',
     }),
 );
+const artwork = preview ? path.join(desktop, 'assets', 'next') : path.join(root, 'resources');
 for (const icon of ['icon.icns', 'icon.ico', 'icon.png']) {
-    copyFileSync(path.join(root, 'resources', icon), path.join(stage, icon));
+    copyFileSync(path.join(artwork, icon), path.join(stage, icon));
 }
 for (const [source, destination] of plan.files) {
     const input = path.join(bin, source);

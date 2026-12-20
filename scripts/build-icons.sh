@@ -2,8 +2,14 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_SVG="$ROOT_DIR/resources/icon.svg"
 OUT_DIR="$ROOT_DIR/resources"
+if [[ "${1:-}" == --next ]]; then
+  OUT_DIR="$ROOT_DIR/desktop/assets/next"
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: $0 [--next]" >&2
+  exit 2
+fi
+SRC_SVG="$OUT_DIR/icon.svg"
 
 if ! command -v magick >/dev/null 2>&1; then
   echo "Error: ImageMagick (magick) is required to build icons." >&2
@@ -28,12 +34,16 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 mkdir -p "$ICONSET_DIR"
 
-# Render a high-resolution master icon from SVG with preserved transparency.
-magick -background none "$SRC_SVG" \
-  -alpha on \
-  -define svg:background-color=none \
-  -resize 1024x1024 \
-  "$MASTER_PNG"
+# ImageMagick's built-in SVG reader drops Next's gradient fills on macOS.
+if [[ "${1:-}" == --next ]]; then
+  rsvg-convert -w 1024 -h 1024 -o "$MASTER_PNG" "$SRC_SVG"
+else
+  magick -background none "$SRC_SVG" \
+    -alpha on \
+    -define svg:background-color=none \
+    -resize 1024x1024 \
+    "$MASTER_PNG"
+fi
 
 # macOS version: rescale to match Apple's icon grid proportions.
 # The SVG's rounded rect fills 84.4% of the canvas (432/512).
