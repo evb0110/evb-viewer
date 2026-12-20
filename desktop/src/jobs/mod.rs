@@ -32,6 +32,31 @@ use std::{
 const MAX_QUEUED: usize = 256;
 const MAX_QUEUED_PER_OWNER: usize = 64;
 
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+
+/// Host resource tier thresholds, matching BASE `hostResourceProfile.ts`.
+const HOST_TIER_LOW_RAM_MAX_BYTES: u64 = 8 * GIB;
+const HOST_TIER_MODEST_RAM_MAX_BYTES: u64 = 12 * GIB;
+const HOST_TIER_HIGH_RAM_MIN_BYTES: u64 = 16 * GIB;
+const HOST_TIER_LOW_CPU_MAX: usize = 2;
+const HOST_TIER_MODEST_CPU_MAX: usize = 4;
+const HOST_TIER_HIGH_CPU_MIN: usize = 8;
+
+/// Memory reserve and per-process budget, matching BASE `resolveMainJobBrokerCapacity`.
+const SMALL_HOST_FREE_RESERVE_BYTES: u64 = 2 * GIB;
+const MAX_FREE_RESERVE_BYTES: u64 = 4 * GIB;
+const NATIVE_PROCESS_MEMORY_BUDGET_BYTES: u64 = 512 * MIB;
+
+/// Host resource tier derived from logical cores and physical RAM, matching
+/// BASE `resolveDetectedHostResourceTier`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostTier {
+    Low,
+    Medium,
+    High,
+}
+
 pub type JobId = u64;
 pub type AttemptId = u64;
 /// The window, or other owner, a job belongs to.
@@ -118,10 +143,75 @@ pub fn app() -> io::Result<Supervisor> {
     Ok(supervisor)
 }
 
-/// Engines that may run at once: half the logical cores, at least one, as
-/// BASE `resolveMainJobBrokerCapacity` bounds native processes by cores.
+/// Detects the host resource tier from logical cores and physical RAM,
+/// matching BASE `resolveDetectedHostResourceTier`.
+pub fn detect_host_tier(logical_cpus: usize, total_ram_bytes: Option<u64>) -> HostTier {
+    let total_ram_bytes = total_ram_bytes.unwrap_or(0);
+    if logical_cpus == 0 || total_ram_bytes == 0 {
+        return HostTier::Medium;
+    }
+    if total_ram_bytes <= HOST_TIER_LOW_RAM_MAX_BYTES
+        || logical_cpus <= HOST_TIER_LOW_CPU_MAX
+        || (total_ram_bytes <= HOST_TIER_MODEST_RAM_MAX_BYTES
+            && logical_cpus <= HOST_TIER_MODEST_CPU_MAX)
+    {
+        return HostTier::Low;
+    }
+    if total_ram_bytes >= HOST_TIER_HIGH_RAM_MIN_BYTES && logical_cpus >= HOST_TIER_HIGH_CPU_MIN {
+        return HostTier::High;
+    }
+    HostTier::Medium
+}
+
+/// Resolves the concurrent `evb-engine` process cap from logical cores, total
+/// physical RAM and effective tier, matching BASE `resolveMainJobBrokerCapacity`.
+/// Unknown or zero RAM leaves the CPU bound alone and defaults to `HostTier::Medium`.
+pub fn native_process_capacity_for(
+    logical_cpus: usize,
+    total_ram_bytes: Option<u64>,
+    tier: Option<HostTier>,
+) -> usize {
+    let cpu_count = logical_cpus.max(1);
+    let total_memory_bytes = total_ram_bytes.unwrap_or(0);
+    let effective_tier = tier.unwrap_or_else(|| detect_host_tier(logical_cpus, total_ram_bytes));
+
+    let memory_process_bound = if total_memory_bytes > 0 {
+        let total = total_memory_bytes as f64;
+        let min_reserve = (total / 2.0).min(SMALL_HOST_FREE_RESERVE_BYTES as f64);
+        let free_reserve = (total * 0.15).clamp(min_reserve, MAX_FREE_RESERVE_BYTES as f64);
+        let estimated_resident =
+            (NATIVE_PROCESS_MEMORY_BUDGET_BYTES as f64).max(total - free_reserve);
+        let bound = (estimated_resident / NATIVE_PROCESS_MEMORY_BUDGET_BYTES as f64).floor();
+        if bound >= usize::MAX as f64 {
+            usize::MAX
+        } else {
+            bound as usize
+        }
+    } else {
+        usize::MAX
+    };
+
+    let native_processes = 1usize.max((cpu_count / 2).min(memory_process_bound));
+    match effective_tier {
+        HostTier::Low => native_processes.min(2),
+        HostTier::Medium => native_processes.max(2),
+        HostTier::High => native_processes.max(3),
+    }
+}
+
+fn host_memory_bytes() -> Option<u64> {
+    env::var("EVB_MEMORY_MIB")
+        .ok()
+        .and_then(|mib| mib.parse::<u64>().ok())
+        .map(|mib| mib.saturating_mul(MIB))
+        .or_else(crate::ledger::host_memory)
+}
+
+/// Engines that may run at once across all windows, bounded by both cores and
+/// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
 pub fn native_process_capacity() -> usize {
-    thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1))
+    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
+    native_process_capacity_for(logical_cpus, host_memory_bytes(), None)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -663,3 +753,80 @@ fn keep_output(root: &Path, source: &Path) -> io::Result<Output> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn host_tier_detection_matches_base_thresholds() {
+        assert_eq!(detect_host_tier(0, Some(16 * GIB)), HostTier::Medium);
+        assert_eq!(detect_host_tier(8, None), HostTier::Medium);
+        assert_eq!(detect_host_tier(8, Some(0)), HostTier::Medium);
+
+        assert_eq!(detect_host_tier(8, Some(8 * GIB)), HostTier::Low);
+        assert_eq!(detect_host_tier(2, Some(32 * GIB)), HostTier::Low);
+        assert_eq!(detect_host_tier(4, Some(12 * GIB)), HostTier::Low);
+
+        assert_eq!(detect_host_tier(6, Some(12 * GIB)), HostTier::Medium);
+        assert_eq!(detect_host_tier(4, Some(16 * GIB)), HostTier::Medium);
+        assert_eq!(detect_host_tier(6, Some(16 * GIB)), HostTier::Medium);
+        assert_eq!(detect_host_tier(8, Some(12 * GIB)), HostTier::Medium);
+
+        assert_eq!(detect_host_tier(8, Some(16 * GIB)), HostTier::High);
+        assert_eq!(detect_host_tier(11, Some(36 * GIB)), HostTier::High);
+        assert_eq!(detect_host_tier(64, Some(16 * GIB)), HostTier::High);
+    }
+
+    #[test]
+    fn native_process_capacity_matches_base_job_broker_vectors() {
+        // BASE jobBroker.test.ts vectors.
+        assert_eq!(
+            native_process_capacity_for(2, Some(4 * GIB), None),
+            1,
+            "4 GiB, 2 cores (low)"
+        );
+        assert_eq!(
+            native_process_capacity_for(8, Some(8 * GIB), None),
+            2,
+            "8 GiB, 8 cores (low tier cap)"
+        );
+        assert_eq!(
+            native_process_capacity_for(8, Some(16 * GIB), Some(HostTier::Medium)),
+            4,
+            "16 GiB, 8 cores (medium)"
+        );
+        assert_eq!(
+            native_process_capacity_for(11, Some(36 * GIB), None),
+            5,
+            "36 GiB, 11 cores (high)"
+        );
+        assert_eq!(
+            native_process_capacity_for(64, Some(16 * GIB), None),
+            27,
+            "16 GiB, 64 cores (memory bound 13.6 GiB / 512 MiB = 27)"
+        );
+    }
+
+    #[test]
+    fn memory_bound_and_tier_floors_apply_at_extremes() {
+        // Memory bound overrides abundant cores on very small RAM.
+        assert_eq!(native_process_capacity_for(16, Some(GIB), None), 1);
+        assert_eq!(native_process_capacity_for(16, Some(2 * GIB), None), 2);
+        // Low tier caps high-core 8 GiB hosts at 2 even though core & memory bounds allow 4.
+        assert_eq!(native_process_capacity_for(16, Some(8 * GIB), None), 2);
+        // Medium tier raises a 3-core 16 GiB host from floor(3/2)=1 to floor 2.
+        assert_eq!(native_process_capacity_for(3, Some(16 * GIB), None), 2);
+        // High tier enforces a floor of 3 even when overridden on a 4-core host.
+        assert_eq!(
+            native_process_capacity_for(4, Some(16 * GIB), Some(HostTier::High)),
+            3
+        );
+        // Unknown RAM falls back to medium tier with CPU bound only (floor 2).
+        assert_eq!(native_process_capacity_for(2, None, None), 2);
+        assert_eq!(native_process_capacity_for(12, None, None), 6);
+        assert_eq!(native_process_capacity_for(0, Some(0), None), 2);
+        // Host query always produces a positive bound.
+        assert!(native_process_capacity() >= 1);
+    }
+}
