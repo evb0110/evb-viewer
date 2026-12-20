@@ -400,3 +400,77 @@ fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
         "undo shows the first preview again"
     );
 }
+
+#[test]
+fn a_placed_image_keeps_its_bytes_and_fits_the_page() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let png = recovery::tests::tiny_png();
+    let id = edits.place_image(0, page(), &png).unwrap();
+    let image = &edits.get(&id).unwrap().fields["image"];
+    assert_eq!(image["kind"], "raster");
+    assert_eq!(image["mimeType"], "image/png");
+    assert_eq!(image["byteLength"], png.len());
+    let rect: geometry::Rect =
+        serde_json::from_value(edits.get(&id).unwrap().fields["rect"].clone()).unwrap();
+    assert!(rect.valid() && rect.width <= 0.5 + 1e-9 && rect.height <= 0.5 + 1e-9);
+    let payload = kinds::payload(&[edits.get(&id).unwrap().clone()], &[], &[page()]).unwrap();
+    assert_eq!(payload["placedImages"][0]["stableKey"], id.as_str());
+    assert_eq!(
+        payload["placedImages"][0]["bytesBase64"],
+        image["dataBase64"]
+    );
+    assert!(
+        edits
+            .place_image(0, page(), b"GIF89a not an image")
+            .is_err()
+    );
+}
+
+#[test]
+fn style_fields_change_where_the_kind_has_them_and_reach_the_save() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let shape = |tool: &str| {
+        json!({"tool": tool, "rect": {"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.2},
+            "points": [{"x": 0.1, "y": 0.1}, {"x": 0.4, "y": 0.3}], "strokeColor": "#2563eb",
+            "strokeWidth": 2, "fill": null, "opacity": 1})
+    };
+    let square = edits.create(Kind::Shape, 0, shape("rectangle")).unwrap();
+    let line = edits.create(Kind::Shape, 0, shape("line")).unwrap();
+    assert!(edits.restyle(&square, "strokeWidth", json!(4.5)).unwrap());
+    assert!(edits.restyle(&square, "opacity", json!(0.55)).unwrap());
+    assert!(edits.restyle(&square, "fill", json!("#22c55e")).unwrap());
+    assert!(
+        !edits.restyle(&square, "fill", json!("#22c55e")).unwrap(),
+        "no command for no change"
+    );
+    assert!(
+        !edits.restyle(&line, "fill", json!("#22c55e")).unwrap(),
+        "a line has no inside"
+    );
+    assert!(
+        !edits.restyle(&square, "color", json!("#000000")).unwrap(),
+        "not a style field"
+    );
+    let payload = kinds::payload(&[edits.get(&square).unwrap().clone()], &[], &[page()]).unwrap();
+    let saved = &payload["shapes"]["shapes"][0];
+    assert_eq!(saved["fillColor"], "#22c55e");
+    assert_eq!(saved["opacity"], 0.55);
+    assert_eq!(saved["strokeWidth"], 4.5);
+    // Each change is one command.
+    assert!(edits.undo());
+    assert!(edits.get(&square).unwrap().fields["fill"].is_null());
+    let label = edits
+        .create(
+            Kind::TextBox,
+            0,
+            json!({"text": "label", "rect": {"left": 0.1, "top": 0.5, "width": 0.3, "height": 0.1},
+                "fontSize": 22, "rotation": 0, "color": "#111827"}),
+        )
+        .unwrap();
+    assert!(edits.restyle(&label, "fontSize", json!(23)).unwrap());
+    assert!(
+        edits.stale_previews(),
+        "the larger label needs a new preview"
+    );
+    assert!(!edits.restyle(&label, "opacity", json!(0.5)).unwrap());
+}

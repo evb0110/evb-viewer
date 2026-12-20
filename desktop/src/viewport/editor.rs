@@ -1,7 +1,7 @@
 //! The reader owns one active draft and one pending user action; its document's edits belong to the
 //! shared document every linked view shows (M14). Only the real engine decides if a FreeText appearance
 //! can be saved.
-use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer};
+use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer, styles::Setting};
 use crate::{
     field::Field,
     pilot_edit::NoteDraft,
@@ -34,6 +34,8 @@ pub(super) enum Tool {
     Text,
     /// Freehand ink; stays armed for the next stroke.
     Draw,
+    /// A shape drawn by dragging; stays armed for the next one.
+    Shape(super::figures::Figure),
 }
 
 impl Tool {
@@ -42,6 +44,7 @@ impl Tool {
             Self::Note => Action::Reader(Command::QuickNote),
             Self::Text => Action::TextBox,
             Self::Draw => Action::Draw,
+            Self::Shape(figure) => figure.action(),
         }
     }
 }
@@ -61,12 +64,13 @@ pub(super) fn style(action: Action) -> (&'static str, f64) {
         Action::Squiggly => ("#16a34a", 0.7),
         Action::Draw => ("#e11d48", 0.9),
         Action::TextBox => ("#111827", 1.),
+        Action::Rectangle | Action::Circle | Action::Line | Action::Arrow => ("#2563eb", 1.),
         _ => ("#f59e0b", 1.),
     }
 }
 
 /// The predecessor's colour swatches (`ANNOTATION_COLOR_SWATCHES`).
-const SWATCHES: [&str; 9] = [
+pub(super) const SWATCHES: [&str; 9] = [
     "#111827", "#ef4444", "#f59e0b", "#ffd400", "#22c55e", "#06b6d4", "#3b82f6", "#8b5cf6",
     "#ec4899",
 ];
@@ -76,10 +80,18 @@ pub(super) struct Editor {
     tools: bool,
     /// A swatch picked for the next creations, over each tool's default colour.
     pub(super) color: Option<&'static str>,
+    /// Widths, sizes and opacities set for the next creations, over the defaults.
+    pub(super) settings: std::collections::HashMap<super::styles::Setting, f64>,
+    /// The fill of the next rectangles and ellipses; none by default.
+    pub(super) fill: Option<&'static str>,
     /// A worker shapes FreeText previews the history lacks.
     shaping: bool,
     pub(super) tool: Option<Tool>,
     pub(super) stroke: Option<Stroke>,
+    /// A figure being dragged out with a shape tool.
+    pub(super) sketch: Option<super::figures::Sketch>,
+    /// Decoded pending images, for the paint.
+    pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
     busy: bool,
     message: String,
@@ -98,6 +110,10 @@ impl Editor {
 
     pub(super) fn show(&mut self) {
         self.tools = true;
+    }
+
+    pub(super) fn tools_shown(&self) -> bool {
+        self.tools
     }
 
     pub(super) fn reset_tools(&mut self) {
@@ -212,7 +228,7 @@ impl Viewer {
     }
 
     /// A tool's colour, the picked swatch first, and its default opacity.
-    fn tool_style(&self, action: Action) -> (&'static str, f64) {
+    pub(super) fn tool_style(&self, action: Action) -> (&'static str, f64) {
         let (color, opacity) = style(action);
         (self.editor.color.unwrap_or(color), opacity)
     }
@@ -369,7 +385,7 @@ impl Viewer {
             self.editor.select(None);
             self.editor.feedback_key(match tool {
                 Tool::Note => "annotations.placeHint",
-                Tool::Text | Tool::Draw => "",
+                Tool::Text | Tool::Draw | Tool::Shape(_) => "",
             });
         }
         self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
@@ -451,8 +467,10 @@ impl Viewer {
         let Some((_, mut edits)) = self.edit_snapshot() else {
             return true;
         };
-        let (color, opacity) = self.tool_style(Action::Draw);
-        match edits.ink(stroke.page_index, &stroke.points, color, 1., opacity) {
+        let (color, _) = self.tool_style(Action::Draw);
+        let width = self.setting(Setting::InkThickness);
+        let opacity = self.setting(Setting::InkOpacity);
+        match edits.ink(stroke.page_index, &stroke.points, color, width, opacity) {
             Ok(_) => {
                 self.commit_edits(edits, cx);
                 self.record(json!({"event":"ink-added","page":stroke.page_index + 1,
@@ -478,6 +496,7 @@ impl Viewer {
             Some(tool @ (Tool::Note | Tool::Text)) if !self.editor.busy => tool,
             _ => return false,
         };
+        let text_size = self.setting(Setting::TextSize);
         let Some(doc) = &mut self.document else {
             return false;
         };
@@ -495,7 +514,8 @@ impl Viewer {
                     .color
                     .unwrap_or(style(Action::Reader(Command::QuickNote)).0),
             ),
-            _ => NoteDraft::new(number as u32 - 1, page, note_rect(page, point), 14.),
+            _ => NoteDraft::new(number as u32 - 1, page, note_rect(page, point), text_size)
+                .map(|note| note.colored(self.editor.color.unwrap_or(style(Action::TextBox).0))),
         };
         let note = match placed {
             Ok(note) => note,
@@ -884,6 +904,11 @@ impl Viewer {
             Action::Reader(Command::QuickNote),
             Action::TextBox,
             Action::Draw,
+            Action::Rectangle,
+            Action::Circle,
+            Action::Line,
+            Action::Arrow,
+            Action::Image,
             Action::DeleteAnnotation,
             Action::Reader(Command::Undo),
             Action::Reader(Command::Redo),

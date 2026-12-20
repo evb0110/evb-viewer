@@ -425,6 +425,20 @@ impl Viewer {
             Underline | StrikeOut | Squiggly => self.markup(action, cx),
             TextBox => self.arm(super::editor::Tool::Text, cx),
             Draw => self.arm(super::editor::Tool::Draw, cx),
+            Rectangle | Circle | Line | Arrow => {
+                use super::figures::Figure;
+                let figure = match action {
+                    Rectangle => Figure::Rectangle,
+                    Circle => Figure::Circle,
+                    Line => Figure::Line,
+                    _ => Figure::Arrow,
+                };
+                self.arm(super::editor::Tool::Shape(figure), cx)
+            }
+            Image => self.pick_image(cx),
+            PasteImage => {
+                self.paste_image(cx);
+            }
             Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
             Reader(Save) => self.save(cx),
             Reader(SaveAs) => self.save_as(cx),
@@ -469,6 +483,12 @@ impl Viewer {
                         Squiggly,
                         TextBox,
                         Draw,
+                        Rectangle,
+                        Circle,
+                        Line,
+                        Arrow,
+                        Image,
+                        PasteImage,
                         DeleteAnnotation,
                         Edit,
                         NewTab,

@@ -224,6 +224,12 @@ impl NoteDraft {
         })
     }
 
+    /// The label's text in `color`.
+    pub fn colored(mut self, color: &str) -> Self {
+        Arc::make_mut(&mut self.base).fields["color"] = json!(color);
+        self
+    }
+
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
     pub fn sticky(
         page_index: u32,
@@ -550,6 +556,26 @@ impl PilotEdit {
         self.update(id, patch).map(|()| true)
     }
 
+    /// Sets one style field of a live annotation where its kind has it: a shape's or ink's `strokeWidth`
+    /// and `opacity`, a rectangle's or ellipse's `fill`, a markup's `opacity`, a label's `fontSize`.
+    pub fn restyle(&mut self, id: &str, key: &str, value: Value) -> Result<bool, Error> {
+        let entity = self.editable_entity(id)?;
+        let tool = entity.fields.get("tool").and_then(Value::as_str);
+        let takes = match (entity.kind, key) {
+            (Kind::Shape, "strokeWidth" | "opacity")
+            | (Kind::TextMarkup, "opacity")
+            | (Kind::TextBox, "fontSize") => true,
+            (Kind::Shape, "fill") => matches!(tool, Some("rectangle" | "circle")),
+            _ => false,
+        };
+        if !takes || entity.fields.get(key) == Some(&value) {
+            return Ok(false);
+        }
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.into(), value);
+        self.update(id, patch).map(|()| true)
+    }
+
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
         self.editable_entity(id)?;
@@ -664,6 +690,34 @@ impl PilotEdit {
         let mut note = Arc::unwrap_or_clone(draft.base);
         note.fields.insert("contents".into(), draft.text.into());
         self.push(note)
+    }
+
+    /// An image placed on `page_index` from its PNG or JPEG `bytes`: centred, at its natural size (96 pixels
+    /// to the inch) and at most half the page across, its bytes kept with it (Electron's draft raster).
+    pub fn place_image(
+        &mut self,
+        page_index: u32,
+        page: PageBox,
+        bytes: &[u8],
+    ) -> Result<String, Error> {
+        let raster = raster(bytes)?;
+        let (w, h) = (
+            raster["width"].as_f64().unwrap(),
+            raster["height"].as_f64().unwrap(),
+        );
+        let (_, pw, ph) =
+            crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
+        // Points at 96 pixels to the inch, as fractions of the turned page.
+        let (mut fw, mut fh) = (w * 0.75 / pw, h * 0.75 / ph);
+        let fit = (0.5 / fw).min(0.5 / fh).min(1.);
+        fw *= fit;
+        fh *= fit;
+        self.create(
+            Kind::PlacedImage,
+            page_index,
+            json!({"rect": {"left": (1. - fw) / 2., "top": (1. - fh) / 2., "width": fw, "height": fh},
+                "rotation": 0, "image": raster}),
+        )
     }
 
     /// One freehand stroke on `page_index` as an ink annotation, in marker space.
@@ -1396,6 +1450,48 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
         .map(|(named, object)| named.or(object))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| Error::new("revision", "Cannot identify the saved annotations"))
+}
+
+/// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
+const MAX_RASTER: usize = 128 * 1024 * 1024;
+
+/// A PNG or JPEG as the raster record drafts and Save carry: bytes, digest and pixel size.
+pub(crate) fn raster(bytes: &[u8]) -> Result<Value, Error> {
+    let refuse = || Error::new("image", "Choose a PNG or JPEG image.");
+    if bytes.is_empty() || bytes.len() > MAX_RASTER {
+        return Err(refuse());
+    }
+    let mime = match image::guess_format(bytes).map_err(|_| refuse())? {
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        _ => return Err(refuse()),
+    };
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| refuse())?
+        .into_dimensions()
+        .map_err(|_| refuse())?;
+    if width == 0 || height == 0 || width > 32_768 || height > 32_768 {
+        return Err(refuse());
+    }
+    let sha256: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(json!({"kind": "raster", "mimeType": mime,
+        "dataBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height}))
+}
+
+/// Reads an image file for placement, bounded; runs on a worker.
+pub(crate) fn read_image(path: &Path) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_RASTER as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    raster(&bytes)?;
+    Ok(bytes)
 }
 
 /// A FreeText note's PDF rectangle on its page.

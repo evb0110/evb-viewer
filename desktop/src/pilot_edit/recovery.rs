@@ -15,7 +15,7 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_TEXT: usize = 1_000_000;
@@ -298,9 +298,13 @@ fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str
                 .is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
             let raster = image["kind"] == "raster"
                 && matches!(image["mimeType"].as_str(), Some("image/png" | "image/jpeg"))
-                && image["dataBase64"].is_string()
-                && image["width"].as_u64().is_some_and(|n| n > 0)
-                && image["height"].as_u64().is_some_and(|n| n > 0);
+                && image["width"]
+                    .as_u64()
+                    .is_some_and(|n| (1..=32_768).contains(&n))
+                && image["height"]
+                    .as_u64()
+                    .is_some_and(|n| (1..=32_768).contains(&n))
+                && media_resolves(image);
             let stored = image["objectNumber"].as_u64().is_some_and(|n| n > 0)
                 && image["generationNumber"].as_u64().is_some();
             rect(fields.get("rect")).is_some()
@@ -338,6 +342,24 @@ fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str
         }
     };
     if valid { Ok(()) } else { Err(UNSUPPORTED) }
+}
+
+/// A draft's image bytes are there and are the image its record names: its length and SHA-256.
+fn media_resolves(image: &Value) -> bool {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    let Some(bytes) = image["dataBase64"]
+        .as_str()
+        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+    else {
+        return false;
+    };
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    image["byteLength"].as_u64() == Some(bytes.len() as u64)
+        && image["sha256"].as_str() == Some(digest.as_str())
 }
 
 /// `heldFields` names, for changed entities, a 28-digit digest per semantic field.
