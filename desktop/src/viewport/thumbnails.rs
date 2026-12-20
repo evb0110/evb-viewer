@@ -217,8 +217,9 @@ impl Viewer {
                     .role(Role::ListItem)
                     .aria_label(name)
                     .aria_selected(page == self.page)
-                    .aria_position_in_set(page)
-                    .aria_size_of_set(count)
+                    // AccessKit counts positions from 0 and reads the
+                    // size from the list.
+                    .aria_position_in_set(page - 1)
                     .when(page == self.page, |item| item.aria_active_descendant())
                     .absolute()
                     .left(at.x)
@@ -241,6 +242,7 @@ impl Viewer {
                 .id("thumbnails")
                 .role(Role::List)
                 .aria_label(label)
+                .aria_size_of_set(count)
                 .track_focus(&focus)
                 .on_key_down(cx.listener(Self::rail_key))
                 .relative()

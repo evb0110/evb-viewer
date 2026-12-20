@@ -735,8 +735,9 @@ impl Viewer {
                                     .role(Role::ListItem)
                                     .aria_label(format!("{title}: {excerpt}"))
                                     .aria_selected(current)
-                                    .aria_position_in_set(hit.match_index + 1)
-                                    .aria_size_of_set(size)
+                                    // AccessKit counts positions from 0 and
+                                    // reads the size from the list.
+                                    .aria_position_in_set(hit.match_index)
                                     .when(current, |row| row.aria_active_descendant())
                                     .h(row_height)
                                     .px_2()
@@ -775,6 +776,7 @@ impl Viewer {
                             .text("documentSourceSidebar.searchPlaceholder")
                             .to_owned(),
                     )
+                    .aria_size_of_set(size)
                     .track_focus(&focuses.list)
                     .flex()
                     .flex_col()
