@@ -95,6 +95,41 @@ fn scripted(url: &str, token: &str, text: &str) -> Option<String> {
             json!({"id": "document.read_pages", "input": {"pages": [1]}}),
         )
     };
+    if text.contains("per-tab-bg-read") {
+        // The user switches tabs before the provider learns any document ID.
+        note("waiting-for-background-read");
+        gate();
+        let snapshot = mcp_call(
+            url,
+            token,
+            "tools/call",
+            json!({"name":"evb_workspace_snapshot","arguments":{}}),
+        )
+        .ok()?;
+        let view = &snapshot["result"]["structuredContent"];
+        let tab = view["activeTabId"].as_str()?;
+        let tabs = view["tabs"].as_array()?;
+        let name = tabs.first()?["fileName"].as_str()?;
+        let uri = format!("evb://document/{tab}/page-labels");
+        let answer = mcp_call(
+            url,
+            token,
+            "tools/call",
+            json!({
+                "name":"evb_read_resource","arguments":{"uri": uri}
+            }),
+        )
+        .ok()?;
+        let resource = &answer["result"]["structuredContent"]["contents"][0];
+        let content: Value = serde_json::from_str(resource["text"].as_str()?).ok()?;
+        let ok = resource["uri"] == uri && content["tabId"] == tab && content["status"] == "ready";
+        return Some(format!(
+            "bg-done count:{} file:{name} labels:{} first:{}",
+            tabs.len(),
+            if ok { "ok" } else { "failed" },
+            content["summary"]["firstLabel"].as_str()?
+        ));
+    }
     if text.contains("[save-wait]") {
         let saved = tool(url, token, "evb_run_action", json!({"id": "file.save"}));
         let first = read(url, token);

@@ -316,6 +316,31 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
             "{result}"
         );
     };
+    // This turn began in A. Its resource and both capability spellings must
+    // still read A while B is in front.
+    for kind in ["page-labels", "page-numbering"] {
+        let uri = format!("evb://document/tab-a/{kind}");
+        let result = tool(&cx, "evb_read_resource", json!({"uri": uri}));
+        let contents = &result["structuredContent"]["contents"][0];
+        assert_eq!(contents["uri"], uri, "{result}");
+        let data: Value = serde_json::from_str(contents["text"].as_str().unwrap()).unwrap();
+        assert_eq!(data["tabId"], "tab-a");
+        assert_eq!(data["status"], "ready");
+        assert_eq!(data["labels"], json!(["1", "2", "3", "4"]));
+        denied(
+            tool(
+                &cx,
+                "evb_read_resource",
+                json!({"uri": format!("evb://document/tab-b/{kind}")}),
+            ),
+            "different tab",
+        );
+    }
+    for id in ["page_labels.read", "page_numbering.read"] {
+        let result = tool(&cx, "evb_read_action", json!({"id": id}));
+        assert_eq!(result["structuredContent"]["isDefault"], true, "{result}");
+        assert_eq!(result["structuredContent"]["summary"]["lastLabel"], "4");
+    }
     denied(
         tool(
             &cx,
@@ -356,6 +381,14 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     };
     denied(
         tool(&cx, "evb_read_action", json!({"id": "document.read_pages"})),
+        "document changed",
+    );
+    denied(
+        tool(
+            &cx,
+            "evb_read_resource",
+            json!({"uri":"evb://document/tab-a/page-labels"}),
+        ),
         "document changed",
     );
     denied(

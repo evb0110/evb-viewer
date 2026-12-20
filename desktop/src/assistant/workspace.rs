@@ -40,6 +40,8 @@ pub struct TabView {
     pub open_error: bool,
     pub current_page: Option<u64>,
     pub total_pages: Option<u64>,
+    /// Immutable label ranges captured with the tab revision, for guarded reads only.
+    pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's process-unique key.
     pub instance: Option<u64>,
     pub revision: Option<String>,
@@ -308,6 +310,7 @@ pub mod double {
             open_error: false,
             current_page: Some(1),
             total_pages: Some(4),
+            page_labels: Some(crate::page_labels::PageLabels::default()),
             instance: Some(id.len() as u64),
             revision: Some(revision.into()),
         }
