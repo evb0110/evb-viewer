@@ -286,7 +286,7 @@ impl Pilot {
             "dx": -f32::from(delta.x), "dy": -f32::from(delta.y),
             "x": (f32::from(event.position.x) - origin.0) / viewport.0 as f32,
             "y": (f32::from(event.position.y) - origin.1) / viewport.1 as f32,
-            "zoom": event.modifiers.control || event.modifiers.platform,
+            "zoom": super::wheel::intent(event.modifiers, cfg!(target_os = "macos")).zooms(),
         }));
     }
 }
