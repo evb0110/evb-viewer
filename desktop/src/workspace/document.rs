@@ -22,6 +22,10 @@ pub struct SharedDocument {
     grant: Option<Grant>,
     /// The file as opened.
     path: PathBuf,
+    // UI projections of the store. Painting a tab, serializing a window
+    // and switching views must not wait for a publication's directory lock.
+    destination: PathBuf,
+    directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
     pub edits: Option<PilotEdit>,
@@ -52,6 +56,10 @@ impl SharedDocument {
         Self {
             key: session::next_key(cx),
             grant: None,
+            destination: edits
+                .as_ref()
+                .map_or_else(|| path.clone(), PilotEdit::source),
+            directory: edits.as_ref().and_then(PilotEdit::directory_id),
             path,
             revision,
             working: edits.as_ref().and_then(PilotEdit::working),
@@ -89,9 +97,7 @@ impl SharedDocument {
 
     /// Where Save publishes: the destination once the store has one, else the file as opened.
     pub fn destination(&self) -> PathBuf {
-        self.edits
-            .as_ref()
-            .map_or_else(|| self.path.clone(), PilotEdit::source)
+        self.destination.clone()
     }
 
     /// The bytes a view opens.
@@ -113,7 +119,7 @@ impl SharedDocument {
     }
 
     pub fn directory(&self) -> Option<String> {
-        self.edits.as_ref().and_then(PilotEdit::directory_id)
+        self.directory.clone()
     }
 
     pub fn views(&self) -> usize {
@@ -169,30 +175,38 @@ impl SharedDocument {
         let Some(edits) = &self.edits else {
             return;
         };
-        if !self.persist {
+        // A save writes a frozen revision. Only its settlement knows the
+        // working revision the next set of drafts belongs to.
+        if !self.persist || self.saving {
+            return;
+        }
+        // Even a return to the previous text needs a follow-up when an
+        // intervening write is still about to replace it.
+        if self.drafts.writing {
+            self.drafts.again = true;
             return;
         }
         let wanted = (edits.generation(), self.note.clone());
         if self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        if self.drafts.writing {
-            self.drafts.again = true;
-            return;
-        }
         self.drafts.writing = true;
         let edits = edits.clone();
         let revision = self.revision.clone();
-        let drafts = edits.drafts(wanted.1.as_ref());
-        let task = cx
-            .background_executor()
-            .spawn(async move { edits.store_drafts(&revision, drafts) });
+        let note = self.note.clone();
+        let task = cx.background_executor().spawn(async move {
+            edits.store_drafts(&revision, edits.drafts(note.as_ref()))?;
+            Ok::<_, Error>(edits.directory_id())
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |document, cx| {
                 document.drafts.writing = false;
                 match result {
-                    Ok(()) => document.drafts.stored = Some(wanted),
+                    Ok(directory) => {
+                        document.directory = directory;
+                        document.drafts.stored = Some(wanted);
+                    }
                     Err(error) => session::log(
                         serde_json::json!({"event": "drafts-refused", "code": error.code}),
                         cx,
@@ -229,6 +243,8 @@ impl SharedDocument {
         self.saving = false;
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
+        self.destination = edits.source();
+        self.directory = edits.directory_id();
         let working = edits.working();
         let changed_bytes = result.is_ok() || working.is_some();
         self.working = working;
