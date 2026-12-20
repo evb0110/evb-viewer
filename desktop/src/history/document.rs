@@ -9,6 +9,7 @@ use super::annotations::{
     AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier, PageState,
 };
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
+use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
 use super::pages::PageMap;
 use super::plan::{self, Plan};
 use serde_json::{Map, Value};
@@ -39,11 +40,20 @@ impl FileCheckpoint {
     }
 }
 
-/// One ledger entry. Metadata inverses join with M18.
+/// One ledger entry.
 #[derive(Clone)]
 pub enum Command {
     Annotation(AnnotationCommand),
     File(FileCheckpoint),
+    /// Page labels, bookmarks and the opening page, before and after (M18).
+    Metadata(MetadataCommand),
+}
+
+/// The side of a page operation not current now: its annotations and its metadata.
+#[derive(Clone, Default)]
+struct Side {
+    annotations: PageState,
+    metadata: MetadataSide,
 }
 
 #[derive(Clone, Default)]
@@ -51,14 +61,17 @@ pub struct DocumentHistory {
     ledger: Ledger<Command>,
     annotations: AnnotationStore,
     next_file: u64,
-    /// For each page operation's entry, by key, the live annotations of the side not current now.
-    sides: HashMap<u64, Arc<PageState>>,
+    /// For each page operation's entry, by key, the live state of the side not current now.
+    sides: HashMap<u64, Arc<Side>>,
+    metadata: MetadataStore,
 }
 
 /// A Save in progress: what it writes, frozen when it started.
 pub struct PendingSave {
     frontier: Frontier,
     pub plan: Plan,
+    /// The metadata this Save writes, frozen when it started.
+    pub metadata: Arc<Metadata>,
 }
 
 impl PendingSave {
@@ -84,6 +97,36 @@ impl DocumentHistory {
         &self.annotations
     }
 
+    pub fn metadata(&self) -> &MetadataStore {
+        &self.metadata
+    }
+
+    /// Takes the metadata read of the bytes; with `preserve_saved_baseline` only the working bytes'.
+    pub fn read_metadata(&mut self, read: Metadata, preserve_saved_baseline: bool) {
+        self.metadata.read(read, preserve_saved_baseline);
+    }
+
+    /// Keeps metadata parts recovered after a crash for the first read.
+    pub fn recover_metadata(&mut self, parts: super::metadata::Recovered) {
+        self.metadata.recover(parts);
+    }
+
+    /// Makes `next` the metadata as one undoable command; false when nothing changes.
+    pub fn set_metadata(&mut self, next: Metadata) -> bool {
+        let Some(command) = self.metadata.set(next) else {
+            return false;
+        };
+        let registration = Registration {
+            source: Source::Metadata,
+            bytes: Some(command.bytes()),
+            entities: None,
+            command: Command::Metadata(command),
+        };
+        let discarded = self.ledger.register(registration);
+        self.release(discarded);
+        true
+    }
+
     pub fn can_undo(&self) -> bool {
         self.ledger.can_undo()
     }
@@ -104,7 +147,7 @@ impl DocumentHistory {
 
     /// Whether anything differs from the saved file.
     pub fn dirty(&self) -> bool {
-        self.annotations.has_changes_since_saved_baseline()
+        self.annotations.has_changes_since_saved_baseline() || self.metadata.dirty()
     }
 
     fn release(&mut self, discarded: Vec<Command>) {
@@ -115,6 +158,7 @@ impl DocumentHistory {
                 Command::File(checkpoint) => {
                     self.sides.remove(&checkpoint.key);
                 }
+                Command::Metadata(_) => {}
             }
         }
     }
@@ -162,11 +206,19 @@ impl DocumentHistory {
         after: u64,
         map: PageMap,
         parsed: Vec<Entity>,
+        metadata: Metadata,
         read_revision: Option<String>,
     ) -> Result<(), Error> {
-        let other = self.annotations.take_pages(parsed, read_revision)?;
+        let annotations = self.annotations.take_pages(parsed, read_revision)?;
+        let metadata = self.metadata.take_pages(metadata);
         let key = self.record_checkpoint(before, after, Some(Arc::new(map)));
-        self.sides.insert(key, Arc::new(other));
+        self.sides.insert(
+            key,
+            Arc::new(Side {
+                annotations,
+                metadata,
+            }),
+        );
         Ok(())
     }
 
@@ -211,7 +263,7 @@ impl DocumentHistory {
     fn files(&self) -> impl Iterator<Item = &FileCheckpoint> {
         self.ledger.commands().filter_map(|command| match command {
             Command::File(checkpoint) => Some(checkpoint),
-            Command::Annotation(_) => None,
+            Command::Annotation(_) | Command::Metadata(_) => None,
         })
     }
 
@@ -252,12 +304,18 @@ impl DocumentHistory {
                 page_entry = checkpoint.pages.is_some().then_some(checkpoint.key);
                 file(checkpoint, direction)
             }
+            Command::Metadata(command) => {
+                self.metadata.replay(command, direction == Direction::Undo);
+                Outcome::Done
+            }
         };
         let done = matches!(outcome, Outcome::Done);
         let (moved, retired) = self.ledger.finish(ticket, outcome);
         if let Some(key) = page_entry {
             if done && let Some(side) = self.sides.get_mut(&key) {
-                self.annotations.exchange(Arc::make_mut(side));
+                let side = Arc::make_mut(side);
+                self.annotations.exchange(&mut side.annotations);
+                self.metadata.exchange(&mut side.metadata);
             }
             // A page operation that left the timeline takes what lies beyond it in the other numbering.
             if retired.is_some() {
@@ -324,7 +382,11 @@ impl DocumentHistory {
         let dirty = self.annotations.dirty_entities();
         let entities: Vec<&Entity> = self.annotations.list().collect();
         let plan = plan::build(&dirty, &entities);
-        PendingSave { frontier, plan }
+        PendingSave {
+            frontier,
+            plan,
+            metadata: self.metadata.frozen(),
+        }
     }
 
     /// What the working bytes lack, as a Save would write it, without freezing a frontier: a page
@@ -338,6 +400,11 @@ impl DocumentHistory {
     /// S5: records what the store did with this Save. A frontier settles once.
     pub fn settle(&mut self, save: PendingSave, settled: Settled<'_>) -> Result<(), Error> {
         let token = save.frontier.token.clone();
+        match &settled {
+            Settled::Published(_) => self.metadata.settle(save.metadata.clone(), false),
+            Settled::Working(_) => self.metadata.settle(save.metadata.clone(), true),
+            Settled::Unwritten => {}
+        }
         match settled {
             Settled::Published(bindings) => {
                 self.annotations

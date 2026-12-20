@@ -53,6 +53,11 @@ pub enum Action {
     /// Moves the selected pages one place up or down (the page list's keyboard move).
     MovePagesUp,
     MovePagesDown,
+    /// Printed page labels for the selection, a range or every page (M18).
+    NumberPages,
+    /// Makes the current page the one the document opens on, or the default again (M18).
+    SetOpeningPage,
+    ResetOpeningPage,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
     NextTab,
@@ -117,6 +122,13 @@ pub struct Focus {
     pub review: bool,
     /// A DOCX export of the document runs (A05).
     pub exporting: bool,
+    /// The page the document opens on, zero-based, `None` for the default; `None` outside when the
+    /// catalog could not read it (M18).
+    pub opening: Option<Option<u32>>,
+    /// The current page, zero-based.
+    pub here: u32,
+    /// The document's page labels can be edited (M18).
+    pub labels: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +198,9 @@ impl Action {
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", ""),
             Self::MovePagesUp => ("move-pages-up", "pageOps.movePages", ""),
             Self::MovePagesDown => ("move-pages-down", "pageOps.movePages", ""),
+            Self::NumberPages => ("number-pages", "pageNumbering.numberPages", ""),
+            Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", ""),
+            Self::ResetOpeningPage => ("reset-opening-page", "pageOps.resetOpeningPage", ""),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
             Self::NextTab => ("next-tab", "menu.newTab", ""),
             Self::PreviousTab => ("previous-tab", "menu.newTab", ""),
@@ -307,6 +322,16 @@ impl Action {
             ExtractPages => (focus.pdf, editing),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
             MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
+            NumberPages => (focus.pdf, editing && focus.labels),
+            // Page 1 is the default: setting it is clearing (`setOpeningPage`).
+            SetOpeningPage => (
+                focus.pdf,
+                editing
+                    && focus.opening.is_some_and(|opening| {
+                        opening != Some(focus.here) && !(focus.here == 0 && opening.is_none())
+                    }),
+            ),
+            ResetOpeningPage => (focus.pdf, editing && matches!(focus.opening, Some(Some(_)))),
             Reader(NavigateBack) => (open, focus.back && !focus.composing),
             Reader(NavigateForward) => (open, focus.forward && !focus.composing),
             Reader(ToggleSidebar) => (open, true),

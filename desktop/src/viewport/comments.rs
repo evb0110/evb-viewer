@@ -468,9 +468,10 @@ impl Viewer {
         div()
             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
                 entity.update(cx, |viewer, _| {
-                    for (id, bounds) in ["sidebar-pages", "sidebar-annotations"]
-                        .into_iter()
-                        .zip(bounds)
+                    for (id, bounds) in
+                        ["sidebar-pages", "sidebar-annotations", "sidebar-bookmarks"]
+                            .into_iter()
+                            .zip(bounds)
                     {
                         viewer.sidebar_bounds.insert(id, bounds);
                     }
@@ -479,6 +480,8 @@ impl Viewer {
             .id("sidebar-tabs")
             .role(Role::TabList)
             .flex()
+            // Three tabs (M18's Bookmarks) wrap in a narrow sidebar rather than clip.
+            .flex_wrap()
             .gap_1()
             .child(tab(
                 "sidebar-pages",
@@ -491,6 +494,12 @@ impl Viewer {
                 Panel::Annotations,
                 "sidebar.annotations",
                 "ph:chat",
+            ))
+            .child(tab(
+                "sidebar-bookmarks",
+                Panel::Bookmarks,
+                "sidebar.bookmarks",
+                "ph:book-open",
             ))
             .into_any_element()
     }
@@ -515,6 +524,10 @@ impl Viewer {
                     .get_or_insert_with(|| cx.new(|cx| Field::sidebar("", cx)))
                     .clone(),
             ),
+            Panel::Bookmarks => {
+                window.focus(&sidebar.focuses.outline, cx);
+                None
+            }
         };
         if let Some(field) = focus {
             window.focus(&field.focus_handle(cx), cx);

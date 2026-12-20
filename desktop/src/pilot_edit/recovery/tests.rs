@@ -498,3 +498,91 @@ pub(crate) fn tiny_png() -> Vec<u8> {
         .unwrap();
     bytes
 }
+
+/// M18: the record's `metadata`, in `workspaceMetadataRecoverySchema`'s shape, as the predecessor's
+/// `captureRecovery` writes it beside the annotation drafts.
+fn electron_metadata() -> Value {
+    json!({
+        "bookmarks": {"revision": 4, "dirty": true, "items": [
+            {"title": "Chapter", "pageIndex": 2, "namedDest": null, "bold": false, "italic": false,
+             "color": null, "items": []}]},
+        "pageLabels": {"revision": 4, "dirty": true, "ranges": [
+            {"startPage": 1, "style": "r", "prefix": "", "startNumber": 1},
+            {"startPage": 3, "style": "D", "prefix": "", "startNumber": 1}]},
+        "openingPage": {"revision": 4, "dirty": true, "page": 3},
+    })
+}
+
+#[test]
+fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
+    use crate::history::metadata::{LabelRange, Metadata, Opening};
+    let mut record = electron();
+    record["metadata"] = electron_metadata();
+    let recovered = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(
+        recovered.metadata.opening,
+        Some(Opening(Some(2))),
+        "page 3, zero-based 2"
+    );
+    assert_eq!(
+        recovered.metadata.bookmarks.as_ref().unwrap()[0]["title"],
+        "Chapter"
+    );
+    assert_eq!(
+        recovered.metadata.labels.as_ref().unwrap()[0],
+        LabelRange {
+            start_page: 1,
+            style: Some("r".into()),
+            prefix: String::new(),
+            start_number: 1
+        }
+    );
+    // A metadata-only record has no annotation entities and is still taken.
+    let mut only = electron();
+    only["metadata"] = electron_metadata();
+    only["annotationRecovery"]["payload"]["entities"] = json!([]);
+    only["annotationRecovery"]["payload"]["changedFields"] = json!({});
+    only["annotationRecovery"]["payload"]["drafts"] = json!([]);
+    assert!(decode(&only, &directory(), &manifest(), "tab", |_| Some(page(0))).is_ok());
+    // Recovered parts go over the read of the bytes, unsaved; the encoder keeps them.
+    let mut edits = PilotEdit::new("book.pdf".into(), None);
+    edits.history.recover_metadata(recovered.metadata.clone());
+    edits.import_metadata(Metadata {
+        labels: Some(crate::history::metadata::normalize(&[], 4)),
+        bookmarks: Some(Vec::new()),
+        opening: Some(Opening(None)),
+    });
+    assert!(edits.dirty() && edits.labels_dirty());
+    let output = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    assert_eq!(output["metadata"]["openingPage"]["page"], 3);
+    assert_eq!(output["metadata"]["bookmarks"]["items"][0]["pageIndex"], 2);
+    assert_eq!(
+        output["metadata"]["pageLabels"]["ranges"][1]["startPage"],
+        3
+    );
+    let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+}
+
+#[test]
+fn a_metadata_part_out_of_its_schema_refuses_the_whole_record() {
+    for (pointer, value) in [
+        ("/metadata/pageLabels/ranges/0/style", json!("X")),
+        ("/metadata/pageLabels/ranges/0/startPage", json!(0)),
+        ("/metadata/openingPage/dirty", json!(false)),
+        ("/metadata/openingPage/page", json!(0)),
+        ("/metadata/bookmarks/items/0/title", json!(7)),
+        ("/metadata/outline", json!([])),
+    ] {
+        let mut record = electron();
+        record["metadata"] = electron_metadata();
+        match record.pointer_mut(pointer) {
+            Some(slot) => *slot = value,
+            None => record["metadata"]["outline"] = value,
+        }
+        assert!(
+            decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).is_err(),
+            "{pointer}"
+        );
+    }
+}

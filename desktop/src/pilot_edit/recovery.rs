@@ -2,8 +2,9 @@
 //! It takes the annotation kinds of M17 (text boxes, notes, the four text markups, placed images and
 //! shapes): new ones, changes and deletions of saved ones, and open FreeText editors. Entities are held
 //! in the predecessor's canonical form, so a draft is the history's own record. A plan that names page,
-//! label, bookmark or metadata state (M18) or scan cleanup (M21) is refused as a whole, before anything
-//! changes. A changed saved annotation binds by identity to the read of the same working bytes, which the
+//! page state or scan cleanup (M21) is refused as a whole, before anything changes. The record's own
+//! `metadata` (M18: bookmarks, page labels and the opening page, `IWorkspaceMetadataRecovery`) is taken
+//! part by part, each validated, and goes over the next read of the bytes. A changed saved annotation binds by identity to the read of the same working bytes, which the
 //! envelope's byte revision pins; the digests of `heldFields` are checked for form only (D28).
 use super::{Entity, Error, Kind, NoteDraft, NoteDrafts, PageBox, PilotEdit, geometry::Rect};
 use crate::{history::plan::normalize_object_ref, store::manifest::Manifest};
@@ -45,6 +46,93 @@ pub(crate) fn pages(path: &Path) -> impl Fn(u32) -> Option<PageBox> + '_ {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
     annotation_recovery: Envelope,
+    #[serde(default)]
+    metadata: Option<MetadataRecovery>,
+}
+
+/// `workspaceMetadataRecoverySchema`: each part as the predecessor's state holds it, `dirty: true`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MetadataRecovery {
+    bookmarks: Option<Part<Vec<Value>>>,
+    page_labels: Option<Part<Vec<crate::history::metadata::LabelRange>>>,
+    opening_page: Option<Part<Option<u64>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Part<T> {
+    revision: u64,
+    dirty: bool,
+    #[serde(alias = "items", alias = "ranges", alias = "page")]
+    value: T,
+}
+
+impl MetadataRecovery {
+    fn parts(self) -> Option<crate::history::metadata::Recovered> {
+        use crate::history::metadata::{Opening, Recovered};
+        let valid = |revision: u64, dirty: bool| dirty && revision <= MAX_SAFE;
+        let mut parts = Recovered::default();
+        if let Some(part) = self.bookmarks {
+            if !valid(part.revision, part.dirty) || !part.value.iter().all(bookmark_valid) {
+                return None;
+            }
+            parts.bookmarks = Some(part.value);
+        }
+        if let Some(part) = self.page_labels {
+            let styles = [None, Some("D"), Some("R"), Some("r"), Some("A"), Some("a")];
+            if !valid(part.revision, part.dirty)
+                || !part.value.iter().all(|range| {
+                    range.start_page >= 1
+                        && range.start_number >= 1
+                        && u64::from(range.start_page) <= MAX_SAFE
+                        && range.start_number <= MAX_SAFE
+                        && styles.contains(&range.style.as_deref())
+                })
+            {
+                return None;
+            }
+            parts.labels = Some(part.value);
+        }
+        if let Some(part) = self.opening_page {
+            if !valid(part.revision, part.dirty)
+                || part
+                    .value
+                    .is_some_and(|page| page < 1 || page > u64::from(u32::MAX))
+            {
+                return None;
+            }
+            parts.opening = Some(Opening(
+                part.value
+                    .map(|page| page as u32 - 1)
+                    .filter(|index| *index > 0),
+            ));
+        }
+        Some(parts)
+    }
+}
+
+/// `PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA`'s shape: a title, a page or none, the style fields and children.
+fn bookmark_valid(entry: &Value) -> bool {
+    let Value::Object(entry) = entry else {
+        return false;
+    };
+    entry.get("title").is_some_and(Value::is_string)
+        && entry.get("pageIndex").is_some_and(|page| {
+            page.is_null() || page.as_u64().is_some_and(|p| p <= u64::from(u32::MAX))
+        })
+        && entry
+            .get("namedDest")
+            .is_some_and(|name| name.is_null() || name.is_string())
+        && entry.get("bold").is_some_and(Value::is_boolean)
+        && entry.get("italic").is_some_and(Value::is_boolean)
+        && entry
+            .get("color")
+            .is_some_and(|color| color.is_null() || color.is_string())
+        && entry
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().all(bookmark_valid))
 }
 
 #[derive(Deserialize)]
@@ -93,6 +181,8 @@ pub(crate) struct Recovered {
     pub(super) generation: u64,
     pub(super) entities: Vec<Entity>,
     pub(super) notes: NoteDrafts,
+    /// Bookmarks, labels and the opening page the crash left unsaved (M18).
+    pub(super) metadata: crate::history::metadata::Recovered,
 }
 
 /// Fields a kind's entity may carry beside its semantic ones: timestamps, and what a read derives.
@@ -188,7 +278,29 @@ pub(super) fn encode(
         entities.push(entity);
     }
     let token = revision.to_string();
-    Ok(json!({"annotationRecovery": {
+    // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
+    let unsaved = edits.history.metadata().unsaved();
+    let mut metadata = Map::new();
+    let generation = edits.generation;
+    if let Some(items) = unsaved.bookmarks {
+        metadata.insert(
+            "bookmarks".into(),
+            json!({"revision": generation, "dirty": true, "items": items}),
+        );
+    }
+    if let Some(ranges) = unsaved.labels {
+        metadata.insert(
+            "pageLabels".into(),
+            json!({"revision": generation, "dirty": true, "ranges": ranges}),
+        );
+    }
+    if let Some(crate::history::metadata::Opening(index)) = unsaved.opening {
+        metadata.insert(
+            "openingPage".into(),
+            json!({"revision": generation, "dirty": true, "page": index.map(|index| index + 1)}),
+        );
+    }
+    let mut record = json!({"annotationRecovery": {
         "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
         "workingByteRevision": token, "annotationMutationGeneration": edits.generation,
         "payload": {
@@ -196,7 +308,11 @@ pub(super) fn encode(
             "annotationMutationGeneration": edits.generation, "changedFields": changes,
             "heldFields": {}, "metadata": {}, "entities": entities, "drafts": drafts
         }
-    }}))
+    }});
+    if !metadata.is_empty() {
+        record["metadata"] = Value::Object(metadata);
+    }
+    Ok(record)
 }
 
 pub(super) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
@@ -408,6 +524,10 @@ pub(crate) fn decode(
     page: impl Fn(u32) -> Option<PageBox>,
 ) -> Result<Recovered, String> {
     let record = Record::deserialize(value).map_err(|_| UNSUPPORTED)?;
+    let metadata = match record.metadata {
+        Some(metadata) => metadata.parts().ok_or(UNSUPPORTED)?,
+        None => Default::default(),
+    };
     let envelope = record.annotation_recovery;
     let mut payload = envelope.payload;
     let revision = manifest.current.as_ref().map_or(1, |r| r.id).to_string();
@@ -436,12 +556,13 @@ pub(crate) fn decode(
         || payload.annotation_mutation_generation > MAX_SAFE
         || !held_fields_valid(&payload.held_fields, &payload.changed_fields)
         || !payload.metadata.is_empty()
-        || payload.entities.is_empty()
+        || (payload.entities.is_empty() && metadata.is_empty())
     {
         return Err(UNSUPPORTED.into());
     }
     let mut recovered = Recovered {
         generation: payload.annotation_mutation_generation,
+        metadata,
         ..Default::default()
     };
     let mut editors = BTreeMap::new();
@@ -592,5 +713,6 @@ pub(super) fn legacy(
             .unwrap_or_default(),
         entities: old.entities,
         notes,
+        metadata: Default::default(),
     })
 }

@@ -78,10 +78,10 @@ impl PageLabels {
         } else {
             "physical-pages"
         };
-        // These are the reader's committed catalog ranges. Dirty annotations
-        // alone do not make the page labels dirty.
+        // The labels the views show. Dirty annotations alone do not make the
+        // page labels dirty; an unsaved label edit does (M18).
         json!({
-            "totalPages": total, "dirty": false, "isDefault": !self.present(),
+            "totalPages": total, "dirty": self.dirty, "isDefault": !self.present(),
             "summary": {"rangeCount": segments.len(), "firstLabel": display(1),
                 "lastLabel": display(total), "duplicateLabelCount": duplicate_count,
                 "duplicateLabelAnalysisComplete": duplicate_count.is_some()},

@@ -105,6 +105,7 @@ pub struct PageTicket {
     count: u32,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
+    metadata: serde_json::Map<String, Value>,
     pages: Arc<[PageBox]>,
     /// What history names already; the store keeps it with both sides of the new entry.
     kept: BTreeSet<u64>,
@@ -117,6 +118,7 @@ pub struct Committed {
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
+    metadata: crate::history::metadata::Metadata,
 }
 
 pub struct PagesDone {
@@ -204,6 +206,10 @@ impl PilotEdit {
             document: self.document.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
+            metadata: self
+                .history
+                .metadata()
+                .pending(pages.len() as u32, &self.untitled),
             pages,
             kept: self.history.file_revisions(),
             generation: self.generation,
@@ -225,6 +231,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
+            metadata,
         } = committed;
         let map = Arc::new(map);
         self.history
@@ -233,6 +240,7 @@ impl PilotEdit {
                 after,
                 (*map).clone(),
                 parsed,
+                metadata,
                 Some(format!("r{after}")),
             )
             .map_err(|error| Error::new("history", error))?;
@@ -262,12 +270,13 @@ fn with_edits(
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
+    metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
-    if deletes.is_empty() && written.is_empty() {
+    if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, pages, None)?;
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, None)?;
     Ok((Some(scratch), output))
 }
 
@@ -370,6 +379,7 @@ impl PageTicket {
             count,
             deletes,
             written,
+            metadata,
             pages,
             mut kept,
             ..
@@ -385,7 +395,7 @@ impl PageTicket {
             (None, Some(destination)) => PathBuf::from(destination),
             (None, None) => source.clone(),
         };
-        let (_edited, base) = with_edits(&input, &deletes, &written, &pages)?;
+        let (_edited, base) = with_edits(&input, &deletes, &written, &metadata, &pages)?;
         if page_count(&base)? != count {
             return Err(Error::new(
                 "revision",
@@ -409,6 +419,7 @@ impl PageTicket {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
         let parsed = kinds::read(&output)?;
+        let read_metadata = super::metadata::read(&output, predicted)?;
         drop(lease);
         let mutation = Mutation {
             change: Change::Rewrite {
@@ -434,6 +445,7 @@ impl PageTicket {
                     after: committed.id,
                     map,
                     parsed,
+                    metadata: read_metadata,
                 }))
             }
             MutationResult::Stale { .. } | MutationResult::Conflict => Err(Error::new(
@@ -453,6 +465,7 @@ pub struct ExtractTicket {
     count: u32,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
+    metadata: serde_json::Map<String, Value>,
     view_pages: Arc<[PageBox]>,
 }
 
@@ -519,6 +532,10 @@ impl PilotEdit {
             document: self.document.clone(),
             deletes: deleted.into_iter().map(Removal::of).collect(),
             written,
+            metadata: self
+                .history
+                .metadata()
+                .pending(view_pages.len() as u32, &self.untitled),
             view_pages,
         })
     }
@@ -544,7 +561,13 @@ impl ExtractTicket {
             }
         };
         let (input, _lease) = lease.unwrap_or_else(|| (self.source.clone(), None));
-        let (_edited, base) = with_edits(&input, &self.deletes, &self.written, &self.view_pages)?;
+        let (_edited, base) = with_edits(
+            &input,
+            &self.deletes,
+            &self.written,
+            &self.metadata,
+            &self.view_pages,
+        )?;
         if page_count(&base)? != self.count {
             return Err(Error::new(
                 "revision",

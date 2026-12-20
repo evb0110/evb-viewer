@@ -177,6 +177,8 @@ pub(super) struct Focuses {
     pub list: FocusHandle,
     /// The thumbnail rail (AT03).
     pub rail: FocusHandle,
+    /// The Bookmarks tab's outline (M18).
+    pub outline: FocusHandle,
     pub previous: FocusHandle,
     pub next: FocusHandle,
     pub options: [FocusHandle; 3],
@@ -188,6 +190,7 @@ impl Focuses {
         Self {
             list: cx.focus_handle().tab_stop(true),
             rail: cx.focus_handle().tab_stop(true),
+            outline: cx.focus_handle().tab_stop(true),
             previous: cx.focus_handle().tab_stop(true),
             next: cx.focus_handle().tab_stop(true),
             options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
@@ -196,10 +199,16 @@ impl Focuses {
     }
 
     pub fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        [&self.list, &self.rail, &self.previous, &self.next]
-            .into_iter()
-            .chain(&self.options)
-            .any(|handle| handle.contains_focused(window, cx))
+        [
+            &self.list,
+            &self.rail,
+            &self.outline,
+            &self.previous,
+            &self.next,
+        ]
+        .into_iter()
+        .chain(&self.options)
+        .any(|handle| handle.contains_focused(window, cx))
     }
 }
 

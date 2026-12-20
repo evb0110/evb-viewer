@@ -223,7 +223,7 @@ impl Viewer {
             .is_some_and(PilotEdit::editable)
     }
 
-    fn edit_snapshot(&self) -> Option<(&Document, PilotEdit)> {
+    pub(super) fn edit_snapshot(&self) -> Option<(&Document, PilotEdit)> {
         let document = self.document.as_ref()?;
         Some((document, document.edits.clone()?))
     }
