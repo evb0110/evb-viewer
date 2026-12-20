@@ -15,8 +15,9 @@ use crate::{
     jobs::{self, Stop},
     ocr::session::fill,
     scan::{
+        job::Summary,
         job::{self, Layout, Preview},
-        review::Ended,
+        review::{Ended, RunEnd},
         settings::{
             Alignment, Binarization, Despeckle, Half, LayoutMode, MARGIN_MAX_MM, Margins, Options,
             OutputMode, PageLayout, ReadingOrder, Rect,
@@ -81,6 +82,9 @@ enum Act {
     Undo,
     Redo,
     Detection,
+    CleanUp,
+    CleanUpPage,
+    StopRun,
     Output,
     Binarization,
     Layout,
@@ -234,6 +238,8 @@ pub(super) struct Workspace {
     /// The shown page's measured boxes from the current detection records, and the turn they were
     /// measured at: the automatic box, whatever choices the shown preview was rendered with.
     measured: Option<(u16, crate::scan::settings::PerHalf<Rect>)>,
+    /// Why the last Clean up was refused.
+    refused: Option<&'static str>,
     _preview: Option<Task<()>>,
 }
 
@@ -529,6 +535,26 @@ impl Viewer {
         ];
         let generation = document.generation;
         let detecting = review.detecting.is_some();
+        if review.run.is_some() {
+            rows.push(row(Act::StopRun, t("common.cancel"), String::new()));
+        } else {
+            let ready = review.current(generation).is_some() && !detecting;
+            rows.push(Row {
+                enabled: ready,
+                ..row(Act::CleanUp, t("scanCleanup.cleanUp"), String::new())
+            });
+            rows.push(Row {
+                enabled: ready,
+                ..row(
+                    Act::CleanUpPage,
+                    fill(
+                        strings.text("scanCleanup.cleanUpPage"),
+                        &[("page", self.scan.page.to_string())],
+                    ),
+                    String::new(),
+                )
+            });
+        }
         if detecting || review.ended(generation).is_some() {
             rows.push(row(
                 Act::Detection,
@@ -826,6 +852,25 @@ impl Viewer {
                     });
                 }
             }
+            Act::CleanUp | Act::CleanUpPage => {
+                if delta == 0
+                    && let Some(shared) = self.shared().cloned()
+                {
+                    let pages = (act == Act::CleanUpPage).then(|| vec![page]);
+                    let started =
+                        shared.update(cx, |document, cx| document.start_scan_run(pages, cx));
+                    self.record(json!({"event": "scan-run", "page": (act == Act::CleanUpPage).then_some(page),
+                        "refused": started.err()}));
+                    self.scan.refused = started.err();
+                }
+            }
+            Act::StopRun => {
+                if delta == 0
+                    && let Some(shared) = self.shared().cloned()
+                {
+                    shared.update(cx, |document, cx| document.stop_scan_run(cx));
+                }
+            }
             Act::Output => self.scan_edit(
                 |o| o.output_mode = cycle(OutputMode::ALL, o.output_mode, forward),
                 cx,
@@ -997,11 +1042,17 @@ impl Viewer {
             return false;
         }
         let selected = self.scan.row.min(rows.len() - 1);
+        let moved = |row: usize| json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": rows[row].enabled});
         match key {
-            "down" => self.scan.row = (selected + 1) % rows.len(),
-            "up" => self.scan.row = (selected + rows.len() - 1) % rows.len(),
-            "home" => self.scan.row = 0,
-            "end" => self.scan.row = rows.len() - 1,
+            "down" | "up" | "home" | "end" => {
+                self.scan.row = match key {
+                    "down" => (selected + 1) % rows.len(),
+                    "up" => (selected + rows.len() - 1) % rows.len(),
+                    "home" => 0,
+                    _ => rows.len() - 1,
+                };
+                self.record(moved(self.scan.row));
+            }
             "pagedown" => self.scan_page_to(self.scan.page + 1, cx),
             "pageup" => self.scan_page_to(self.scan.page.saturating_sub(1), cx),
             "left" | "right" if rows[selected].enabled => {
@@ -1122,6 +1173,31 @@ impl Viewer {
         let shared = self.shared()?;
         let document = shared.read(cx);
         let strings = &cx.global::<Settings>().active.strings;
+        if let Some(run) = &document.scan.run {
+            return Some((
+                format!(
+                    "{} · {}/{}",
+                    strings.text("scanCleanup.cleanUp"),
+                    run.done,
+                    run.total
+                ),
+                false,
+            ));
+        }
+        if let Some(key) = self.scan.refused {
+            return Some((strings.text(key).to_owned(), true));
+        }
+        match &document.scan.ran {
+            Some(RunEnd::Failed(key)) => return Some((strings.text(key).to_owned(), true)),
+            Some(RunEnd::Stopped) => {
+                return Some((
+                    strings.text("scanCleanup.errors.canceled").to_owned(),
+                    false,
+                ));
+            }
+            Some(RunEnd::Opened(summary)) => return Some((summary_text(summary, strings), false)),
+            None => {}
+        }
         if let Some(detecting) = &document.scan.detecting {
             return Some((
                 format!(
@@ -1451,7 +1527,16 @@ impl Viewer {
             .border_color(theme.border)
             .overflow_y_scroll();
         for (index, row) in rows.into_iter().enumerate() {
-            if matches!(row.act, Act::Back | Act::Undo | Act::Redo | Act::Detection) {
+            if matches!(
+                row.act,
+                Act::Back
+                    | Act::Undo
+                    | Act::Redo
+                    | Act::Detection
+                    | Act::CleanUp
+                    | Act::CleanUpPage
+                    | Act::StopRun
+            ) {
                 continue;
             }
             if let Some(section) = row.section.clone() {
@@ -1485,6 +1570,9 @@ impl Viewer {
                 | Act::Undo
                 | Act::Redo
                 | Act::Detection
+                | Act::CleanUp
+                | Act::CleanUpPage
+                | Act::StopRun
                 | Act::ResetDocument
                 | Act::ResetPage
                 | Act::ContentBox(_)
@@ -1617,7 +1705,16 @@ impl Viewer {
                     .child(text(cx, "scanCleanup.workspaceTitle")),
             );
         for (index, row) in rows.iter().enumerate() {
-            if !matches!(row.act, Act::Back | Act::Undo | Act::Redo | Act::Detection) {
+            if !matches!(
+                row.act,
+                Act::Back
+                    | Act::Undo
+                    | Act::Redo
+                    | Act::Detection
+                    | Act::CleanUp
+                    | Act::CleanUpPage
+                    | Act::StopRun
+            ) {
                 continue;
             }
             let act = row.act;
@@ -1915,6 +2012,66 @@ impl Viewer {
             .into_any_element()
     }
 
+    /// Hands a finished cleanup's output to the window, once: it opens in a new tab in front.
+    pub(super) fn scan_take_output(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let Some(output) = shared.update(cx, |document, _| document.scan.output.take()) else {
+            return;
+        };
+        self.record(json!({"event": "scan-output", "name": output.read(cx).name()}));
+        cx.emit(super::TabEvent::OpenDocument(output));
+    }
+
+    /// The summary a cleanup's output shows until the reader dismisses it.
+    pub(super) fn scan_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let document = self.shared()?.read(cx);
+        let summary = document.scan.made.as_ref()?;
+        let strings = &cx.global::<Settings>().active.strings;
+        let line = summary_text(summary, strings);
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .px_3()
+                .py_1()
+                .gap_3()
+                .items_center()
+                .bg(theme.overlay)
+                .text_sm()
+                .text_color(theme.muted)
+                .child(
+                    div()
+                        .id("scan-summary")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(line.clone()))
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(line),
+                )
+                .child(
+                    div()
+                        .id("scan-summary-dismiss")
+                        .role(Role::Button)
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .child(text(cx, "common.dismiss"))
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            if let Some(shared) = viewer.shared().cloned() {
+                                shared.update(cx, |document, cx| {
+                                    document.scan.made = None;
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn scan_element(
         &mut self,
         window: &Window,
@@ -1961,6 +2118,68 @@ impl Viewer {
                 .into_any_element(),
         )
     }
+}
+
+/// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
+/// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
+fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> String {
+    let mut lines = vec![fill(
+        strings.text("scanCleanup.summary"),
+        &[
+            ("input", summary.input_pages.to_string()),
+            ("output", summary.output_pages.to_string()),
+        ],
+    )];
+    for (key, count) in [
+        ("scanCleanup.summaryDetails.spreads", summary.spreads_split),
+        (
+            "scanCleanup.summaryDetails.offcuts",
+            summary.offcuts_discarded,
+        ),
+        (
+            "scanCleanup.summaryDetails.blank",
+            summary.blank_pages_skipped,
+        ),
+        (
+            "scanCleanup.summaryDetails.excluded",
+            summary.excluded_pages,
+        ),
+    ] {
+        if count > 0 {
+            lines.push(strings.count(key, count as usize));
+        }
+    }
+    if let Some(omission) = summary
+        .source_text_omission
+        .as_ref()
+        .filter(|o| o.count > 0)
+    {
+        let listed = omission
+            .pages
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let pages = if omission.count as usize > omission.pages.len() {
+            fill(
+                strings.text("scanCleanup.sourceTextOmittedMorePages"),
+                &[
+                    ("pages", listed),
+                    (
+                        "remaining",
+                        (omission.count as usize - omission.pages.len()).to_string(),
+                    ),
+                ],
+            )
+        } else {
+            listed
+        };
+        lines.push(fill(
+            strings.text("scanCleanup.sourceTextOmitted"),
+            &[("count", omission.count.to_string()), ("pages", pages)],
+        ));
+    }
+    lines.join(" ")
 }
 
 /// `width` × `height` fitted and centred in `bounds`.

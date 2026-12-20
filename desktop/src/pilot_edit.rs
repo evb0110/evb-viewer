@@ -34,6 +34,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod generated;
 pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
