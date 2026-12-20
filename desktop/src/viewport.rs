@@ -1891,8 +1891,12 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Only shown tabs render (`health.rs`).
+        // Only shown tabs render (`health.rs`); a view shown again takes
+        // its share back, and the others shed to the new split.
         self.health.last_render = Some(Instant::now());
+        if self.ledger.set_hidden(false) {
+            cx.refresh_windows();
+        }
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let theme = Theme::new(settings.dark);

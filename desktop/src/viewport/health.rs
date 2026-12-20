@@ -134,10 +134,16 @@ impl Viewer {
             return;
         };
         if document.tiles.len() == 0 && document.tiles.draining() == 0 {
+            // Holding nothing, it still gives up its share of the split.
+            if self.ledger.set_hidden(true) {
+                cx.refresh_windows();
+            }
             return;
         }
         let before = self.ledger.cpu();
         let images = document.tiles.release_hidden(&mut self.ledger);
+        // Off screen, the view takes no share until it renders again.
+        self.ledger.set_hidden(true);
         drop(images);
         self.planned.clear();
         self.rested = false;
