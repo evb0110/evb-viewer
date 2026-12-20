@@ -518,7 +518,7 @@ impl PilotEdit {
         }
         let (_, lines) = geometry::markers(page, quads)?;
         if subtype == "Highlight" {
-            return self.highlight(page_index, lines, color, opacity);
+            return self.merged_highlight(page_index, lines, color, opacity);
         }
         self.create(
             Kind::TextMarkup,
@@ -532,7 +532,7 @@ impl PilotEdit {
     /// directly or through one another (`buildHighlightSelectionPlan`): the preferred one takes the
     /// union, which never overlaps itself so its alpha applies once, and the rest are deleted, all as
     /// one undoable command.
-    fn highlight(
+    fn merged_highlight(
         &mut self,
         page_index: u32,
         lines: Vec<geometry::Rect>,
