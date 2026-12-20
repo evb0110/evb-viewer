@@ -1579,6 +1579,41 @@ describe('PdfViewportSession behavior', () => {
         }
     });
 
+    it('starts a sidebar slide preview from the width the pages were centred in', async () => {
+        const isResizing = ref(false);
+        const fixture = createViewportFixture({
+            isResizing,
+            zoomMode: 'custom',
+        });
+        try {
+            const track = document.createElement('div');
+            track.setAttribute('data-pdf-page-track', '');
+            fixture.container.append(track);
+            document.body.append(fixture.container);
+            await fixture.viewport.whenLayoutPlaced();
+            fixture.container.scrollTop = 28_000;
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
+            await nextTick();
+
+            // The sidebar wrapper takes its 240px before the slide raises isResizing.
+            defineDimension(fixture.container, 'clientWidth', 560);
+            isResizing.value = true;
+            await nextTick();
+
+            // The pages stay in the 800px track they were centred in, moved to the new centre.
+            expect(track.style.width).toBe('800px');
+            expect(track.style.transform).toBe('translate3d(-120px, 0, 0)');
+
+            isResizing.value = false;
+            await nextTick();
+            expect(track.style.width).toBe('');
+            expect(track.style.transform).toBe('');
+        } finally {
+            fixture.app.unmount();
+            fixture.container.remove();
+        }
+    });
+
     it('rebases a scrollbar at a segment end under the same document offset', async () => {
         const fixture = createViewportFixture({
             pageCount: 20_000,
