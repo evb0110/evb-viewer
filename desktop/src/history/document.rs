@@ -2,8 +2,8 @@
 //! that binds them to the store's byte revision (section 9.1).
 //!
 //! Every view of the document shares this one sequence, so a linked view's Undo or Redo replays the
-//! semantic edit once. A focused text input keeps its own local undo: the shortcut reaches this history
-//! only when no text is being edited (A19, A27, `useTabsShellBindings.ts`).
+//! semantic edit once (A19, A27). A focused text input keeps its own local undo: the shell's command
+//! model (`shell::commands`) disables document Undo and Redo while a field is focused.
 
 use super::annotations::{AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier};
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
@@ -49,6 +49,14 @@ pub enum Settled<'a> {
 impl DocumentHistory {
     pub fn annotations(&self) -> &AnnotationStore {
         &self.annotations
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.ledger.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.ledger.can_redo()
     }
 
     #[cfg(test)]
@@ -177,38 +185,4 @@ impl DocumentHistory {
             Settled::Unwritten => Ok(()),
         }
     }
-}
-
-/// The key a history shortcut names, lower-cased, with its modifiers as GPUI reports them.
-pub struct Keystroke<'a> {
-    pub key: &'a str,
-    pub control: bool,
-    /// Command on macOS, the Windows key elsewhere.
-    pub platform: bool,
-    pub alt: bool,
-    pub shift: bool,
-}
-
-/// Exactly one of Ctrl and Cmd, no Alt, and Shift as asked.
-fn command_modifiers(keystroke: &Keystroke<'_>, shift: bool) -> bool {
-    keystroke.control != keystroke.platform && !keystroke.alt && keystroke.shift == shift
-}
-
-/// The document history step a key press asks for. While text is being edited, the input keeps the
-/// shortcut for its local undo.
-pub fn shortcut(keystroke: &Keystroke<'_>, editing_text: bool) -> Option<Direction> {
-    if editing_text {
-        return None;
-    }
-    let key = keystroke.key;
-    if command_modifiers(keystroke, false) {
-        if key == "z" {
-            return Some(Direction::Undo);
-        }
-        if keystroke.control && !keystroke.platform && key == "y" {
-            return Some(Direction::Redo);
-        }
-        return None;
-    }
-    (command_modifiers(keystroke, true) && key == "z").then_some(Direction::Redo)
 }

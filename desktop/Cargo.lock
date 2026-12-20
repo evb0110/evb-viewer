@@ -1448,6 +1448,8 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "base64",
+ "dirs",
+ "flate2",
  "futures",
  "futures-lite",
  "getrandom 0.3.4",
@@ -1461,9 +1463,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "uds_windows",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",
+ "url",
  "windows-sys 0.61.2",
  "zbus 5.19.0",
 ]

@@ -290,6 +290,14 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))
     }
 
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
     pub fn undo(&mut self) -> bool {
         self.history.undo()
     }

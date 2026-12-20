@@ -144,37 +144,17 @@ impl Store {
     }
 }
 
-/// The native profile's `document-store` folder. `EVB_NEXT_STORE_DIR`, when absolute, replaces it for tests
-/// and rehearsals.
+/// The native profile's `document-store` folder. On Next, an absolute `EVB_NEXT_STORE_DIR` replaces it for
+/// tests and rehearsals.
 pub fn native_root() -> io::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("EVB_NEXT_STORE_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
+    if crate::version::product_name() == crate::version::NEXT_NAME
+        && let Some(dir) = std::env::var_os("EVB_NEXT_STORE_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
     {
         return Ok(dir);
     }
-    Ok(profile_root()?.join("document-store"))
-}
-
-/// Stands in for M11's `application::profile_root()` (the platform configuration folder and the product
-/// name) until the bootstrap lands; replace it then.
-fn profile_root() -> io::Result<PathBuf> {
-    const PRODUCT_NAME: &str = "EVB Viewer Next";
-    let var = |key: &str| {
-        std::env::var_os(key)
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-    };
-    let config = if cfg!(windows) {
-        var("APPDATA")
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|home| home.join("Library/Application Support"))
-    } else {
-        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|home| home.join(".config")))
-    };
-    config
-        .map(|config| config.join(PRODUCT_NAME))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no configuration folder"))
+    Ok(crate::application::profile_root()?.join("document-store"))
 }
 
 #[cfg(test)]

@@ -450,6 +450,17 @@ describe('changed-area classifier', () => {
         expect(selectLocalPrelandChecks(files)).toMatchObject({ unit_projects: [], needs_wasm: false });
     });
 
+    it('rebuilds the native catalog when its TypeScript sources change', () => {
+        for (const path of [
+            'packages/i18n-app/messages/ptBr.ts',
+            'packages/i18n-app/locales.ts',
+            'packages/i18n-core/localeDefinitions.ts',
+            'packages/contracts/readerCommands.ts',
+        ]) {
+            expect(classifyChangedFiles([path], { event: 'pull_request' }).selected).toContain('desktop_native');
+        }
+    });
+
     it('runs only desktop_native for a desktop/-only change and adds it to a mixed change', () => {
         const pr = { event: 'pull_request' };
         const desktopFiles = [

@@ -1,0 +1,84 @@
+// D16. Use the same source modules as the other clients. Cargo invokes this
+// script in a sparse checkout, before npm dependencies are available.
+import { registerHooks } from 'node:module';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+
+const output = process.argv[2];
+const packages = new URL('../../packages/', import.meta.url);
+registerHooks({
+    resolve(specifier, context, nextResolve) {
+        const match = /^@(i18n-core|i18n-app)(?:\/([a-zA-Z0-9/]+))?$/.exec(specifier);
+        if (match) {
+            return nextResolve(new URL(`${match[1]}/${match[2] ?? 'index'}.ts`, packages).href, context);
+        }
+        return nextResolve(specifier, context);
+    },
+});
+
+const { DEFAULT_LOCALE, LOCALE_DEFINITIONS, getNestedTranslationLeaf, isPluralMessage } = await import('../../packages/i18n-core/index.ts');
+const { LOCALE_MESSAGES } = await import('../../packages/i18n-app/locales.ts');
+const { READER_COMMANDS, READER_COMMAND_DESCRIPTORS } = await import('../../packages/contracts/readerCommands.ts');
+
+function flatten(messages, prefix = '') {
+    return Object.entries(messages).flatMap(([key, value]) => {
+        const name = prefix + key;
+        if (typeof value === 'string' || isPluralMessage(value)) {
+            return [[name, value]];
+        }
+        return flatten(value, name + '.');
+    });
+}
+
+const base = flatten(LOCALE_MESSAGES[DEFAULT_LOCALE]);
+const chunks = [];
+const names = [];
+for (const { code, name } of LOCALE_DEFINITIONS) {
+    const messages = LOCALE_MESSAGES[code];
+    const values = Object.fromEntries(flatten(messages));
+    for (const [key, leaf] of base) {
+        if (typeof values[key] !== typeof leaf) {
+            throw new Error(`Missing or incompatible desktop translation ${code}.${key}`);
+        }
+    }
+    if (Object.keys(values).length !== base.length) {
+        throw new Error(`Unexpected desktop translation in ${code}`);
+    }
+    // One zlib stream per locale. Loading the active language does not expand the others.
+    writeFileSync(join(output, `${code}.json.gz`), gzipSync(JSON.stringify(values), { level: 9 }));
+    names.push(`(${JSON.stringify(code)}, ${JSON.stringify(name)})`);
+    chunks.push(`include_bytes!("${code}.json.gz")`);
+}
+
+const variants = [];
+const info = [];
+for (const id of READER_COMMANDS) {
+    const { labelKey, icon } = READER_COMMAND_DESCRIPTORS[id];
+    if (!/^[a-z]+(?:-[a-z]+)*$/.test(id) || typeof getNestedTranslationLeaf(LOCALE_MESSAGES[DEFAULT_LOCALE], labelKey) !== 'string') {
+        throw new Error(`Invalid reader command ${id}`);
+    }
+    const variant = id
+        .split('-')
+        .map((word) => word[0].toUpperCase() + word.slice(1))
+        .join('');
+    variants.push(variant);
+    info.push(`Self::${variant} => (${[id, labelKey, icon].map((item) => JSON.stringify(item)).join(', ')}),`);
+}
+writeFileSync(
+    join(output, 'catalog.rs'),
+    `
+pub const LANGUAGES: &[(&str, &str)] = &[${names.join(', ')}];
+const CATALOGS: &[&[u8]] = &[${chunks.join(', ')}];
+const DEFAULT: &str = ${JSON.stringify(DEFAULT_LOCALE)};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Command { ${variants.join(', ')} }
+impl Command {
+    pub const ALL: &[Self] = &[${variants.map((name) => 'Self::' + name).join(', ')}];
+    pub fn descriptor(self) -> (&'static str, &'static str, &'static str) {
+        match self { ${info.join('\n')} }
+    }
+}
+`,
+);

@@ -3,7 +3,7 @@
 //! the driver, `m13Goldens.test.ts`).
 
 use super::annotations::{Binding, Entity, Identity, Kind};
-use super::document::{DocumentHistory, Keystroke, PendingSave, Settled, shortcut};
+use super::document::{DocumentHistory, PendingSave, Settled};
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source, Ticket};
 use super::plan::{self, Scope};
 use serde_json::{Map, Value, json};
@@ -403,45 +403,6 @@ fn the_annotation_history_reproduces_the_typescript_goldens() {
         let steps = scenario["steps"].as_array().unwrap();
         let name = scenario["name"].as_str().unwrap();
         compare("store", name, steps, run_store(steps), &traces);
-    }
-}
-
-fn keystroke(key: &str, control: bool, platform: bool, shift: bool) -> Keystroke<'_> {
-    Keystroke {
-        key,
-        control,
-        platform,
-        alt: false,
-        shift,
-    }
-}
-
-#[test]
-fn a27_undo_and_a19_redo_leave_a_focused_input_its_own_history() {
-    assert_eq!(
-        shortcut(&keystroke("z", false, true, false), false),
-        Some(Direction::Undo)
-    );
-    assert_eq!(
-        shortcut(&keystroke("z", true, false, false), false),
-        Some(Direction::Undo)
-    );
-    assert_eq!(
-        shortcut(&keystroke("z", false, true, true), false),
-        Some(Direction::Redo)
-    );
-    assert_eq!(
-        shortcut(&keystroke("y", true, false, false), false),
-        Some(Direction::Redo)
-    );
-    // Cmd+Y is not Redo, and neither are both command keys at once.
-    assert_eq!(shortcut(&keystroke("y", false, true, false), false), None);
-    assert_eq!(shortcut(&keystroke("z", true, true, false), false), None);
-    let mut alt = keystroke("z", true, false, false);
-    alt.alt = true;
-    assert_eq!(shortcut(&alt, false), None);
-    for (key, shift) in [("z", false), ("z", true), ("y", false)] {
-        assert_eq!(shortcut(&keystroke(key, true, false, shift), true), None);
     }
 }
 
