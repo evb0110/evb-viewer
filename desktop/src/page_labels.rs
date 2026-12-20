@@ -533,7 +533,10 @@ mod tests {
             }
         }
         assert!(checked > 1_500, "only {checked} answers checked");
-        assert!(shortened > 100, "only {shortened} shortened labels resolved");
+        assert!(
+            shortened > 100,
+            "only {shortened} shortened labels resolved"
+        );
     }
 
     #[test]
