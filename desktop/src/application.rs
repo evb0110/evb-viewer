@@ -183,15 +183,17 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     pump(cx);
 }
 
-fn supported(path: &Path) -> bool {
-    let ext = path
-        .extension()
+/// Only the format check ignores trailing whitespace. The path used for
+/// grants, history and opening must retain every character of the user's name.
+pub(crate) fn extension(path: &Path) -> &str {
+    path.extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default()
-        .trim_end();
-    ["pdf", "djvu", "djv"]
-        .iter()
-        .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        .trim_end()
+}
+
+fn supported(path: &Path) -> bool {
+    extension(path).eq_ignore_ascii_case("pdf") || crate::djvu::is_djvu(path)
 }
 
 fn pump(cx: &mut App) {

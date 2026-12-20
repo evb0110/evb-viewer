@@ -194,15 +194,12 @@ impl WorkspaceView {
 }
 
 pub fn kind_of(path: &std::path::Path) -> Kind {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("pdf") => Kind::Pdf,
-        Some("djvu" | "djv") => Kind::Djvu,
-        _ => Kind::Empty,
+    if crate::djvu::is_djvu(path) {
+        Kind::Djvu
+    } else if crate::application::extension(path).eq_ignore_ascii_case("pdf") {
+        Kind::Pdf
+    } else {
+        Kind::Empty
     }
 }
 

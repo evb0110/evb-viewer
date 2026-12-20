@@ -18,11 +18,8 @@ use std::{
 /// Whether the window opens `path` as DjVu. The UI reads no document bytes
 /// (D09), so it goes by the name; the engine checks the content.
 pub fn is_djvu(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("djvu") || extension.eq_ignore_ascii_case("djv")
-        })
+    let extension = crate::application::extension(path);
+    extension.eq_ignore_ascii_case("djvu") || extension.eq_ignore_ascii_case("djv")
 }
 
 /// Grants for the components an indirect index names, in index order.
@@ -236,6 +233,9 @@ mod tests {
     fn opens_djvu_by_name() {
         assert!(is_djvu(Path::new("a/Book.DJVU")));
         assert!(is_djvu(Path::new("b.djv")));
+        assert!(is_djvu(Path::new("edge.djvu\u{a0}")));
+        assert!(is_djvu(Path::new("c.DjV   ")));
+        assert!(!is_djvu(Path::new("book.djvu .pdf")));
         assert!(!is_djvu(Path::new("c.pdf")));
         assert!(!is_djvu(Path::new("djvu")));
     }

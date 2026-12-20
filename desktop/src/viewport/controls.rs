@@ -10,7 +10,11 @@ use crate::{
         commands::{Action, Focus, Origin},
         settings::{LABELS, Settings, ZOOMS},
     },
-    workspace::close::{Changes, Confirmations, Decision, Scope},
+    workspace::{
+        close::{Changes, Confirmations, Decision, Scope},
+        recent::Entry,
+        session,
+    },
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
@@ -27,6 +31,8 @@ enum Panel {
         actions: Vec<Action>,
         target: Option<u64>,
     },
+    Recent(Vec<Entry>),
+    ClearRecent,
     Settings,
     Updates,
     ConfirmClose {
@@ -97,6 +103,7 @@ impl Viewer {
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {
+        self.controls.error = None;
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;
@@ -357,6 +364,13 @@ impl Viewer {
         let centre = self.centre();
         match action {
             Reader(OpenFile) => self.choose(window, cx),
+            OpenRecent => {
+                let entries = session::recent_entries(cx);
+                if !entries.is_empty() {
+                    self.show_panel(Panel::Recent(entries.to_vec()), window, cx);
+                }
+            }
+            ClearRecent => self.show_panel(Panel::ClearRecent, window, cx),
             Reader(Settings) => self.show_panel(Panel::Settings, window, cx),
             Reader(Fullscreen) => shell::toggle_fullscreen(window),
             Reader(PageNavigation) => {
@@ -440,6 +454,7 @@ impl Viewer {
                     .iter()
                     .copied()
                     .map(Reader)
+                    .chain((!session::recent_entries(cx).is_empty()).then_some(OpenRecent))
                     .chain([
                         ZoomOut,
                         ZoomToArea,
@@ -511,6 +526,23 @@ impl Viewer {
                     self.dismiss(window, cx);
                 }
             }
+            Panel::Recent(entries) => {
+                if let Some(entry) = entries.get(index) {
+                    let path = PathBuf::from(&entry.original_path);
+                    self.dismiss(window, cx);
+                    session::open_recent(path, cx);
+                } else if index == entries.len() {
+                    dialog.panel = Panel::ClearRecent;
+                    dialog.selected = 0;
+                    dialog.scroll = Default::default();
+                }
+            }
+            Panel::ClearRecent => {
+                self.dismiss(window, cx);
+                if index == 1 {
+                    session::clear_recent(cx);
+                }
+            }
             Panel::Page(_) => self.commit_page(window, cx),
             Panel::Ocr(_) => {}
             Panel::ConfirmClose {
@@ -576,6 +608,8 @@ impl Viewer {
             let len = match &dialog.panel {
                 Panel::Settings => LABELS.len() + usize::from(update::supported(cx)),
                 Panel::Updates => update::Command::ALL.len() + 1,
+                Panel::ClearRecent => 2,
+                Panel::Recent(entries) => entries.len() + 1,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,

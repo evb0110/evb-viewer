@@ -48,6 +48,9 @@ struct StoredView {
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub original_path: String,
+    /// A display hint from the last probe. A click always checks again.
+    #[serde(skip)]
+    pub unavailable: bool,
     #[serde(default = "backend")]
     backend: String,
     pub file_name: String,
@@ -59,6 +62,28 @@ pub struct Entry {
     reading_view: Option<StoredView>,
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
+}
+
+impl Entry {
+    /// Use the shortest trailing directory that distinguishes two equal
+    /// basenames. The display text never participates in opening a file.
+    pub fn location(&self, entries: &[Self]) -> String {
+        let path = Path::new(&self.original_path);
+        let parent = path.parent().unwrap_or(path);
+        for ancestor in parent.ancestors().skip(1) {
+            let suffix = parent.strip_prefix(ancestor).unwrap();
+            if !entries.iter().any(|other| {
+                other.file_name == self.file_name
+                    && other.original_path != self.original_path
+                    && Path::new(&other.original_path)
+                        .parent()
+                        .is_some_and(|p| p.ends_with(suffix))
+            }) {
+                return suffix.to_string_lossy().into_owned();
+            }
+        }
+        parent.to_string_lossy().into_owned()
+    }
 }
 
 fn backend() -> String {
@@ -138,6 +163,12 @@ impl Recent {
         &self.entries
     }
 
+    pub(super) fn check_availability(&mut self) {
+        for entry in self.entries.iter_mut().take(LIMIT) {
+            entry.unavailable = !Path::new(&entry.original_path).is_file();
+        }
+    }
+
     fn save(&mut self) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -166,6 +197,7 @@ impl Recent {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
                 original_path: original,
+                unavailable: false,
                 backend: backend(),
                 timestamp: now_ms(),
                 file_size: size,
@@ -206,10 +238,9 @@ impl Recent {
     }
 
     /// The view a reader left `path` at, when its bytes are the ones it was left on.
-    pub fn view(&self, path: &Path) -> Option<ReadingView> {
+    pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
         let original = path.to_string_lossy();
-        let stored = self
-            .entries
+        let stored = entries
             .iter()
             .find(|entry| entry.original_path == original)?
             .reading_view
@@ -219,9 +250,37 @@ impl Recent {
             .then(|| stored.view.clone())
     }
 
+    /// A stale availability hint is never a reason to forget a document.
+    /// A protected file, an I/O error or a directory is not a missing file.
+    pub fn remove_missing(&mut self, path: &Path) -> io::Result<bool> {
+        if !fs::metadata(path).is_err_and(|error| fsio::is_missing(&error)) {
+            return Ok(false);
+        }
+        let before = self.entries.len();
+        self.forget(Some(path))?;
+        Ok(self.entries.len() != before)
+    }
+
     pub fn clear(&mut self) -> io::Result<()> {
-        self.entries.clear();
-        self.save()
+        self.forget(None)
+    }
+
+    fn forget(&mut self, path: Option<&Path>) -> io::Result<()> {
+        let previous = std::mem::take(&mut self.entries);
+        if let Some(path) = path {
+            self.entries = previous
+                .iter()
+                .filter(|entry| Path::new(&entry.original_path) != path)
+                .cloned()
+                .collect();
+        }
+        if previous.len() != self.entries.len()
+            && let Err(error) = self.save()
+        {
+            self.entries = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -240,6 +299,39 @@ mod tests {
             view_rotation: 0,
             anchor: Some(Anchor::page_start(page)),
         }
+    }
+
+    #[test]
+    fn missing_history_entries_are_removed_by_exact_path_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first").join("same.pdf");
+        let second = dir.path().join("second").join("same.pdf");
+        let mut recent = Recent::load(Some(dir.path()), false).unwrap();
+        for file in [&first, &second] {
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::write(file, "present").unwrap();
+            recent.opened(file).unwrap();
+        }
+        assert_eq!(recent.entries()[0].location(recent.entries()), "second");
+        assert_eq!(recent.entries()[1].location(recent.entries()), "first");
+        assert!(recent.remember(&second, view(7)).unwrap());
+        assert!(!recent.remove_missing(&first).unwrap());
+        fs::remove_file(&first).unwrap();
+        recent.check_availability();
+        assert!(!recent.entries()[0].unavailable);
+        assert!(recent.entries()[1].unavailable);
+        assert!(recent.remove_missing(&first).unwrap());
+        assert!(!recent.remove_missing(&first).unwrap());
+        let entries = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(entries.entries().len(), 1);
+        assert_eq!(entries.entries()[0].original_path, second.to_string_lossy());
+        assert_eq!(
+            Recent::view(entries.entries(), &second)
+                .unwrap()
+                .current_page,
+            7
+        );
+        assert_eq!(fs::read(second).unwrap(), b"present");
     }
 
     #[test]
@@ -286,11 +378,16 @@ mod tests {
         recent.opened(&files[5]).unwrap();
         let reloaded = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(reloaded.entries()[0].file_name, "book 5.pdf");
-        assert_eq!(reloaded.view(&files[5]).unwrap().current_page, 17);
+        assert_eq!(
+            Recent::view(reloaded.entries(), &files[5])
+                .unwrap()
+                .current_page,
+            17
+        );
         assert_eq!(reloaded.data["other"]["kept"], true);
         // Other bytes: the position no longer applies.
         fs::write(&files[5], "changed bytes, longer").unwrap();
-        assert!(reloaded.view(&files[5]).is_none());
+        assert!(Recent::view(reloaded.entries(), &files[5]).is_none());
         let mut cleared = reloaded;
         cleared.clear().unwrap();
         assert!(Recent::load(Some(&dir), true).unwrap().entries().is_empty());
