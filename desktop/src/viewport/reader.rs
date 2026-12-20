@@ -30,6 +30,7 @@ pub(super) struct Reader {
     grant: Grant,
     revision: String,
     pub pages: Vec<PageBox>,
+    pub catalog: Option<crate::engine::PdfCatalog>,
     pub djvu: Option<Djvu>,
     queue: Arc<Mutex<Queue>>,
     wake: mpsc::SyncSender<()>,
@@ -55,6 +56,13 @@ impl Readers {
         session: Session,
         lease: Option<Arc<ReadLease>>,
     ) -> Result<Arc<Reader>, Error> {
+        // Resolve /OpenAction on the open worker, before the first frame and
+        // outside the registry lock. All linked views share this revision.
+        let catalog = if djvu.is_none() {
+            crate::engine::read_pdf_catalog(&grant.path).ok()
+        } else {
+            None
+        };
         let mut readers = self.0.lock().unwrap();
         if let Some(reader) = readers
             .iter()
@@ -70,6 +78,7 @@ impl Readers {
             grant: grant.clone(),
             revision,
             pages,
+            catalog,
             djvu,
             queue: queue.clone(),
             wake,

@@ -548,7 +548,13 @@ impl Viewer {
             _pump: pump,
         });
         self.status = Status::Open;
-        self.page = 1;
+        // attach() gives a transferred view, recovery or a matching recent
+        // position precedence over the document's own destination.
+        self.page = reader
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.opening_page(reader.pages.len()))
+            .unwrap_or(1);
         self.geometry = None;
         self.rested = false;
         self.last_input = Instant::now();

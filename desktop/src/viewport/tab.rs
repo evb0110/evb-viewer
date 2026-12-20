@@ -414,6 +414,8 @@ impl Viewer {
             self.tab.attached = true;
             if self.tab.pending_view.is_none()
                 && let Some(view) = session::reading_view(&grant.path, cx)
+                && view.page_count == self.pages().len()
+                && (1..=view.page_count).contains(&view.current_page)
             {
                 self.tab.pending_view = Some(ViewState::from_reading(view));
             }
