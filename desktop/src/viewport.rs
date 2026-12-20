@@ -15,12 +15,14 @@ pub(crate) mod agent;
 mod controls;
 mod editor;
 mod find;
+mod health;
 mod reader;
 pub(crate) use reader::Readers;
 mod tab;
 pub use tab::{TabEvent, TabSeed, ViewState, WorkspaceContext};
 pub(crate) mod pilot;
 mod thumbnails;
+mod wheel;
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -33,7 +35,7 @@ use crate::{
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
     pilot_edit::PilotEdit,
-    selection::layer::{Layer, PageData, Placement},
+    selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
     session::{Session, TileRequest},
     shell::{self, catalog::Command, commands::Action, settings::Settings, theme::Theme},
     tiles::{self, Delivery, TileKey, Tiles},
@@ -41,9 +43,10 @@ use crate::{
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
-    Bounds, BoxShadow, Context, Corners, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderImage, Role,
-    ScrollEvent, Styled, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
+    Bounds, BoxShadow, Context, Corners, FocusHandle, Hitbox, HitboxBehavior, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, Styled, Task, Window,
+    canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -62,9 +65,6 @@ const TOOLBAR: f32 = 40.0;
 /// Commands that zoom with the wheel wait this long after the last notch
 /// before they request tiles at the new scale (the Electron gesture grace).
 const ZOOM_GRACE: Duration = Duration::from_millis(180);
-const WHEEL_ZOOM_SENSITIVITY: f64 = 0.0016;
-/// Command-wheel zoom on macOS steps faster (#2510).
-const COMMAND_WHEEL_ZOOM_GAIN: f64 = 2.5;
 const LINE: f32 = 20.0;
 /// A zoom-to-area drag smaller than this in either direction is a click.
 const AREA_MIN: f64 = 4.0;
@@ -374,6 +374,8 @@ pub struct Viewer {
     generation: u64,
     planned: Vec<TileKey>,
     zoom_settles: Option<Instant>,
+    /// The page area in the frame on screen, which a pinch must be over.
+    page_hitbox: Option<Hitbox>,
     entry: String,
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
@@ -398,6 +400,8 @@ pub struct Viewer {
     rail: thumbnails::Rail,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
+    /// G08: whether the pages on screen came to rest, and why not.
+    health: health::Health,
 }
 
 impl Viewer {
@@ -431,6 +435,7 @@ impl Viewer {
             generation: 0,
             planned: Vec::new(),
             zoom_settles: None,
+            page_hitbox: None,
             entry: String::new(),
             log,
             last_input: Instant::now(),
@@ -441,6 +446,7 @@ impl Viewer {
             stepping: false,
             buttons: Vec::new(),
             sidebar_bounds: Default::default(),
+            health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
             ahead: Vec::new(),
@@ -466,31 +472,33 @@ impl Viewer {
             "inFlight": viewer.ledger.policy().in_flight, "readAhead": viewer.ledger.policy().read_ahead,
             "windows": viewer.ledger.pool().windows(), "share": viewer.ledger.share()}}),
         );
-        if viewer.log.is_some() {
-            // Lanes only: a step that never comes to rest is logged with the
-            // state that holds it, instead of a silent timeout.
-            cx.spawn(async move |this, cx| {
-                let mut logged = None;
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let alive = this.update(cx, |viewer, cx| {
-                        let stalled = !viewer.rested
-                            && viewer.document.is_some()
-                            && viewer.last_input.elapsed() > Duration::from_secs(4);
-                        if stalled && logged != Some(viewer.last_input) {
-                            logged = Some(viewer.last_input);
-                            let line = viewer.stall_json();
-                            viewer.record(line);
-                            cx.notify();
-                        }
-                    });
-                    if alive.is_err() {
-                        break;
+        // G08: a view that does not come to rest is recovered once, then
+        // shows why (`health.rs`). Lanes also log the state that holds it.
+        let lanes = viewer.log.is_some();
+        cx.spawn(async move |this, cx| {
+            let mut logged = None;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |viewer, cx| {
+                    let stalled = !viewer.rested
+                        && viewer.document.is_some()
+                        && viewer.last_input.elapsed() > Duration::from_secs(4);
+                    if lanes && stalled && logged != Some(viewer.last_input) {
+                        logged = Some(viewer.last_input);
+                        let line = viewer.stall_json();
+                        viewer.record(line);
+                        cx.notify();
                     }
+                    if viewer.check_health(cx) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
                 }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
         viewer
     }
 
@@ -749,6 +757,18 @@ impl Viewer {
                 }
                 Ok(())
             }
+            Ok(Reply::Data { generation, .. }) if matches!(document.source, Source::Djvu(_)) => {
+                if let Source::Djvu(view) = &mut document.source {
+                    let value = match &text {
+                        Some(PageData::DjvuText(value)) => Some(value),
+                        _ => None,
+                    };
+                    view.receive_zones(generation, value);
+                }
+                // Matches painted from the new zones: the next rest reports them.
+                self.rested = false;
+                Ok(())
+            }
             Ok(Reply::Data { generation, .. }) => {
                 if let Some(page) = document.text.receive(generation, self.generation, text) {
                     let status = document.text.status(page);
@@ -763,6 +783,12 @@ impl Viewer {
                     && document.text.reading()
                 {
                     document.text.receive(generation, self.generation, None);
+                } else if let Some(generation) = generation
+                    && let Source::Djvu(view) = &mut document.source
+                    && view.reading()
+                    && document.tiles.pending(generation).is_none()
+                {
+                    view.receive_zones(generation, None);
                 } else if let Some(generation) = generation {
                     if error.code != "cancelled"
                         && let Source::Djvu(view) = &mut document.source
@@ -779,6 +805,7 @@ impl Viewer {
                 }
                 if error.code != "cancelled" {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
+                    self.note_tile_error(error.to_string());
                 }
                 if replan {
                     cx.notify();
@@ -1148,45 +1175,60 @@ impl Viewer {
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(LINE));
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
-        let zoom_modifier = event.modifiers.control || event.modifiers.platform;
+        let intent = wheel::intent(event.modifiers, cfg!(target_os = "macos"));
         if let Some(pilot) = &mut self.pilot {
             pilot.observe_wheel(event, self.origin, self.viewport);
         }
-        self.input("wheel", json!({"dx": dx, "dy": dy, "zoom": zoom_modifier}));
+        self.input("wheel", json!({"dx": dx, "dy": dy, "zoom": intent.zooms()}));
         if self.geometry.is_none() {
             return;
         }
-        if zoom_modifier {
-            let gain = if event.modifiers.platform {
-                COMMAND_WHEEL_ZOOM_GAIN
-            } else {
-                1.0
-            };
-            let current = self.scale(self.viewport);
-            let next =
-                layout::clamp_manual_zoom(current * (dy * gain * WHEEL_ZOOM_SENSITIVITY).exp());
-            let pointer = (
-                f64::from(f32::from(event.position.x) - self.origin.0),
-                f64::from(f32::from(event.position.y) - self.origin.1),
-            );
-            self.zoom_to(Zoom::Manual(next), pointer);
-            self.zoom_settles = Some(Instant::now() + ZOOM_GRACE);
-            let wait = cx.background_executor().timer(ZOOM_GRACE);
-            cx.spawn(async move |this, cx| {
-                wait.await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        } else {
-            // Wheel deltas follow the content: positive moves it down.
-            let (dx, dy) = if event.modifiers.shift && dx == 0.0 {
-                (-dy, 0.0)
-            } else {
-                (-dx, -dy)
-            };
-            self.scroll_by(dx, dy);
+        match intent {
+            wheel::Intent::Zoom { rate } => self.zoom_by((dy * rate).exp(), event.position, cx),
+            wheel::Intent::Scroll => {
+                // Wheel deltas follow the content: positive moves it down.
+                let (dx, dy) = if event.modifiers.shift && dx == 0.0 {
+                    (-dy, 0.0)
+                } else {
+                    (-dx, -dy)
+                };
+                self.scroll_by(dx, dy);
+            }
         }
         cx.notify();
+    }
+
+    /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
+    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+        let factor = wheel::pinch_factor(event.delta);
+        self.input(
+            "pinch",
+            json!({"delta": event.delta, "zoom": factor.is_some()}),
+        );
+        if let Some(factor) = factor
+            && self.geometry.is_some()
+        {
+            self.zoom_by(factor, event.position, cx);
+            cx.notify();
+        }
+    }
+
+    /// Zoom by `factor` keeping the point under `position` in place, then
+    /// request tiles once the gesture pauses.
+    fn zoom_by(&mut self, factor: f64, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let next = layout::clamp_manual_zoom(self.scale(self.viewport) * factor);
+        let pointer = (
+            f64::from(f32::from(position.x) - self.origin.0),
+            f64::from(f32::from(position.y) - self.origin.1),
+        );
+        self.zoom_to(Zoom::Manual(next), pointer);
+        self.zoom_settles = Some(Instant::now() + ZOOM_GRACE);
+        let wait = cx.background_executor().timer(ZOOM_GRACE);
+        cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1329,12 +1371,10 @@ impl Viewer {
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
-        if let Some(document) = &mut self.document
-            && matches!(document.source, Source::Pdf(_))
-        {
+        if let Some(document) = &mut self.document {
             let sf = f64::from(scale_factor);
-            document.text.read_notes = read_notes;
-            document.text.place(placed.iter().map(|page| {
+            let origin = self.origin;
+            let places = placed.iter().map(|page| {
                 let source = document.pages[page.page - 1];
                 let (mut matrix, _, _) = page_transform(
                     source.view_box,
@@ -1342,8 +1382,8 @@ impl Viewer {
                     page.scale / sf,
                     page.rotation,
                 );
-                let x = page.origin.0 as f64 / sf + f64::from(self.origin.0);
-                let y = page.origin.1 as f64 / sf + f64::from(self.origin.1);
+                let x = page.origin.0 as f64 / sf + f64::from(origin.0);
+                let y = page.origin.1 as f64 / sf + f64::from(origin.1);
                 matrix[4] += x;
                 matrix[5] += y;
                 Placement {
@@ -1358,7 +1398,17 @@ impl Viewer {
                         ),
                     ),
                 }
-            }));
+            });
+            match &mut document.source {
+                Source::Pdf(_) => {
+                    document.text.read_notes = read_notes;
+                    document.text.place(places);
+                }
+                // DjVu search matches paint on the same placements (M16).
+                Source::Djvu(view) => {
+                    view.places = places.map(|place| (place.number as u32, place)).collect();
+                }
+            }
         }
         // A search match on a page whose text just arrived comes into view:
         // lay out and plan this frame again from there (once, as the reveal
@@ -1506,7 +1556,9 @@ impl Viewer {
         };
         // Do not advance the session generation past a read still owed.
         // Its page is held by the document, and its reply retires the slot.
-        if document.text.reading() {
+        if document.text.reading()
+            || matches!(&document.source, Source::Djvu(view) if view.reading())
+        {
             return;
         }
         if self
@@ -1571,6 +1623,19 @@ impl Viewer {
             && self.zoom_settles.is_none()
             && let Some(query) = document.text.request(generation, self.page)
             && let Err(error) = document.session.read_viewer_data(generation, query)
+        {
+            failed = Some(error.to_string());
+        }
+        // DjVu zones of pages in view with a match in the result window.
+        let wanted = self.djvu_mark_pages();
+        if failed.is_none()
+            && let Some(document) = self.document.as_mut()
+            && document.tiles.wanted_in_flight() == 0
+            && document.tiles.missing() == 0
+            && self.zoom_settles.is_none()
+            && let Source::Djvu(view) = &mut document.source
+            && let Some(task) = view.zone_request(generation, &wanted)
+            && let Err(error) = document.session.read_djvu(generation, task)
         {
             failed = Some(error.to_string());
         }
@@ -1674,6 +1739,9 @@ impl Viewer {
         }
         self.released = !dropped.is_empty();
         self.check_rest(window, cx);
+        if self.rested {
+            self.healthy();
+        }
         dropped
     }
 
@@ -1907,6 +1975,12 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only shown tabs render (`health.rs`); a view shown again takes
+        // its share back, and the others shed to the new split.
+        self.health.last_render = Some(Instant::now());
+        if self.ledger.set_hidden(false) {
+            cx.refresh_windows();
+        }
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let theme = Theme::new(settings.dark);
@@ -2046,13 +2120,26 @@ impl Render for Viewer {
             )
             .bg(theme.canvas)
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| viewer.on_wheel(event, cx)))
+            // GPUI's `on_pinch` drops a pinch after a key press until the
+            // pointer moves, and trackpad fingers need not move it.
+            .capture_pinch(cx.listener(|viewer, event: &PinchEvent, window, cx| {
+                if viewer
+                    .page_hitbox
+                    .as_ref()
+                    .is_some_and(|page| page.is_hovered_at(event.position, window))
+                {
+                    viewer.on_pinch(event, cx);
+                }
+            }))
             .child(
                 canvas(
                     {
                         let entity = entity.clone();
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
+                            let page = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                             entity.update(cx, |viewer, cx| {
+                                viewer.page_hitbox = Some(page);
                                 let frame = viewer.prepare(
                                     bounds,
                                     scale_factor,
@@ -2092,14 +2179,20 @@ impl Render for Viewer {
                             window.paint_quad(fill(*page, rgb(0xffffff)));
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
+                        // G08: a tile that cannot be painted is reported, not left white.
+                        let mut failures = Vec::new();
                         for (bounds, image, key) in frame.images {
-                            if window
-                                .paint_image(bounds, bounds, Corners::default(), image, 0, false)
-                                .is_ok()
-                            {
-                                keys.extend(key);
-                            } else if entity.read(cx).pilot.is_some() {
-                                std::process::exit(74);
+                            match window.paint_image(
+                                bounds,
+                                bounds,
+                                Corners::default(),
+                                image,
+                                0,
+                                false,
+                            ) {
+                                Ok(()) => keys.extend(key),
+                                Err(_) if entity.read(cx).pilot.is_some() => std::process::exit(74),
+                                Err(error) => failures.push(format!("{error:#}")),
                             }
                         }
                         if let Some(area) = frame.area {
@@ -2122,6 +2215,12 @@ impl Render for Viewer {
                                     .map(|(number, quads)| (*number, quads.as_slice())),
                                 &viewer.search_marks(),
                             );
+                            if let Source::Djvu(view) = &document.source {
+                                for (page, quads, current) in viewer.djvu_marks(view) {
+                                    let color = if current { CURRENT_MARK } else { MARK };
+                                    paint_at(window, view.places[&page], &quads, color);
+                                }
+                            }
                         }
                         // The link nodes of the accessible page open their
                         // destination through the same jump as a click.
@@ -2141,8 +2240,10 @@ impl Render for Viewer {
                         if entity.read(cx).pilot.is_some() {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
-                        let dropped =
-                            entity.update(cx, |viewer, cx| viewer.painted(keys, window, cx));
+                        let dropped = entity.update(cx, |viewer, cx| {
+                            viewer.note_paint(failures);
+                            viewer.painted(keys, window, cx)
+                        });
                         for image in dropped {
                             let _ = window.drop_image(image);
                         }

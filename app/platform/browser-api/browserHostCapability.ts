@@ -86,6 +86,7 @@ export const browserHostCapability = {
         return Promise.resolve(snapshotBrowserHostEnvironment());
     },
     onEnvironmentChange: noopUnsubscribe,
+    showApplicationMenu: () => Promise.resolve(false),
     getZenModeState() {
         return Promise.resolve(snapshotBrowserZenMode());
     },

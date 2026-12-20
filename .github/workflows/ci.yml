@@ -937,9 +937,12 @@ jobs:
         working-directory: desktop
     env:
       TARGET: ${{ matrix.target }}
-      # Match native/Cargo.toml's debug = false in CI so dev/test dependency
-      # caches do not blow past the 10 GB repo Actions cache ceiling.
+      # Match native/Cargo.toml's debug = false in CI and omit release LTO bitcode
+      # (release.yml keeps full thin LTO for shipped installers) so all 5 targets
+      # link faster and stay within the 10 GB repo Actions cache ceiling.
       CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
 
     steps:
       - name: Checkout

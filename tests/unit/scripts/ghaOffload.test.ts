@@ -21,6 +21,8 @@ import path from 'node:path';
 import * as v from 'valibot';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { listEsbuildOnlyBrowserSpecs, listNuxtAppBrowserSpecs } from '@scripts/lib/browser-integration-shards.mjs';
+import { resolveOffloadE2EPlan } from '@scripts/ci/resolve-offload-e2e-plan.mjs';
 
 const SAMPLE_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
@@ -653,30 +655,173 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         }
     });
 
-    it('keeps desktop_native CI cache slim with CARGO_PROFILE_DEV_DEBUG=0 and uploads Linux x64 alongside D25 Windows', () => {
-        const raw = readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
-        const doc = v.parse(
+    it('keeps desktop_native and offload desktop_build in sync and includes unit-policy for macOS policy tests', () => {
+        const ciRaw = readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+        const offloadRaw = readFileSync(path.resolve(process.cwd(), '.github/workflows/offload.yml'), 'utf8');
+        const jobStepSchema = v.object({
+            uses: v.optional(v.string()),
+            with: v.optional(v.record(v.string(), v.unknown())),
+            run: v.optional(v.string()),
+        });
+        const ciDoc = v.parse(
             v.object({
+                env: v.object({ NODE_VERSION: v.string() }),
                 jobs: v.object({
                     desktop_native: v.object({
                         env: v.record(v.string(), v.string()),
-                        steps: v.array(
-                            v.object({
-                                uses: v.optional(v.string()),
-                                with: v.optional(v.record(v.string(), v.unknown())),
-                            }),
-                        ),
+                        steps: v.array(jobStepSchema),
                     }),
                 }),
             }),
-            parse(raw),
+            parse(ciRaw),
+        );
+        const offloadDoc = v.parse(
+            v.object({
+                env: v.object({ NODE_VERSION: v.string() }),
+                jobs: v.object({
+                    desktop_build: v.object({
+                        env: v.record(v.string(), v.string()),
+                        steps: v.array(jobStepSchema),
+                    }),
+                    macos_headless: v.object({
+                        steps: v.array(jobStepSchema),
+                    }),
+                }),
+            }),
+            parse(offloadRaw),
         );
 
-        expect(doc.jobs.desktop_native.env.CARGO_PROFILE_DEV_DEBUG).toBe('0');
-        const uploadedNames = doc.jobs.desktop_native.steps
+        expect(offloadDoc.env.NODE_VERSION).toBe(ciDoc.env.NODE_VERSION);
+
+        const ciEnv = ciDoc.jobs.desktop_native.env;
+        const offloadEnv = offloadDoc.jobs.desktop_build.env;
+        expect(ciEnv.CARGO_PROFILE_DEV_DEBUG).toBe('0');
+        expect(ciEnv.CARGO_PROFILE_RELEASE_LTO).toBe('off');
+        expect(ciEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBe('16');
+        expect(offloadEnv.CARGO_PROFILE_DEV_DEBUG).toBe(ciEnv.CARGO_PROFILE_DEV_DEBUG);
+        expect(offloadEnv.CARGO_PROFILE_RELEASE_LTO).toBe(ciEnv.CARGO_PROFILE_RELEASE_LTO);
+        expect(offloadEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBe(ciEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS);
+
+        const ciCheckout = ciDoc.jobs.desktop_native.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+        const offloadCheckout = offloadDoc.jobs.desktop_build.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+        expect(offloadCheckout?.uses).toBe(ciCheckout?.uses);
+        expect(String(offloadCheckout?.with?.['sparse-checkout'] ?? '').trim()).toBe(
+            String(ciCheckout?.with?.['sparse-checkout'] ?? '').trim(),
+        );
+
+        const ciNode = ciDoc.jobs.desktop_native.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+        const offloadNode = offloadDoc.jobs.desktop_build.steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+        expect(ciNode).toBeDefined();
+        expect(offloadNode?.uses).toBe(ciNode?.uses);
+        expect(offloadNode?.with).toEqual(ciNode?.with);
+
+        const ciRustCache = ciDoc.jobs.desktop_native.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
+        const offloadRustCache = offloadDoc.jobs.desktop_build.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
+        expect(offloadRustCache?.uses).toBe(ciRustCache?.uses);
+        expect(offloadRustCache?.with?.workspaces).toBe(ciRustCache?.with?.workspaces);
+
+        const uploadedNames = ciDoc.jobs.desktop_native.steps
             .filter((step) => step.uses?.startsWith('actions/upload-artifact@'))
             .map((step) => step.with?.name);
         expect(uploadedNames).toContain('evb-viewer-next-x86_64-pc-windows-msvc');
         expect(uploadedNames).toContain('evb-viewer-next-x86_64-unknown-linux-gnu');
+
+        const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
+        expect(macosRun).toContain('--project unit-policy');
+    });
+});
+
+describe('resolveOffloadE2EPlan', () => {
+    it('resolves esbuild and nuxt browser specs with exact modes and strict-build needs', () => {
+        const esbuildSpec = listEsbuildOnlyBrowserSpecs()[0];
+        const nuxtSpec = listNuxtAppBrowserSpecs()[0];
+        expect(esbuildSpec).toBeDefined();
+        expect(nuxtSpec).toBeDefined();
+
+        expect(
+            resolveOffloadE2EPlan({
+                suite: 'browser-integration',
+                filter: esbuildSpec ?? '',
+            }),
+        ).toMatchObject({
+            needs_node: 'true',
+            needs_strict_build: 'false',
+            needs_chromium: 'true',
+            apt_group: 'chromium-pdf',
+            browser_mode: 'esbuild',
+        });
+
+        expect(
+            resolveOffloadE2EPlan({
+                suite: 'browser-integration',
+                filter: nuxtSpec ?? '',
+            }),
+        ).toMatchObject({
+            needs_node: 'true',
+            needs_strict_build: 'true',
+            needs_chromium: 'true',
+            needs_tessdata: 'true',
+            apt_group: 'chromium-djvu-print',
+            browser_mode: 'nuxt',
+        });
+    });
+
+    it('resolves Electron E2E lanes and single specs with exact planner apt dependencies', () => {
+        const saveLane = resolveOffloadE2EPlan({
+            suite: 'electron-e2e',
+            filter: 'e2e-save',
+        });
+        expect(saveLane.electron_project).toBe('e2e-save');
+        expect(saveLane.electron_spec).toBe('');
+        expect(new Set([saveLane.apt_group, ...(saveLane.extra_apt_packages ? saveLane.extra_apt_packages.split(' ') : [])])).toEqual(
+            expect.objectContaining({ size: 2 }),
+        );
+        const saveTools = `${saveLane.apt_group} ${saveLane.extra_apt_packages}`;
+        expect(saveTools).toContain('ffmpeg');
+        expect(saveTools).toContain('xdotool');
+
+        expect(
+            resolveOffloadE2EPlan({
+                suite: 'electron-e2e',
+                filter: 'tests/e2e/electron/save/unsavedWorkQuit.e2e.test.ts',
+            }),
+        ).toMatchObject({
+            electron_project: 'e2e-save',
+            electron_spec: 'tests/e2e/electron/save/unsavedWorkQuit.e2e.test.ts',
+            apt_group: 'pdf-xdotool',
+            extra_apt_packages: '',
+        });
+
+        expect(
+            resolveOffloadE2EPlan({
+                suite: 'electron-e2e',
+                filter: 'tests/e2e/electron/annotations/interopVpsAcceptance.e2e.test.ts',
+            }),
+        ).toMatchObject({
+            electron_project: 'e2e-annotations',
+            electron_spec: 'tests/e2e/electron/annotations/interopVpsAcceptance.e2e.test.ts',
+            apt_group: 'pdf-imagemagick',
+            extra_apt_packages: '',
+        });
+
+        expect(() =>
+            resolveOffloadE2EPlan({
+                suite: 'electron-e2e',
+                filter: 'e2e-visible-window',
+            }),
+        ).toThrow(/Unknown headless Electron E2E lane or spec/u);
+    });
+
+    it('resolves scan-cleanup-native and scan-cleanup-export plans cleanly', () => {
+        expect(resolveOffloadE2EPlan({ suite: 'scan-cleanup-native' })).toMatchObject({
+            needs_node: 'false',
+            needs_strict_build: 'false',
+            apt_group: '',
+        });
+        expect(resolveOffloadE2EPlan({ suite: 'scan-cleanup-export' })).toMatchObject({
+            needs_node: 'true',
+            needs_strict_build: 'true',
+            apt_group: 'pdf',
+        });
     });
 });

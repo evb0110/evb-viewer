@@ -1144,6 +1144,8 @@ describe('changed-area classifier', () => {
             '.github/workflows/offload.yml',
             '.github/workflows/process-safety-platform.yml',
             'scripts/ci/ghaOffload.ts',
+            'scripts/ci/prune-main-caches.mjs',
+            'scripts/ci/resolve-offload-e2e-plan.mjs',
         ]) {
             const selection = classifyChangedFiles([file], { event: 'pull_request' });
             expect(selection.selected, file).toEqual(['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm']);

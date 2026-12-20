@@ -2170,6 +2170,7 @@ export default {
         themeLight: 'Clair',
         themeDark: 'Sombre',
         language: 'Langue',
+        systemTitleBar: 'Utiliser la barre de titre du système pour les nouvelles fenêtres',
         uiScale: 'Taille de l’interface',
         uiScaleDescription:
             'Auto s’adapte aux écrans Windows mis à l’échelle au-delà de 100 %. Choisissez un préréglage pour passer outre.',

@@ -1,0 +1,154 @@
+import {
+    CANONICAL_REPOSITORY,
+    classifyMainRustCacheFamily,
+    executeMainCachePrune,
+    MAIN_REF,
+    planMainCachePrune,
+} from '@scripts/ci/prune-main-caches.mjs';
+import { describe, expect, it } from 'vitest';
+
+describe('prune-main-caches classification', () => {
+    it('classifies anchored desktop-native and native Rust main cache keys', () => {
+        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-x86_64-unknown-linux-gnu-Linux-x64-95955320-2ea39984')).toBe(
+            'desktop-native:x86_64-unknown-linux-gnu-Linux-x64',
+        );
+        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-pc-windows-msvc-Windows_NT-arm64-3daeeec9-9d45c004')).toBe(
+            'desktop-native:aarch64-pc-windows-msvc-Windows_NT-arm64',
+        );
+        expect(classifyMainRustCacheFamily('v0-rust-desktop-native-aarch64-apple-darwin-Darwin-arm64-5470a344-2ea39984')).toBe(
+            'desktop-native:aarch64-apple-darwin-Darwin-arm64',
+        );
+        expect(classifyMainRustCacheFamily('v0-rust-other-Linux-x64-0dd2f6ac-3f846d66')).toBe('native-x64:other');
+        expect(classifyMainRustCacheFamily('v0-rust-scan-cleanup-catastrophe-Linux-x64-0dd2f6ac-3f846d66')).toBe(
+            'native-x64:scan-cleanup-catastrophe',
+        );
+        expect(classifyMainRustCacheFamily('v0-rust-arm64-other-Linux-arm64-0dd2f6ac-3f846d66')).toBe('native-arm64:arm64-other');
+    });
+
+    it('never classifies lookup-only WASM, apt, toolchain, pnpm, gradle, or unknown caches', () => {
+        for (const key of [
+            'wasm-v6-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-ffb28b57',
+            'wasm-simd-oracle-v1-Linux-50c09dfd46b81a3dd82b94e8516a803f2281aa52e3dd123b99a8f22855579d53-2083514b',
+            'v2-rust-wasm-6e920e18bd86871b05a92eac61198170df7c8a17633d7c950e8ad0abd2de8c33-Linux-x64-0dd2f6ac-a6b332cc',
+            'apt-debs-v2-Linux-X64-resolute-20261214.36.1-pdf-ffmpeg-47e6177f2c3f5052-5014569a',
+            'toolchain-v1-Linux-X64-node-26.13.0-pnpm-none',
+            'pnpm-store-v2-Linux-x64-642fc4d8058e8d73',
+            'gradle-v1-Linux-X64-f13d67948f20bd0d',
+            'v0-rust-unknown-custom-Linux-x64-0dd2f6ac-3f846d66',
+        ]) {
+            expect(classifyMainRustCacheFamily(key), key).toBeNull();
+        }
+    });
+});
+
+describe('planMainCachePrune and executeMainCachePrune', () => {
+    it('keeps the newest entry per (family, version) bucket and ignores non-main refs', () => {
+        const plan = planMainCachePrune([
+            {
+                id: 100,
+                ref: MAIN_REF,
+                key: 'v0-rust-desktop-native-x86_64-unknown-linux-gnu-Linux-x64-95955320-9d45c004',
+                version: 'ver-a',
+                size_in_bytes: 1_100_000_000,
+                created_at: '2026-12-20T05:00:00Z',
+            },
+            {
+                id: 101,
+                ref: MAIN_REF,
+                key: 'v0-rust-desktop-native-x86_64-unknown-linux-gnu-Linux-x64-95955320-2ea39984',
+                version: 'ver-a',
+                size_in_bytes: 1_250_000_000,
+                created_at: '2026-12-20T07:00:00Z',
+            },
+            {
+                id: 102,
+                ref: MAIN_REF,
+                key: 'v0-rust-desktop-native-x86_64-unknown-linux-gnu-Linux-x64-95955320-11111111',
+                version: 'ver-b',
+                size_in_bytes: 900_000_000,
+                created_at: '2026-12-20T04:00:00Z',
+            },
+            {
+                id: 103,
+                ref: 'refs/pull/2557/merge',
+                key: 'v0-rust-desktop-native-x86_64-unknown-linux-gnu-Linux-x64-95955320-aaaaaaaa',
+                version: 'ver-a',
+                size_in_bytes: 950_000_000,
+                created_at: '2026-12-20T03:00:00Z',
+            },
+            {
+                id: 104,
+                ref: MAIN_REF,
+                key: 'wasm-v6-Linux-abc-def',
+                version: 'ver-wasm',
+                size_in_bytes: 55_000_000,
+                created_at: '2026-12-20T01:00:00Z',
+            },
+        ]);
+
+        expect(plan.keep.map((entry) => entry.id).sort((a, b) => a - b)).toEqual([101, 102]);
+        expect(plan.prune.map((entry) => entry.id)).toEqual([100]);
+        expect(plan.reclaimBytes).toBe(1_100_000_000);
+        expect(plan.skippedCount).toBe(2);
+    });
+
+    it('refuses non-canonical repositories, supports dry-run, and tolerates 404 already-evicted entries', () => {
+        expect(() => executeMainCachePrune({ repo: 'someone/else', dryRun: true })).toThrow(/non-canonical repository/u);
+
+        const deletedIds: number[] = [];
+        const runner = (_cmd: string, args: readonly string[]) => {
+            if (args[0] === 'api' && args[1] === '--paginate') {
+                return {
+                    status: 0,
+                    stdout: JSON.stringify({
+                        actions_caches: [
+                            {
+                                id: 201,
+                                ref: MAIN_REF,
+                                key: 'v0-rust-other-Linux-x64-0dd2f6ac-11111111',
+                                version: 'v1',
+                                size_in_bytes: 900_000_000,
+                                created_at: '2026-12-20T01:00:00Z',
+                            },
+                            {
+                                id: 202,
+                                ref: MAIN_REF,
+                                key: 'v0-rust-other-Linux-x64-0dd2f6ac-22222222',
+                                version: 'v1',
+                                size_in_bytes: 910_000_000,
+                                created_at: '2026-12-20T02:00:00Z',
+                            },
+                            {
+                                id: 203,
+                                ref: MAIN_REF,
+                                key: 'v0-rust-other-Linux-x64-0dd2f6ac-33333333',
+                                version: 'v1',
+                                size_in_bytes: 920_000_000,
+                                created_at: '2026-12-20T03:00:00Z',
+                            },
+                        ],
+                    }),
+                    stderr: '',
+                };
+            }
+            if (args[1] === '-X' && args[2] === 'DELETE') {
+                const id = Number(args[3]?.split('/').at(-1));
+                deletedIds.push(id);
+                if (id === 201) {
+                    return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+                }
+                return { status: 0, stdout: '', stderr: '' };
+            }
+            return { status: 1, stdout: '', stderr: `unexpected ${args.join(' ')}` };
+        };
+
+        const dry = executeMainCachePrune({ repo: CANONICAL_REPOSITORY, dryRun: true, runCommand: runner });
+        expect(dry.prunedCount).toBe(2);
+        expect(deletedIds).toEqual([]);
+
+        const applied = executeMainCachePrune({ repo: CANONICAL_REPOSITORY, dryRun: false, runCommand: runner });
+        expect(applied.prunedCount).toBe(1);
+        expect(applied.alreadyGoneCount).toBe(1);
+        expect(deletedIds.sort((a, b) => a - b)).toEqual([201, 202]);
+    });
+});

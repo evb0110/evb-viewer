@@ -226,6 +226,7 @@ export interface ISettingsData {
     equalizePageWidths: boolean;
     defaultAnnotationColor: string;
     uiScale: TUiScalePreference;
+    systemTitleBar?: boolean;
     tabMemoryPolicy: TTabMemoryPolicy;
     performanceMode: TPerformanceMode;
     optimizePdfOnSaveAs: boolean;

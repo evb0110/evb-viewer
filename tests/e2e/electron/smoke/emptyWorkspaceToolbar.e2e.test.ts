@@ -1,4 +1,5 @@
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { activateWorkspaceTab, createNewWorkspaceTab, openNewPane } from '@tests/e2e/electron/helpers/workspaceTabs';
 import { expect, it } from 'vitest';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
@@ -51,4 +52,62 @@ it('#1608 shows feedback when Copy path is denied by the clipboard', async () =>
             Reflect.deleteProperty(navigator.clipboard, '__step1608OriginalWriteText');
         });
     }
+});
+
+it('keeps tab labels stationary when switching between short and long titles', async () => {
+    const session = sessions.getSession();
+    const { page } = session;
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Short.pdf', 1));
+    await createNewWorkspaceTab(session);
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('A long document title that exceeds the tab width limit.pdf', 1));
+
+    const tabLayout = () =>
+        page.$$eval('.tab-label', (nodes) =>
+            nodes.map((node) => {
+                const { left, width } = node.getBoundingClientRect();
+                return { left, width, fontWeight: getComputedStyle(node).fontWeight };
+            }),
+        );
+    await page.waitForSelector('.tab:nth-child(2)[aria-selected="true"]');
+    const before = await tabLayout();
+    expect(before).toHaveLength(2);
+    await activateWorkspaceTab(session, 0);
+    await page.waitForSelector('.tab:first-child[aria-selected="true"]');
+    expect(await tabLayout()).toEqual(before);
+});
+
+it('shares the first row with window controls and keeps split-pane tools below them', async () => {
+    const session = sessions.getSession();
+    const { page } = session;
+    await page.waitForSelector('.tab-new', { visible: true });
+    const geometry = await page.evaluate(() => {
+        const tab = document.querySelector('.tab')!.getBoundingClientRect();
+        const bar = document.querySelector('.tab-bar')!;
+        const menu = document.querySelector('.window-menu-button')?.getBoundingClientRect();
+        const toolbar = document.querySelector('.editor-global-toolbar-shell')!.getBoundingClientRect();
+        const strip = document.querySelector('.tab-strip')!.getBoundingClientRect();
+        return {
+            barTop: bar.getBoundingClientRect().top,
+            barBottom: bar.getBoundingClientRect().bottom,
+            draggable: getComputedStyle(bar).getPropertyValue('-webkit-app-region'),
+            toolbarTop: toolbar.top,
+            tabLeft: tab.left,
+            menuRight: menu?.right ?? null,
+            reservedRight: innerWidth - strip.right,
+        };
+    });
+    expect(geometry.barTop).toBeCloseTo(0, 0);
+    expect(geometry.toolbarTop).toBeCloseTo(geometry.barBottom, 0);
+    expect(geometry.draggable).toBe('drag');
+    if (process.platform === 'darwin') {
+        expect(geometry.menuRight).toBeNull();
+        expect(geometry.tabLeft).toBeGreaterThanOrEqual(80);
+    } else {
+        expect(geometry.menuRight).toBeGreaterThan(0);
+        expect(geometry.tabLeft).toBeGreaterThanOrEqual(geometry.menuRight!);
+    }
+    expect(geometry.reservedRight).toBeGreaterThanOrEqual(40);
+    await createNewWorkspaceTab(session);
+    await openNewPane(page, 'right');
+    expect(await page.$eval('.editor-global-toolbar-shell', (node) => node.getBoundingClientRect().top)).toBeGreaterThanOrEqual(38);
 });

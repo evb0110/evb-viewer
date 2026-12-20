@@ -30,6 +30,7 @@ export interface IElectronAPI extends IPlatformApi {
     diagnostics: IDiagnosticsRendererCapability;
     /** The display application version Electron main passed to this window at creation. */
     startupAppVersion: string | null;
+    readonly integratedTitleBar: boolean;
     /** The host main passed to this window at creation, readable before the first layout. */
     startupHostEnvironment: Readonly<IHostEnvironmentSnapshot> | null;
     /** The stored UI scale preference at window creation, readable before settings load. */

@@ -1450,6 +1450,33 @@ body {
     min-height: var(--app-toolbar-row-height);
 }
 
+/* Native caption buttons stay fixed in device-independent pixels as the
+   reader UI scales. Reserve them outside the scrolling tab list. */
+html[data-integrated-title-bar] {
+    --app-tabbar-height: max(38px, 2.375rem);
+    --app-caption-start: env(titlebar-area-x, 0px);
+    --app-caption-end: max(0px, calc(100vw - var(--app-caption-start) - env(titlebar-area-width, calc(100vw - 144px))));
+    --app-window-menu-size: var(--app-tabbar-height);
+    --app-window-drag-space: 3rem;
+    --app-single-tab-width: var(--app-content-width-md);
+}
+
+html[data-integrated-title-bar][data-platform='darwin'] {
+    --app-caption-start: max(80px, env(titlebar-area-x, 0px));
+    --app-caption-end: 0px;
+    --app-window-menu-size: 0px;
+}
+
+/* The global reader toolbar comes first in split and assistant layouts.
+   Keep a draggable strip above it instead of obscuring any of its tools. */
+html[data-integrated-title-bar] .app-shell-root:not(.is-single-pane, .is-zen-mode)::before {
+    content: '';
+    flex: none;
+    height: var(--app-tabbar-height);
+    background: var(--app-tabbar-bg);
+    -webkit-app-region: drag;
+}
+
 /* File row above reader controls in a single pane. Keep tabs inside their
    pane for focus, drag and drop and split transitions. Swapping the two
    fixed-height rows leaves the document viewport unchanged during open. */
@@ -1463,7 +1490,8 @@ html:not([data-shell-layout='compact']) .app-shell-root.is-single-pane {
     .tab-bar {
         position: relative;
         inset-block-start: calc(-1 * var(--app-toolbar-row-height));
-        padding-inline-end: var(--app-menubar-width, 0);
+        padding-inline: calc(var(--app-caption-start, 0px) + var(--app-window-menu-size, 0px))
+            calc(var(--app-menubar-width, 0px) + var(--app-caption-end, 0px) + var(--app-window-drag-space, 0px));
     }
 }
 
