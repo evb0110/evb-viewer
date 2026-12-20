@@ -15,6 +15,7 @@ pub(crate) mod agent;
 mod controls;
 mod editor;
 mod find;
+mod health;
 mod reader;
 pub(crate) use reader::Readers;
 mod tab;
@@ -397,6 +398,8 @@ pub struct Viewer {
     rail: thumbnails::Rail,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
+    /// G08: whether the pages on screen came to rest, and why not.
+    health: health::Health,
 }
 
 impl Viewer {
@@ -439,6 +442,7 @@ impl Viewer {
             stepping: false,
             buttons: Vec::new(),
             sidebar_bounds: Default::default(),
+            health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
             ahead: Vec::new(),
@@ -464,31 +468,33 @@ impl Viewer {
             "inFlight": viewer.ledger.policy().in_flight, "readAhead": viewer.ledger.policy().read_ahead,
             "windows": viewer.ledger.pool().windows(), "share": viewer.ledger.share()}}),
         );
-        if viewer.log.is_some() {
-            // Lanes only: a step that never comes to rest is logged with the
-            // state that holds it, instead of a silent timeout.
-            cx.spawn(async move |this, cx| {
-                let mut logged = None;
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let alive = this.update(cx, |viewer, cx| {
-                        let stalled = !viewer.rested
-                            && viewer.document.is_some()
-                            && viewer.last_input.elapsed() > Duration::from_secs(4);
-                        if stalled && logged != Some(viewer.last_input) {
-                            logged = Some(viewer.last_input);
-                            let line = viewer.stall_json();
-                            viewer.record(line);
-                            cx.notify();
-                        }
-                    });
-                    if alive.is_err() {
-                        break;
+        // G08: a view that does not come to rest is recovered once, then
+        // shows why (`health.rs`). Lanes also log the state that holds it.
+        let lanes = viewer.log.is_some();
+        cx.spawn(async move |this, cx| {
+            let mut logged = None;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |viewer, cx| {
+                    let stalled = !viewer.rested
+                        && viewer.document.is_some()
+                        && viewer.last_input.elapsed() > Duration::from_secs(4);
+                    if lanes && stalled && logged != Some(viewer.last_input) {
+                        logged = Some(viewer.last_input);
+                        let line = viewer.stall_json();
+                        viewer.record(line);
+                        cx.notify();
                     }
+                    if viewer.check_health() {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
                 }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
         viewer
     }
 
@@ -777,6 +783,7 @@ impl Viewer {
                 }
                 if error.code != "cancelled" {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
+                    self.note_tile_error(error.to_string());
                 }
                 if replan {
                     cx.notify();
@@ -1664,6 +1671,9 @@ impl Viewer {
         }
         self.released = !dropped.is_empty();
         self.check_rest(cx);
+        if self.rested {
+            self.healthy();
+        }
         dropped
     }
 
@@ -2066,14 +2076,20 @@ impl Render for Viewer {
                             window.paint_quad(fill(*page, rgb(0xffffff)));
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
+                        // G08: a tile that cannot be painted is reported, not left white.
+                        let mut failures = Vec::new();
                         for (bounds, image, key) in frame.images {
-                            if window
-                                .paint_image(bounds, bounds, Corners::default(), image, 0, false)
-                                .is_ok()
-                            {
-                                keys.extend(key);
-                            } else if entity.read(cx).pilot.is_some() {
-                                std::process::exit(74);
+                            match window.paint_image(
+                                bounds,
+                                bounds,
+                                Corners::default(),
+                                image,
+                                0,
+                                false,
+                            ) {
+                                Ok(()) => keys.extend(key),
+                                Err(_) if entity.read(cx).pilot.is_some() => std::process::exit(74),
+                                Err(error) => failures.push(format!("{error:#}")),
                             }
                         }
                         if let Some(area) = frame.area {
@@ -2115,7 +2131,10 @@ impl Render for Viewer {
                         if entity.read(cx).pilot.is_some() {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
-                        let dropped = entity.update(cx, |viewer, cx| viewer.painted(keys, cx));
+                        let dropped = entity.update(cx, |viewer, cx| {
+                            viewer.note_paint(failures);
+                            viewer.painted(keys, cx)
+                        });
                         for image in dropped {
                             let _ = window.drop_image(image);
                         }

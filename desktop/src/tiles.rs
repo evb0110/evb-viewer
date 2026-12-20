@@ -540,6 +540,29 @@ impl<I> Tiles<I> {
         format!("{counts:?}")
     }
 
+    /// Wanted tiles whose image was made but never painted (G08).
+    pub fn undrawn(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| entry.wanted && matches!(entry.state, State::UploadPending(_)))
+            .count()
+    }
+
+    /// Retires every tile not awaiting a reply, so the next plan requests
+    /// it again and makes a fresh image (G08 recovery). Requests in flight
+    /// keep their slots: their replies are still owed.
+    pub fn discard_settled(&mut self, ledger: &mut Ledger) {
+        let keys: Vec<TileKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !matches!(entry.state, State::Decoding))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.retire(&key, ledger);
+        }
+    }
+
     /// Wanted keys that could not be reserved.
     pub fn missing(&self) -> usize {
         self.plan
@@ -817,5 +840,47 @@ mod tests {
         tiles.lost_in_flight(&mut ledger);
         tiles.close(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    /// G08: images made but never drawn are counted, and discarding the
+    /// settled tiles makes the next plan ask for every one of them again,
+    /// while a request still owed keeps its slot.
+    #[test]
+    fn undrawn_tiles_are_counted_and_renewed_without_losing_an_owed_reply() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 8 << 20,
+            gpu_bytes: 8 << 20,
+            in_flight: 1,
+            read_ahead: false,
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        tiles.plan(wanted.clone(), &mut ledger);
+        // Two tiles arrive and get images, but no frame paints them.
+        for _ in 0..2 {
+            let key = tiles.next_request(1, &ledger).unwrap();
+            assert_eq!(
+                tiles.delivered(1, true, &mut ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 0);
+        }
+        let owed = tiles.next_request(2, &ledger).unwrap();
+        assert_eq!((tiles.undrawn(), tiles.in_flight_len()), (2, 1));
+        assert!(!tiles.at_rest());
+        tiles.discard_settled(&mut ledger);
+        assert_eq!(
+            (tiles.undrawn(), tiles.missing(), tiles.in_flight_len()),
+            (0, 2, 1)
+        );
+        // The owed reply still lands, and the next plan asks for the rest again.
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(owed.clone())
+        );
+        tiles.uploaded(&owed, 0);
+        tiles.plan(wanted, &mut ledger);
+        settle(&mut tiles, &mut ledger, 3);
+        assert!(tiles.at_rest());
     }
 }
