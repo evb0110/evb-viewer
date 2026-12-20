@@ -32,8 +32,9 @@ use gpui::{
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::PathBuf,
+    rc::Rc,
     time::Duration,
 };
 
@@ -154,7 +155,8 @@ pub struct WorkspaceWindow {
     /// Tabs of a restored checkpoint still opening; the checkpoint stays marked until they have.
     restoring: BTreeSet<String>,
     incoming: HashMap<String, Incoming>,
-    outgoing: BTreeSet<String>,
+    outgoing: HashMap<String, Rc<()>>,
+    merge: Option<(WindowHandle<WorkspaceWindow>, VecDeque<String>)>,
     notices: Vec<String>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
     dragging: Option<String>,
@@ -280,7 +282,8 @@ impl WorkspaceWindow {
             last_written: None,
             restoring: BTreeSet::new(),
             incoming: HashMap::new(),
-            outgoing: BTreeSet::new(),
+            outgoing: HashMap::new(),
+            merge: None,
             notices: Vec::new(),
             split_bounds: HashMap::new(),
             dragging: None,
@@ -388,10 +391,8 @@ impl WorkspaceWindow {
 
     /// What the tab views need to know of the window for their command states.
     fn sync_context(&self, cx: &mut Context<Self>) {
-        let windows = session::workspaces(cx).len();
         let context = WorkspaceContext {
             tabs: self.tabs.len(),
-            other_windows: windows.saturating_sub(1),
             can_split: self.model.can_split(),
             moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
         };
@@ -599,7 +600,7 @@ impl WorkspaceWindow {
         let Some(viewer) = self.viewer(tab).cloned() else {
             return;
         };
-        if self.outgoing.contains(tab) || self.incoming.contains_key(tab) {
+        if self.outgoing.contains_key(tab) || self.incoming.contains_key(tab) {
             return;
         }
         // The only tab, empty: Close closes the window, as before tabs.
@@ -735,7 +736,7 @@ impl WorkspaceWindow {
         let Some(viewer) = self.viewer(tab).cloned() else {
             return;
         };
-        if self.outgoing.contains(tab) || self.incoming.contains_key(tab) {
+        if self.outgoing.contains_key(tab) || self.incoming.contains_key(tab) {
             return;
         }
         let Some(snapshot) = viewer.read(cx).snapshot(cx) else {
@@ -745,7 +746,12 @@ impl WorkspaceWindow {
         let Some(source) = window.window_handle().downcast::<WorkspaceWindow>() else {
             return;
         };
-        self.outgoing.insert(tab.to_owned());
+        if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
+            return;
+        }
+        let attempt = Rc::new(());
+        let pending = Rc::downgrade(&attempt);
+        self.outgoing.insert(tab.to_owned(), attempt);
         self.sync_context(cx);
         session::log(
             json!({"event": "transfer-requested", "tab": tab, "from": self.id}),
@@ -796,10 +802,9 @@ impl WorkspaceWindow {
             };
             // A destination that never answers rolls the move back.
             cx.background_executor().timer(TRANSFER_TIMEOUT).await;
-            let pending = source
-                .read_with(cx, |workspace, _| workspace.outgoing.contains(&tab))
-                .unwrap_or(false);
-            if pending {
+            // A returned tab can move again within the previous timeout.
+            // Only this attempt can time out its destination.
+            if pending.upgrade().is_some() {
                 let _ = destination.update(cx, |workspace, window, cx| {
                     workspace.abandon_incoming(&tab, window, cx)
                 });
@@ -879,6 +884,7 @@ impl WorkspaceWindow {
             if let Some(me) = me {
                 let _ = me.update(cx, |workspace, window, cx| {
                     if committed {
+                        workspace.sync_context(cx);
                         workspace.checkpoint_due = true;
                         workspace.write_tagged(Some("transfer-committed"), cx);
                         session::log(json!({"event": "transfer-committed", "tab": tab}), cx);
@@ -892,11 +898,12 @@ impl WorkspaceWindow {
 
     /// The source's decision: commit drops the tab here; otherwise it stays, with a notice.
     fn decide(&mut self, tab: &str, ok: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.outgoing.remove(tab) {
+        if self.outgoing.remove(tab).is_none() {
             return false;
         }
-        self.sync_context(cx);
         if !ok {
+            self.merge = None;
+            self.sync_context(cx);
             session::log(json!({"event": "transfer-rolled-back", "tab": tab}), cx);
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return false;
@@ -916,7 +923,9 @@ impl WorkspaceWindow {
             }
             self.checkpoint_due = true;
             self.write_tagged(Some("transfer-source-written"), cx);
+            self.sync_context(cx);
             self.focus_active(window, cx);
+            self.merge_next(window, cx);
         }
         cx.notify();
         true
@@ -946,44 +955,39 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tabs = self.model.tabs();
-        let Some(first) = tabs.first().cloned() else {
+        if !self.outgoing.is_empty()
+            || !self.incoming.is_empty()
+            || target.window_id() == window.window_handle().window_id()
+        {
+            return;
+        }
+        // Only move the tabs the reader asked to merge. Later activations
+        // stay here, and a refusal ends the request rather than retrying it.
+        let mut tabs = self.model.tabs();
+        if tabs.iter().any(|tab| !self.tabs[tab].read(cx).vacant()) {
+            tabs.retain(|tab| {
+                if self.tabs[tab].read(cx).vacant() {
+                    self.remove_tab(tab, window, cx);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.merge = Some((target, tabs.into()));
+        self.merge_next(window, cx);
+    }
+
+    fn merge_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, mut remaining)) = self.merge.take() else {
             return;
         };
-        let vacant: Vec<String> = tabs
-            .iter()
-            .filter(|tab| self.tabs[*tab].read(cx).vacant())
-            .cloned()
-            .collect();
-        // Blank tabs do not travel.
-        if vacant.len() < tabs.len() {
-            for tab in &vacant {
-                self.remove_tab(tab, window, cx);
+        if let Some(tab) = remaining.pop_front() {
+            self.transfer(&tab, Target::Window(target), window, cx);
+            if self.outgoing.contains_key(&tab) && !remaining.is_empty() {
+                self.merge = Some((target, remaining));
             }
         }
-        let next = self.model.tabs().first().cloned().unwrap_or(first);
-        self.transfer(&next, Target::Window(target), window, cx);
-        // The rest follow once each move settles.
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                let state = this.update_in(cx, |workspace, window, cx| {
-                    if !workspace.outgoing.is_empty() {
-                        return Some(false);
-                    }
-                    let tab = workspace.model.tabs().first().cloned()?;
-                    workspace.transfer(&tab, Target::Window(target), window, cx);
-                    Some(true)
-                });
-                match state {
-                    Ok(Some(_)) => continue,
-                    _ => break,
-                }
-            }
-        })
-        .detach();
     }
 
     fn schedule_checkpoint(&mut self, cx: &mut Context<Self>) {
@@ -1118,7 +1122,7 @@ impl WorkspaceWindow {
             if title.is_empty() {
                 title = strings.text("tabs.newTab").to_owned();
             }
-            let moving = self.outgoing.contains(tab);
+            let moving = self.outgoing.contains_key(tab);
             let unsaved = reader.unsaved(cx);
             let label = if moving {
                 format!("{title} · {}", strings.text("tabs.moving"))

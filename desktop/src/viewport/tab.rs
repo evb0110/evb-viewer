@@ -106,7 +106,6 @@ impl ViewState {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkspaceContext {
     pub tabs: usize,
-    pub other_windows: usize,
     pub can_split: bool,
     pub moving: bool,
 }

@@ -149,7 +149,10 @@ impl Viewer {
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
             tabs: self.tab.context.tabs,
-            other_windows: self.tab.context.other_windows,
+            other_windows: crate::workspace::session::workspaces(cx)
+                .into_iter()
+                .filter(|other| other.window_id() != window.window_handle().window_id())
+                .count(),
             can_split: self.tab.context.can_split,
             moving: self.tab.context.moving,
             back: self.can_navigate(crate::workspace::navigation::Step::Back, cx),
