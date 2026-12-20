@@ -734,4 +734,28 @@ mod tests {
             "{date}"
         );
     }
+
+    #[test]
+    fn a_deletion_drops_the_bookmarks_of_its_pages_and_keeps_their_children() {
+        let entry = |title: &str, page: Option<u64>, items: Vec<Value>| json!({"title": title, "pageIndex": page, "items": items});
+        let deleted = BTreeSet::from([2]);
+        let before = [
+            entry("Kept", Some(0), vec![]),
+            entry("Gone", Some(2), vec![entry("Child", Some(3), vec![])]),
+            entry("Link", None, vec![]),
+        ];
+        let after = [
+            entry("Kept", Some(0), vec![]),
+            entry("Gone", None, vec![entry("Child", Some(2), vec![])]),
+            entry("Link", None, vec![]),
+        ];
+        let (items, changed) = prune(&before, &after, &deleted).unwrap();
+        assert!(changed);
+        let titles: Vec<_> = items.iter().map(|item| item["title"].clone()).collect();
+        assert_eq!(titles, [json!("Kept"), json!("Child"), json!("Link")]);
+        // Nothing pointed at a deleted page: nothing changes.
+        assert!(!prune(&before, &before, &deleted).unwrap().1);
+        // Outlines that do not pair entry by entry are left to the engine.
+        assert!(prune(&before[..2], &after, &deleted).is_none());
+    }
 }
