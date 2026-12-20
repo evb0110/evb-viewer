@@ -1,0 +1,206 @@
+//! The profile owns one local activation endpoint. The second process sends
+//! file URLs, never command-line options. No network listener, periodic timer
+//! or serialized list of a user's documents is needed.
+use crate::store::fsio;
+use futures::channel::mpsc::Sender;
+#[cfg(unix)]
+use std::os::unix::{
+    fs::DirBuilderExt,
+    net::{UnixListener, UnixStream},
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
+
+use super::{Activation, MAX_FILES};
+
+const LIMIT: usize = 256 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+pub struct Instance {
+    _lock: File,
+    stopping: Arc<AtomicBool>,
+    directory: PathBuf,
+    ready: PathBuf,
+}
+
+fn socket_dir(id: &str) -> PathBuf {
+    // AF_UNIX names have a short byte limit. A user's home can be very long,
+    // and macOS's randomized user temporary folder is already 50+ bytes.
+    #[cfg(unix)]
+    let base = PathBuf::from("/tmp");
+    #[cfg(windows)]
+    let base = std::env::temp_dir();
+    base.join(format!("evb-next-{id}"))
+}
+
+fn deadline(stream: &UnixStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))
+}
+
+fn receive(mut stream: UnixStream, sender: &mut Sender<Activation>) -> io::Result<()> {
+    deadline(&stream)?;
+    let mut len = [0; 4];
+    stream.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > LIMIT {
+        return Err(io::Error::other("oversized activation"));
+    }
+    let mut bytes = vec![0; len];
+    stream.read_exact(&mut bytes)?;
+    let urls: Vec<String> = serde_json::from_slice(&bytes)?;
+    if urls.len() > MAX_FILES {
+        return Err(io::Error::other("too many files"));
+    }
+    sender
+        .try_send(Activation::Urls(urls))
+        .map_err(io::Error::other)?;
+    stream.write_all(b"ok")
+}
+
+fn forward(ready: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let urls: Vec<_> = paths
+        .iter()
+        // One malformed argument is a rejected item, not a rejected batch.
+        // An empty string is never a valid file URL at the receiving end.
+        .map(|path| {
+            url::Url::from_file_path(path)
+                .map(String::from)
+                .unwrap_or_default()
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&urls)?;
+    if urls.len() > MAX_FILES || bytes.len() > LIMIT {
+        return Err(io::Error::other("activation too large"));
+    }
+    let start = Instant::now();
+    let mut stream = loop {
+        // The first process can still be creating its socket. Once connected,
+        // never retry a submission, even if the acknowledgement is lost.
+        let opened = fs::read_to_string(ready).and_then(|id| {
+            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(io::Error::other("invalid instance identity"));
+            }
+            UnixStream::connect(socket_dir(&id).join("open"))
+        });
+        match opened {
+            Ok(stream) => break stream,
+            Err(error) if start.elapsed() >= TIMEOUT => return Err(error),
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    deadline(&stream)?;
+    stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    stream.write_all(&bytes)?;
+    let mut ack = [0; 2];
+    stream.read_exact(&mut ack)?;
+    if &ack != b"ok" {
+        return Err(io::Error::other("activation refused"));
+    }
+    Ok(())
+}
+
+impl Instance {
+    pub fn claim(
+        profile: &Path,
+        paths: &[PathBuf],
+        mut sender: Sender<Activation>,
+    ) -> io::Result<Option<Self>> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.recursive(true).create(profile)?;
+        let ready = profile.join("native-instance");
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(profile.join("native-instance.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return forward(&ready, paths).map(|()| None),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let id = fsio::random_hex(16);
+        let directory = socket_dir(&id);
+        builder.recursive(false).create(&directory)?;
+        let stopping = Arc::new(AtomicBool::new(false));
+        let owner = Self {
+            _lock: lock,
+            directory,
+            ready,
+            stopping: stopping.clone(),
+        };
+        let listener = UnixListener::bind(owner.directory.join("open"))?;
+        fsio::write_atomic(&owner.ready, id.as_bytes())?;
+        thread::Builder::new()
+            .name("evb-activation".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { break };
+                    if stopping.load(Ordering::Acquire) || sender.is_closed() {
+                        break;
+                    }
+                    let _ = receive(stream, &mut sender);
+                }
+            })?;
+        Ok(Some(owner))
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        let _ = fs::remove_file(&self.ready);
+        let endpoint = self.directory.join("open");
+        let _ = UnixStream::connect(&endpoint);
+        let _ = fs::remove_file(endpoint);
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::{StreamExt, channel::mpsc, executor::block_on};
+
+    #[test]
+    fn another_invocation_transfers_one_ordered_batch_and_cannot_become_a_writer() {
+        let profile = crate::store::testing::scratch("instance");
+        let (tx, mut rx) = mpsc::channel(2);
+        let first = Instance::claim(&profile, &[], tx).unwrap().unwrap();
+        let input = [
+            profile.join("a #1.pdf"),
+            PathBuf::new(),
+            profile.join("ܫܠܡܐ.djvu"),
+        ];
+        let (tx, _) = mpsc::channel(1);
+        assert!(Instance::claim(&profile, &input, tx).unwrap().is_none());
+        let Some(Activation::Urls(batch)) = block_on(rx.next()) else {
+            panic!("activation missing")
+        };
+        let paths: Vec<_> = batch
+            .iter()
+            .map(|item| super::super::file_url(item).unwrap_or_default())
+            .collect();
+        assert_eq!(paths, input);
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        drop(first);
+        let (tx, _) = mpsc::channel(1);
+        assert!(Instance::claim(&profile, &[], tx).unwrap().is_some());
+        fs::remove_dir_all(profile).unwrap();
+    }
+}

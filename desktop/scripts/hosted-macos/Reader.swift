@@ -1,0 +1,92 @@
+import AppKit
+import Vision
+
+private func errorVisible(_ image: CGImage) throws -> Bool {
+  let request = VNRecognizeTextRequest()
+  request.recognitionLanguages = ["en-US"]
+  request.recognitionLevel = .accurate
+  request.regionOfInterest = CGRect(x: 0, y: 0.6, width: 1, height: 0.4)
+  try VNImageRequestHandler(cgImage: image).perform([request])
+  let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
+    separator: " ")
+  return text.lowercased().contains("cannot open")
+}
+
+// Compare the complete content area, including the toolbar. Title-bar
+// controls can change on focus or hover without a change in document state.
+private func content(_ frame: CGImage, width: Int, height: Int) throws -> Data {
+  guard frame.width == width, frame.height >= height,
+    let crop = frame.cropping(
+      to: CGRect(x: 0, y: frame.height - height, width: width, height: height)),
+    let context = CGContext(
+      data: nil, width: width, height: height,
+      bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = context.data
+  else {
+    throw Failure("wrong content dimensions")
+  }
+  context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+  return Data(bytes: data, count: width * height * 4)
+}
+
+extension Milestone {
+  func reader() async throws {
+    let zoom = try Viewer(
+      self, fixture("zoom.pdf"), log: "zoom",
+      options: [
+        "--size", "1000x800", "--edits", fixture("slice.json").path,
+        "--script", "zoom:1,zoom:2.1,zoom:1", "--pause", "4500",
+      ])
+    do {
+      defer { zoom.finish() }
+      var cursor = 0
+      for step in 0...3 {
+        let rest = try await zoom.event("rest", after: cursor)
+        cursor = rest.end
+        try await pause(250)
+        _ = try await zoom.capture("zoom-\(step)")
+        try require(
+          !zoom.records().dropFirst(cursor).contains { $0["event"] as? String == "input" },
+          "late capture")
+      }
+    }
+    var failed = [String]()
+    for ext in ["pdf", "djvu"] {
+      let valid = fixture("valid." + ext)
+      let name = "control-" + ext
+      let width: Int
+      let height: Int
+      let reference: Data
+      do {
+        let control = try Viewer(self, valid, log: name)
+        defer { control.finish() }
+        let first = try await control.event("rest").item
+        guard let viewport = first["viewport"] as? [Double], viewport.count == 2,
+          let scale = first["scaleFactor"] as? Double, first["page"] as? Int == 1
+        else {
+          throw Failure("no first page dimensions")
+        }
+        width = Int((viewport[0] * scale).rounded())
+        height = Int(((viewport[1] + 40) * scale).rounded())
+        try await pause(250)
+        reference = try content(await control.capture(name + "-0"), width: width, height: height)
+      }
+      for broken in [true, false] {
+        for attempt in 1...4 {
+          let label = (broken ? "broken" : "valid") + "-\(ext)-\(attempt)"
+          let viewer = try Viewer(self, broken ? fixture("broken." + ext) : valid, log: nil)
+          defer { viewer.finish() }
+          _ = try await viewer.window()
+          try await pause(3000)
+          let image = try await viewer.capture(label)
+          let ok =
+            try broken
+            ? errorVisible(image) : content(image, width: width, height: height) == reference
+          print("first-frame \(label) pass=\(ok)")
+          if !ok { failed.append(label) }
+        }
+      }
+    }
+    try require(failed.isEmpty, "first-frame failures \(failed)")
+  }
+}

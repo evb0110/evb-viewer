@@ -2,42 +2,51 @@
 //! mode with fit, zoom, jump and rotation. The planner (`layout`) places
 //! pages, `tiles` decides what to request and keep, the ledger bounds the
 //! bytes, and this view paints the tiles as GPUI images kept across paints.
-//! The engine renders every pixel (D09, D10).
+//! The engine renders document pixels (D09, D10). The M08 selection layer
+//! paints translucent overlays and supplies the visible page text to AccessKit.
 //!
 //! `--log LOG` writes one JSON line per event for the lanes: input, each
-//! rest (every wanted tile painted, nothing in flight) with the page boxes
+//! raster rest (every wanted tile painted, no tile in flight) with page boxes
 //! in window device pixels and the matrix the engine rendered them at, and
-//! the ledger after a close. `--script STEPS` drives the viewer without
+//! text readiness separately, plus the ledger after a close. `--script STEPS` drives the viewer without
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
+mod controls;
+mod editor;
 pub(crate) mod pilot;
-
 use crate::{
+    application::{self, grant::Grant},
     djvu,
     engine::{self, Error, Reply},
+    field,
     layout::{
         self, Anchor, Geometry, LayoutInput, PageBox, Scroll, fit_height_scale, fit_width_scale,
         page_transform, pixel_grid, read_edge_hold, step_zoom,
     },
     ledger::{Ledger, Policy},
+    pilot_edit::PilotEdit,
+    selection::layer::{Layer, PageData, Placement},
     session::{Session, TileRequest},
+    shell::{self, catalog::Command, commands::Action, settings::Settings, theme::Theme},
     tiles::{self, Delivery, TileKey, Tiles},
     viewport_djvu::{self, Djvu},
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
-    Bounds, BoxShadow, ClickEvent, Context, Corners, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, RenderImage, Role, ScrollEvent,
-    SharedString, Styled, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
+    Bounds, BoxShadow, Context, Corners, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderImage, Role,
+    ScrollEvent, Styled, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     fs::{self, File},
     io::Write,
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     thread,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
@@ -50,20 +59,6 @@ const WHEEL_ZOOM_SENSITIVITY: f64 = 0.0016;
 /// Command-wheel zoom on macOS steps faster (#2510).
 const COMMAND_WHEEL_ZOOM_GAIN: f64 = 2.5;
 const LINE: f32 = 20.0;
-/// The toolbar's children in order; the named ones are controls.
-const TOOLBAR_CHILDREN: [&str; 11] = [
-    "zoom-out",
-    "",
-    "zoom-in",
-    "fit-width",
-    "fit-page",
-    "rotate-ccw",
-    "rotate-cw",
-    "mode",
-    "",
-    "",
-    "",
-];
 const ARROW_STEP: f64 = 40.0;
 
 #[derive(Clone, Debug)]
@@ -96,18 +91,45 @@ enum Status {
 }
 
 struct Document {
+    grant: Grant,
     id: u64,
     name: String,
     revision: Arc<str>,
     pages: Vec<PageBox>,
     session: Session,
+    text: Layer,
     tiles: Tiles<Arc<RenderImage>>,
     source: Source,
     appearance: u64,
+    edits: Option<PilotEdit>,
+    changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     _pump: Task<()>,
 }
 
 impl Document {
+    fn appearance_on(&self, page: u32) -> u64 {
+        self.changed_pages
+            .get(&page)
+            .map_or(self.appearance, |(_, digest)| *digest)
+    }
+
+    fn set_edits(&mut self, edits: PilotEdit) {
+        self.edits = Some(edits);
+        self.refresh_slices();
+    }
+
+    fn refresh_slices(&mut self) {
+        self.changed_pages = self
+            .edits
+            .iter()
+            .flat_map(PilotEdit::displays)
+            .map(|(page, slice)| {
+                let digest = tiles::digest(slice.to_string().as_bytes());
+                (page, (slice, digest))
+            })
+            .collect();
+    }
+
     fn upload(
         &mut self,
         generation: u64,
@@ -148,6 +170,7 @@ impl Source {
 }
 
 pub struct Opened {
+    grant: Grant,
     path: PathBuf,
     revision: String,
     pages: Vec<PageBox>,
@@ -157,15 +180,10 @@ pub struct Opened {
 
 impl Opened {
     pub fn open(path: PathBuf, edits: Option<PathBuf>) -> Result<Self, Error> {
+        let grant = Grant::acquire(path.clone())?;
         // Pin the session to the length and modification time at open.
         // The engine fences its open handle on the same pair.
-        let metadata = fs::metadata(&path)?;
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |time| time.as_nanos());
-        let revision = format!("{}-{modified}", metadata.len());
+        let revision = engine::file_revision(&path)?;
         let (source, pages, session) = if djvu::is_djvu(&path) {
             if edits.is_some() {
                 return Err(Error::new("edits", "Edits require a PDF"));
@@ -199,7 +217,9 @@ impl Opened {
             let session = Session::open(path.clone(), revision.clone())?;
             (Source::Pdf(slice), pages, session)
         };
+        grant.recheck()?;
         Ok(Self {
+            grant,
             path,
             revision,
             pages,
@@ -277,6 +297,8 @@ impl Step {
 }
 
 pub struct Viewer {
+    controls: controls::Controls,
+    editor: editor::Editor,
     pilot: Option<pilot::Pilot>,
     focus: FocusHandle,
     options: Options,
@@ -310,7 +332,7 @@ pub struct Viewer {
     /// A script step is pending: wait for its rest or drain.
     stepping: bool,
     /// Toolbar controls in window logical pixels, for the lanes' pointer.
-    buttons: Vec<Bounds<Pixels>>,
+    buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The last frame gave bytes back: refused tiles may fit now.
     released: bool,
 }
@@ -328,7 +350,14 @@ impl Viewer {
             .and_then(|path| File::create(path).ok());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |viewer, cx| viewer.may_close(true, window, cx))
+                .unwrap_or(true)
+        });
         let mut viewer = Self {
+            controls: controls::Controls::new(cx),
+            editor: editor::Editor::default(),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             focus,
             options: options.clone(),
@@ -359,6 +388,7 @@ impl Viewer {
             buttons: Vec::new(),
             released: false,
         };
+        viewer.defaults(cx);
         viewer.record(
             json!({"event": "start", "tile": viewer.options.tile, "policy": {
             "cpuBytes": viewer.ledger.policy.cpu_bytes, "gpuBytes": viewer.ledger.policy.gpu_bytes,
@@ -452,6 +482,7 @@ impl Viewer {
             return;
         }
         let Opened {
+            grant,
             path,
             revision,
             pages,
@@ -482,7 +513,12 @@ impl Viewer {
             json!({"event": "opened", "document": id, "name": name, "pages": pages.len(),
             "pid": session.process_id(), "edits": self.options.edits.is_some()}),
         );
+        let edits = (matches!(source, Source::Pdf(_))
+            && self.options.edits.is_none()
+            && self.options.script.is_empty())
+        .then(|| PilotEdit::new(path));
         self.document = Some(Document {
+            grant,
             id,
             name,
             revision: revision.into(),
@@ -490,7 +526,10 @@ impl Viewer {
             session,
             tiles: Tiles::default(),
             source,
+            text: Layer::default(),
             appearance,
+            edits,
+            changed_pages: Default::default(),
             _pump: pump,
         });
         self.status = Status::Open;
@@ -520,7 +559,13 @@ impl Viewer {
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         _ => {}
                     }
-                    if sender.unbounded_send((epoch, reply)).is_err() {
+                    // Build the inventory off the UI thread. The session still
+                    // admits the envelope before the result can be installed.
+                    let text = match &mut reply {
+                        Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
+                        _ => None,
+                    };
+                    if sender.unbounded_send((epoch, reply, text)).is_err() {
                         break;
                     }
                 }
@@ -529,9 +574,9 @@ impl Viewer {
             return Task::ready(());
         }
         cx.spawn(async move |this, cx| {
-            while let Some((epoch, reply)) = receiver.next().await {
+            while let Some((epoch, reply, text)) = receiver.next().await {
                 if this
-                    .update(cx, |viewer, cx| viewer.reply(id, epoch, reply, cx))
+                    .update(cx, |viewer, cx| viewer.reply(id, epoch, reply, text, cx))
                     .is_err()
                 {
                     break;
@@ -540,13 +585,28 @@ impl Viewer {
         })
     }
 
-    fn reply(&mut self, id: u64, epoch: u64, reply: Result<Reply, Error>, cx: &mut Context<Self>) {
+    fn reply(
+        &mut self,
+        id: u64,
+        epoch: u64,
+        reply: Result<Reply, Error>,
+        text: Option<PageData>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(document) = self.document.as_mut().filter(|document| document.id == id) else {
             return;
         };
         let Some(reply) = document.session.accept(epoch, reply) else {
             return;
         };
+        if let Some(digest) = document.session.rejected_appearance()
+            && let Some(edits) = &mut document.edits
+            && edits.discard_preview(digest)
+        {
+            document.refresh_slices();
+            self.editor
+                .feedback("The note preview failed. Your note is still available to save.");
+        }
         let result = match reply {
             Ok(Reply::Tile(tile)) if matches!(document.source, Source::Pdf(_)) => document.upload(
                 tile.generation,
@@ -578,9 +638,21 @@ impl Viewer {
                 }
                 Ok(())
             }
+            Ok(Reply::Data { generation, .. }) => {
+                if let Some(page) = document.text.receive(generation, self.generation, text) {
+                    let status = document.text.status(page);
+                    let bytes = document.text.bytes();
+                    self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
+                }
+                Ok(())
+            }
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
-                if let Some(generation) = generation {
+                if let Some(generation) = generation
+                    && document.text.reading()
+                {
+                    document.text.receive(generation, self.generation, None);
+                } else if let Some(generation) = generation {
                     if let Source::Djvu(view) = &mut document.source
                         && let Some(key) = document.tiles.pending(generation)
                     {
@@ -633,14 +705,19 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        document.text.lost_in_flight();
         document.tiles.lost_in_flight(&mut self.ledger);
         // The fresh process answers on the same reply stream.
-        let restarted = document.session.restart();
+        let restarted = document
+            .grant
+            .recheck()
+            .and_then(|()| document.session.restart());
         let line = json!({"event": "restart", "why": why, "ok": restarted.is_ok()});
         self.record(line);
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.editor = editor::Editor::default();
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
                 self.next_document += 1;
@@ -886,56 +963,70 @@ impl Viewer {
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        let secondary = if cfg!(target_os = "macos") {
-            modifiers.platform
-        } else {
-            modifiers.control
-        };
-        let key = keystroke.key.as_str();
+    fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(document) = &mut self.document {
+            if document.text.extend(event.position) {
+                cx.notify();
+            }
+            document.text.end();
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shell_key(event, window, cx) {
+            // Enter and Escape are field actions. Leave character input
+            // to the OS without forwarding it to the reader shortcuts.
+            if !self.controls.entering_page() {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // Local text and composition never enter the document shortcuts or log.
+        let modifiers = event.keystroke.modifiers;
+        if self.editor.composing()
+            || self.document.is_none()
+            || modifiers.alt
+            || modifiers.control
+            || modifiers.platform
+            || event.prefer_character_input
+        {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
         self.input(
             "key",
-            json!({"key": key, "secondary": secondary, "shift": modifiers.shift}),
+            json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
-        let centre = self.centre();
-        match (secondary, key) {
-            (true, "w") => self.close(cx),
-            (true, "=" | "+") => {
-                let next = step_zoom(self.scale(self.viewport), 1);
-                self.zoom_to(Zoom::Manual(next), centre);
-            }
-            (true, "-") => {
-                let next = step_zoom(self.scale(self.viewport), -1);
-                self.zoom_to(Zoom::Manual(next), centre);
-            }
-            (true, "0") => self.zoom_to(Zoom::Manual(1.0), centre),
-            (true, "1") => self.zoom_to(Zoom::FitWidth, centre),
-            (true, "2") => self.zoom_to(Zoom::FitHeight, centre),
-            (false, digit) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+        match key {
+            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 if self.entry.len() < 6 {
                     self.entry.push_str(digit);
                 }
             }
-            (false, "backspace") => {
+            "backspace" => {
                 self.entry.pop();
             }
-            (false, "escape") => self.entry.clear(),
-            (false, "enter") => {
+            "escape" => {
+                self.editor.reset_tools();
+                self.entry.clear();
+                if let Some(document) = &mut self.document {
+                    document.text.clear();
+                }
+            }
+            "enter" => {
                 if let Ok(page) = self.entry.parse::<usize>() {
                     self.jump(page);
                 }
                 self.entry.clear();
             }
-            (false, "pagedown") | (false, "space") if !modifiers.shift => self.jump(self.page + 1),
-            (false, "pageup") | (false, "space") => self.jump(self.page.saturating_sub(1).max(1)),
-            (false, "home") => self.jump(1),
-            (false, "end") => self.jump(self.pages().len()),
-            (false, "down") => self.scroll_by(0.0, ARROW_STEP),
-            (false, "up") => self.scroll_by(0.0, -ARROW_STEP),
-            (false, "right") => self.scroll_by(ARROW_STEP, 0.0),
-            (false, "left") => self.scroll_by(-ARROW_STEP, 0.0),
+            "pagedown" | "space" if !modifiers.shift => self.jump(self.page + 1),
+            "pageup" | "space" => self.jump(self.page.saturating_sub(1).max(1)),
+            "home" => self.jump(1),
+            "end" => self.jump(self.pages().len()),
+            "down" => self.scroll_by(0.0, ARROW_STEP),
+            "up" => self.scroll_by(0.0, -ARROW_STEP),
+            "right" => self.scroll_by(ARROW_STEP, 0.0),
+            "left" => self.scroll_by(-ARROW_STEP, 0.0),
             _ => {}
         }
         cx.notify();
@@ -947,6 +1038,7 @@ impl Viewer {
         &mut self,
         bounds: Bounds<Pixels>,
         scale_factor: f32,
+        read_notes: bool,
         cx: &mut Context<Self>,
     ) -> Frame {
         let viewport = (
@@ -978,6 +1070,36 @@ impl Viewer {
         }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
+        if let Some(document) = &mut self.document
+            && matches!(document.source, Source::Pdf(_))
+        {
+            let sf = f64::from(scale_factor);
+            document.text.read_notes = read_notes;
+            document.text.place(placed.iter().map(|page| {
+                let source = document.pages[page.page - 1];
+                let (mut matrix, _, _) = page_transform(
+                    source.view_box,
+                    source.user_unit,
+                    page.scale / sf,
+                    page.rotation,
+                );
+                let x = page.origin.0 as f64 / sf + f64::from(self.origin.0);
+                let y = page.origin.1 as f64 / sf + f64::from(self.origin.1);
+                matrix[4] += x;
+                matrix[5] += y;
+                Placement {
+                    number: page.page,
+                    matrix,
+                    bounds: Bounds::new(
+                        point(px(x as f32), px(y as f32)),
+                        size(
+                            px(page.raster.0 as f32 / scale_factor),
+                            px(page.raster.1 as f32 / scale_factor),
+                        ),
+                    ),
+                }
+            }));
+        }
         let settling = self
             .zoom_settles
             .is_some_and(|until| Instant::now() < until);
@@ -1037,7 +1159,7 @@ impl Viewer {
         Some(TileKey {
             document: document.id,
             revision: document.revision.clone(),
-            appearance: document.appearance,
+            appearance: document.appearance_on(page.page as u32),
             page: page.page as u32,
             rotation: page.rotation,
             scale: page.scale.to_bits(),
@@ -1083,6 +1205,29 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        // Do not advance the session generation past a read still owed.
+        // Its page is held by the document, and its reply retires the slot.
+        if document.text.reading() {
+            return;
+        }
+        if self
+            .planned
+            .iter()
+            .any(|key| key.appearance != document.appearance_on(key.page))
+        {
+            // A reply for the old plan raced an edit. Prepare the next frame first.
+            return;
+        }
+        if let Some(edits) = &document.edits {
+            match document.session.prepare_appearance(edits.appearance()) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    self.fault(&error.to_string(), cx);
+                    return;
+                }
+            }
+        }
         let mut failed = None;
         while let Some(key) = document.tiles.next_request(generation, &self.ledger) {
             let Source::Pdf(slice) = &document.source else {
@@ -1112,12 +1257,25 @@ impl Viewer {
                 matrix,
                 width: key.rect[2],
                 height: key.rect[3],
-                slice: slice.clone(),
+                slice: document
+                    .changed_pages
+                    .get(&key.page)
+                    .map_or(slice, |(edited, _)| edited)
+                    .clone(),
             };
             if let Err(error) = document.session.render(request) {
                 failed = Some(error.to_string());
                 break;
             }
+        }
+        if failed.is_none()
+            && document.tiles.in_flight_len() == 0
+            && document.tiles.missing() == 0
+            && self.zoom_settles.is_none()
+            && let Some(query) = document.text.request(generation, self.page)
+            && let Err(error) = document.session.read_viewer_data(generation, query)
+        {
+            failed = Some(error.to_string());
         }
         if let Some(error) = failed {
             self.fault(&error, cx);
@@ -1285,9 +1443,7 @@ impl Viewer {
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
-            "buttons": TOOLBAR_CHILDREN
-                .iter()
-                .zip(&self.buttons)
+            "buttons": self.buttons.iter()
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, bounds)| {
                     let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
@@ -1400,37 +1556,6 @@ impl Viewer {
         }
         format!("{:.0}%", self.scale(self.viewport) * 100.0)
     }
-
-    fn button(
-        id: &'static str,
-        label: &str,
-        description: &str,
-        cx: &mut Context<Self>,
-        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> impl IntoElement {
-        let name = SharedString::from(description.to_string());
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(name)
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(0xb8b8b8))
-            .bg(rgb(0xf6f6f6))
-            .cursor_pointer()
-            .child(SharedString::from(label.to_string()))
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                window.prevent_default()
-            })
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                viewer.input("click", json!({"button": id}));
-                action(viewer, cx);
-                window.focus(&viewer.focus, cx);
-                cx.notify();
-            }))
-    }
 }
 
 /// Swaps red and blue in place: straight RGBA in, BGRA out.
@@ -1440,141 +1565,69 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     }
 }
 
-impl Viewer {
-    fn header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let entity = cx.entity();
-        let status: SharedString = match &self.status {
-            Status::Empty => "No document. Run: evb-viewer-next FILE".into(),
-            Status::Opening => "Opening…".into(),
-            Status::Open => {
-                let count = self.pages().len();
-                match self.entry.is_empty() {
-                    true if self
-                        .document
-                        .as_ref()
-                        .is_some_and(|doc| doc.source.unavailable(self.page)) =>
-                    {
-                        format!("Page {} of {count} unavailable", self.page).into()
-                    }
-                    true => format!("Page {} of {count}", self.page).into(),
-                    false => format!("Go to page {}▏ of {count}", self.entry).into(),
-                }
-            }
-            Status::Failed(error) => {
-                // No document is open. Give the error the width of the window
-                // instead of squeezing it behind the inactive page controls.
-                let message = SharedString::from(format!("Cannot open: {error}"));
-                return div()
-                    .id("open-error")
-                    .role(Role::Alert)
-                    .aria_label(message.clone())
-                    .w_full()
-                    .overflow_y_scroll()
-                    .whitespace_normal()
-                    .p_3()
-                    .child(message)
-                    .into_any_element();
-            }
-        };
-        let title: SharedString = self
-            .document
-            .as_ref()
-            .map_or("".into(), |document| document.name.clone().into());
-        let mode = if self.continuous {
-            "Continuous"
-        } else {
-            "Single page"
-        };
-        div()
-            .h(px(TOOLBAR))
-            .flex_none()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .bg(rgb(0xe9e9e9))
-            .border_b_1()
-            .border_color(rgb(0xc8c8c8))
-            .text_sm()
-            .on_children_prepainted({
-                let entity = entity.clone();
-                move |bounds, _, cx| entity.update(cx, |viewer, _| viewer.buttons = bounds)
-            })
-            .child(Self::button(
-                "zoom-out",
-                "−",
-                "Zoom out",
-                cx,
-                |viewer, _| {
-                    let next = step_zoom(viewer.scale(viewer.viewport), -1);
-                    viewer.zoom_to(Zoom::Manual(next), viewer.centre());
-                },
-            ))
-            .child(
-                div()
-                    .id("zoom")
-                    .min_w(px(52.0))
-                    .child(SharedString::from(self.zoom_label())),
-            )
-            .child(Self::button("zoom-in", "+", "Zoom in", cx, |viewer, _| {
-                let next = step_zoom(viewer.scale(viewer.viewport), 1);
-                viewer.zoom_to(Zoom::Manual(next), viewer.centre());
-            }))
-            .child(Self::button(
-                "fit-width",
-                "Fit width",
-                "Fit width",
-                cx,
-                |viewer, _| viewer.zoom_to(Zoom::FitWidth, viewer.centre()),
-            ))
-            .child(Self::button(
-                "fit-page",
-                "Fit page",
-                "Fit page",
-                cx,
-                |viewer, _| viewer.zoom_to(Zoom::FitHeight, viewer.centre()),
-            ))
-            .child(Self::button(
-                "rotate-ccw",
-                "⟲",
-                "Rotate view counterclockwise",
-                cx,
-                |viewer, _| viewer.rotate(3),
-            ))
-            .child(Self::button(
-                "rotate-cw",
-                "⟳",
-                "Rotate view clockwise",
-                cx,
-                |viewer, _| viewer.rotate(1),
-            ))
-            .child(Self::button(
-                "mode",
-                mode,
-                "Toggle continuous scroll",
-                cx,
-                |viewer, _| viewer.set_continuous(!viewer.continuous),
-            ))
-            .child(div().id("page").px_2().child(status))
-            .child(div().flex_1())
-            .child(div().id("title").text_color(rgb(0x5a5a5a)).child(title))
-            .into_any_element()
-    }
-}
-
 impl Render for Viewer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
-        let toolbar = self.header(cx);
+        let settings = &cx.global::<Settings>().active;
+        let theme = Theme::new(settings.dark);
+        let pages = settings.strings.text("sidebar.pages").to_owned();
+        let toolbar = self.header(window, cx);
+        let status = self.notice(cx);
+        let modal = self.overlay(window, cx);
+        // GPUI invokes the document's accessibility callback after the
+        // canvas has prepainted, so it sees exactly this frame's placements.
+        let accessible = Rc::new(Cell::new(
+            None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
+        ));
         let area = div()
             .id("pages")
             .role(Role::Document)
-            .aria_label("Pages")
+            .aria_label(pages)
+            .a11y_synthetic_children({
+                let accessible = accessible.clone();
+                move |builder| {
+                    if let Some((id, scale, text, note)) = accessible.take() {
+                        text.accessible(id, scale, note, builder);
+                    }
+                }
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                    if viewer.note_pointer(event.position, window, cx) {
+                        // The reader's focusable ancestor receives this mouse-down
+                        // next. Let the newly opened field keep keyboard focus.
+                        window.prevent_default();
+                        return;
+                    }
+                    window.focus(&viewer.focus, cx);
+                    if let Some(document) = &mut viewer.document {
+                        document.text.begin(event.position);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    viewer.platform(Action::Menu, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if event.dragging()
+                    && let Some(document) = &mut viewer.document
+                    && document.text.extend(event.position)
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
             .flex_1()
             .w_full()
             .overflow_hidden()
-            .bg(rgb(0x8a8d91))
+            .bg(theme.canvas)
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| viewer.on_wheel(event, cx)))
             .child(
                 canvas(
@@ -1582,7 +1635,29 @@ impl Render for Viewer {
                         let entity = entity.clone();
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
-                            entity.update(cx, |viewer, cx| viewer.prepare(bounds, scale_factor, cx))
+                            entity.update(cx, |viewer, cx| {
+                                let frame = viewer.prepare(
+                                    bounds,
+                                    scale_factor,
+                                    window.is_a11y_active(),
+                                    cx,
+                                );
+                                if window.is_a11y_active()
+                                    && let Some(document) = &viewer.document
+                                {
+                                    accessible.set(Some((
+                                        document.id,
+                                        scale_factor,
+                                        document.text.clone(),
+                                        document
+                                            .edits
+                                            .as_ref()
+                                            .map(PilotEdit::note_edits)
+                                            .unwrap_or_default(),
+                                    )));
+                                }
+                                frame
+                            })
                         }
                     },
                     move |_area, frame: Frame, window, cx| {
@@ -1614,6 +1689,15 @@ impl Render for Viewer {
                             }
                             keys.extend(key);
                         }
+                        if let Some(document) = &entity.read(cx).document {
+                            document.text.paint(
+                                window,
+                                document
+                                    .edits
+                                    .as_ref()
+                                    .and_then(PilotEdit::highlight_overlay),
+                            );
+                        }
                         if entity.read(cx).pilot.is_some() {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
@@ -1632,16 +1716,46 @@ impl Render for Viewer {
         div()
             .id("viewer")
             .track_focus(&self.focus)
-            .on_key_down(
-                cx.listener(|viewer, event: &KeyDownEvent, _, cx| viewer.on_key(event, cx)),
+            .on_key_down(cx.listener(Self::on_key))
+            .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
+                if viewer.accepts_input() {
+                    application::submit(paths.paths().to_vec(), cx);
+                }
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Open, window, cx| {
+                viewer.platform(Action::Reader(Command::OpenFile), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Preferences, window, cx| {
+                viewer.platform(Action::Reader(Command::Settings), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Fullscreen, window, cx| {
+                viewer.platform(Action::Reader(Command::Fullscreen), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &shell::Close, window, cx| {
+                viewer.platform(Action::Close, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
+                viewer.commit_page(window, cx)
+            }))
+            .on_action(
+                cx.listener(|viewer, _: &field::CancelPage, window, cx| viewer.dismiss(window, cx)),
             )
+            .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
+                viewer.commit_note(window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::CancelNote, window, cx| {
+                viewer.cancel_note(window, cx)
+            }))
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x1f1f1f))
+            .relative()
+            .bg(theme.chrome)
+            .text_color(theme.text)
             .child(toolbar)
+            .children(status)
             .child(area)
+            .children(modal)
     }
 }
 

@@ -10,6 +10,16 @@ on:
         type: choice
         options:
           - cli
+          - gpui-probe
+          - gpui-m10
+      source_branch:
+        description: Native candidate branch (leave both source fields blank for the workflow revision)
+        type: string
+        required: false
+      source_sha:
+        description: Full expected commit at the tip of the selected branch
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -67,3 +77,168 @@ jobs:
           pnpm exec vitest run --project unit-scripts
           tests/unit/scripts/electronRunProcessIdentity.test.ts
           -t "Windows controller|Windows process ancestry"
+
+  gpui-macos:
+    name: Hosted macOS native acceptance (${{ inputs.acceptance }})
+    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: /bin/bash --noprofile --norc -eo pipefail {0}
+    env:
+      TARGET: aarch64-apple-darwin
+    steps:
+      - name: Identify the candidate and the ephemeral runner
+        id: source
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          HOST: ${{ runner.environment }}
+        run: |
+          set -u
+          [[ "$HOST" == github-hosted && "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+             "$RUNNER_OS/$RUNNER_ARCH" == macOS/ARM64 && "$(id -un)" == runner &&
+             "$(sw_vers -productVersion)" == 15.* ]]
+          if [[ -z "$SOURCE_BRANCH" && -z "$SOURCE_SHA" ]]; then
+            SOURCE_BRANCH="$GITHUB_REF_NAME"
+            SOURCE_SHA="$GITHUB_SHA"
+          fi
+          [[ "$SOURCE_BRANCH" =~ ^(main|t3/gpui-[a-z0-9-]+)$ && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          printf 'branch=%s\nsha=%s\n' "$SOURCE_BRANCH" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          printf 'PILOT_OUT=%s/pilot\nPILOT_BIN=%s/desktop/target/%s/release/evb-viewer-next\n' \
+            "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "$TARGET" >> "$GITHUB_ENV"
+
+      - name: Check out the requested branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ steps.source.outputs.branch }}
+          persist-credentials: false
+
+      - name: Check the exact source and record the host
+        env:
+          EXPECTED: ${{ steps.source.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          mkdir -m 700 "$PILOT_OUT"
+          {
+            printf 'control=%s\nsource=%s\ntree=%s\nimage=%s\n' \
+              "$GITHUB_SHA" "$EXPECTED" "$(git rev-parse 'HEAD^{tree}')" "${ImageVersion:-unknown}"
+            sw_vers
+            system_profiler SPDisplaysDataType
+          } | tee "$PILOT_OUT/host.txt"
+
+      # The driver can precede the candidate's merge. Never execute a caller-supplied command.
+      - name: Read the driver from the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .devkit/driver
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: desktop/scripts/hosted-macos
+
+      - name: Check console, Accessibility, capture, input and Metal
+        timeout-minutes: 3
+        run: |
+          xcrun swiftc -parse-as-library -swift-version 5 -target arm64-apple-macosx15.0 \
+            .devkit/driver/desktop/scripts/hosted-macos/*.swift -o "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe" --preflight | tee "$PILOT_OUT/permissions.txt"
+
+      - name: Install Node for the native locale export
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install the desktop toolchain
+        working-directory: desktop
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add "$TARGET"
+
+      - name: Restore desktop dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-aarch64-apple-darwin
+          save-if: 'false'
+
+      - name: Build the candidate
+        working-directory: desktop
+        run: cargo build --locked --release --target "$TARGET" -p evb-desktop --bin evb-viewer-next
+
+      - name: Verify input and the actual GPUI window
+        timeout-minutes: 3
+        run: |
+          "$RUNNER_TEMP/probe" | tee "$PILOT_OUT/capability.txt"
+          test -s "$PILOT_OUT/probe.png"
+
+      - name: Prepare Electron and WASM for the paired comparison
+        if: ${{ inputs.acceptance == 'gpui-m10' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          electron: 'true'
+          wasm: 'true'
+
+      - name: Stage one engine for both applications
+        if: ${{ inputs.acceptance == 'gpui-m10' }}
+        run: |
+          bash scripts/build-macos-pdf-print-dialog.sh
+          EVB_BUILD_ARTIFACTS_PREPARED=1 pnpm run build:strict
+          mkdir "$RUNNER_TEMP/bin"
+          cp "$PILOT_BIN" "$RUNNER_TEMP/bin/"
+          cp .tmp/pdf-print-dialog/darwin-arm64/bin/pdf-print-dialog "$RUNNER_TEMP/bin/"
+          engine=.tmp/evb-engine/darwin-arm64/bin/evb-engine
+          cp "$engine" "$RUNNER_TEMP/bin/"
+          cmp "$RUNNER_TEMP/bin/evb-engine" "$engine"
+          shasum -a 256 "$RUNNER_TEMP"/bin/* "$engine" > "$PILOT_OUT/engines.txt"
+
+          printf 'PILOT_BIN=%s/bin/evb-viewer-next\nEVB_ENGINE_PATH=%s/bin/evb-engine\nPILOT_INPUTS=%s/fixtures\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Exercise first paint, zoom, edit, save, accessibility and print
+        if: ${{ inputs.acceptance == 'gpui-m10' }}
+        id: reader
+        timeout-minutes: 15
+        run: |
+          driver=.devkit/driver/desktop/scripts/hosted-macos
+          mkdir -m 700 "$PILOT_INPUTS"
+          cp desktop/tests/fixtures/print/marked-two-page.pdf "$PILOT_INPUTS/"
+          node "$driver/fixtures.mjs" "$PILOT_INPUTS"
+          shasum -a 256 "$PILOT_INPUTS"/* > "$PILOT_OUT/inputs.txt"
+          result=0
+          "$RUNNER_TEMP/probe" --reader 2>&1 | tee "$PILOT_OUT/reader.log" || result=1
+          for lane in zoom control-pdf; do
+            node "$driver/compare.mjs" "$PILOT_INPUTS" "$PILOT_OUT" "$lane" 2>&1 | tee "$PILOT_OUT/$lane.log" || result=1
+          done
+          "$RUNNER_TEMP/probe" --edit 2>&1 | tee "$PILOT_OUT/edit.log" || result=1
+          "$RUNNER_TEMP/probe" --print 2>&1 | tee "$PILOT_OUT/print.log" || result=1
+          exit "$result"
+
+      - name: Measure the paired cases and both memory checks
+        if: ${{ !cancelled() && inputs.acceptance == 'gpui-m10' && steps.reader.outcome != 'skipped' }}
+        timeout-minutes: 95
+        run: |
+          pilot=(pnpm diag:desktop-baseline --app evb-viewer-next --binary "$PILOT_BIN")
+          result=0
+          "${pilot[@]}" --paired --out "$PILOT_OUT/paired" 2>&1 | tee "$PILOT_OUT/paired.log" || result=1
+          "${pilot[@]}" --cycles --out "$PILOT_OUT/checks" 2>&1 | tee "$PILOT_OUT/g09.log" || result=1
+          "${pilot[@]}" --teardown --out "$PILOT_OUT/checks" 2>&1 | tee "$PILOT_OUT/teardown.log" || result=1
+          exit "$result"
+
+      - name: Keep host details and scoped evidence, including failed attempts
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ inputs.acceptance }}-${{ steps.source.outputs.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pilot/
+            !${{ runner.temp }}/pilot/**/reference/**
+            !${{ runner.temp }}/pilot/**/*.pdf
+            !${{ runner.temp }}/pilot/**/*.djvu
+          if-no-files-found: error
+          retention-days: 7

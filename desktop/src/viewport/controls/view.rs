@@ -1,0 +1,585 @@
+//! The command snapshot is shared by buttons, the compact menu and the
+//! keyboard. Labels and enabled states are projected on every render.
+use super::{Action, Command, LABELS, Origin, Panel, Settings, Status, Viewer, application};
+use crate::shell::{commands::Focus, icons, theme::Theme};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
+    SharedString, Window, div, prelude::*, px, rgba, svg,
+};
+
+struct Tip(String, Theme);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(self.1.border)
+            .bg(self.1.overlay)
+            .text_color(self.1.text)
+            .text_sm()
+            .child(self.0.clone())
+    }
+}
+
+fn diagnostic_id(action: Action) -> &'static str {
+    match action {
+        Action::Reader(Command::Zoom) => "zoom-in",
+        Action::Reader(Command::FitHeight) => "fit-page",
+        Action::Reader(Command::ContinuousScroll) => "mode",
+        other => other.descriptor().0,
+    }
+}
+
+fn text(cx: &App, key: &'static str) -> String {
+    cx.global::<Settings>().active.strings.text(key).to_owned()
+}
+
+impl Viewer {
+    fn control(&self, action: Action, focus: Focus, cx: &mut Context<Self>) -> AnyElement {
+        let state = action.state(focus);
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let (id, key, icon) = action.descriptor();
+        let label = text(cx, key);
+        let shortcut = action.hint();
+        let tip = if shortcut.is_empty() {
+            label.clone()
+        } else {
+            format!("{label}  {shortcut}")
+        };
+        let mut button = div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_keyshortcuts(shortcut)
+            .aria_selected(state.selected)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .min_w(px(30. * scale))
+            .h(px(30. * scale))
+            .px_1()
+            .text_color(theme.primary)
+            .when(state.selected, |item| item.bg(theme.selected))
+            .when(!state.enabled, |item| item.opacity(0.45))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into());
+        if action == Action::Reader(Command::PageNavigation) {
+            let count = self.pages().len();
+            let page = if self.entry.is_empty() {
+                self.page.to_string()
+            } else {
+                format!("{}▏", self.entry)
+            };
+            button = button.child(format!("{page} / {count}"));
+        } else if let Some(data) = icons::svg(icon) {
+            // GPUI only paints inline SVGs with a color on the SVG itself.
+            button = button.child(
+                svg()
+                    .data(data)
+                    .size(px(19. * scale))
+                    .text_color(theme.primary),
+            );
+        } else {
+            button = button.child(label);
+        }
+        if state.enabled {
+            button = button
+                .cursor_pointer()
+                .hover(move |s| s.bg(theme.selected))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+                }));
+        }
+        button.into_any_element()
+    }
+
+    pub(in crate::viewport) fn header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use Action::{Edit, Menu, Reader, RotateLeft, RotateRight, ZoomOut};
+        use Command::*;
+        let focus = self.focus_state(window);
+        let active = &cx.global::<super::Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let width = f32::from(window.viewport_size().width) / scale;
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .bg(theme.chrome)
+            .border_b_1()
+            .border_color(theme.border)
+            .h(px((crate::viewport::TOOLBAR * scale).round()))
+            .text_size(px(14. * scale));
+        let mut ids = Vec::new();
+        let actions = [
+            (Reader(OpenFile), 0.),
+            (Reader(Save), 550.),
+            (Reader(PageNavigation), 0.),
+            (ZoomOut, 460.),
+            (Reader(ActualSize), 460.),
+            (Reader(Zoom), 460.),
+            (Reader(FitWidth), 630.),
+            (Reader(FitHeight), 670.),
+            (RotateLeft, 710.),
+            (RotateRight, 750.),
+            (Reader(ContinuousScroll), 790.),
+            (Edit, 520.),
+        ];
+        for (action, minimum) in actions {
+            if width < minimum || !action.state(focus).visible {
+                continue;
+            }
+            ids.push(diagnostic_id(action));
+            if action == Reader(ActualSize) {
+                let state = action.state(focus);
+                let label = text(cx, action.descriptor().1);
+                bar = bar.child(
+                    div()
+                        .id("zoom-label")
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .min_w(px(45. * scale))
+                        .text_center()
+                        .rounded_md()
+                        .child(self.zoom_label())
+                        .when(state.enabled, |button| {
+                            button
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.selected))
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                                    viewer.dispatch(
+                                        action,
+                                        Origin::Toolbar,
+                                        state.target,
+                                        window,
+                                        cx,
+                                    )
+                                }))
+                        }),
+                );
+            } else {
+                bar = bar.child(self.control(action, focus, cx));
+            }
+        }
+        let title = self.document.as_ref().map_or("", |doc| &doc.name);
+        let title = format!("\u{2068}{title}\u{2069}");
+        ids.push("");
+        bar = bar.child(
+            div()
+                .id("title")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.muted)
+                .child(title),
+        );
+        if focus.dirty || focus.composing {
+            ids.push("");
+            bar = bar.child(
+                div()
+                    .id("unsaved")
+                    .role(Role::Status)
+                    .text_color(theme.warning)
+                    .aria_label(text(cx, "tabs.unsavedChanges"))
+                    .child("●"),
+            );
+        }
+        for action in [Reader(Fullscreen), Reader(Settings), Menu] {
+            ids.push(diagnostic_id(action));
+            bar = bar.child(self.control(action, focus, cx));
+        }
+        let entity = cx.entity();
+        let bar = bar.on_children_prepainted(move |bounds, _, cx| {
+            entity.update(cx, |viewer, _| {
+                viewer.buttons = ids.iter().copied().zip(bounds).collect()
+            });
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(bar)
+            .children(self.edit_header(focus, cx))
+            .into_any_element()
+    }
+
+    pub(in crate::viewport) fn edit_control(
+        &self,
+        action: Action,
+        focus: Focus,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.control(action, focus, cx)
+    }
+
+    pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let pending = application::pending(cx);
+        let failure = self.controls.error.is_some() || matches!(self.status, Status::Failed(_));
+        let mut retry = None;
+        let label = if let Some((key, path)) = &self.controls.error {
+            retry = path.clone().filter(|p| p.is_absolute());
+            let file = path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .unwrap_or_default()
+                .to_string_lossy();
+            format!("{}  \u{2068}{file}\u{2069}", text(cx, key))
+        } else if let Status::Failed(error) = &self.status {
+            retry = self.options.file.clone();
+            format!("{}  {error}", text(cx, "errors.file.open"))
+        } else if pending != 0 || matches!(self.status, Status::Opening) || self.controls.picker {
+            if pending > 1 {
+                active.strings.count("emptyState.itemsCount", pending)
+            } else {
+                text(cx, "emptyState.openingDocument")
+            }
+        } else if let Some(document) = &self.document {
+            if document.source.unavailable(self.page) {
+                format!(
+                    "{}  {}  ·  {}",
+                    text(cx, "annotations.page"),
+                    self.page,
+                    text(cx, "common.pageRenderFailed")
+                )
+            } else {
+                let status = document.text.status(self.page);
+                if status.is_empty() {
+                    return None;
+                }
+                status.to_owned()
+            }
+        } else {
+            return None;
+        };
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .bg(theme.overlay)
+            .text_sm()
+            .text_color(if failure { theme.warning } else { theme.muted })
+            .child(
+                div()
+                    .id("document-status")
+                    .role(if failure { Role::Alert } else { Role::Status })
+                    .aria_label(label.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(92.))
+                    .overflow_y_scroll()
+                    .whitespace_normal()
+                    .child(label),
+            );
+        if let Some(path) = retry {
+            row = row.child(
+                div()
+                    .id("retry-open")
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .text_color(theme.primary)
+                    .child(text(cx, "common.retry"))
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        viewer.controls.error = None;
+                        if viewer.document.is_none() {
+                            viewer.status = Status::Empty;
+                        }
+                        application::submit(vec![path.clone()], cx);
+                    })),
+            );
+        }
+        if failure || pending > 0 {
+            row = row.child(
+                div()
+                    .id("dismiss-open")
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .child(text(
+                        cx,
+                        if failure {
+                            "common.dismiss"
+                        } else {
+                            "common.cancel"
+                        },
+                    ))
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        if failure {
+                            viewer.clear_error(cx);
+                        } else {
+                            application::cancel(cx);
+                        }
+                    })),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
+    pub(in crate::viewport) fn overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let settings = cx.global::<Settings>();
+        let theme = Theme::new(settings.active.dark);
+        let scale = settings.active.scale();
+        let Some(dialog) = &self.controls.dialog else {
+            if self.document.is_some()
+                || !matches!(self.status, Status::Empty)
+                || application::pending(cx) > 0
+                || self.controls.picker
+            {
+                return None;
+            }
+            let action = Action::Reader(Command::OpenFile);
+            let label = text(cx, action.descriptor().1);
+            return Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .top(px(76.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .items_center()
+                            .text_color(theme.muted)
+                            .child(div().text_lg().child(text(cx, "status.noFileOpen")))
+                            .child(
+                                div()
+                                    .id("open-document")
+                                    .role(Role::Button)
+                                    .aria_label(label.clone())
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .rounded_lg()
+                                    .px_4()
+                                    .py_2()
+                                    .bg(theme.primary)
+                                    .text_color(theme.chrome)
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.9))
+                                    .child(label)
+                                    .child(action.hint())
+                                    .on_click(cx.listener(
+                                        move |viewer, _: &ClickEvent, window, cx| {
+                                            viewer.dispatch(
+                                                action,
+                                                Origin::Toolbar,
+                                                None,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        };
+        let (title, rows) = match &dialog.panel {
+            Panel::Settings => (
+                "toolbar.settings",
+                LABELS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, key)| (text(cx, key), settings.active.value(i).to_owned()))
+                    .collect::<Vec<_>>(),
+            ),
+            Panel::Commands { actions, .. } => (
+                "toolbar.appMenu",
+                actions
+                    .iter()
+                    .map(|action| (text(cx, action.descriptor().1), action.hint()))
+                    .collect(),
+            ),
+            Panel::ConfirmClose { .. } => (
+                "tabs.confirmCloseWindowDirtyTitle",
+                vec![
+                    (text(cx, "common.cancel"), "Esc".to_owned()),
+                    (text(cx, "tabs.discardChanges"), String::new()),
+                ],
+            ),
+            Panel::Page(_) => ("annotations.page", vec![]),
+        };
+        let title = text(cx, title);
+        let mut panel = div()
+            .id("reader-dialog")
+            .role(Role::Dialog)
+            .aria_label(title.clone())
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.overlay)
+            .shadow_lg()
+            .gap_2()
+            .p_3()
+            .text_size(px(14. * scale))
+            .w(px(
+                (440. * scale).min(f32::from(window.viewport_size().width) - 24.)
+            ))
+            .max_h(window.viewport_size().height - px(24.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_lg().child(title))
+                    .child(
+                        div()
+                            .id("dialog-close")
+                            .role(Role::Button)
+                            .aria_label(text(cx, "common.close"))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(theme.selected))
+                            .child("×")
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.dismiss(window, cx)
+                            })),
+                    ),
+            );
+        if matches!(dialog.panel, Panel::ConfirmClose { .. }) {
+            panel = panel.child(
+                div()
+                    .text_color(theme.muted)
+                    .whitespace_normal()
+                    .child(text(cx, "tabs.confirmCloseWindowDirtyDescription")),
+            );
+        }
+        if matches!(dialog.panel, Panel::Settings)
+            && let Some(key) = settings.error
+        {
+            panel = panel.child(
+                div()
+                    .id("settings-error")
+                    .role(Role::Alert)
+                    .text_color(theme.warning)
+                    .whitespace_normal()
+                    .child(text(cx, key)),
+            );
+        }
+        match &dialog.panel {
+            Panel::Page(field) => {
+                let valid = field
+                    .read(cx)
+                    .page_number()
+                    .is_some_and(|n| (1..=self.pages().len()).contains(&n));
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(field.clone())
+                        .child(format!("/ {}", self.pages().len()))
+                        .child(
+                            div()
+                                .id("jump")
+                                .role(Role::Button)
+                                .aria_label(text(cx, "annotations.page"))
+                                .cursor_pointer()
+                                .text_color(theme.primary)
+                                .when(!valid, |s| s.opacity(0.45))
+                                .child("→")
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    viewer.commit_page(window, cx)
+                                })),
+                        ),
+                );
+            }
+            _ => {
+                let mut list = div()
+                    .id("commands")
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&dialog.scroll)
+                    .track_focus(&self.controls.modal);
+                for (index, (label, value)) in rows.into_iter().enumerate() {
+                    let selected = index == dialog.selected;
+                    let row = div()
+                        .id(("choice", index))
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(format!("{label} {value}")))
+                        .aria_selected(selected)
+                        .when(selected, |s| s.bg(theme.selected).aria_active_descendant())
+                        .flex()
+                        .flex_none()
+                        .justify_between()
+                        .items_center()
+                        .rounded_md()
+                        .px_2()
+                        .py_2()
+                        .gap_3()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.selected))
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .child(div().min_w_0().whitespace_normal().child(label))
+                        .child(
+                            div()
+                                .text_color(theme.primary)
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(value),
+                        )
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.activate_row(index, 1, window, cx)
+                        }));
+                    list = list.child(row);
+                }
+                panel = panel.child(list);
+            }
+        }
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x141c254f))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        viewer.dismiss(window, cx);
+                    }),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}
