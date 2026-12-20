@@ -1201,7 +1201,8 @@
     }
 
     .header-actions {
-      justify-content: flex-start;
+      margin-inline-start: auto;
+      justify-content: flex-end;
       flex-wrap: wrap;
     }
 
