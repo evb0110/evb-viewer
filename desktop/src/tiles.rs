@@ -506,6 +506,14 @@ impl<I> Tiles<I> {
         })
     }
 
+    /// Requests in flight for tiles the view needs now, read-ahead aside.
+    pub fn wanted_in_flight(&self) -> usize {
+        self.in_flight
+            .iter()
+            .filter(|(key, _)| !self.entries.get(key).is_some_and(|entry| entry.ahead))
+            .count()
+    }
+
     pub fn in_flight_len(&self) -> usize {
         self.in_flight.len()
     }

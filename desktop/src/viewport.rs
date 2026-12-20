@@ -1533,7 +1533,8 @@ impl Viewer {
             }
         }
         if failed.is_none()
-            && document.tiles.in_flight_len() == 0
+            // Read-ahead never delays the page text (and its notice).
+            && document.tiles.wanted_in_flight() == 0
             && document.tiles.missing() == 0
             && self.zoom_settles.is_none()
             && let Some(query) = document.text.request(generation, self.page)
