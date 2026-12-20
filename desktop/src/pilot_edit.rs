@@ -43,7 +43,7 @@ pub mod optimize;
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
-pub use pages::{Margins, PageOp, Paged, PagesDone, extract_name};
+pub use pages::{Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name};
 mod protected;
 pub use protected::{Secret, Unlock, opens_prepared};
 #[cfg(test)]

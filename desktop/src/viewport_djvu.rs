@@ -19,6 +19,8 @@ use std::{
 
 #[derive(Clone)]
 pub struct Djvu {
+    /// Names, resolved paths and identities as opened. Export never grants new siblings.
+    pub components: Arc<[(crate::engine::ComponentGrant, String)]>,
     pub counters: DjvuCounters,
     unavailable: BTreeSet<u32>,
     /// Text zones of pages with matches in view; `None` when unreadable.
@@ -66,6 +68,7 @@ impl Djvu {
             .collect();
         Ok((
             Self {
+                components: Arc::default(),
                 counters: DjvuCounters {
                     epoch: document.epoch,
                     ..Default::default()
