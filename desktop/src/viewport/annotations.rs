@@ -22,6 +22,8 @@ pub(super) struct Carry {
     pub page_index: u32,
     pub start: [f64; 2],
     pub last: [f64; 2],
+    /// The press took the corner handle: the gesture resizes instead of moving.
+    pub resize: bool,
 }
 
 impl Carry {
@@ -60,7 +62,13 @@ impl Document {
 impl Viewer {
     /// The annotation under a press, which it selects. A movable one starts a carry and takes the
     /// pointer; text markup leaves the press to text selection. Returns whether the press was taken.
-    pub(super) fn annotation_pointer(&mut self, position: Point<Pixels>) -> bool {
+    pub(super) fn annotation_pointer(
+        &mut self,
+        position: Point<Pixels>,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.editable() || self.editor.blocked() {
             return false;
         }
@@ -81,6 +89,23 @@ impl Viewer {
             .map_or(0., |placement| {
                 4. / f64::from(f32::from(placement.bounds.size.width)).max(1.)
             });
+        // A press on the selected annotation's corner handle resizes it.
+        if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id))
+            && entity.page_index == page_index
+            && kinds::resizable(entity)
+            && let Some(bounds) = kinds::bounds(entity)
+            && (at[0] - (bounds.left + bounds.width)).abs() <= 3. * slop
+            && (at[1] - (bounds.top + bounds.height)).abs() <= 3. * slop
+        {
+            self.editor.carry = Some(Carry {
+                id: entity.identity.id.clone(),
+                page_index,
+                start: at,
+                last: at,
+                resize: true,
+            });
+            return true;
+        }
         let Some(entity) = edits.entity_at(page_index, at, slop) else {
             self.editor.select(None);
             return false;
@@ -91,12 +116,19 @@ impl Viewer {
             json!({"event":"annotation-selected","kind":entity.kind,"page":page_index + 1}),
         );
         self.editor.select(Some(id.clone()));
+        // A double click opens a note's or label's text. The reader's focusable ancestor receives this
+        // mouse-down next: let the field keep keyboard focus.
+        if clicks == 2 && self.edit_selected(window, cx) {
+            window.prevent_default();
+            return true;
+        }
         if movable {
             self.editor.carry = Some(Carry {
                 id,
                 page_index,
                 start: at,
                 last: at,
+                resize: false,
             });
         }
         movable
@@ -130,6 +162,24 @@ impl Viewer {
         };
         let (dx, dy) = carry.offset();
         if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
+            return true;
+        }
+        if carry.resize {
+            let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
+                return true;
+            };
+            let corner = edits
+                .get(&carry.id)
+                .and_then(kinds::bounds)
+                .map(|b| [b.left + b.width + dx, b.top + b.height + dy]);
+            match corner.map(|corner| edits.resize(&carry.id, corner)) {
+                Some(Ok(true)) => {
+                    self.record(json!({"event":"annotation-resized"}));
+                    self.commit_edits(edits, cx);
+                }
+                Some(Err(error)) => self.editor.feedback(error.message),
+                _ => {}
+            }
             return true;
         }
         self.move_annotation(&carry.id, dx, dy, cx);
@@ -177,6 +227,7 @@ impl Viewer {
         &mut self,
         key: &str,
         shift: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(id) = self.editor.selected().map(str::to_owned) else {
@@ -199,6 +250,9 @@ impl Viewer {
         match key {
             "delete" | "backspace" => self.delete_annotation(cx),
             "escape" => self.editor.select(None),
+            "enter" => {
+                self.edit_selected(window, cx);
+            }
             _ => match page.and_then(|page| nudge(page, key, shift)) {
                 Some((dx, dy)) => self.move_annotation(&id, dx, dy, cx),
                 None => return false,
@@ -229,13 +283,38 @@ impl Viewer {
         {
             let (dx, dy) = carry.offset();
             let mut moved = entity.clone();
-            if let Some(patch) = kinds::moved(entity, dx, dy) {
+            let patch = if carry.resize {
+                kinds::bounds(entity).and_then(|b| {
+                    kinds::resized(entity, [b.left + b.width + dx, b.top + b.height + dy])
+                })
+            } else {
+                kinds::moved(entity, dx, dy)
+            };
+            if let Some(patch) = patch {
                 moved.fields.extend(patch);
             }
             paint_entity(window, doc, &moved, 0.7);
             outline(window, doc, &moved);
         } else if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id)) {
             outline(window, doc, entity);
+        }
+        // The stroke being drawn, in the draw tool's style.
+        if let Some(stroke) = &self.editor.stroke
+            && let (Some(placement), Some(page)) = (
+                doc.text.placement(stroke.page_index as usize + 1),
+                doc.pages.get(stroke.page_index as usize).copied(),
+            )
+        {
+            let placed = Placed { placement, page };
+            let (ink, opacity) = super::editor::style(crate::shell::commands::Action::Draw);
+            let points: Vec<Point<Pixels>> =
+                stroke.points.iter().map(|p| placed.window(*p)).collect();
+            if let Some(ink) = color(Some(&Value::String(ink.into())), opacity as f32) {
+                let bounds = placement.bounds;
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    stroke_path(window, &points, placed.scale(), false, ink)
+                });
+            }
         }
     }
 }
@@ -310,7 +389,13 @@ fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn stroke(window: &mut Window, points: &[Point<Pixels>], width: f32, closed: bool, color: Hsla) {
+fn stroke_path(
+    window: &mut Window,
+    points: &[Point<Pixels>],
+    width: f32,
+    closed: bool,
+    color: Hsla,
+) {
     if points.len() < 2 {
         return;
     }
@@ -369,14 +454,14 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                 let height = distance(tl, bl);
                 let width = (height / 14.).max(1.0);
                 match subtype {
-                    "Underline" => stroke(
+                    "Underline" => stroke_path(
                         window,
                         &[lerp(tl, bl, 0.9), lerp(tr, br, 0.9)],
                         width,
                         false,
                         ink,
                     ),
-                    "StrikeOut" => stroke(
+                    "StrikeOut" => stroke_path(
                         window,
                         &[lerp(tl, bl, 0.5), lerp(tr, br, 0.5)],
                         width,
@@ -398,7 +483,7 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                                 }
                             })
                             .collect();
-                        stroke(window, &wave, width, false, ink);
+                        stroke_path(window, &wave, width, false, ink);
                     }
                     _ => fill(window, &[tl, tr, br, bl], ink),
                 }
@@ -412,14 +497,14 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                 color(entity.fields.get("color"), alpha).unwrap_or(hsla(0.13, 1., 0.6, alpha));
             let corners = placed.corners(position);
             fill(window, &corners, ink);
-            stroke(window, &corners, 1.0, true, hsla(0., 0., 0.2, alpha));
+            stroke_path(window, &corners, 1.0, true, hsla(0., 0., 0.2, alpha));
         }
         Kind::TextBox | Kind::PlacedImage => {
             // A FreeText note without its preview yet, or an image the engine will draw once saved.
             if let Some(rect) = rect_field(entity, "rect") {
                 let edge =
                     color(entity.fields.get("color"), alpha).unwrap_or(hsla(0., 0., 0.3, alpha));
-                stroke(window, &placed.corners(rect), 1.0, true, edge);
+                stroke_path(window, &placed.corners(rect), 1.0, true, edge);
             }
         }
         Kind::Shape => {
@@ -458,7 +543,7 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                     if let Some(fill_ink) = color(entity.fields.get("fill"), opacity * alpha) {
                         fill(window, &outline, fill_ink);
                     }
-                    stroke(window, &outline, width, true, ink);
+                    stroke_path(window, &outline, width, true, ink);
                 }
                 "line" | "arrow" => {
                     let ends = marker_points(entity.fields.get("points"));
@@ -466,7 +551,7 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                         return;
                     };
                     let (a, b) = (placed.window(a), placed.window(b));
-                    stroke(window, &[a, b], width, false, ink);
+                    stroke_path(window, &[a, b], width, false, ink);
                     let end = entity.fields.get("lineEndStyle").and_then(Value::as_str);
                     let arrow = match end {
                         Some(style) => style.contains("Arrow"),
@@ -497,7 +582,7 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
                     for line in strokes {
                         let points: Vec<Point<Pixels>> =
                             line.into_iter().map(|p| placed.window(p)).collect();
-                        stroke(window, &points, width, false, ink);
+                        stroke_path(window, &points, width, false, ink);
                     }
                 }
             }
@@ -528,6 +613,17 @@ fn outline(window: &mut Window, doc: &Document, entity: &Entity) {
     path.add_polygon(&corners, true);
     if let Ok(path) = path.build() {
         window.paint_path(path, SELECTION);
+    }
+    // The corner handle of an annotation that resizes.
+    if kinds::resizable(entity) {
+        let (x, y) = (max_x + 3., max_y + 3.);
+        let handle = [
+            point(px(x - 5.), px(y - 5.)),
+            point(px(x + 5.), px(y - 5.)),
+            point(px(x + 5.), px(y + 5.)),
+            point(px(x - 5.), px(y + 5.)),
+        ];
+        fill(window, &handle, SELECTION);
     }
 }
 

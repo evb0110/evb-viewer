@@ -549,16 +549,37 @@ impl Viewer {
             .max_h(window.viewport_size().height - px(24.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
+                // A long title wraps inside the panel; the close control keeps its place (M24).
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_lg().child(title))
+                    .items_start()
+                    .gap_2()
+                    .on_children_prepainted({
+                        let entity = cx.entity();
+                        move |bounds, _, cx| {
+                            entity.update(cx, |viewer, _| {
+                                for (name, bounds) in
+                                    ["dialog-title", "dialog-close"].into_iter().zip(bounds)
+                                {
+                                    viewer.sidebar_bounds.insert(name, bounds);
+                                }
+                            });
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_lg()
+                            .child(title),
+                    )
                     .child(
                         div()
                             .id("dialog-close")
                             .role(Role::Button)
                             .aria_label(text(cx, "common.close"))
+                            .flex_none()
                             .px_2()
                             .py_1()
                             .rounded_md()
@@ -711,6 +732,17 @@ impl Viewer {
                     }),
                 )
                 .child(panel)
+                // The diagnostic log names the open dialog's bounds (M24 fit checks).
+                .on_children_prepainted({
+                    let entity = cx.entity();
+                    move |bounds, _, cx| {
+                        if let Some(panel) = bounds.first().copied() {
+                            entity.update(cx, |viewer, _| {
+                                viewer.sidebar_bounds.insert("reader-dialog", panel);
+                            });
+                        }
+                    }
+                })
                 .into_any_element(),
         )
     }

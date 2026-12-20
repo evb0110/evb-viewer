@@ -55,6 +55,8 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
         }),
     );
     edits.push(note).unwrap();
+    let print = edits.get(&id).unwrap().fingerprint();
+    edits.shaped.insert(id.clone(), print);
     let request = kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap();
     assert!(!edits.discard_preview("superseded"));
     assert_eq!(edits.displays().count(), 1);
@@ -67,6 +69,10 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     assert!(edits.undo());
     assert!(!edits.dirty());
     assert!(edits.redo());
+    assert!(
+        !edits.stale_previews(),
+        "the refused preview is not shaped again"
+    );
     assert_eq!(edits.note_edits(&[page()]).added[0].text, "ܫܠܳܡܳܐ");
     assert_eq!(
         kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap(),
@@ -284,4 +290,113 @@ fn drafts_wait_for_the_read_of_the_bytes() {
     assert!(edits.directory_id().is_some());
     edits.retire(true).unwrap();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sticky_notes_and_ink_strokes_are_annotations_of_their_own() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let mut sticky = NoteDraft::sticky(0, page(), [200., 118.], "#f59e0b").unwrap();
+    assert!(sticky.sticky_note());
+    let position: geometry::Rect =
+        serde_json::from_value(sticky.base.fields["position"].clone()).unwrap();
+    assert!(position.valid(), "the icon stays on the page: {position:?}");
+    sticky.text = "ܫܠܡܐ".into();
+    let id = sticky.base.identity.id.clone();
+    edits.accept_sticky(sticky).unwrap();
+    assert_eq!(edits.get(&id).unwrap().fields["contents"], "ܫܠܡܐ");
+    // Reopened for editing, the same note changes in one undoable step.
+    let mut again = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
+    assert_eq!(again.text, "ܫܠܡܐ");
+    again.text = "שלום".into();
+    edits.accept_sticky(again).unwrap();
+    assert_eq!(edits.get(&id).unwrap().fields["contents"], "שלום");
+    assert!(edits.undo());
+    assert_eq!(edits.get(&id).unwrap().fields["contents"], "ܫܠܡܐ");
+    let stroke = edits
+        .ink(
+            0,
+            &[[0.2, 0.3], [0.25, 0.35], [0.3, 0.32]],
+            "#e11d48",
+            1.,
+            0.9,
+        )
+        .unwrap();
+    let ink = edits.get(&stroke).unwrap();
+    assert_eq!(ink.fields["tool"], "draw");
+    assert_eq!(ink.fields["strokes"][0].as_array().unwrap().len(), 3);
+    assert!((ink.fields["rect"]["height"].as_f64().unwrap() - 0.05).abs() < 1e-9);
+    assert!(edits.ink(0, &[[0.2, 0.3]], "#e11d48", 1., 0.9).is_err());
+}
+
+#[test]
+fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let ink = edits
+        .ink(0, &[[0.2, 0.2], [0.3, 0.3], [0.4, 0.2]], "#e11d48", 1., 0.9)
+        .unwrap();
+    assert!(edits.resize(&ink, [0.6, 0.4]).unwrap());
+    let resized = edits.get(&ink).unwrap();
+    assert!((resized.fields["rect"]["width"].as_f64().unwrap() - 0.4).abs() < 1e-9);
+    // The middle point scales with the box: from half way across to half way across.
+    assert!((resized.fields["strokes"][0][1]["x"].as_f64().unwrap() - 0.4).abs() < 1e-9);
+    assert!((resized.fields["strokes"][0][1]["y"].as_f64().unwrap() - 0.4).abs() < 1e-9);
+    assert!(edits.recolor(&ink, "#3b82f6").unwrap());
+    assert_eq!(edits.get(&ink).unwrap().fields["strokeColor"], "#3b82f6");
+    assert!(
+        !edits.recolor(&ink, "#3b82f6").unwrap(),
+        "no command for no change"
+    );
+    let note = edits
+        .create(
+            Kind::Note,
+            0,
+            json!({"contents": "", "position": {"left": 0.5, "top": 0.5, "width": 0.05, "height": 0.05},
+                "color": "#f59e0b", "open": false}),
+        )
+        .unwrap();
+    assert!(
+        !edits.resize(&note, [0.9, 0.9]).unwrap(),
+        "a note's icon keeps its size"
+    );
+
+    // A label's preview counts while the label looks as it did when it was shaped.
+    let label = edits
+        .create(
+            Kind::TextBox,
+            0,
+            json!({"text": "ܫܠܳܡܳܐ", "rect": {"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.1},
+                "fontSize": 12, "rotation": 0, "color": "#111827"}),
+        )
+        .unwrap();
+    assert!(edits.stale_previews());
+    let mut shaped = edits.clone();
+    shaped.appearances.insert(
+        label.clone(),
+        Arc::new(Appearance {
+            digest: "first".into(),
+            document: "pdf".into(),
+        }),
+    );
+    let print = shaped.get(&label).unwrap().fingerprint();
+    shaped.shaped.insert(label.clone(), print);
+    edits.adopt_previews(&shaped);
+    assert!(!edits.stale_previews());
+    assert_eq!(edits.appearances()[0].digest, "first");
+    assert!(edits.recolor(&label, "#ef4444").unwrap());
+    assert!(
+        edits.stale_previews(),
+        "the recoloured label needs a new preview"
+    );
+    assert!(edits.appearances().is_empty());
+    edits.adopt_previews(&shaped);
+    assert!(
+        edits.appearances().is_empty(),
+        "a preview of the old colour is not taken"
+    );
+    assert!(edits.undo());
+    assert_eq!(
+        edits.appearances()[0].digest,
+        "first",
+        "undo shows the first preview again"
+    );
 }
