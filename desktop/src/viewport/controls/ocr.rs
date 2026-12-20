@@ -101,6 +101,8 @@ pub(in crate::viewport) struct OcrDialog {
     states: Option<HashMap<&'static str, State>>,
     /// The session generation `states` was read at.
     read_at: Option<u64>,
+    /// A run finished while this panel was open. Returning to old results is silent.
+    announce_result: bool,
     /// A refusal to start, as a message key.
     refusal: Option<&'static str>,
     _changes: Vec<Subscription>,
@@ -151,6 +153,7 @@ impl Viewer {
                 custom,
                 states: None,
                 read_at: None,
+                announce_result: false,
                 refusal: None,
                 _changes: changes,
             })),
@@ -172,7 +175,7 @@ impl Viewer {
         if dialog.read_at == Some(generation) {
             return;
         }
-        dialog.read_at = Some(generation);
+        dialog.announce_result = dialog.read_at.replace(generation).is_some();
         // An outcome displayed in this dialog does not need a second
         // announcement from the status bar when the dialog closes.
         if document.read(cx).ocr.unseen {
@@ -576,6 +579,7 @@ impl Viewer {
             return;
         };
         dialog.page = page;
+        dialog.announce_result = false;
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
         search.update(cx, |field, cx| {
@@ -863,12 +867,19 @@ impl Viewer {
                     .child(text)
                     .into_any_element(),
                 Item::Field(field) => div().py_1().child(field).into_any_element(),
-                Item::Outcome { title, warn } => status::outcome("ocr-result", title.clone(), warn)
-                    .whitespace_normal()
-                    .text_sm()
-                    .text_color(if warn { theme.warning } else { theme.muted })
-                    .child(title)
-                    .into_any_element(),
+                Item::Outcome { title, warn } => if ocr.announce_result {
+                    status::outcome("ocr-result", title.clone(), warn)
+                } else {
+                    div()
+                        .id("ocr-result")
+                        .role(Role::Status)
+                        .aria_label(title.clone())
+                }
+                .whitespace_normal()
+                .text_sm()
+                .text_color(if warn { theme.warning } else { theme.muted })
+                .child(title)
+                .into_any_element(),
                 Item::Progress(line, percent) => status::progress(
                     "ocr-progress",
                     line.clone(),
