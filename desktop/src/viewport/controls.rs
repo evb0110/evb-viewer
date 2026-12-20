@@ -151,6 +151,7 @@ impl Viewer {
     fn focus_state(&self, window: &Window, cx: &App) -> Focus {
         let document = self.document.as_ref();
         let edits = document.and_then(|doc| doc.edits.as_ref());
+        let (first, last) = self.row();
         Focus {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
@@ -174,6 +175,8 @@ impl Viewer {
             fit_height: self.zoom == Zoom::FitHeight,
             hand: self.hand,
             facing: self.view_mode != crate::layout::ViewMode::Single,
+            has_previous_page: first > 1,
+            has_next_page: last < self.pages().len(),
             zoom_area: self.area_armed,
             tabs: self.tab.context.tabs,
             other_windows: crate::workspace::session::workspaces(cx)
@@ -373,6 +376,10 @@ impl Viewer {
             ClearRecent => self.show_panel(Panel::ClearRecent, window, cx),
             Reader(Settings) => self.show_panel(Panel::Settings, window, cx),
             Reader(Fullscreen) => shell::toggle_fullscreen(window),
+            PreviousPage | NextPage => {
+                self.entry.clear();
+                self.turn(action == NextPage);
+            }
             Reader(PageNavigation) => {
                 self.entry.clear();
                 let text = self.page_text();
@@ -470,6 +477,8 @@ impl Viewer {
                     .map(Reader)
                     .chain((!session::recent_entries(cx).is_empty()).then_some(OpenRecent))
                     .chain([
+                        PreviousPage,
+                        NextPage,
                         ZoomOut,
                         ZoomToArea,
                         RotateLeft,

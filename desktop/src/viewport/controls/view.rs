@@ -146,13 +146,21 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use Action::{Edit, Menu, Reader, RotateLeft, RotateRight, ZoomOut};
+        use Action::{
+            Edit, Menu, NextPage, PreviousPage, Reader, RotateLeft, RotateRight, ZoomOut,
+        };
         use Command::*;
         let focus = self.focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let width = f32::from(window.viewport_size().width) / scale;
+        // Leave room for the full printed label before adding secondary controls.
+        let available = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+            width - 100.
+        } else {
+            width
+        };
         let mut bar = div()
             .flex()
             .flex_none()
@@ -168,7 +176,9 @@ impl Viewer {
         let actions = [
             (Reader(OpenFile), 0.),
             (Reader(Save), 550.),
+            (PreviousPage, 340.),
             (Reader(PageNavigation), 0.),
+            (NextPage, 340.),
             (ZoomOut, 460.),
             (Reader(ActualSize), 460.),
             (Reader(Zoom), 460.),
@@ -182,7 +192,7 @@ impl Viewer {
             (Edit, 520.),
         ];
         for (action, minimum) in actions {
-            if width < minimum || !action.state(focus).visible {
+            if available < minimum || !action.state(focus).visible {
                 continue;
             }
             ids.push(diagnostic_id(action));
