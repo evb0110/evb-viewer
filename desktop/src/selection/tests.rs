@@ -418,6 +418,57 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
 }
 
 #[test]
+fn tab_visits_only_visible_resolved_links_and_retires_the_departing_page() {
+    let mut text = layer::Layer::default();
+    let viewport = placed(1).bounds;
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+    text.receive(1, 1, Some(layer::PageData::Structure(None)));
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({
+            "kind":"annotations",
+            "annotations":[
+                {"subtype":"Link","id":"a","rect":[10,600,30,630],"dest":[1]},
+                {"subtype":"Link","id":"b","rect":[10,510,30,550]},
+                {"subtype":"Link","id":"c","rect":[10,400,30,420],"dest":[3]},
+                {"subtype":"Link","id":"d","rect":[10,0,30,25],"dest":[7]}
+            ]
+        })),
+    );
+    let visible = gpui::Bounds::from_corners(viewport.origin, pointer(612., 550.));
+    assert!(!text.step_link(true, visible));
+    assert!(text.step_link(false, visible));
+    assert!(text.step_link(false, visible));
+    let c = text.leave_link().unwrap();
+    assert_eq!(text.link_target(c), Some(4));
+    text.focus_link(c);
+    assert!(text.step_link(true, visible));
+    let a = text.leave_link().unwrap();
+    assert_eq!(text.link_target(a), Some(2));
+    text.focus_link(a);
+    assert!(text.step_link(true, visible));
+    assert!(text.leave_link().is_none());
+    text.focus_link(c);
+    assert!(!text.step_link(false, visible));
+    text.focus_link(c);
+    text.retain_visible_link(gpui::Bounds::from_corners(
+        viewport.origin,
+        pointer(612., 250.),
+    ));
+    assert!(text.leave_link().is_none());
+    text.focus_link(a);
+    text.place([placed(2)].into_iter());
+    text.retain_visible_link(viewport);
+    assert!(text.leave_link().is_none());
+    assert!(text.link_target(a).is_none());
+}
+
+#[test]
 fn a_refused_annotation_read_does_not_retire_valid_text() {
     let mut text = layer::Layer::default();
     text.read_notes = true;

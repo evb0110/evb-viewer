@@ -41,6 +41,27 @@ struct Row {
     selected: bool,
 }
 
+impl Row {
+    /// The card is one action. Its painted text and replies are not
+    /// separate accessibility nodes, including the lines hidden by clamping.
+    fn accessible_name(&self, heading: &str) -> String {
+        let mut name = heading.to_owned();
+        for part in [&self.text, &self.author]
+            .into_iter()
+            .chain(
+                self.replies
+                    .iter()
+                    .flat_map(|(author, text)| [author, text]),
+            )
+            .filter(|part| !part.is_empty())
+        {
+            name.push_str(" · ");
+            name.push_str(part);
+        }
+        name
+    }
+}
+
 /// The catalogue key of an annotation's kind, as `annotationKindLabelFromSubtype`.
 fn kind_label(entity: &Entity) -> &'static str {
     let field = |key: &str| entity.fields.get(key).and_then(Value::as_str);
@@ -362,7 +383,8 @@ impl Viewer {
                 div()
                     .id(("note-delete", ix))
                     .role(Role::Button)
-                    .aria_label(delete_label.clone())
+                    .aria_label(format!("{delete_label} · {heading}"))
+                    .keyboard_control(theme)
                     .flex_none()
                     .px_1()
                     .cursor_pointer()
@@ -386,8 +408,9 @@ impl Viewer {
                     div()
                         .id(("note-row", ix))
                         .role(Role::Button)
-                        .aria_label(heading)
+                        .aria_label(row.accessible_name(&heading))
                         .aria_selected(row.selected)
+                        .keyboard_control(theme)
                         .relative()
                         .flex()
                         .gap_1()
@@ -576,6 +599,10 @@ mod tests {
         assert_eq!(found.page, 3);
         assert_eq!(found.color, Some([0xff, 0xd4, 0x00]));
         assert_eq!(found.replies, vec![("Editor".into(), "Done".into())]);
+        assert_eq!(
+            found.accessible_name("Highlight · Page 3"),
+            "Highlight · Page 3 · Check this · Reviewer · Editor · Done"
+        );
         assert!(found.selected && found.deletable);
         for query in [
             "",
