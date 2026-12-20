@@ -196,13 +196,13 @@ pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
     pump(cx);
 }
 
-/// Only the format check ignores trailing whitespace. The path used for
+/// Only the format check ignores trailing quotes and whitespace. The path used for
 /// grants, history and opening must retain every character of the user's name.
 pub(crate) fn extension(path: &Path) -> &str {
     path.extension()
         .and_then(|s| s.to_str())
         .unwrap_or_default()
-        .trim_end()
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'))
 }
 
 fn supported(path: &Path) -> bool {
@@ -481,6 +481,17 @@ mod tests {
         assert_eq!(queue.start().len(), 1);
         queue.complete(next[0].0, 2);
         assert_eq!(queue.ready().unwrap(), (PathBuf::from("new.pdf"), 2));
+    }
+
+    #[test]
+    fn input_suffix_detection_preserves_the_literal_name() {
+        let cwd = std::env::current_dir().unwrap();
+        for name in ["\"quoted.pdf\"", "'book.DjVu'\u{a0}", "scan.PNG \u{feff}\""] {
+            let path = argument(name.into(), &cwd);
+            assert_eq!(path, cwd.join(name));
+            assert!(supported(&path));
+        }
+        assert!(!supported(Path::new("\"book.pdf.exe\"")));
     }
 
     #[test]
