@@ -39,7 +39,7 @@ describe('whiteboard documents', () => {
     });
 
     it('treats a saved-elsewhere copy or a renamed whiteboard as an ordinary PDF', () => {
-        expect(isWhiteboardDocument({ originalPath: `/Users/me/Desktop/${name}`, fileName: name })).toBe(false);
+        expect(isWhiteboardDocument({ originalPath: `/Users/example/Desktop/${name}`, fileName: name })).toBe(false);
         expect(isWhiteboardDocument({ originalPath: '/data/Whiteboards/Lecture.pdf', fileName: 'Lecture.pdf' })).toBe(false);
         expect(isWhiteboardDocument({ originalPath: null, fileName: name })).toBe(false);
     });
