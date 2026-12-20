@@ -254,6 +254,15 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
 }
 
 /// `writeJsonAtomic`: the journal through a sibling temp file, as one line of JSON.
+/// Check the same journal and backup ownership rules as recovery without
+/// moving either file or deciding whether publication committed.
+pub(super) fn inspect_journal(destination: &Path) -> io::Result<()> {
+    if let Some(record) = read_journal(destination)? {
+        fsio::assert_no_symlink(&record.backup)?;
+    }
+    Ok(())
+}
+
 fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
     let path = journal_path(destination);
     let temp = sibling_temp(&path);

@@ -80,9 +80,21 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
 #[serde(rename_all = "camelCase")]
 pub struct PdfCatalog {
     opening_page_index: Option<u32>,
+    /// The `/PageLabels` ranges (A15, M15), unless they could not be read.
+    #[serde(default)]
+    page_labels: Option<Value>,
 }
 
 impl PdfCatalog {
+    /// The printed labels of a `count`-page document; ordinals when the
+    /// catalog has none or could not read them (`pageLabelsError`).
+    pub fn page_labels(&self, count: usize) -> crate::page_labels::PageLabels {
+        self.page_labels
+            .clone()
+            .map(|ranges| crate::page_labels::PageLabels::from_report(ranges, count))
+            .unwrap_or_default()
+    }
+
     pub fn opening_page(&self, count: usize) -> Option<usize> {
         let index = self.opening_page_index? as usize;
         (index < count).then(|| index + 1)

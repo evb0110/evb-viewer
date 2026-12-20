@@ -57,6 +57,8 @@ pub struct Entry {
     modified_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reading_view: Option<StoredView>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 fn backend() -> String {
@@ -85,19 +87,29 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// Reads the list. Entries that do not decode are dropped one by one; an unreadable file reads empty.
-    pub fn load(profile: Option<&Path>) -> Self {
+    /// Next tolerates bad entries. An installed handover cannot silently
+    /// replace a newer or unreadable list on its first successful open.
+    pub fn load(profile: Option<&Path>, installed: bool) -> io::Result<Self> {
         let path = profile.map(|dir| dir.join(FILE));
-        let data: Value = path
-            .as_deref()
-            .and_then(|path| {
-                let meta = fs::metadata(path).ok()?;
-                (meta.len() <= MAX_BYTES).then(|| fs::read(path).ok())?
-            })
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| serde_json::json!({"version": 1, "files": []}));
-        let entries = data["files"]
+        let read = |path: &Path| -> io::Result<Value> {
+            let meta = path.symlink_metadata()?;
+            if !meta.is_file() || meta.len() > MAX_BYTES {
+                return Err(fsio::invalid("invalid recent file list"));
+            }
+            let data: Value = serde_json::from_slice(&fs::read(path)?)?;
+            if !data.is_object()
+                || (installed && (data["version"] != 1 || !data["files"].is_array()))
+            {
+                return Err(fsio::invalid("unsupported recent file list"));
+            }
+            Ok(data)
+        };
+        let data = match path.as_deref().map(read).transpose() {
+            Ok(Some(value)) => value,
+            Err(error) if installed && !fsio::is_missing(&error) => return Err(error),
+            _ => serde_json::json!({"version": 1, "files": []}),
+        };
+        let entries: Vec<_> = data["files"]
             .as_array()
             .map(|files| {
                 files
@@ -107,11 +119,19 @@ impl Recent {
                     .collect()
             })
             .unwrap_or_default();
-        Self {
+        if installed
+            && (data["files"]
+                .as_array()
+                .is_some_and(|files| files.len() != entries.len())
+                || entries.iter().any(|entry| entry.backend != "electron"))
+        {
+            return Err(fsio::invalid("unrecognized recent file entry"));
+        }
+        Ok(Self {
             path,
             entries,
             data,
-        }
+        })
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -150,7 +170,10 @@ impl Recent {
                 timestamp: now_ms(),
                 file_size: size,
                 modified_at: Some(modified as i64),
-                reading_view: previous.and_then(|entry| entry.reading_view),
+                reading_view: previous
+                    .as_ref()
+                    .and_then(|entry| entry.reading_view.clone()),
+                extra: previous.map(|entry| entry.extra).unwrap_or_default(),
             },
         );
         self.entries.truncate(LIMIT);
@@ -239,7 +262,8 @@ mod tests {
             br#"{"version":1,"other":{"kept":true},"files":[{"originalPath":"relative.pdf","fileName":"x","timestamp":1,"fileSize":1},7]}"#,
         )
         .unwrap();
-        let mut recent = Recent::load(Some(&dir));
+        assert!(Recent::load(Some(&dir), true).is_err());
+        let mut recent = Recent::load(Some(&dir), false).unwrap();
         assert!(recent.entries().is_empty());
         let files: Vec<PathBuf> = (0..12)
             .map(|i| {
@@ -260,7 +284,7 @@ mod tests {
         assert!(recent.remember(&files[5], view(17)).unwrap());
         assert!(!recent.remember(&files[5], view(17)).unwrap());
         recent.opened(&files[5]).unwrap();
-        let reloaded = Recent::load(Some(&dir));
+        let reloaded = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(reloaded.entries()[0].file_name, "book 5.pdf");
         assert_eq!(reloaded.view(&files[5]).unwrap().current_page, 17);
         assert_eq!(reloaded.data["other"]["kept"], true);
@@ -269,7 +293,7 @@ mod tests {
         assert!(reloaded.view(&files[5]).is_none());
         let mut cleared = reloaded;
         cleared.clear().unwrap();
-        assert!(Recent::load(Some(&dir)).entries().is_empty());
+        assert!(Recent::load(Some(&dir), true).unwrap().entries().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 }

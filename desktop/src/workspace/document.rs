@@ -212,7 +212,7 @@ impl SharedDocument {
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
         let task = cx.background_executor().spawn(async move {
-            edits.store_drafts(&revision, edits.drafts(&notes), &writer)?;
+            edits.store_drafts(&revision, &notes, &writer)?;
             Ok::<_, Error>(edits.directory_id())
         });
         cx.spawn(async move |this, cx| {

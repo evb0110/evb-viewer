@@ -1,6 +1,7 @@
 //! The profile owns one local activation endpoint. The second process sends
 //! file URLs, never command-line options. No network listener, periodic timer
 //! or serialized list of a user's documents is needed.
+mod predecessor;
 use crate::store::fsio;
 use futures::channel::mpsc::Sender;
 #[cfg(unix)]
@@ -28,6 +29,7 @@ const LIMIT: usize = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Instance {
+    predecessor: Option<predecessor::Claim>,
     _lock: File,
     stopping: Arc<AtomicBool>,
     directory: PathBuf,
@@ -53,6 +55,10 @@ fn receive(mut stream: UnixStream, sender: &mut Sender<Activation>) -> io::Resul
     deadline(&stream)?;
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
+    #[cfg(unix)]
+    if &len == b"STAR" {
+        return predecessor::receive(stream, sender);
+    }
     let len = u32::from_le_bytes(len) as usize;
     if len > LIMIT {
         return Err(io::Error::other("oversized activation"));
@@ -112,7 +118,13 @@ fn forward(ready: &Path, paths: &[PathBuf]) -> io::Result<()> {
 }
 
 impl Instance {
-    pub fn claim(
+    /// Only an installed owner also holds the predecessor's claim. Use its
+    /// own profile path as the sole input to installed store selection.
+    pub(crate) fn installed_profile(&self) -> Option<&Path> {
+        self.predecessor.as_ref().and(self.ready.parent())
+    }
+
+    pub(super) fn claim(
         profile: &Path,
         paths: &[PathBuf],
         mut sender: Sender<Activation>,
@@ -120,14 +132,17 @@ impl Instance {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
+        let lock_path = profile.join("native-instance.lock");
+        fsio::assert_no_symlink(&lock_path)?;
         builder.recursive(true).create(profile)?;
         let ready = profile.join("native-instance");
+        fsio::assert_no_symlink(&ready)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(profile.join("native-instance.lock"))?;
+            .open(lock_path)?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => return forward(&ready, paths).map(|()| None),
@@ -137,13 +152,19 @@ impl Instance {
         let directory = socket_dir(&id);
         builder.recursive(false).create(&directory)?;
         let stopping = Arc::new(AtomicBool::new(false));
-        let owner = Self {
+        let mut owner = Self {
+            predecessor: None,
             _lock: lock,
             directory,
             ready,
             stopping: stopping.clone(),
         };
         let listener = UnixListener::bind(owner.directory.join("open"))?;
+        // The native instance lock serializes native launches. Installed builds
+        // must also exclude the outgoing client before loading any settings.
+        if crate::version::product_name() != crate::version::NEXT_NAME {
+            owner.predecessor = Some(predecessor::claim(profile, &owner.directory)?);
+        }
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
         thread::Builder::new()
             .name("evb-activation".into())
@@ -162,6 +183,7 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        drop(self.predecessor.take());
         self.stopping.store(true, Ordering::Release);
         let _ = fs::remove_file(&self.ready);
         let endpoint = self.directory.join("open");

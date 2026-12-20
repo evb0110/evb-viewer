@@ -146,9 +146,11 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
     };
     let mut changed = BTreeSet::from_iter(replaced.iter().copied());
     let lossy = settings.mode == OptimizeMode::Lossy;
+    let mut skip_followup_lossless = false;
     for lossless in [false, true] {
         let metadata = !lossless || !lossy;
         if (!lossless && !lossy)
+            || (lossless && skip_followup_lossless && !metadata)
             || (lossless
                 && !settings.lossless_image_optimization
                 && !(metadata && (settings.strip_thumbnails || strip_pdfa)))
@@ -182,6 +184,9 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
         let report = recompress(&mut input, instructions, || {
             Ok(host.progress(total - 3, total)?)
         })?;
+        if !lossless && !report.has_remaining_lossless_candidates {
+            skip_followup_lossless = true;
+        }
         changed.extend(report.changed_pages);
         let s = report.summary;
         diagnostics.recompressed_images += s.jpeg_recompressed;

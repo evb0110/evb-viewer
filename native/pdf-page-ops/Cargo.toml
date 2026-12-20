@@ -45,6 +45,7 @@ scan-primitives = { version = "0.1.0", path = "../scan-primitives" }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "c42b73d6d343803ee626f88278ea3d4ecd047ee6" }
 evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false }
+rayon.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "c42b73d6d343803ee626f88278ea3d4ecd047ee6", optional = true }

@@ -1,0 +1,299 @@
+//! The installed document store is separate from the roaming settings
+//! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
+//! profile comes from a live Instance, never a command-line argument.
+mod inspection;
+mod space;
+#[cfg(test)]
+mod tests;
+use super::{drill, fsio, guard, witness};
+use evb_updater::{Channel, ReleaseTag};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const OWNER: &str = ".evb-app-temp-owner.json";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Owner {
+    namespace: String,
+    user_data_path: String,
+}
+
+fn normalize(path: &str, windows: bool) -> String {
+    if windows {
+        path.trim().replace('\\', "/").to_lowercase()
+    } else {
+        path.trim().to_owned()
+    }
+}
+
+fn namespace(profile: &str, user: &str, windows: bool) -> String {
+    let digest = Sha256::digest(normalize(profile, windows).as_bytes());
+    format!("{user}-{}", witness::hex(&digest[..8]))
+}
+
+fn user_id() -> String {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid takes no arguments and always returns the real UID.
+        format!("u{}", unsafe { libc::getuid() })
+    }
+    #[cfg(windows)]
+    {
+        "user".to_string()
+    }
+}
+
+fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
+    let profile = profile
+        .to_str()
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| fsio::invalid("invalid installed profile path"))?;
+    let namespace = namespace(profile, &user_id(), cfg!(windows));
+    let dir = state.join(format!("evb-viewer-{namespace}"));
+    let marker = dir.join(OWNER);
+    let root = dir.join("document-store");
+    fsio::assert_no_symlink(&marker)?;
+    fsio::assert_no_symlink(&root)?;
+    match fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
+            let stored: Owner = serde_json::from_slice(&fs::read(&marker)?)?;
+            if stored.namespace != namespace
+                || normalize(&stored.user_data_path, cfg!(windows))
+                    != normalize(profile, cfg!(windows))
+            {
+                return Err(fsio::invalid(
+                    "the document store belongs to another profile",
+                ));
+            }
+        }
+        Ok(_) => return Err(fsio::invalid("invalid document store owner record")),
+        // The predecessor publishes this hint asynchronously. A missing
+        // marker does not invalidate the profile-derived namespace.
+        Err(error) if fsio::is_missing(&error) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(root)
+}
+
+pub(super) fn prepare(profile: &Path) -> io::Result<(PathBuf, Option<Activation>)> {
+    let state = guard::installed_state(&guard::Environment::current())
+        .ok_or_else(|| fsio::invalid("no local application state folder"))?;
+    let build = ReleaseTag::this_build()
+        .ok_or_else(|| fsio::invalid("missing installed release version"))?;
+    prepare_in(profile, &state, &build, space::available)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Receipt {
+    schema: u8,
+    product: String,
+    version: String,
+    channel: String,
+    namespace: String,
+    store_format: u8,
+    exclusive: bool,
+    free_bytes: u64,
+    documents_checked: usize,
+    checkpoints_checked: usize,
+    // None is an intent. Only a completed session inspection fills this in.
+    restored_documents: Option<usize>,
+}
+
+pub(super) struct Activation {
+    path: PathBuf,
+    receipt: Receipt,
+}
+
+impl Activation {
+    pub(super) fn ready(&self, documents: usize) -> io::Result<()> {
+        let mut record = serde_json::to_value(&self.receipt)?;
+        record["restoredDocuments"] = documents.into();
+        fsio::write_atomic(&self.path, &serde_json::to_vec(&record)?)?;
+        drill::point("profile-ready")
+    }
+}
+
+/// The store format is already shared. Do not copy back, rename or run
+/// recovery on anything until the entire candidate has passed inspection.
+/// A crash can leave a pending receipt, never authority to skip inspection.
+fn prepare_in(
+    profile: &Path,
+    state: &Path,
+    build: &ReleaseTag,
+    free: fn(&Path) -> io::Result<u64>,
+) -> io::Result<(PathBuf, Option<Activation>)> {
+    let root = resolve(profile, state)?;
+    let namespace = root.parent().expect("namespace contains document-store");
+    let path = profile
+        .join("native-migration")
+        .join(format!("{}.json", build.version()));
+    fsio::assert_no_symlink(&path)?;
+    let label = namespace.file_name().and_then(|n| n.to_str()).unwrap();
+    let channel = match build.channel() {
+        Channel::Nightly => "nightly",
+        Channel::Stable => "stable",
+    };
+    let existing = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
+            let previous: Receipt = serde_json::from_slice(&fs::read(&path)?)?;
+            if previous.schema != 1
+                || previous.store_format != 1
+                || previous.version != build.version()
+                || previous.namespace != label
+                || previous.channel != channel
+                || previous.product != "EVB Viewer"
+                || !previous.exclusive
+            {
+                return Err(fsio::invalid("incompatible profile activation record"));
+            }
+            Some(previous)
+        }
+        Ok(_) => return Err(fsio::invalid("invalid profile activation record")),
+        Err(error) if fsio::is_missing(&error) => None,
+        Err(error) => return Err(error),
+    };
+    let checked = inspection::inspect(&root)?;
+    let free_bytes = free(profile)?.min(free(namespace)?);
+    // Reserve room for a second set of the claimed checkpoints and
+    // the two small atomic receipts. No document copies are required.
+    if free_bytes < checked.write_budget {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "insufficient space to restore the session",
+        ));
+    }
+    drill::point("profile-checked")?;
+    let receipt = existing.unwrap_or_else(|| Receipt {
+        schema: 1,
+        product: "EVB Viewer".to_owned(),
+        version: build.version().to_owned(),
+        channel: channel.to_owned(),
+        namespace: label.to_owned(),
+        store_format: 1,
+        exclusive: true,
+        free_bytes,
+        documents_checked: checked.documents,
+        checkpoints_checked: checked.checkpoints,
+        restored_documents: None,
+    });
+    if receipt.restored_documents.is_none() && !path.try_exists()? {
+        fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
+    }
+    drill::point("profile-intent")?;
+    fsio::ensure_dir(namespace)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = fs::symlink_metadata(namespace)?;
+        // SAFETY: getuid takes no arguments and always returns the real UID.
+        if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } {
+            return Err(fsio::invalid("the local state directory has another owner"));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            fs::set_permissions(namespace, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    fsio::ensure_dir(&root)?;
+    drill::point("profile-prepared")?;
+    let activation = receipt
+        .restored_documents
+        .is_none()
+        .then_some(Activation { path, receipt });
+    Ok((root, activation))
+}
+
+#[cfg(test)]
+mod namespace_tests {
+    use super::*;
+    use crate::store::{Store, testing::scratch};
+    use serde_json::json;
+
+    #[test]
+    fn namespaces_match_the_predecessor_on_all_three_platforms() {
+        assert_eq!(
+            namespace(r" C:\Users\Test\AppData\Roaming\EVB Viewer ", "user", true),
+            "user-ddbbf44c4628e6dd"
+        );
+        assert_eq!(
+            namespace(
+                "/Users/Test/Library/Application Support/EVB Viewer",
+                "u501",
+                false
+            ),
+            "u501-df727dd8ccbdad16"
+        );
+        assert_eq!(
+            namespace("/home/test/.config/EVB Viewer", "u1000", false),
+            "u1000-47d512f0bce7f457"
+        );
+    }
+
+    #[test]
+    fn only_the_exact_owner_is_accepted_and_inspection_never_writes() {
+        let base = scratch("profile-ns");
+        let profile = base.join("EVB Viewer");
+        let state = base.join("evb-viewer-state");
+        let root = resolve(&profile, &state).unwrap();
+        assert!(!state.exists());
+        let ns = namespace(profile.to_str().unwrap(), &user_id(), cfg!(windows));
+        let dir = state.join(format!("evb-viewer-{ns}"));
+        assert_eq!(root, dir.join("document-store"));
+        fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join(OWNER);
+        for (name, path, valid) in [
+            (ns.as_str(), &profile, true),
+            ("user-0000000000000000", &profile, false),
+            (&ns, &base, false),
+        ] {
+            let content =
+                json!({"namespace":name,"userDataPath":path,"pid":42,"startTime":null}).to_string();
+            fs::write(&marker, &content).unwrap();
+            assert_eq!(resolve(&profile, &state).is_ok(), valid);
+            assert_eq!(fs::read_to_string(&marker).unwrap(), content);
+            assert!(!root.exists());
+        }
+        fs::write(&marker, b"{").unwrap();
+        assert!(resolve(&profile, &state).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn ordinary_store_open_still_refuses_the_installed_namespace() {
+        let path = std::env::temp_dir()
+            .join(format!("evb-viewer-{}", fsio::random_hex(12)))
+            .join("document-store");
+        assert!(matches!(
+            Store::open(&path),
+            Err(super::super::StoreError::LiveProfile(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirects_are_refused_without_following_or_removing_them() {
+        use std::os::unix::fs::symlink;
+        let base = scratch("profile-links");
+        let profile = base.join("EVB Viewer");
+        let state = base.join("state");
+        let root = resolve(&profile, &state).unwrap();
+        let dir = root.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        for path in [dir.join(OWNER), root.clone()] {
+            symlink(&base, &path).unwrap();
+            assert!(resolve(&profile, &state).is_err());
+            assert_eq!(fs::read_link(&path).unwrap(), base);
+            fs::remove_file(&path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+        symlink(&base, dir).unwrap();
+        assert!(resolve(&profile, &state).is_err());
+        assert!(!base.join("document-store").exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+}
