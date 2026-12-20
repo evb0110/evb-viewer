@@ -15,6 +15,10 @@ pub(super) struct Sheet {
     pub rows: Vec<(String, String)>,
     /// A line under the rows: progress, a result or why nothing was made.
     pub status: Option<(String, bool)>,
+    /// Anything shown under the status line, such as a preview.
+    pub extra: Option<AnyElement>,
+    /// The panel's width in points before UI scale.
+    pub width: f32,
 }
 
 impl Viewer {
@@ -84,8 +88,11 @@ impl Viewer {
             .p_3()
             .text_size(px(14. * scale))
             .w(px(
-                (480. * scale).min(f32::from(window.viewport_size().width) - 24.)
+                (sheet.width * scale).min(f32::from(window.viewport_size().width) - 24.)
             ))
+            // Never taller than the window: a long sheet scrolls inside itself.
+            .max_h(px(f32::from(window.viewport_size().height) - 24.))
+            .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().text_lg().child(sheet.title))
             .child(
@@ -106,6 +113,9 @@ impl Viewer {
                     .whitespace_normal()
                     .child(line),
             );
+        }
+        if let Some(extra) = sheet.extra {
+            panel = panel.child(extra);
         }
         div()
             .absolute()

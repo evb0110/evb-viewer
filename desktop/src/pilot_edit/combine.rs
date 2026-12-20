@@ -84,8 +84,65 @@ fn checked(output: &Path, report: &serde_json::Value) -> Result<(), Error> {
     Ok(())
 }
 
+/// An indirect DjVu input is a document of several files: the engine converts it with its components
+/// first (`createPdfFileFromInputPaths`), into `scratch`. Other inputs stay as they are.
+fn expand_indirect(inputs: &[PathBuf], scratch: &Scratch) -> Result<Vec<PathBuf>, Error> {
+    let mut effective = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        if !crate::djvu::is_djvu(input) {
+            effective.push(input.clone());
+            continue;
+        }
+        let revision = engine::file_revision(input)?;
+        let opened =
+            crate::djvu::open(input.clone(), revision, std::time::Duration::from_secs(60))?;
+        if opened.grants.is_empty() {
+            effective.push(input.clone());
+            continue;
+        }
+        let ids: Vec<&str> = opened
+            .grants
+            .iter()
+            .map(|grant| grant.name.as_str())
+            .collect();
+        let files: Vec<&Path> = std::iter::once(input.as_path())
+            .chain(opened.grants.iter().map(|grant| grant.path.as_path()))
+            .collect();
+        drop(opened.session);
+        let part = Scratch::create()?;
+        let result = engine::run(
+            &files,
+            &part,
+            json!({"kind": "djvu-to-pdf", "options": {"components": ids}}),
+        )?;
+        let output = result
+            .output
+            .ok_or_else(|| Error::new("protocol", "DjVu conversion did not produce a PDF"))?;
+        let kept = scratch.path().join(format!("indirect-djvu-{index}.pdf"));
+        std::fs::copy(&output, &kept)?;
+        effective.push(kept);
+    }
+    Ok(effective)
+}
+
+/// The input a failed run stopped at, named in its error (`progress` counts the inputs done).
+fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
+    match inputs.get(done as usize) {
+        Some(input) if done > 0 || inputs.len() > 1 => Error {
+            code: "input".into(),
+            message: input
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        },
+        _ => error,
+    }
+}
+
 /// Combine: `inputs` into one PDF through the job supervisor, which `stop` cancels at any point.
-/// `None` when it was stopped.
+/// `None` when it was stopped. A file the engine cannot read is named in the error (code `input`), and
+/// nothing is made; every input stays as it was.
 pub fn combine(
     supervisor: &Supervisor,
     owner: OwnerId,
@@ -97,13 +154,23 @@ pub fn combine(
     if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
     }
+    let scratch = Scratch::create().map_err(|error| Some(Error::from(error)))?;
+    let effective = expand_indirect(inputs, &scratch).map_err(Some)?;
+    if stop.stopped() {
+        return Err(None);
+    }
     let spec = Spec {
         owner,
-        job: job(inputs, match_widths),
-        inputs: inputs.to_vec(),
+        job: job(&effective, match_widths),
+        inputs: effective,
         resumable: false,
     };
-    let (output, report) = supervisor.run(spec, stop, progress)?;
+    let mut done = 0;
+    let ran = supervisor.run(spec, stop, &mut |d, t| {
+        done = d;
+        progress(d, t)
+    });
+    let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
     let output = output.ok_or_else(|| Some(Error::new("protocol", "No PDF was produced")))?;
     checked(&output.path, &report).map_err(Some)?;
     Ok(output)
@@ -120,10 +187,11 @@ pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf), Error>
         }
         _ => {
             let scratch = Scratch::create()?;
+            let effective = expand_indirect(sources, &scratch)?;
             let result = engine::run(
-                &sources.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+                &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
-                job(sources, false),
+                job(&effective, false),
             )?;
             let output = result
                 .output
