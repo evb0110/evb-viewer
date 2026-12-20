@@ -34,7 +34,7 @@ async function main() {
     }
     const prebuilt = process.env.EVB_BROWSER_INTEGRATION_USE_PREBUILT?.trim() === '1';
     if (!prebuilt) {
-        execFileSync(process.execPath, ['scripts/ensure-wasm-artifacts.mjs', '--browser-only'], { stdio: 'inherit' });
+        execFileSync(process.execPath, ['scripts/ensure-wasm-artifacts.mjs'], { stdio: 'inherit' });
     }
     const controller = new AbortController();
     const { signal } = controller;

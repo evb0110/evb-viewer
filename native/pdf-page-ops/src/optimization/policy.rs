@@ -1,16 +1,17 @@
 use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
 pub use crate::inspect_optimize::OptimizePreset;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum OptimizeMode {
     Lossless,
     Lossy,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum OptimizeColor {
     Original,
@@ -18,7 +19,8 @@ pub enum OptimizeColor {
     BlackAndWhite,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum OptimizeScope {
     All,
@@ -30,9 +32,10 @@ fn read_cap<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<f64>
     Option::<f64>::deserialize(d).map(Some)
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(optional_fields)]
+#[cfg_attr(feature = "bindings", ts(optional_fields))]
 pub struct OptimizeOverrides {
     pub mode: Option<OptimizeMode>,
     #[serde(
@@ -50,9 +53,10 @@ pub struct OptimizeOverrides {
     pub strip_thumbnails: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(optional_fields)]
+#[cfg_attr(feature = "bindings", ts(optional_fields))]
 pub struct OptimizeOptions {
     pub preset: OptimizePreset,
     pub settings: Option<OptimizeOverrides>,

@@ -8,6 +8,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+bindings = ["dep:ts-rs"]
+
 [dependencies]
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-scan-cleanup = { version = "0.1.0", path = "../scan-cleanup" }
@@ -16,5 +19,5 @@ evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", defa
 evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "488d0d54b4f548dc903612b92777202f95153045" }
 serde.workspace = true
 serde_json.workspace = true
-ts-rs = { version = "12.0.1", features = ["serde-json-impl"] }
+ts-rs = { version = "12.0.1", optional = true, features = ["serde-json-impl", "no-serde-warnings"] }
 sha2 = "0.11.0"
