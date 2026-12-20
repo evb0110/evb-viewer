@@ -7,6 +7,7 @@
 use scan_primitives::parallel::prelude::*;
 use std::collections::HashMap;
 
+mod conv_fast;
 pub mod orientation;
 pub mod page_layout;
 pub mod table_grid;
@@ -633,6 +634,7 @@ impl ChwOutPtr {
     }
 }
 
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline(always)]
 fn pack_s2_row<const TW: usize>(
     src_row: &[f32],
@@ -657,10 +659,6 @@ fn pack_s2_row<const TW: usize>(
         }
     }
 }
-
-/// Maximum input channels packed per K-block so `col` stays L1D-resident
-/// while minimizing intermediate output reloads in deep decoder convs.
-const CONV3X3_KC_CHANS: usize = 64;
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
@@ -768,83 +766,7 @@ fn slice_has_nonzero(slice: &[f32]) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-fn pack_3x3_s2_block<const TW: usize>(
-    input: &[f32],
-    ic_start: usize,
-    ic_end: usize,
-    h: usize,
-    w: usize,
-    oy: usize,
-    ox_start: usize,
-    skip_zeros: bool,
-    col: &mut [f32],
-    nz_bases: &mut Vec<u32>,
-) {
-    nz_bases.clear();
-    let in_plane = h * w;
-    let has_top = oy > 0;
-    let has_bot = oy * 2 + 1 < h;
-    let ix_start = ox_start * 2;
-    let interior_x = ix_start > 0 && ix_start + TW * 2 - 1 < w;
-    let win_lo = ix_start.saturating_sub(1);
-    let win_hi = (ix_start + TW * 2).min(w);
-    let mut dst_off = 0usize;
-    let triple = TW * 3;
-    for ic in ic_start..ic_end {
-        let in_c = &input[ic * in_plane..(ic + 1) * in_plane];
-        let base_k = ic * 9;
-        if has_top {
-            let row = &in_c[(oy * 2 - 1) * w..(oy * 2) * w];
-            if !skip_zeros || slice_has_nonzero(&row[win_lo..win_hi]) {
-                pack_s2_row::<TW>(
-                    row,
-                    ix_start,
-                    interior_x,
-                    &mut col[dst_off..dst_off + triple],
-                );
-                nz_bases.push(base_k as u32);
-                dst_off = dst_off.wrapping_add(triple);
-            }
-        } else if !skip_zeros {
-            col[dst_off..dst_off + triple].fill(0.0);
-            nz_bases.push(base_k as u32);
-            dst_off = dst_off.wrapping_add(triple);
-        }
-        {
-            let row = &in_c[(oy * 2) * w..(oy * 2 + 1) * w];
-            if !skip_zeros || slice_has_nonzero(&row[win_lo..win_hi]) {
-                pack_s2_row::<TW>(
-                    row,
-                    ix_start,
-                    interior_x,
-                    &mut col[dst_off..dst_off + triple],
-                );
-                nz_bases.push((base_k + 3) as u32);
-                dst_off = dst_off.wrapping_add(triple);
-            }
-        }
-        if has_bot {
-            let row = &in_c[(oy * 2 + 1) * w..(oy * 2 + 2) * w];
-            if !skip_zeros || slice_has_nonzero(&row[win_lo..win_hi]) {
-                pack_s2_row::<TW>(
-                    row,
-                    ix_start,
-                    interior_x,
-                    &mut col[dst_off..dst_off + triple],
-                );
-                nz_bases.push((base_k + 6) as u32);
-                dst_off = dst_off.wrapping_add(triple);
-            }
-        } else if !skip_zeros {
-            col[dst_off..dst_off + triple].fill(0.0);
-            nz_bases.push((base_k + 6) as u32);
-            dst_off = dst_off.wrapping_add(triple);
-        }
-    }
-}
-
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline(always)]
 fn pack_s1_row<const TW: usize>(
     src_row: &[f32],
@@ -875,237 +797,6 @@ fn pack_s1_row<const TW: usize>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-fn pack_3x3_s1_block<const TW: usize>(
-    input: &[f32],
-    ic_start: usize,
-    ic_end: usize,
-    h: usize,
-    w: usize,
-    y: usize,
-    x_start: usize,
-    skip_zeros: bool,
-    col: &mut [f32],
-    nz_bases: &mut Vec<u32>,
-) {
-    nz_bases.clear();
-    let plane = h * w;
-    let has_top = y > 0;
-    let has_bot = y + 1 < h;
-    let at_left = x_start == 0;
-    let at_right = x_start + TW == w;
-    let win_lo = x_start.saturating_sub(1);
-    let win_hi = (x_start + TW + 1).min(w);
-    let mut dst_off = 0usize;
-    let triple = TW * 3;
-    for ic in ic_start..ic_end {
-        let in_c = &input[ic * plane..(ic + 1) * plane];
-        let base_k = ic * 9;
-        if has_top {
-            let row = &in_c[(y - 1) * w..y * w];
-            if !skip_zeros || slice_has_nonzero(&row[win_lo..win_hi]) {
-                pack_s1_row::<TW>(
-                    row,
-                    x_start,
-                    at_left,
-                    at_right,
-                    &mut col[dst_off..dst_off + triple],
-                );
-                nz_bases.push(base_k as u32);
-                dst_off = dst_off.wrapping_add(triple);
-            }
-        } else if !skip_zeros {
-            col[dst_off..dst_off + triple].fill(0.0);
-            nz_bases.push(base_k as u32);
-            dst_off = dst_off.wrapping_add(triple);
-        }
-        {
-            let row = &in_c[y * w..(y + 1) * w];
-            if !skip_zeros || slice_has_nonzero(&row[win_lo..win_hi]) {
-                pack_s1_row::<TW>(
-                    row,
-                    x_start,
-                    at_left,
-                    at_right,
-                    &mut col[dst_off..dst_off + triple],
-                );
-                nz_bases.push((base_k + 3) as u32);
-                dst_off = dst_off.wrapping_add(triple);
-            }
-        }
-        if has_bot {
-            let row = &in_c[(y + 1) * w..(y + 2) * w];
-            if !skip_zeros || slice_has_nonzero(&row[win_lo..win_hi]) {
-                pack_s1_row::<TW>(
-                    row,
-                    x_start,
-                    at_left,
-                    at_right,
-                    &mut col[dst_off..dst_off + triple],
-                );
-                nz_bases.push((base_k + 6) as u32);
-                dst_off = dst_off.wrapping_add(triple);
-            }
-        } else if !skip_zeros {
-            col[dst_off..dst_off + triple].fill(0.0);
-            nz_bases.push((base_k + 6) as u32);
-            dst_off = dst_off.wrapping_add(triple);
-        }
-    }
-}
-
-/// Runs all output channels for ONE L1-resident K-block 16-wide tile (`TW == 16`),
-/// accumulating into CHW output with optional bias initialization and final ReLU.
-///
-/// # Safety
-/// Caller guarantees `ox + 16 <= ow`, `row_base + ow <= out_plane`, `out_ptr` has
-/// exclusive write access to `oc * out_plane + row_base + ox .. + 16`, and every
-/// `k_base` in `nz_bases` satisfies `(k_base as usize) + 3 <= k_len`.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-unsafe fn gemm_tile16_to_chw_block(
-    p: &ConvParams,
-    col: &[f32],
-    nz_bases: &[u32],
-    k_len: usize,
-    ox: usize,
-    out_ptr: ChwOutPtr,
-    out_plane: usize,
-    row_base: usize,
-    init_from_bias: bool,
-    relu: bool,
-) {
-    let base = out_ptr.as_ptr().add(row_base + ox);
-    let c_out = p.c_out;
-    let blocks = c_out / 4;
-    let packed_stride = k_len * 4;
-    for b in 0..blocks {
-        let oc = b * 4;
-        let wp = &p.w_packed_4[b * packed_stride..(b + 1) * packed_stride];
-        let bias = [p.b[oc], p.b[oc + 1], p.b[oc + 2], p.b[oc + 3]];
-        gemm_4x16_packed_triples(
-            wp,
-            col,
-            nz_bases,
-            k_len,
-            bias,
-            init_from_bias,
-            relu,
-            std::slice::from_raw_parts_mut(base.add(oc * out_plane), 16),
-            std::slice::from_raw_parts_mut(base.add((oc + 1) * out_plane), 16),
-            std::slice::from_raw_parts_mut(base.add((oc + 2) * out_plane), 16),
-            std::slice::from_raw_parts_mut(base.add((oc + 3) * out_plane), 16),
-        );
-    }
-    for oc in blocks * 4..c_out {
-        let wk = &p.w[oc * k_len..(oc + 1) * k_len];
-        gemm_1x16_triples(
-            wk,
-            col,
-            nz_bases,
-            p.b[oc],
-            init_from_bias,
-            relu,
-            std::slice::from_raw_parts_mut(base.add(oc * out_plane), 16),
-        );
-    }
-}
-
-/// Runs all output channels for ONE L1-resident K-block 8-wide tile (`TW == 8`),
-/// accumulating into CHW output with optional bias initialization and final ReLU.
-///
-/// # Safety
-/// Caller guarantees `ox + 8 <= ow`, `row_base + ow <= out_plane`, `out_ptr` has
-/// exclusive write access to `oc * out_plane + row_base + ox .. + 8`, and every
-/// `k_base` in `nz_bases` satisfies `(k_base as usize) + 3 <= k_len`.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-unsafe fn gemm_tile8_to_chw_block(
-    p: &ConvParams,
-    col: &[f32],
-    nz_bases: &[u32],
-    k_len: usize,
-    ox: usize,
-    out_ptr: ChwOutPtr,
-    out_plane: usize,
-    row_base: usize,
-    init_from_bias: bool,
-    relu: bool,
-) {
-    let base = out_ptr.as_ptr().add(row_base + ox);
-    let c_out = p.c_out;
-    let blocks8 = c_out / 8;
-    let packed8_stride = k_len * 8;
-    for b in 0..blocks8 {
-        let oc = b * 8;
-        let wp = &p.w_packed_8[b * packed8_stride..(b + 1) * packed8_stride];
-        let bias = [
-            p.b[oc],
-            p.b[oc + 1],
-            p.b[oc + 2],
-            p.b[oc + 3],
-            p.b[oc + 4],
-            p.b[oc + 5],
-            p.b[oc + 6],
-            p.b[oc + 7],
-        ];
-        gemm_8x8_packed_triples(
-            wp,
-            col,
-            nz_bases,
-            k_len,
-            bias,
-            init_from_bias,
-            relu,
-            [
-                std::slice::from_raw_parts_mut(base.add(oc * out_plane), 8),
-                std::slice::from_raw_parts_mut(base.add((oc + 1) * out_plane), 8),
-                std::slice::from_raw_parts_mut(base.add((oc + 2) * out_plane), 8),
-                std::slice::from_raw_parts_mut(base.add((oc + 3) * out_plane), 8),
-                std::slice::from_raw_parts_mut(base.add((oc + 4) * out_plane), 8),
-                std::slice::from_raw_parts_mut(base.add((oc + 5) * out_plane), 8),
-                std::slice::from_raw_parts_mut(base.add((oc + 6) * out_plane), 8),
-                std::slice::from_raw_parts_mut(base.add((oc + 7) * out_plane), 8),
-            ],
-        );
-    }
-    let mut oc = blocks8 * 8;
-    if oc + 4 <= c_out {
-        let b4 = oc / 4;
-        let packed4_stride = k_len * 4;
-        let wp = &p.w_packed_4[b4 * packed4_stride..(b4 + 1) * packed4_stride];
-        let bias = [p.b[oc], p.b[oc + 1], p.b[oc + 2], p.b[oc + 3]];
-        gemm_4x8_packed_triples(
-            wp,
-            col,
-            nz_bases,
-            k_len,
-            bias,
-            init_from_bias,
-            relu,
-            std::slice::from_raw_parts_mut(base.add(oc * out_plane), 8),
-            std::slice::from_raw_parts_mut(base.add((oc + 1) * out_plane), 8),
-            std::slice::from_raw_parts_mut(base.add((oc + 2) * out_plane), 8),
-            std::slice::from_raw_parts_mut(base.add((oc + 3) * out_plane), 8),
-        );
-        oc += 4;
-    }
-    while oc < c_out {
-        let wk = &p.w[oc * k_len..(oc + 1) * k_len];
-        gemm_1x8_triples(
-            wk,
-            col,
-            nz_bases,
-            p.b[oc],
-            init_from_bias,
-            relu,
-            std::slice::from_raw_parts_mut(base.add(oc * out_plane), 8),
-        );
-        oc += 1;
-    }
-}
-
 pub fn conv2d_3x3_s2_relu(
     input: &[f32],
     c_in: usize,
@@ -1127,115 +818,7 @@ pub fn conv2d_3x3_s2_relu(
         return vec![0.0f32; out_len];
     }
     if ow >= 8 {
-        let k_len = c_in.checked_mul(9).expect("conv2d_3x3_s2 k_len overflow");
-        let c_out = p.c_out;
-        let in_len = c_in
-            .checked_mul(in_plane)
-            .expect("conv2d_3x3_s2 in_len overflow");
-        let w_len = c_out
-            .checked_mul(k_len)
-            .expect("conv2d_3x3_s2 weight len overflow");
-        assert!(input.len() >= in_len);
-        assert!(p.w.len() >= w_len);
-        assert!(p.b.len() >= c_out);
-        let mut out = vec![0.0f32; out_len];
-        let out_ptr = ChwOutPtr(out.as_mut_ptr());
-        let num_16 = ow / 16;
-        let has_mid_8 = (ow - num_16 * 16) >= 8;
-        let has_tail_8 = !ow.is_multiple_of(8);
-        let kc_chans = c_in.min(CONV3X3_KC_CHANS);
-        let kc_k = kc_chans * 9;
-        let tile_len = if num_16 > 0 { kc_k * 16 } else { kc_k * 8 };
-        let skip_zeros = p.all_weights_finite;
-        (0..oh).into_par_iter().for_each_init(
-            || {
-                (
-                    vec![0.0f32; tile_len],
-                    Vec::<u32>::with_capacity(kc_chans * 3),
-                )
-            },
-            |(col, nz_bases), oy| {
-                let row_base = oy * ow;
-                for t in 0..num_16 {
-                    let ox = t * 16;
-                    let mut ic_start = 0usize;
-                    while ic_start < c_in {
-                        let ic_end = (ic_start + CONV3X3_KC_CHANS).min(c_in);
-                        pack_3x3_s2_block::<16>(
-                            input, ic_start, ic_end, h, w, oy, ox, skip_zeros, col, nz_bases,
-                        );
-                        unsafe {
-                            gemm_tile16_to_chw_block(
-                                p,
-                                col,
-                                nz_bases,
-                                k_len,
-                                ox,
-                                out_ptr,
-                                out_plane,
-                                row_base,
-                                ic_start == 0,
-                                ic_end == c_in,
-                            );
-                        }
-                        ic_start = ic_end;
-                    }
-                }
-                if has_mid_8 {
-                    let ox = num_16 * 16;
-                    let col8 = &mut col[..kc_k * 8];
-                    let mut ic_start = 0usize;
-                    while ic_start < c_in {
-                        let ic_end = (ic_start + CONV3X3_KC_CHANS).min(c_in);
-                        pack_3x3_s2_block::<8>(
-                            input, ic_start, ic_end, h, w, oy, ox, skip_zeros, col8, nz_bases,
-                        );
-                        unsafe {
-                            gemm_tile8_to_chw_block(
-                                p,
-                                col8,
-                                nz_bases,
-                                k_len,
-                                ox,
-                                out_ptr,
-                                out_plane,
-                                row_base,
-                                ic_start == 0,
-                                ic_end == c_in,
-                            );
-                        }
-                        ic_start = ic_end;
-                    }
-                }
-                if has_tail_8 {
-                    let ox = ow - 8;
-                    let col8 = &mut col[..kc_k * 8];
-                    let mut ic_start = 0usize;
-                    while ic_start < c_in {
-                        let ic_end = (ic_start + CONV3X3_KC_CHANS).min(c_in);
-                        pack_3x3_s2_block::<8>(
-                            input, ic_start, ic_end, h, w, oy, ox, skip_zeros, col8, nz_bases,
-                        );
-                        unsafe {
-                            gemm_tile8_to_chw_block(
-                                p,
-                                col8,
-                                nz_bases,
-                                k_len,
-                                ox,
-                                out_ptr,
-                                out_plane,
-                                row_base,
-                                ic_start == 0,
-                                ic_end == c_in,
-                            );
-                        }
-                        ic_start = ic_end;
-                    }
-                }
-            },
-        );
-        return out;
+        return conv_fast::conv2d_3x3_s2_relu_strip(input, c_in, h, w, p);
     }
 
     let mut out = vec![0.0f32; p.c_out * out_plane];
@@ -1398,6 +981,7 @@ unsafe fn gemm_4x16_packed_triples_avx2(
 }
 
 /// 4-output-channel x 16-column register-blocked GEMM microkernel with bias + optional ReLU.
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn gemm_4x16_packed_triples(
@@ -1838,6 +1422,7 @@ unsafe fn gemm_1x16_triples_avx2(
 }
 
 /// 1-output-channel x 16-column GEMM microkernel for remainder output channels.
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline(always)]
 fn gemm_1x16_triples(
     w: &[f32],
@@ -2026,7 +1611,8 @@ unsafe fn gemm_8x8_packed_triples_avx2(
 }
 
 /// 8-output-channel x 8-column register-blocked GEMM microkernel with optional bias init and ReLU.
-#[allow(clippy::too_many_arguments)]
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[allow(clippy::too_many_arguments, dead_code)]
 #[inline(always)]
 fn gemm_8x8_packed_triples(
     w_packed: &[f32],
@@ -2457,6 +2043,7 @@ unsafe fn gemm_4x8_packed_triples_avx2(
 }
 
 /// 4-output-channel x 8-column register-blocked GEMM microkernel with optional bias init and ReLU.
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn gemm_4x8_packed_triples(
@@ -2799,6 +2386,7 @@ unsafe fn gemm_1x8_triples_avx2(
 }
 
 /// 1-output-channel x 8-column GEMM microkernel for remainder output channels.
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline(always)]
 fn gemm_1x8_triples(
     w: &[f32],
@@ -2939,116 +2527,7 @@ pub fn conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) -> 
         return out;
     }
 
-    let k_len = p.c_in.checked_mul(9).expect("conv2d_3x3_s1 k_len overflow");
-    let c_out = p.c_out;
-    let in_len = p
-        .c_in
-        .checked_mul(plane)
-        .expect("conv2d_3x3_s1 in_len overflow");
-    let w_len = c_out
-        .checked_mul(k_len)
-        .expect("conv2d_3x3_s1 weight len overflow");
-    assert!(input.len() >= in_len);
-    assert!(p.w.len() >= w_len);
-    assert!(p.b.len() >= c_out);
-    let mut out = vec![0.0f32; out_len];
-    let out_ptr = ChwOutPtr(out.as_mut_ptr());
-    let num_16 = w / 16;
-    let has_mid_8 = (w - num_16 * 16) >= 8;
-    let has_tail_8 = !w.is_multiple_of(8);
-    let kc_chans = p.c_in.min(CONV3X3_KC_CHANS);
-    let kc_k = kc_chans * 9;
-    let tile_len = if num_16 > 0 { kc_k * 16 } else { kc_k * 8 };
-    let skip_zeros = p.all_weights_finite;
-    (0..h).into_par_iter().for_each_init(
-        || {
-            (
-                vec![0.0f32; tile_len],
-                Vec::<u32>::with_capacity(kc_chans * 3),
-            )
-        },
-        |(col, nz_bases), y| {
-            let row_base = y * w;
-            for t in 0..num_16 {
-                let x = t * 16;
-                let mut ic_start = 0usize;
-                while ic_start < p.c_in {
-                    let ic_end = (ic_start + CONV3X3_KC_CHANS).min(p.c_in);
-                    pack_3x3_s1_block::<16>(
-                        input, ic_start, ic_end, h, w, y, x, skip_zeros, col, nz_bases,
-                    );
-                    unsafe {
-                        gemm_tile16_to_chw_block(
-                            p,
-                            col,
-                            nz_bases,
-                            k_len,
-                            x,
-                            out_ptr,
-                            plane,
-                            row_base,
-                            ic_start == 0,
-                            ic_end == p.c_in,
-                        );
-                    }
-                    ic_start = ic_end;
-                }
-            }
-            if has_mid_8 {
-                let x = num_16 * 16;
-                let col8 = &mut col[..kc_k * 8];
-                let mut ic_start = 0usize;
-                while ic_start < p.c_in {
-                    let ic_end = (ic_start + CONV3X3_KC_CHANS).min(p.c_in);
-                    pack_3x3_s1_block::<8>(
-                        input, ic_start, ic_end, h, w, y, x, skip_zeros, col8, nz_bases,
-                    );
-                    unsafe {
-                        gemm_tile8_to_chw_block(
-                            p,
-                            col8,
-                            nz_bases,
-                            k_len,
-                            x,
-                            out_ptr,
-                            plane,
-                            row_base,
-                            ic_start == 0,
-                            ic_end == p.c_in,
-                        );
-                    }
-                    ic_start = ic_end;
-                }
-            }
-            if has_tail_8 {
-                let x = w - 8;
-                let col8 = &mut col[..kc_k * 8];
-                let mut ic_start = 0usize;
-                while ic_start < p.c_in {
-                    let ic_end = (ic_start + CONV3X3_KC_CHANS).min(p.c_in);
-                    pack_3x3_s1_block::<8>(
-                        input, ic_start, ic_end, h, w, y, x, skip_zeros, col8, nz_bases,
-                    );
-                    unsafe {
-                        gemm_tile8_to_chw_block(
-                            p,
-                            col8,
-                            nz_bases,
-                            k_len,
-                            x,
-                            out_ptr,
-                            plane,
-                            row_base,
-                            ic_start == 0,
-                            ic_end == p.c_in,
-                        );
-                    }
-                    ic_start = ic_end;
-                }
-            }
-        },
-    );
-    out
+    conv_fast::conv2d_3x3_s1_relu_strip(conv_fast::InputSource::Single(input), h, w, p)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3592,1406 +3071,16 @@ pub fn dw_conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) 
     out
 }
 
-#[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-#[target_feature(enable = "avx2")]
-/// # Safety
-/// Caller must verify AVX2 support at runtime.
-unsafe fn conv1x1_4oc_16px_avx2(
-    input: &[f32],
-    c_in: usize,
-    plane: usize,
-    offset: usize,
-    w_packed: &[f32],
-    bias: [f32; 4],
-    relu: bool,
-    o0: &mut [f32],
-    o1: &mut [f32],
-    o2: &mut [f32],
-    o3: &mut [f32],
-) {
-    use core::arch::x86_64::{
-        _mm256_add_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_mul_ps, _mm256_set1_ps,
-        _mm256_setzero_ps, _mm256_storeu_ps,
-    };
-    assert!(
-        offset + 16 <= plane
-            && input.len() >= c_in.saturating_mul(plane)
-            && w_packed.len() >= c_in * 4
-            && o0.len() >= 16
-            && o1.len() >= 16
-            && o2.len() >= 16
-            && o3.len() >= 16
-    );
-    let mut a0_l = _mm256_set1_ps(bias[0]);
-    let mut a0_h = a0_l;
-    let mut a1_l = _mm256_set1_ps(bias[1]);
-    let mut a1_h = a1_l;
-    let mut a2_l = _mm256_set1_ps(bias[2]);
-    let mut a2_h = a2_l;
-    let mut a3_l = _mm256_set1_ps(bias[3]);
-    let mut a3_h = a3_l;
-
-    let mut sp = input.as_ptr().add(offset);
-    let mut wp = w_packed.as_ptr();
-    let ic_pair_end = c_in & !1;
-    let mut ic = 0usize;
-
-    macro_rules! step_ic16 {
-        ($s_ptr:expr, $w_ptr:expr) => {{
-            let vl = _mm256_loadu_ps($s_ptr);
-            let vh = _mm256_loadu_ps($s_ptr.add(8));
-            let vw0 = _mm256_set1_ps(*$w_ptr);
-            a0_l = _mm256_add_ps(a0_l, _mm256_mul_ps(vw0, vl));
-            a0_h = _mm256_add_ps(a0_h, _mm256_mul_ps(vw0, vh));
-            let vw1 = _mm256_set1_ps(*$w_ptr.add(1));
-            a1_l = _mm256_add_ps(a1_l, _mm256_mul_ps(vw1, vl));
-            a1_h = _mm256_add_ps(a1_h, _mm256_mul_ps(vw1, vh));
-            let vw2 = _mm256_set1_ps(*$w_ptr.add(2));
-            a2_l = _mm256_add_ps(a2_l, _mm256_mul_ps(vw2, vl));
-            a2_h = _mm256_add_ps(a2_h, _mm256_mul_ps(vw2, vh));
-            let vw3 = _mm256_set1_ps(*$w_ptr.add(3));
-            a3_l = _mm256_add_ps(a3_l, _mm256_mul_ps(vw3, vl));
-            a3_h = _mm256_add_ps(a3_h, _mm256_mul_ps(vw3, vh));
-        }};
-    }
-
-    while ic < ic_pair_end {
-        step_ic16!(sp, wp);
-        let sp1 = sp.add(plane);
-        step_ic16!(sp1, wp.add(4));
-        sp = sp1.add(plane);
-        wp = wp.add(8);
-        ic = ic.wrapping_add(2);
-    }
-    if ic < c_in {
-        step_ic16!(sp, wp);
-    }
-    if relu {
-        let z = _mm256_setzero_ps();
-        a0_l = _mm256_max_ps(a0_l, z);
-        a0_h = _mm256_max_ps(a0_h, z);
-        a1_l = _mm256_max_ps(a1_l, z);
-        a1_h = _mm256_max_ps(a1_h, z);
-        a2_l = _mm256_max_ps(a2_l, z);
-        a2_h = _mm256_max_ps(a2_h, z);
-        a3_l = _mm256_max_ps(a3_l, z);
-        a3_h = _mm256_max_ps(a3_h, z);
-    }
-    let p0 = o0.as_mut_ptr();
-    _mm256_storeu_ps(p0, a0_l);
-    _mm256_storeu_ps(p0.add(8), a0_h);
-    let p1 = o1.as_mut_ptr();
-    _mm256_storeu_ps(p1, a1_l);
-    _mm256_storeu_ps(p1.add(8), a1_h);
-    let p2 = o2.as_mut_ptr();
-    _mm256_storeu_ps(p2, a2_l);
-    _mm256_storeu_ps(p2.add(8), a2_h);
-    let p3 = o3.as_mut_ptr();
-    _mm256_storeu_ps(p3, a3_l);
-    _mm256_storeu_ps(p3.add(8), a3_h);
-}
-
-/// Register-accumulated 4-output-channel x 16-spatial-element 1x1 convolution microkernel.
-/// Reads contiguous pre-packed weights `[c_in, 4]` and keeps 4 output channels x 16 spatial
-/// lanes in registers across the ascending `ic` loop with exact IEEE f32 semantics.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-fn conv1x1_4oc_16px(
-    input: &[f32],
-    c_in: usize,
-    plane: usize,
-    offset: usize,
-    w_packed: &[f32],
-    bias: [f32; 4],
-    relu: bool,
-    o0: &mut [f32],
-    o1: &mut [f32],
-    o2: &mut [f32],
-    o3: &mut [f32],
-) {
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        use core::arch::wasm32::{
-            f32x4_add, f32x4_max, f32x4_mul, f32x4_splat, i32x4_shuffle, v128_load, v128_store,
-        };
-        assert!(
-            offset + 16 <= plane
-                && input.len() >= c_in.saturating_mul(plane)
-                && w_packed.len() >= c_in * 4
-                && o0.len() >= 16
-                && o1.len() >= 16
-                && o2.len() >= 16
-                && o3.len() >= 16
-        );
-        let mut a0_0 = f32x4_splat(bias[0]);
-        let mut a0_1 = a0_0;
-        let mut a0_2 = a0_0;
-        let mut a0_3 = a0_0;
-        let mut a1_0 = f32x4_splat(bias[1]);
-        let mut a1_1 = a1_0;
-        let mut a1_2 = a1_0;
-        let mut a1_3 = a1_0;
-        let mut a2_0 = f32x4_splat(bias[2]);
-        let mut a2_1 = a2_0;
-        let mut a2_2 = a2_0;
-        let mut a2_3 = a2_0;
-        let mut a3_0 = f32x4_splat(bias[3]);
-        let mut a3_1 = a3_0;
-        let mut a3_2 = a3_0;
-        let mut a3_3 = a3_0;
-
-        let mut sp = unsafe { input.as_ptr().add(offset) };
-        let mut wp = w_packed.as_ptr();
-        let mut ic = 0usize;
-
-        macro_rules! step_ic16 {
-            ($s_ptr:expr, $w_ptr:expr) => {{
-                let v0 = v128_load($s_ptr as *const _);
-                let v1 = v128_load($s_ptr.add(4) as *const _);
-                let v2 = v128_load($s_ptr.add(8) as *const _);
-                let v3 = v128_load($s_ptr.add(12) as *const _);
-                let ww = v128_load($w_ptr as *const _);
-
-                let vw0 = i32x4_shuffle::<0, 0, 0, 0>(ww, ww);
-                a0_0 = f32x4_add(a0_0, f32x4_mul(vw0, v0));
-                a0_1 = f32x4_add(a0_1, f32x4_mul(vw0, v1));
-                a0_2 = f32x4_add(a0_2, f32x4_mul(vw0, v2));
-                a0_3 = f32x4_add(a0_3, f32x4_mul(vw0, v3));
-
-                let vw1 = i32x4_shuffle::<1, 1, 1, 1>(ww, ww);
-                a1_0 = f32x4_add(a1_0, f32x4_mul(vw1, v0));
-                a1_1 = f32x4_add(a1_1, f32x4_mul(vw1, v1));
-                a1_2 = f32x4_add(a1_2, f32x4_mul(vw1, v2));
-                a1_3 = f32x4_add(a1_3, f32x4_mul(vw1, v3));
-
-                let vw2 = i32x4_shuffle::<2, 2, 2, 2>(ww, ww);
-                a2_0 = f32x4_add(a2_0, f32x4_mul(vw2, v0));
-                a2_1 = f32x4_add(a2_1, f32x4_mul(vw2, v1));
-                a2_2 = f32x4_add(a2_2, f32x4_mul(vw2, v2));
-                a2_3 = f32x4_add(a2_3, f32x4_mul(vw2, v3));
-
-                let vw3 = i32x4_shuffle::<3, 3, 3, 3>(ww, ww);
-                a3_0 = f32x4_add(a3_0, f32x4_mul(vw3, v0));
-                a3_1 = f32x4_add(a3_1, f32x4_mul(vw3, v1));
-                a3_2 = f32x4_add(a3_2, f32x4_mul(vw3, v2));
-                a3_3 = f32x4_add(a3_3, f32x4_mul(vw3, v3));
-            }};
-        }
-
-        while ic + 2 <= c_in {
-            unsafe {
-                step_ic16!(sp, wp);
-                let sp1 = sp.add(plane);
-                step_ic16!(sp1, wp.add(4));
-                sp = sp1.add(plane);
-                wp = wp.add(8);
-            }
-            ic = ic.wrapping_add(2);
-        }
-        if ic < c_in {
-            unsafe {
-                step_ic16!(sp, wp);
-            }
-        }
-        if relu {
-            let z = f32x4_splat(0.0);
-            a0_0 = f32x4_max(a0_0, z);
-            a0_1 = f32x4_max(a0_1, z);
-            a0_2 = f32x4_max(a0_2, z);
-            a0_3 = f32x4_max(a0_3, z);
-            a1_0 = f32x4_max(a1_0, z);
-            a1_1 = f32x4_max(a1_1, z);
-            a1_2 = f32x4_max(a1_2, z);
-            a1_3 = f32x4_max(a1_3, z);
-            a2_0 = f32x4_max(a2_0, z);
-            a2_1 = f32x4_max(a2_1, z);
-            a2_2 = f32x4_max(a2_2, z);
-            a2_3 = f32x4_max(a2_3, z);
-            a3_0 = f32x4_max(a3_0, z);
-            a3_1 = f32x4_max(a3_1, z);
-            a3_2 = f32x4_max(a3_2, z);
-            a3_3 = f32x4_max(a3_3, z);
-        }
-        unsafe {
-            let p0 = o0.as_mut_ptr();
-            v128_store(p0 as *mut _, a0_0);
-            v128_store(p0.add(4) as *mut _, a0_1);
-            v128_store(p0.add(8) as *mut _, a0_2);
-            v128_store(p0.add(12) as *mut _, a0_3);
-            let p1 = o1.as_mut_ptr();
-            v128_store(p1 as *mut _, a1_0);
-            v128_store(p1.add(4) as *mut _, a1_1);
-            v128_store(p1.add(8) as *mut _, a1_2);
-            v128_store(p1.add(12) as *mut _, a1_3);
-            let p2 = o2.as_mut_ptr();
-            v128_store(p2 as *mut _, a2_0);
-            v128_store(p2.add(4) as *mut _, a2_1);
-            v128_store(p2.add(8) as *mut _, a2_2);
-            v128_store(p2.add(12) as *mut _, a2_3);
-            let p3 = o3.as_mut_ptr();
-            v128_store(p3 as *mut _, a3_0);
-            v128_store(p3.add(4) as *mut _, a3_1);
-            v128_store(p3.add(8) as *mut _, a3_2);
-            v128_store(p3.add(12) as *mut _, a3_3);
-        }
-    }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_laneq_f32, vst1q_f32,
-        };
-        assert!(
-            offset + 16 <= plane
-                && input.len() >= c_in.saturating_mul(plane)
-                && w_packed.len() >= c_in * 4
-                && o0.len() >= 16
-                && o1.len() >= 16
-                && o2.len() >= 16
-                && o3.len() >= 16
-        );
-        // SAFETY: `target_feature = "neon"` is enabled and all slice bounds were asserted above.
-        unsafe {
-            let mut a0_0 = vdupq_n_f32(bias[0]);
-            let mut a0_1 = a0_0;
-            let mut a0_2 = a0_0;
-            let mut a0_3 = a0_0;
-            let mut a1_0 = vdupq_n_f32(bias[1]);
-            let mut a1_1 = a1_0;
-            let mut a1_2 = a1_0;
-            let mut a1_3 = a1_0;
-            let mut a2_0 = vdupq_n_f32(bias[2]);
-            let mut a2_1 = a2_0;
-            let mut a2_2 = a2_0;
-            let mut a2_3 = a2_0;
-            let mut a3_0 = vdupq_n_f32(bias[3]);
-            let mut a3_1 = a3_0;
-            let mut a3_2 = a3_0;
-            let mut a3_3 = a3_0;
-
-            let mut sp = if c_in > 0 {
-                input.as_ptr().add(offset)
-            } else {
-                input.as_ptr()
-            };
-            let mut wp = w_packed.as_ptr();
-            let ic_pair_end = c_in & !1;
-            let mut ic = 0usize;
-
-            macro_rules! step_ic16_neon {
-                ($s_ptr:expr, $w_ptr:expr) => {{
-                    let v0 = vld1q_f32($s_ptr);
-                    let v1 = vld1q_f32($s_ptr.add(4));
-                    let v2 = vld1q_f32($s_ptr.add(8));
-                    let v3 = vld1q_f32($s_ptr.add(12));
-                    let ww = vld1q_f32($w_ptr);
-                    a0_0 = vaddq_f32(a0_0, vmulq_laneq_f32::<0>(v0, ww));
-                    a0_1 = vaddq_f32(a0_1, vmulq_laneq_f32::<0>(v1, ww));
-                    a0_2 = vaddq_f32(a0_2, vmulq_laneq_f32::<0>(v2, ww));
-                    a0_3 = vaddq_f32(a0_3, vmulq_laneq_f32::<0>(v3, ww));
-                    a1_0 = vaddq_f32(a1_0, vmulq_laneq_f32::<1>(v0, ww));
-                    a1_1 = vaddq_f32(a1_1, vmulq_laneq_f32::<1>(v1, ww));
-                    a1_2 = vaddq_f32(a1_2, vmulq_laneq_f32::<1>(v2, ww));
-                    a1_3 = vaddq_f32(a1_3, vmulq_laneq_f32::<1>(v3, ww));
-                    a2_0 = vaddq_f32(a2_0, vmulq_laneq_f32::<2>(v0, ww));
-                    a2_1 = vaddq_f32(a2_1, vmulq_laneq_f32::<2>(v1, ww));
-                    a2_2 = vaddq_f32(a2_2, vmulq_laneq_f32::<2>(v2, ww));
-                    a2_3 = vaddq_f32(a2_3, vmulq_laneq_f32::<2>(v3, ww));
-                    a3_0 = vaddq_f32(a3_0, vmulq_laneq_f32::<3>(v0, ww));
-                    a3_1 = vaddq_f32(a3_1, vmulq_laneq_f32::<3>(v1, ww));
-                    a3_2 = vaddq_f32(a3_2, vmulq_laneq_f32::<3>(v2, ww));
-                    a3_3 = vaddq_f32(a3_3, vmulq_laneq_f32::<3>(v3, ww));
-                }};
-            }
-
-            while ic < ic_pair_end {
-                step_ic16_neon!(sp, wp);
-                let sp1 = sp.add(plane);
-                step_ic16_neon!(sp1, wp.add(4));
-                sp = sp1.add(plane);
-                wp = wp.add(8);
-                ic = ic.wrapping_add(2);
-            }
-            if ic < c_in {
-                step_ic16_neon!(sp, wp);
-            }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                a0_0 = vmaxq_f32(a0_0, z);
-                a0_1 = vmaxq_f32(a0_1, z);
-                a0_2 = vmaxq_f32(a0_2, z);
-                a0_3 = vmaxq_f32(a0_3, z);
-                a1_0 = vmaxq_f32(a1_0, z);
-                a1_1 = vmaxq_f32(a1_1, z);
-                a1_2 = vmaxq_f32(a1_2, z);
-                a1_3 = vmaxq_f32(a1_3, z);
-                a2_0 = vmaxq_f32(a2_0, z);
-                a2_1 = vmaxq_f32(a2_1, z);
-                a2_2 = vmaxq_f32(a2_2, z);
-                a2_3 = vmaxq_f32(a2_3, z);
-                a3_0 = vmaxq_f32(a3_0, z);
-                a3_1 = vmaxq_f32(a3_1, z);
-                a3_2 = vmaxq_f32(a3_2, z);
-                a3_3 = vmaxq_f32(a3_3, z);
-            }
-            let p0 = o0.as_mut_ptr();
-            vst1q_f32(p0, a0_0);
-            vst1q_f32(p0.add(4), a0_1);
-            vst1q_f32(p0.add(8), a0_2);
-            vst1q_f32(p0.add(12), a0_3);
-            let p1 = o1.as_mut_ptr();
-            vst1q_f32(p1, a1_0);
-            vst1q_f32(p1.add(4), a1_1);
-            vst1q_f32(p1.add(8), a1_2);
-            vst1q_f32(p1.add(12), a1_3);
-            let p2 = o2.as_mut_ptr();
-            vst1q_f32(p2, a2_0);
-            vst1q_f32(p2.add(4), a2_1);
-            vst1q_f32(p2.add(8), a2_2);
-            vst1q_f32(p2.add(12), a2_3);
-            let p3 = o3.as_mut_ptr();
-            vst1q_f32(p3, a3_0);
-            vst1q_f32(p3.add(4), a3_1);
-            vst1q_f32(p3.add(8), a3_2);
-            vst1q_f32(p3.add(12), a3_3);
-        }
-    }
-    #[cfg(not(any(
-        all(target_arch = "wasm32", target_feature = "simd128"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    )))]
-    {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
-            unsafe {
-                conv1x1_4oc_16px_avx2(
-                    input, c_in, plane, offset, w_packed, bias, relu, o0, o1, o2, o3,
-                );
-            }
-            return;
-        }
-        let mut a0 = [bias[0]; 16];
-        let mut a1 = [bias[1]; 16];
-        let mut a2 = [bias[2]; 16];
-        let mut a3 = [bias[3]; 16];
-        for (ic, w4) in w_packed[..c_in * 4].chunks_exact(4).enumerate() {
-            let src = &input[ic * plane + offset..ic * plane + offset + 16];
-            let v0 = w4[0];
-            let v1 = w4[1];
-            let v2 = w4[2];
-            let v3 = w4[3];
-            for j in 0..16 {
-                let s = src[j];
-                a0[j] += v0 * s;
-                a1[j] += v1 * s;
-                a2[j] += v2 * s;
-                a3[j] += v3 * s;
-            }
-        }
-        if relu {
-            for j in 0..16 {
-                if a0[j] <= 0.0 {
-                    a0[j] = 0.0;
-                }
-                if a1[j] <= 0.0 {
-                    a1[j] = 0.0;
-                }
-                if a2[j] <= 0.0 {
-                    a2[j] = 0.0;
-                }
-                if a3[j] <= 0.0 {
-                    a3[j] = 0.0;
-                }
-            }
-        }
-        o0[..16].copy_from_slice(&a0);
-        o1[..16].copy_from_slice(&a1);
-        o2[..16].copy_from_slice(&a2);
-        o3[..16].copy_from_slice(&a3);
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-#[target_feature(enable = "avx2")]
-/// # Safety
-/// Caller must verify AVX2 support at runtime.
-unsafe fn conv1x1_4oc_8px_avx2(
-    input: &[f32],
-    c_in: usize,
-    plane: usize,
-    offset: usize,
-    w_packed: &[f32],
-    bias: [f32; 4],
-    relu: bool,
-    o0: &mut [f32],
-    o1: &mut [f32],
-    o2: &mut [f32],
-    o3: &mut [f32],
-) {
-    use core::arch::x86_64::{
-        _mm256_add_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_mul_ps, _mm256_set1_ps,
-        _mm256_setzero_ps, _mm256_storeu_ps,
-    };
-    assert!(
-        offset + 8 <= plane
-            && input.len() >= c_in.saturating_mul(plane)
-            && w_packed.len() >= c_in * 4
-            && o0.len() >= 8
-            && o1.len() >= 8
-            && o2.len() >= 8
-            && o3.len() >= 8
-    );
-    let mut a0 = _mm256_set1_ps(bias[0]);
-    let mut a1 = _mm256_set1_ps(bias[1]);
-    let mut a2 = _mm256_set1_ps(bias[2]);
-    let mut a3 = _mm256_set1_ps(bias[3]);
-
-    let mut sp = if c_in > 0 {
-        input.as_ptr().add(offset)
-    } else {
-        input.as_ptr()
-    };
-    let mut wp = w_packed.as_ptr();
-    let ic_pair_end = c_in & !1;
-    let mut ic = 0usize;
-
-    macro_rules! step_ic8 {
-        ($s_ptr:expr, $w_ptr:expr) => {{
-            let v = _mm256_loadu_ps($s_ptr);
-            a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr), v));
-            a1 = _mm256_add_ps(a1, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(1)), v));
-            a2 = _mm256_add_ps(a2, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(2)), v));
-            a3 = _mm256_add_ps(a3, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(3)), v));
-        }};
-    }
-
-    while ic < ic_pair_end {
-        step_ic8!(sp, wp);
-        let sp1 = sp.add(plane);
-        step_ic8!(sp1, wp.add(4));
-        sp = sp1.add(plane);
-        wp = wp.add(8);
-        ic = ic.wrapping_add(2);
-    }
-    if ic < c_in {
-        step_ic8!(sp, wp);
-    }
-    if relu {
-        let z = _mm256_setzero_ps();
-        a0 = _mm256_max_ps(a0, z);
-        a1 = _mm256_max_ps(a1, z);
-        a2 = _mm256_max_ps(a2, z);
-        a3 = _mm256_max_ps(a3, z);
-    }
-    _mm256_storeu_ps(o0.as_mut_ptr(), a0);
-    _mm256_storeu_ps(o1.as_mut_ptr(), a1);
-    _mm256_storeu_ps(o2.as_mut_ptr(), a2);
-    _mm256_storeu_ps(o3.as_mut_ptr(), a3);
-}
-
-/// Register-accumulated 4-output-channel x 8-spatial-element 1x1 convolution microkernel.
-/// Reads contiguous pre-packed weights `[c_in, 4]` and keeps 4 output channels x 8 spatial
-/// lanes in registers across the ascending `ic` loop with exact IEEE f32 semantics.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-fn conv1x1_4oc_8px(
-    input: &[f32],
-    c_in: usize,
-    plane: usize,
-    offset: usize,
-    w_packed: &[f32],
-    bias: [f32; 4],
-    relu: bool,
-    o0: &mut [f32],
-    o1: &mut [f32],
-    o2: &mut [f32],
-    o3: &mut [f32],
-) {
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        use core::arch::wasm32::{
-            f32x4_add, f32x4_max, f32x4_mul, f32x4_splat, i32x4_shuffle, v128_load, v128_store,
-        };
-        assert!(
-            offset + 8 <= plane
-                && input.len() >= c_in.saturating_mul(plane)
-                && w_packed.len() >= c_in * 4
-                && o0.len() >= 8
-                && o1.len() >= 8
-                && o2.len() >= 8
-                && o3.len() >= 8
-        );
-        let mut a0_l = f32x4_splat(bias[0]);
-        let mut a0_h = a0_l;
-        let mut a1_l = f32x4_splat(bias[1]);
-        let mut a1_h = a1_l;
-        let mut a2_l = f32x4_splat(bias[2]);
-        let mut a2_h = a2_l;
-        let mut a3_l = f32x4_splat(bias[3]);
-        let mut a3_h = a3_l;
-
-        let mut sp = unsafe { input.as_ptr().add(offset) };
-        let mut wp = w_packed.as_ptr();
-        let mut ic = 0usize;
-
-        macro_rules! step_ic8 {
-            ($s_ptr:expr, $w_ptr:expr) => {{
-                let vl = v128_load($s_ptr as *const _);
-                let vh = v128_load($s_ptr.add(4) as *const _);
-                let ww = v128_load($w_ptr as *const _);
-
-                let vw0 = i32x4_shuffle::<0, 0, 0, 0>(ww, ww);
-                a0_l = f32x4_add(a0_l, f32x4_mul(vw0, vl));
-                a0_h = f32x4_add(a0_h, f32x4_mul(vw0, vh));
-
-                let vw1 = i32x4_shuffle::<1, 1, 1, 1>(ww, ww);
-                a1_l = f32x4_add(a1_l, f32x4_mul(vw1, vl));
-                a1_h = f32x4_add(a1_h, f32x4_mul(vw1, vh));
-
-                let vw2 = i32x4_shuffle::<2, 2, 2, 2>(ww, ww);
-                a2_l = f32x4_add(a2_l, f32x4_mul(vw2, vl));
-                a2_h = f32x4_add(a2_h, f32x4_mul(vw2, vh));
-
-                let vw3 = i32x4_shuffle::<3, 3, 3, 3>(ww, ww);
-                a3_l = f32x4_add(a3_l, f32x4_mul(vw3, vl));
-                a3_h = f32x4_add(a3_h, f32x4_mul(vw3, vh));
-            }};
-        }
-
-        while ic + 2 <= c_in {
-            unsafe {
-                step_ic8!(sp, wp);
-                let sp1 = sp.add(plane);
-                step_ic8!(sp1, wp.add(4));
-                sp = sp1.add(plane);
-                wp = wp.add(8);
-            }
-            ic = ic.wrapping_add(2);
-        }
-        if ic < c_in {
-            unsafe {
-                step_ic8!(sp, wp);
-            }
-        }
-        if relu {
-            let z = f32x4_splat(0.0);
-            a0_l = f32x4_max(a0_l, z);
-            a0_h = f32x4_max(a0_h, z);
-            a1_l = f32x4_max(a1_l, z);
-            a1_h = f32x4_max(a1_h, z);
-            a2_l = f32x4_max(a2_l, z);
-            a2_h = f32x4_max(a2_h, z);
-            a3_l = f32x4_max(a3_l, z);
-            a3_h = f32x4_max(a3_h, z);
-        }
-        unsafe {
-            v128_store(o0.as_mut_ptr() as *mut _, a0_l);
-            v128_store(o0.as_mut_ptr().add(4) as *mut _, a0_h);
-            v128_store(o1.as_mut_ptr() as *mut _, a1_l);
-            v128_store(o1.as_mut_ptr().add(4) as *mut _, a1_h);
-            v128_store(o2.as_mut_ptr() as *mut _, a2_l);
-            v128_store(o2.as_mut_ptr().add(4) as *mut _, a2_h);
-            v128_store(o3.as_mut_ptr() as *mut _, a3_l);
-            v128_store(o3.as_mut_ptr().add(4) as *mut _, a3_h);
-        }
-    }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_laneq_f32, vst1q_f32,
-        };
-        assert!(
-            offset + 8 <= plane
-                && input.len() >= c_in.saturating_mul(plane)
-                && w_packed.len() >= c_in * 4
-                && o0.len() >= 8
-                && o1.len() >= 8
-                && o2.len() >= 8
-                && o3.len() >= 8
-        );
-        // SAFETY: `target_feature = "neon"` is enabled and all slice bounds were asserted above.
-        unsafe {
-            let mut a0_l = vdupq_n_f32(bias[0]);
-            let mut a0_h = a0_l;
-            let mut a1_l = vdupq_n_f32(bias[1]);
-            let mut a1_h = a1_l;
-            let mut a2_l = vdupq_n_f32(bias[2]);
-            let mut a2_h = a2_l;
-            let mut a3_l = vdupq_n_f32(bias[3]);
-            let mut a3_h = a3_l;
-
-            let mut sp = if c_in > 0 {
-                input.as_ptr().add(offset)
-            } else {
-                input.as_ptr()
-            };
-            let mut wp = w_packed.as_ptr();
-            let ic_pair_end = c_in & !1;
-            let mut ic = 0usize;
-
-            macro_rules! step_ic8_neon {
-                ($s_ptr:expr, $w_ptr:expr) => {{
-                    let vl = vld1q_f32($s_ptr);
-                    let vh = vld1q_f32($s_ptr.add(4));
-                    let ww = vld1q_f32($w_ptr);
-                    a0_l = vaddq_f32(a0_l, vmulq_laneq_f32::<0>(vl, ww));
-                    a0_h = vaddq_f32(a0_h, vmulq_laneq_f32::<0>(vh, ww));
-                    a1_l = vaddq_f32(a1_l, vmulq_laneq_f32::<1>(vl, ww));
-                    a1_h = vaddq_f32(a1_h, vmulq_laneq_f32::<1>(vh, ww));
-                    a2_l = vaddq_f32(a2_l, vmulq_laneq_f32::<2>(vl, ww));
-                    a2_h = vaddq_f32(a2_h, vmulq_laneq_f32::<2>(vh, ww));
-                    a3_l = vaddq_f32(a3_l, vmulq_laneq_f32::<3>(vl, ww));
-                    a3_h = vaddq_f32(a3_h, vmulq_laneq_f32::<3>(vh, ww));
-                }};
-            }
-
-            while ic < ic_pair_end {
-                step_ic8_neon!(sp, wp);
-                let sp1 = sp.add(plane);
-                step_ic8_neon!(sp1, wp.add(4));
-                sp = sp1.add(plane);
-                wp = wp.add(8);
-                ic = ic.wrapping_add(2);
-            }
-            if ic < c_in {
-                step_ic8_neon!(sp, wp);
-            }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                a0_l = vmaxq_f32(a0_l, z);
-                a0_h = vmaxq_f32(a0_h, z);
-                a1_l = vmaxq_f32(a1_l, z);
-                a1_h = vmaxq_f32(a1_h, z);
-                a2_l = vmaxq_f32(a2_l, z);
-                a2_h = vmaxq_f32(a2_h, z);
-                a3_l = vmaxq_f32(a3_l, z);
-                a3_h = vmaxq_f32(a3_h, z);
-            }
-            vst1q_f32(o0.as_mut_ptr(), a0_l);
-            vst1q_f32(o0.as_mut_ptr().add(4), a0_h);
-            vst1q_f32(o1.as_mut_ptr(), a1_l);
-            vst1q_f32(o1.as_mut_ptr().add(4), a1_h);
-            vst1q_f32(o2.as_mut_ptr(), a2_l);
-            vst1q_f32(o2.as_mut_ptr().add(4), a2_h);
-            vst1q_f32(o3.as_mut_ptr(), a3_l);
-            vst1q_f32(o3.as_mut_ptr().add(4), a3_h);
-        }
-    }
-    #[cfg(not(any(
-        all(target_arch = "wasm32", target_feature = "simd128"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    )))]
-    {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
-            unsafe {
-                conv1x1_4oc_8px_avx2(
-                    input, c_in, plane, offset, w_packed, bias, relu, o0, o1, o2, o3,
-                );
-            }
-            return;
-        }
-        let mut a0 = [bias[0]; 8];
-        let mut a1 = [bias[1]; 8];
-        let mut a2 = [bias[2]; 8];
-        let mut a3 = [bias[3]; 8];
-        for (ic, w4) in w_packed[..c_in * 4].chunks_exact(4).enumerate() {
-            let src = &input[ic * plane + offset..ic * plane + offset + 8];
-            let v0 = w4[0];
-            let v1 = w4[1];
-            let v2 = w4[2];
-            let v3 = w4[3];
-            for j in 0..8 {
-                let s = src[j];
-                a0[j] += v0 * s;
-                a1[j] += v1 * s;
-                a2[j] += v2 * s;
-                a3[j] += v3 * s;
-            }
-        }
-        if relu {
-            for j in 0..8 {
-                if a0[j] <= 0.0 {
-                    a0[j] = 0.0;
-                }
-                if a1[j] <= 0.0 {
-                    a1[j] = 0.0;
-                }
-                if a2[j] <= 0.0 {
-                    a2[j] = 0.0;
-                }
-                if a3[j] <= 0.0 {
-                    a3[j] = 0.0;
-                }
-            }
-        }
-        o0[..8].copy_from_slice(&a0);
-        o1[..8].copy_from_slice(&a1);
-        o2[..8].copy_from_slice(&a2);
-        o3[..8].copy_from_slice(&a3);
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-#[target_feature(enable = "avx2")]
-/// # Safety
-/// Caller must verify AVX2 support at runtime.
-unsafe fn conv1x1_8oc_8px_avx2(
-    input: &[f32],
-    c_in: usize,
-    plane: usize,
-    offset: usize,
-    w_packed: &[f32],
-    bias: [f32; 8],
-    relu: bool,
-    outs: [&mut [f32]; 8],
-) {
-    use core::arch::x86_64::{
-        _mm256_add_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_mul_ps, _mm256_set1_ps,
-        _mm256_setzero_ps, _mm256_storeu_ps,
-    };
-    assert!(
-        offset + 8 <= plane
-            && input.len() >= c_in.saturating_mul(plane)
-            && w_packed.len() >= c_in * 8
-            && outs.iter().all(|o| o.len() >= 8)
-    );
-    let mut a0 = _mm256_set1_ps(bias[0]);
-    let mut a1 = _mm256_set1_ps(bias[1]);
-    let mut a2 = _mm256_set1_ps(bias[2]);
-    let mut a3 = _mm256_set1_ps(bias[3]);
-    let mut a4 = _mm256_set1_ps(bias[4]);
-    let mut a5 = _mm256_set1_ps(bias[5]);
-    let mut a6 = _mm256_set1_ps(bias[6]);
-    let mut a7 = _mm256_set1_ps(bias[7]);
-
-    let mut sp = if c_in > 0 {
-        input.as_ptr().add(offset)
-    } else {
-        input.as_ptr()
-    };
-    let mut wp = w_packed.as_ptr();
-    let ic_pair_end = c_in & !1;
-    let mut ic = 0usize;
-
-    macro_rules! step_ic8x8 {
-        ($s_ptr:expr, $w_ptr:expr) => {{
-            let v = _mm256_loadu_ps($s_ptr);
-            a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr), v));
-            a1 = _mm256_add_ps(a1, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(1)), v));
-            a2 = _mm256_add_ps(a2, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(2)), v));
-            a3 = _mm256_add_ps(a3, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(3)), v));
-            a4 = _mm256_add_ps(a4, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(4)), v));
-            a5 = _mm256_add_ps(a5, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(5)), v));
-            a6 = _mm256_add_ps(a6, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(6)), v));
-            a7 = _mm256_add_ps(a7, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(7)), v));
-        }};
-    }
-
-    while ic < ic_pair_end {
-        step_ic8x8!(sp, wp);
-        let sp1 = sp.add(plane);
-        step_ic8x8!(sp1, wp.add(8));
-        sp = sp1.add(plane);
-        wp = wp.add(16);
-        ic = ic.wrapping_add(2);
-    }
-    if ic < c_in {
-        step_ic8x8!(sp, wp);
-    }
-    if relu {
-        let z = _mm256_setzero_ps();
-        a0 = _mm256_max_ps(a0, z);
-        a1 = _mm256_max_ps(a1, z);
-        a2 = _mm256_max_ps(a2, z);
-        a3 = _mm256_max_ps(a3, z);
-        a4 = _mm256_max_ps(a4, z);
-        a5 = _mm256_max_ps(a5, z);
-        a6 = _mm256_max_ps(a6, z);
-        a7 = _mm256_max_ps(a7, z);
-    }
-    _mm256_storeu_ps(outs[0].as_mut_ptr(), a0);
-    _mm256_storeu_ps(outs[1].as_mut_ptr(), a1);
-    _mm256_storeu_ps(outs[2].as_mut_ptr(), a2);
-    _mm256_storeu_ps(outs[3].as_mut_ptr(), a3);
-    _mm256_storeu_ps(outs[4].as_mut_ptr(), a4);
-    _mm256_storeu_ps(outs[5].as_mut_ptr(), a5);
-    _mm256_storeu_ps(outs[6].as_mut_ptr(), a6);
-    _mm256_storeu_ps(outs[7].as_mut_ptr(), a7);
-}
-
-/// Register-accumulated 8-output-channel x 8-spatial-element 1x1 convolution microkernel.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-fn conv1x1_8oc_8px(
-    input: &[f32],
-    c_in: usize,
-    plane: usize,
-    offset: usize,
-    w_packed: &[f32],
-    bias: [f32; 8],
-    relu: bool,
-    outs: [&mut [f32]; 8],
-) {
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        use core::arch::wasm32::{
-            f32x4_add, f32x4_max, f32x4_mul, f32x4_splat, i32x4_shuffle, v128_load, v128_store,
-        };
-        assert!(
-            offset + 8 <= plane
-                && input.len() >= c_in.saturating_mul(plane)
-                && w_packed.len() >= c_in * 8
-                && outs.iter().all(|o| o.len() >= 8)
-        );
-        let mut a0_l = f32x4_splat(bias[0]);
-        let mut a0_h = a0_l;
-        let mut a1_l = f32x4_splat(bias[1]);
-        let mut a1_h = a1_l;
-        let mut a2_l = f32x4_splat(bias[2]);
-        let mut a2_h = a2_l;
-        let mut a3_l = f32x4_splat(bias[3]);
-        let mut a3_h = a3_l;
-        let mut a4_l = f32x4_splat(bias[4]);
-        let mut a4_h = a4_l;
-        let mut a5_l = f32x4_splat(bias[5]);
-        let mut a5_h = a5_l;
-        let mut a6_l = f32x4_splat(bias[6]);
-        let mut a6_h = a6_l;
-        let mut a7_l = f32x4_splat(bias[7]);
-        let mut a7_h = a7_l;
-
-        let mut sp = unsafe { input.as_ptr().add(offset) };
-        let mut wp = w_packed.as_ptr();
-        let mut ic = 0usize;
-
-        macro_rules! step_ic8x8 {
-            ($s_ptr:expr, $w_ptr:expr) => {{
-                let vl = v128_load($s_ptr.cast());
-                let vh = v128_load($s_ptr.add(4).cast());
-                let ww0 = v128_load($w_ptr.cast());
-                let vw0 = i32x4_shuffle::<0, 0, 0, 0>(ww0, ww0);
-                a0_l = f32x4_add(a0_l, f32x4_mul(vw0, vl));
-                a0_h = f32x4_add(a0_h, f32x4_mul(vw0, vh));
-                let vw1 = i32x4_shuffle::<1, 1, 1, 1>(ww0, ww0);
-                a1_l = f32x4_add(a1_l, f32x4_mul(vw1, vl));
-                a1_h = f32x4_add(a1_h, f32x4_mul(vw1, vh));
-                let vw2 = i32x4_shuffle::<2, 2, 2, 2>(ww0, ww0);
-                a2_l = f32x4_add(a2_l, f32x4_mul(vw2, vl));
-                a2_h = f32x4_add(a2_h, f32x4_mul(vw2, vh));
-                let vw3 = i32x4_shuffle::<3, 3, 3, 3>(ww0, ww0);
-                a3_l = f32x4_add(a3_l, f32x4_mul(vw3, vl));
-                a3_h = f32x4_add(a3_h, f32x4_mul(vw3, vh));
-                let ww1 = v128_load($w_ptr.add(4).cast());
-                let vw4 = i32x4_shuffle::<0, 0, 0, 0>(ww1, ww1);
-                a4_l = f32x4_add(a4_l, f32x4_mul(vw4, vl));
-                a4_h = f32x4_add(a4_h, f32x4_mul(vw4, vh));
-                let vw5 = i32x4_shuffle::<1, 1, 1, 1>(ww1, ww1);
-                a5_l = f32x4_add(a5_l, f32x4_mul(vw5, vl));
-                a5_h = f32x4_add(a5_h, f32x4_mul(vw5, vh));
-                let vw6 = i32x4_shuffle::<2, 2, 2, 2>(ww1, ww1);
-                a6_l = f32x4_add(a6_l, f32x4_mul(vw6, vl));
-                a6_h = f32x4_add(a6_h, f32x4_mul(vw6, vh));
-                let vw7 = i32x4_shuffle::<3, 3, 3, 3>(ww1, ww1);
-                a7_l = f32x4_add(a7_l, f32x4_mul(vw7, vl));
-                a7_h = f32x4_add(a7_h, f32x4_mul(vw7, vh));
-            }};
-        }
-
-        while ic + 2 <= c_in {
-            unsafe {
-                step_ic8x8!(sp, wp);
-                let sp1 = sp.add(plane);
-                step_ic8x8!(sp1, wp.add(8));
-                sp = sp1.add(plane);
-                wp = wp.add(16);
-            }
-            ic = ic.wrapping_add(2);
-        }
-        if ic < c_in {
-            unsafe {
-                step_ic8x8!(sp, wp);
-            }
-        }
-        if relu {
-            let z = f32x4_splat(0.0);
-            a0_l = f32x4_max(a0_l, z);
-            a0_h = f32x4_max(a0_h, z);
-            a1_l = f32x4_max(a1_l, z);
-            a1_h = f32x4_max(a1_h, z);
-            a2_l = f32x4_max(a2_l, z);
-            a2_h = f32x4_max(a2_h, z);
-            a3_l = f32x4_max(a3_l, z);
-            a3_h = f32x4_max(a3_h, z);
-            a4_l = f32x4_max(a4_l, z);
-            a4_h = f32x4_max(a4_h, z);
-            a5_l = f32x4_max(a5_l, z);
-            a5_h = f32x4_max(a5_h, z);
-            a6_l = f32x4_max(a6_l, z);
-            a6_h = f32x4_max(a6_h, z);
-            a7_l = f32x4_max(a7_l, z);
-            a7_h = f32x4_max(a7_h, z);
-        }
-        unsafe {
-            v128_store(outs[0].as_mut_ptr().cast(), a0_l);
-            v128_store(outs[0].as_mut_ptr().add(4).cast(), a0_h);
-            v128_store(outs[1].as_mut_ptr().cast(), a1_l);
-            v128_store(outs[1].as_mut_ptr().add(4).cast(), a1_h);
-            v128_store(outs[2].as_mut_ptr().cast(), a2_l);
-            v128_store(outs[2].as_mut_ptr().add(4).cast(), a2_h);
-            v128_store(outs[3].as_mut_ptr().cast(), a3_l);
-            v128_store(outs[3].as_mut_ptr().add(4).cast(), a3_h);
-            v128_store(outs[4].as_mut_ptr().cast(), a4_l);
-            v128_store(outs[4].as_mut_ptr().add(4).cast(), a4_h);
-            v128_store(outs[5].as_mut_ptr().cast(), a5_l);
-            v128_store(outs[5].as_mut_ptr().add(4).cast(), a5_h);
-            v128_store(outs[6].as_mut_ptr().cast(), a6_l);
-            v128_store(outs[6].as_mut_ptr().add(4).cast(), a6_h);
-            v128_store(outs[7].as_mut_ptr().cast(), a7_l);
-            v128_store(outs[7].as_mut_ptr().add(4).cast(), a7_h);
-        }
-    }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_laneq_f32, vst1q_f32,
-        };
-        assert!(
-            offset + 8 <= plane
-                && input.len() >= c_in.saturating_mul(plane)
-                && w_packed.len() >= c_in * 8
-                && outs.iter().all(|o| o.len() >= 8)
-        );
-        // SAFETY: `target_feature = "neon"` is enabled and all slice bounds were asserted above.
-        unsafe {
-            let mut a0_l = vdupq_n_f32(bias[0]);
-            let mut a0_h = a0_l;
-            let mut a1_l = vdupq_n_f32(bias[1]);
-            let mut a1_h = a1_l;
-            let mut a2_l = vdupq_n_f32(bias[2]);
-            let mut a2_h = a2_l;
-            let mut a3_l = vdupq_n_f32(bias[3]);
-            let mut a3_h = a3_l;
-            let mut a4_l = vdupq_n_f32(bias[4]);
-            let mut a4_h = a4_l;
-            let mut a5_l = vdupq_n_f32(bias[5]);
-            let mut a5_h = a5_l;
-            let mut a6_l = vdupq_n_f32(bias[6]);
-            let mut a6_h = a6_l;
-            let mut a7_l = vdupq_n_f32(bias[7]);
-            let mut a7_h = a7_l;
-
-            let mut sp = if c_in > 0 {
-                input.as_ptr().add(offset)
-            } else {
-                input.as_ptr()
-            };
-            let mut wp = w_packed.as_ptr();
-            let ic_pair_end = c_in & !1;
-            let mut ic = 0usize;
-
-            macro_rules! step_ic8x8_neon {
-                ($s_ptr:expr, $w_ptr:expr) => {{
-                    let vl = vld1q_f32($s_ptr);
-                    let vh = vld1q_f32($s_ptr.add(4));
-                    let ww0 = vld1q_f32($w_ptr);
-                    a0_l = vaddq_f32(a0_l, vmulq_laneq_f32::<0>(vl, ww0));
-                    a0_h = vaddq_f32(a0_h, vmulq_laneq_f32::<0>(vh, ww0));
-                    a1_l = vaddq_f32(a1_l, vmulq_laneq_f32::<1>(vl, ww0));
-                    a1_h = vaddq_f32(a1_h, vmulq_laneq_f32::<1>(vh, ww0));
-                    a2_l = vaddq_f32(a2_l, vmulq_laneq_f32::<2>(vl, ww0));
-                    a2_h = vaddq_f32(a2_h, vmulq_laneq_f32::<2>(vh, ww0));
-                    a3_l = vaddq_f32(a3_l, vmulq_laneq_f32::<3>(vl, ww0));
-                    a3_h = vaddq_f32(a3_h, vmulq_laneq_f32::<3>(vh, ww0));
-                    let ww1 = vld1q_f32($w_ptr.add(4));
-                    a4_l = vaddq_f32(a4_l, vmulq_laneq_f32::<0>(vl, ww1));
-                    a4_h = vaddq_f32(a4_h, vmulq_laneq_f32::<0>(vh, ww1));
-                    a5_l = vaddq_f32(a5_l, vmulq_laneq_f32::<1>(vl, ww1));
-                    a5_h = vaddq_f32(a5_h, vmulq_laneq_f32::<1>(vh, ww1));
-                    a6_l = vaddq_f32(a6_l, vmulq_laneq_f32::<2>(vl, ww1));
-                    a6_h = vaddq_f32(a6_h, vmulq_laneq_f32::<2>(vh, ww1));
-                    a7_l = vaddq_f32(a7_l, vmulq_laneq_f32::<3>(vl, ww1));
-                    a7_h = vaddq_f32(a7_h, vmulq_laneq_f32::<3>(vh, ww1));
-                }};
-            }
-
-            while ic < ic_pair_end {
-                step_ic8x8_neon!(sp, wp);
-                let sp1 = sp.add(plane);
-                step_ic8x8_neon!(sp1, wp.add(8));
-                sp = sp1.add(plane);
-                wp = wp.add(16);
-                ic = ic.wrapping_add(2);
-            }
-            if ic < c_in {
-                step_ic8x8_neon!(sp, wp);
-            }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                a0_l = vmaxq_f32(a0_l, z);
-                a0_h = vmaxq_f32(a0_h, z);
-                a1_l = vmaxq_f32(a1_l, z);
-                a1_h = vmaxq_f32(a1_h, z);
-                a2_l = vmaxq_f32(a2_l, z);
-                a2_h = vmaxq_f32(a2_h, z);
-                a3_l = vmaxq_f32(a3_l, z);
-                a3_h = vmaxq_f32(a3_h, z);
-                a4_l = vmaxq_f32(a4_l, z);
-                a4_h = vmaxq_f32(a4_h, z);
-                a5_l = vmaxq_f32(a5_l, z);
-                a5_h = vmaxq_f32(a5_h, z);
-                a6_l = vmaxq_f32(a6_l, z);
-                a6_h = vmaxq_f32(a6_h, z);
-                a7_l = vmaxq_f32(a7_l, z);
-                a7_h = vmaxq_f32(a7_h, z);
-            }
-            vst1q_f32(outs[0].as_mut_ptr(), a0_l);
-            vst1q_f32(outs[0].as_mut_ptr().add(4), a0_h);
-            vst1q_f32(outs[1].as_mut_ptr(), a1_l);
-            vst1q_f32(outs[1].as_mut_ptr().add(4), a1_h);
-            vst1q_f32(outs[2].as_mut_ptr(), a2_l);
-            vst1q_f32(outs[2].as_mut_ptr().add(4), a2_h);
-            vst1q_f32(outs[3].as_mut_ptr(), a3_l);
-            vst1q_f32(outs[3].as_mut_ptr().add(4), a3_h);
-            vst1q_f32(outs[4].as_mut_ptr(), a4_l);
-            vst1q_f32(outs[4].as_mut_ptr().add(4), a4_h);
-            vst1q_f32(outs[5].as_mut_ptr(), a5_l);
-            vst1q_f32(outs[5].as_mut_ptr().add(4), a5_h);
-            vst1q_f32(outs[6].as_mut_ptr(), a6_l);
-            vst1q_f32(outs[6].as_mut_ptr().add(4), a6_h);
-            vst1q_f32(outs[7].as_mut_ptr(), a7_l);
-            vst1q_f32(outs[7].as_mut_ptr().add(4), a7_h);
-        }
-    }
-    #[cfg(not(any(
-        all(target_arch = "wasm32", target_feature = "simd128"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    )))]
-    {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
-            unsafe {
-                conv1x1_8oc_8px_avx2(input, c_in, plane, offset, w_packed, bias, relu, outs);
-            }
-            return;
-        }
-        let mut a = [[0.0f32; 8]; 8];
-        for r in 0..8 {
-            a[r].fill(bias[r]);
-        }
-        for (ic, w8) in w_packed[..c_in * 8].chunks_exact(8).enumerate() {
-            let src = &input[ic * plane + offset..ic * plane + offset + 8];
-            for r in 0..8 {
-                let vr = w8[r];
-                for j in 0..8 {
-                    a[r][j] += vr * src[j];
-                }
-            }
-        }
-        if relu {
-            for row in &mut a {
-                for v in row {
-                    if *v <= 0.0 {
-                        *v = 0.0;
-                    }
-                }
-            }
-        }
-        for r in 0..8 {
-            outs[r][..8].copy_from_slice(&a[r]);
-        }
-    }
-}
-
 pub fn conv2d_1x1(input: &[f32], h: usize, w: usize, p: &ConvParams, relu: bool) -> Vec<f32> {
-    let plane = h * w;
-    if plane == 0 || p.c_out == 0 {
-        return Vec::new();
-    }
-    let mut out = vec![0.0f32; p.c_out * plane];
-    let blocks8 = p.c_out / 8;
-    let (head8, tail) = out.split_at_mut(blocks8 * 8 * plane);
-    head8
-        .par_chunks_mut(8 * plane)
-        .enumerate()
-        .for_each(|(block_idx, block)| {
-            let oc_base = block_idx * 8;
-            let (o0_all, rest) = block.split_at_mut(plane);
-            let (o1_all, rest) = rest.split_at_mut(plane);
-            let (o2_all, rest) = rest.split_at_mut(plane);
-            let (o3_all, rest) = rest.split_at_mut(plane);
-            let (o4_all, rest) = rest.split_at_mut(plane);
-            let (o5_all, rest) = rest.split_at_mut(plane);
-            let (o6_all, o7_all) = rest.split_at_mut(plane);
-            let wp = &p.w_packed_8[block_idx * p.c_in * 8..(block_idx + 1) * p.c_in * 8];
-            let bias = [
-                p.b[oc_base],
-                p.b[oc_base + 1],
-                p.b[oc_base + 2],
-                p.b[oc_base + 3],
-                p.b[oc_base + 4],
-                p.b[oc_base + 5],
-                p.b[oc_base + 6],
-                p.b[oc_base + 7],
-            ];
-            let mut offset = 0usize;
-            while offset + 8 <= plane {
-                conv1x1_8oc_8px(
-                    input,
-                    p.c_in,
-                    plane,
-                    offset,
-                    wp,
-                    bias,
-                    relu,
-                    [
-                        &mut o0_all[offset..offset + 8],
-                        &mut o1_all[offset..offset + 8],
-                        &mut o2_all[offset..offset + 8],
-                        &mut o3_all[offset..offset + 8],
-                        &mut o4_all[offset..offset + 8],
-                        &mut o5_all[offset..offset + 8],
-                        &mut o6_all[offset..offset + 8],
-                        &mut o7_all[offset..offset + 8],
-                    ],
-                );
-                offset += 8;
-            }
-            if offset < plane {
-                let o0 = &mut o0_all[offset..plane];
-                let o1 = &mut o1_all[offset..plane];
-                let o2 = &mut o2_all[offset..plane];
-                let o3 = &mut o3_all[offset..plane];
-                let o4 = &mut o4_all[offset..plane];
-                let o5 = &mut o5_all[offset..plane];
-                let o6 = &mut o6_all[offset..plane];
-                let o7 = &mut o7_all[offset..plane];
-                o0.fill(bias[0]);
-                o1.fill(bias[1]);
-                o2.fill(bias[2]);
-                o3.fill(bias[3]);
-                o4.fill(bias[4]);
-                o5.fill(bias[5]);
-                o6.fill(bias[6]);
-                o7.fill(bias[7]);
-                for (ic, w8) in wp.chunks_exact(8).enumerate() {
-                    let src = &input[ic * plane + offset..ic * plane + plane];
-                    add_1x1_4oc(o0, o1, o2, o3, src, [w8[0], w8[1], w8[2], w8[3]]);
-                    add_1x1_4oc(o4, o5, o6, o7, src, [w8[4], w8[5], w8[6], w8[7]]);
-                }
-                if relu {
-                    relu_slice(o0);
-                    relu_slice(o1);
-                    relu_slice(o2);
-                    relu_slice(o3);
-                    relu_slice(o4);
-                    relu_slice(o5);
-                    relu_slice(o6);
-                    relu_slice(o7);
-                }
-            }
-        });
-    let tail_oc_start = blocks8 * 8;
-    tail.par_chunks_mut(4 * plane)
-        .enumerate()
-        .for_each(|(sub_idx, block)| {
-            let oc_base = tail_oc_start + sub_idx * 4;
-            let count = (p.c_out - oc_base).min(4);
-            if count == 4 {
-                let b4 = oc_base / 4;
-                let (o0_all, rest) = block.split_at_mut(plane);
-                let (o1_all, rest) = rest.split_at_mut(plane);
-                let (o2_all, o3_all) = rest.split_at_mut(plane);
-                let wp = &p.w_packed_4[b4 * p.c_in * 4..(b4 + 1) * p.c_in * 4];
-                let bias = [
-                    p.b[oc_base],
-                    p.b[oc_base + 1],
-                    p.b[oc_base + 2],
-                    p.b[oc_base + 3],
-                ];
-                let mut offset = 0usize;
-                while offset + 16 <= plane {
-                    conv1x1_4oc_16px(
-                        input,
-                        p.c_in,
-                        plane,
-                        offset,
-                        wp,
-                        bias,
-                        relu,
-                        &mut o0_all[offset..offset + 16],
-                        &mut o1_all[offset..offset + 16],
-                        &mut o2_all[offset..offset + 16],
-                        &mut o3_all[offset..offset + 16],
-                    );
-                    offset += 16;
-                }
-                while offset + 8 <= plane {
-                    conv1x1_4oc_8px(
-                        input,
-                        p.c_in,
-                        plane,
-                        offset,
-                        wp,
-                        bias,
-                        relu,
-                        &mut o0_all[offset..offset + 8],
-                        &mut o1_all[offset..offset + 8],
-                        &mut o2_all[offset..offset + 8],
-                        &mut o3_all[offset..offset + 8],
-                    );
-                    offset += 8;
-                }
-                if offset < plane {
-                    let o0 = &mut o0_all[offset..plane];
-                    let o1 = &mut o1_all[offset..plane];
-                    let o2 = &mut o2_all[offset..plane];
-                    let o3 = &mut o3_all[offset..plane];
-                    o0.fill(bias[0]);
-                    o1.fill(bias[1]);
-                    o2.fill(bias[2]);
-                    o3.fill(bias[3]);
-                    for (ic, w4) in wp.chunks_exact(4).enumerate() {
-                        let src = &input[ic * plane + offset..ic * plane + plane];
-                        add_1x1_4oc(o0, o1, o2, o3, src, [w4[0], w4[1], w4[2], w4[3]]);
-                    }
-                    if relu {
-                        relu_slice(o0);
-                        relu_slice(o1);
-                        relu_slice(o2);
-                        relu_slice(o3);
-                    }
-                }
-            } else {
-                for k in 0..count {
-                    let oc = oc_base + k;
-                    let o_slice = &mut block[k * plane..(k + 1) * plane];
-                    o_slice.fill(p.b[oc]);
-                    let w_row = &p.w[oc * p.c_in..(oc + 1) * p.c_in];
-                    for (ic, &weight) in w_row.iter().enumerate() {
-                        let in_c = &input[ic * plane..(ic + 1) * plane];
-                        for (dst, &src) in o_slice.iter_mut().zip(in_c.iter()) {
-                            *dst += weight * src;
-                        }
-                    }
-                    if relu {
-                        relu_slice(o_slice);
-                    }
-                }
-            }
-        });
-    out
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-/// # Safety
-/// Caller must verify AVX2 support at runtime.
-unsafe fn ds_residual_relu_avx2(pw: &mut [f32], input: &[f32]) {
-    use core::arch::x86_64::{
-        _mm256_add_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_setzero_ps, _mm256_storeu_ps,
-    };
-    let n = pw.len().min(input.len());
-    let vec_end = n & !7;
-    let zero = _mm256_setzero_ps();
-    let dp = pw.as_mut_ptr();
-    let sp = input.as_ptr();
-    let mut i = 0usize;
-    while i < vec_end {
-        let d = _mm256_loadu_ps(dp.add(i));
-        let s = _mm256_loadu_ps(sp.add(i));
-        _mm256_storeu_ps(dp.add(i), _mm256_max_ps(_mm256_add_ps(d, s), zero));
-        i = i.wrapping_add(8);
-    }
-    while i < n {
-        let v = *dp.add(i) + *sp.add(i);
-        *dp.add(i) = if v > 0.0 { v } else { 0.0 };
-        i = i.wrapping_add(1);
-    }
+    conv_fast::conv2d_1x1_strip(input, h, w, p, relu, None)
 }
 
 pub fn ds_block(input: &[f32], h: usize, w: usize, blk: &DsBlockParams) -> Vec<f32> {
     let dw = dw_conv2d_3x3_s1_relu(input, h, w, &blk.dw);
     if !blk.use_res {
-        return conv2d_1x1(&dw, h, w, &blk.pw, true);
+        return conv_fast::conv2d_1x1_strip(&dw, h, w, &blk.pw, true, None);
     }
-    let mut pw = conv2d_1x1(&dw, h, w, &blk.pw, false);
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        use core::arch::wasm32::{f32x4_add, f32x4_max, f32x4_splat, v128_load, v128_store};
-        let n = pw.len().min(input.len());
-        let zero = f32x4_splat(0.0);
-        let dp = pw.as_mut_ptr();
-        let sp = input.as_ptr();
-        let mut i = 0usize;
-        while i + 4 <= n {
-            unsafe {
-                let d = v128_load(dp.add(i) as *const _);
-                let s = v128_load(sp.add(i) as *const _);
-                v128_store(dp.add(i) as *mut _, f32x4_max(f32x4_add(d, s), zero));
-            }
-            i += 4;
-        }
-        while i < n {
-            let v = pw[i] + input[i];
-            pw[i] = if v > 0.0 { v } else { 0.0 };
-            i += 1;
-        }
-    }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vst1q_f32};
-        let n = pw.len().min(input.len());
-        let vec_end = n & !3;
-        let dp = pw.as_mut_ptr();
-        let sp = input.as_ptr();
-        let mut i = 0usize;
-        // SAFETY: `target_feature = "neon"` is enabled and `i + 4 <= vec_end <= n`.
-        unsafe {
-            let zero = vdupq_n_f32(0.0);
-            while i < vec_end {
-                let d = vld1q_f32(dp.add(i));
-                let s = vld1q_f32(sp.add(i));
-                vst1q_f32(dp.add(i), vmaxq_f32(vaddq_f32(d, s), zero));
-                i = i.wrapping_add(4);
-            }
-        }
-        while i < n {
-            let v = pw[i] + input[i];
-            pw[i] = if v > 0.0 { v } else { 0.0 };
-            i = i.wrapping_add(1);
-        }
-    }
-    #[cfg(not(any(
-        all(target_arch = "wasm32", target_feature = "simd128"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    )))]
-    {
-        #[cfg(target_arch = "x86_64")]
-        let handled = if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
-            unsafe {
-                ds_residual_relu_avx2(&mut pw, input);
-            }
-            true
-        } else {
-            false
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let handled = false;
-        if !handled {
-            for (dst, &src) in pw.iter_mut().zip(input.iter()) {
-                let v = *dst + src;
-                *dst = if v > 0.0 { v } else { 0.0 };
-            }
-        }
-    }
-    pw
+    conv_fast::conv2d_1x1_strip(&dw, h, w, &blk.pw, true, Some(input))
 }
 
 pub fn ds_seq(input: &[f32], h: usize, w: usize, blocks: &[DsBlockParams; 2]) -> Vec<f32> {
@@ -5047,9 +3136,8 @@ pub fn maxpool2d_2x2(input: &[f32], c: usize, h: usize, w: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; c * out_plane];
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = std::arch::is_x86_feature_detected!("avx2");
-    for ch in 0..c {
+    let run_ch = |(ch, dst): (usize, &mut [f32])| {
         let src = &input[ch * in_plane..(ch + 1) * in_plane];
-        let dst = &mut out[ch * out_plane..(ch + 1) * out_plane];
         for oy in 0..oh {
             let r0 = &src[(oy * 2) * w..(oy * 2 + 1) * w];
             let r1 = &src[(oy * 2 + 1) * w..(oy * 2 + 2) * w];
@@ -5112,6 +3200,11 @@ pub fn maxpool2d_2x2(input: &[f32], c: usize, h: usize, w: usize) -> Vec<f32> {
                 ox += 1;
             }
         }
+    };
+    if c * in_plane >= 65_536 && out_plane > 0 {
+        out.par_chunks_mut(out_plane).enumerate().for_each(run_ch);
+    } else if out_plane > 0 {
+        out.chunks_mut(out_plane).enumerate().for_each(run_ch);
     }
     out
 }
@@ -5303,9 +3396,76 @@ pub fn upsample_bilinear_2x_into(input: &[f32], c: usize, h: usize, w: usize, ou
         let bot_last = r1[w - 1] * 1.0 + r1[w - 1] * 0.0;
         o_row[ow - 1] = top_last * wy0 + bot_last * wy1;
     };
-    for ch in 0..c {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    let upsample_pair = |o_hi: &mut [f32], o_lo: &mut [f32], r0: &[f32], r1: &[f32]| {
+        let x1_0 = 1usize.min(w - 1);
+        let top0 = r0[0] * 1.0 + r0[x1_0] * 0.0;
+        let bot0 = r1[0] * 1.0 + r1[x1_0] * 0.0;
+        o_hi[0] = top0 * 0.75 + bot0 * 0.25;
+        o_lo[0] = top0 * 0.25 + bot0 * 0.75;
+        let mut x = 0usize;
+        let last_pair = w - 1;
+        {
+            use core::arch::aarch64::{
+                float32x4x2_t, vaddq_f32, vdupq_n_f32, vld1q_f32, vmulq_f32, vst2q_f32,
+            };
+            let r0p = r0.as_ptr();
+            let r1p = r1.as_ptr();
+            let ohp = o_hi.as_mut_ptr();
+            let olp = o_lo.as_mut_ptr();
+            let vec_end = last_pair & !3;
+            // SAFETY: `x + 4 <= last_pair = w - 1` keeps all loads in `r0`/`r1` and stores in `o_hi`/`o_lo`.
+            unsafe {
+                let v75 = vdupq_n_f32(0.75);
+                let v25 = vdupq_n_f32(0.25);
+                while x < vec_end {
+                    let xp1 = x.wrapping_add(1);
+                    let a0 = vld1q_f32(r0p.add(x));
+                    let b0 = vld1q_f32(r0p.add(xp1));
+                    let a1 = vld1q_f32(r1p.add(x));
+                    let b1 = vld1q_f32(r1p.add(xp1));
+                    let top_odd = vaddq_f32(vmulq_f32(a0, v75), vmulq_f32(b0, v25));
+                    let bot_odd = vaddq_f32(vmulq_f32(a1, v75), vmulq_f32(b1, v25));
+                    let top_evn = vaddq_f32(vmulq_f32(a0, v25), vmulq_f32(b0, v75));
+                    let bot_evn = vaddq_f32(vmulq_f32(a1, v25), vmulq_f32(b1, v75));
+                    let odd_hi = vaddq_f32(vmulq_f32(top_odd, v75), vmulq_f32(bot_odd, v25));
+                    let evn_hi = vaddq_f32(vmulq_f32(top_evn, v75), vmulq_f32(bot_evn, v25));
+                    let odd_lo = vaddq_f32(vmulq_f32(top_odd, v25), vmulq_f32(bot_odd, v75));
+                    let evn_lo = vaddq_f32(vmulq_f32(top_evn, v25), vmulq_f32(bot_evn, v75));
+                    let dst_off = x.wrapping_mul(2).wrapping_add(1);
+                    vst2q_f32(ohp.add(dst_off), float32x4x2_t(odd_hi, evn_hi));
+                    vst2q_f32(olp.add(dst_off), float32x4x2_t(odd_lo, evn_lo));
+                    x = x.wrapping_add(4);
+                }
+            }
+        }
+        while x < last_pair {
+            let a0 = r0[x];
+            let b0 = r0[x + 1];
+            let a1 = r1[x];
+            let b1 = r1[x + 1];
+            let top_odd = a0 * 0.75 + b0 * 0.25;
+            let bot_odd = a1 * 0.75 + b1 * 0.25;
+            let top_evn = a0 * 0.25 + b0 * 0.75;
+            let bot_evn = a1 * 0.25 + b1 * 0.75;
+            o_hi[x * 2 + 1] = top_odd * 0.75 + bot_odd * 0.25;
+            o_hi[x * 2 + 2] = top_evn * 0.75 + bot_evn * 0.25;
+            o_lo[x * 2 + 1] = top_odd * 0.25 + bot_odd * 0.75;
+            o_lo[x * 2 + 2] = top_evn * 0.25 + bot_evn * 0.75;
+            x += 1;
+        }
+        let top_last = r0[w - 1] * 1.0 + r0[w - 1] * 0.0;
+        let bot_last = r1[w - 1] * 1.0 + r1[w - 1] * 0.0;
+        o_hi[ow - 1] = top_last * 0.75 + bot_last * 0.25;
+        o_lo[ow - 1] = top_last * 0.25 + bot_last * 0.75;
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    let upsample_pair = |o_hi: &mut [f32], o_lo: &mut [f32], r0: &[f32], r1: &[f32]| {
+        upsample_row(o_hi, r0, r1, 0.75, 0.25);
+        upsample_row(o_lo, r0, r1, 0.25, 0.75);
+    };
+    let run_ch = |(ch, dst): (usize, &mut [f32])| {
         let src = &input[ch * in_plane..(ch + 1) * in_plane];
-        let dst = &mut out[ch * out_plane..(ch + 1) * out_plane];
         let y1_0 = 1usize.min(h - 1);
         upsample_row(
             &mut dst[0..ow],
@@ -5317,23 +3477,22 @@ pub fn upsample_bilinear_2x_into(input: &[f32], c: usize, h: usize, w: usize, ou
         for y in 0..h - 1 {
             let r0 = &src[y * w..(y + 1) * w];
             let r1 = &src[(y + 1) * w..(y + 2) * w];
-            upsample_row(
-                &mut dst[(y * 2 + 1) * ow..(y * 2 + 2) * ow],
-                r0,
-                r1,
-                0.75,
-                0.25,
-            );
-            upsample_row(
-                &mut dst[(y * 2 + 2) * ow..(y * 2 + 3) * ow],
-                r0,
-                r1,
-                0.25,
-                0.75,
-            );
+            let (o_hi, o_lo) = dst[(y * 2 + 1) * ow..(y * 2 + 3) * ow].split_at_mut(ow);
+            upsample_pair(o_hi, o_lo, r0, r1);
         }
         let r_last = &src[(h - 1) * w..h * w];
         upsample_row(&mut dst[(oh - 1) * ow..oh * ow], r_last, r_last, 1.0, 0.0);
+    };
+    if c * out_plane >= 32_768 {
+        out[..c * out_plane]
+            .par_chunks_mut(out_plane)
+            .enumerate()
+            .for_each(run_ch);
+    } else {
+        out[..c * out_plane]
+            .chunks_mut(out_plane)
+            .enumerate()
+            .for_each(run_ch);
     }
 }
 
@@ -5355,6 +3514,23 @@ pub fn dec_stage(
     let up_h = low_h * 2;
     let up_w = low_w * 2;
     let up_len = stage.up.c_out * up_h * up_w;
+    if up_w >= 8 && up_h > 0 && stage.conv.c_out > 0 {
+        let mut up = vec![0.0f32; up_len];
+        upsample_bilinear_2x_into(&proj, stage.up.c_out, low_h, low_w, &mut up);
+        drop(proj);
+        let fused = conv_fast::conv2d_3x3_s1_relu_strip(
+            conv_fast::InputSource::Pair {
+                a: &up,
+                c_a: stage.up.c_out,
+                b: skip,
+            },
+            up_h,
+            up_w,
+            &stage.conv,
+        );
+        drop(up);
+        return ds_block(&fused, up_h, up_w, &stage.ds);
+    }
     let mut cat = vec![0.0f32; up_len + skip.len()];
     upsample_bilinear_2x_into(&proj, stage.up.c_out, low_h, low_w, &mut cat[..up_len]);
     drop(proj);
