@@ -612,7 +612,7 @@ fn store_error(error: StoreError) -> Error {
         ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
-            "The copy cannot be saved there. Choose another folder; your edits are still open.",
+            "The file cannot be saved there. Choose another folder; your edits are still open.",
         ),
         StoreError::Publication(failure) => match failure.external_write_committed {
             Some(false) => Error::new(
@@ -625,7 +625,7 @@ fn store_error(error: StoreError) -> Error {
             _ => Error::new(
                 "publication",
                 format!(
-                    "The copy may not be complete. Your edits are still open. {}",
+                    "The save may not have completed. Your edits are still open. {}",
                     failure.cause
                 ),
             ),
