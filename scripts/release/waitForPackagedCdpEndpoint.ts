@@ -8,11 +8,12 @@ interface IPackagedRendererBrowser {
     pages(): Promise<Page[]>;
 }
 
-export async function waitForPackagedCdpEndpoint(port: number, timeoutMs: number, applicationName: string) {
+export async function waitForPackagedCdpEndpoint(port: number, timeoutMs: number, applicationName: string, signal?: AbortSignal) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+        signal?.throwIfAborted();
         try {
-            const response = await fetch(`http://127.0.0.1:${port}/json/version`);
+            const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: signal ?? null });
             if (response.ok) {
                 const payload: unknown = await response.json();
                 if (isRecord(payload) && typeof payload.webSocketDebuggerUrl === 'string' && payload.webSocketDebuggerUrl.length > 0) {
@@ -22,7 +23,7 @@ export async function waitForPackagedCdpEndpoint(port: number, timeoutMs: number
         } catch {
             // The packaged application is still starting.
         }
-        await delay(250);
+        await delay(250, undefined, { signal });
     }
     throw new Error(`${applicationName} did not expose CDP on port ${port}`);
 }

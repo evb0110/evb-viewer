@@ -11,6 +11,7 @@
 //! text readiness separately, plus the ledger after a close. `--script STEPS` drives the viewer without
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
+pub(crate) mod agent;
 mod controls;
 mod editor;
 mod find;

@@ -11,8 +11,8 @@ use tiff::{
 };
 
 use evb_image_codecs::{
-    ccitt::{decode_g3_rows, decode_g4_rows, decode_modified_huffman_rows},
-    composite_channel_over_white, CM_PER_INCH,
+    ccitt::{decode_g3_rows, decode_g4_rows_slice, decode_modified_huffman_rows},
+    composite_channel_over_white, composite_rgba_in_place_over_white, CM_PER_INCH,
 };
 
 use crate::{
@@ -733,15 +733,45 @@ fn read_tiff_associated_alpha<R: Read + Seek>(decoder: &mut Decoder<R>) -> Resul
         .is_some_and(|samples| samples.first() == Some(&1)))
 }
 
-#[inline]
-fn composite_alpha_sample(sample: u8, alpha: u8, associated_alpha: bool) -> u8 {
-    if alpha == 255 {
-        sample
-    } else if associated_alpha {
-        sample.saturating_add(255 - alpha)
-    } else {
-        composite_channel_over_white(sample, alpha)
-    }
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn neon_composite_unassoc_u8x16(
+    v: std::arch::aarch64::uint8x16_t,
+    a: std::arch::aarch64::uint8x16_t,
+    inv_a: std::arch::aarch64::uint8x16_t,
+    c255_8: std::arch::aarch64::uint8x8_t,
+    c127_16: std::arch::aarch64::uint16x8_t,
+    c1_16: std::arch::aarch64::uint16x8_t,
+) -> std::arch::aarch64::uint8x16_t {
+    use std::arch::aarch64::{
+        vaddq_u16, vcombine_u8, vget_high_u8, vget_low_u8, vmlal_u8, vmull_u8, vshrn_n_u16,
+        vshrq_n_u16,
+    };
+    let num_lo = vaddq_u16(
+        vmlal_u8(
+            vmull_u8(vget_low_u8(v), vget_low_u8(a)),
+            vget_low_u8(inv_a),
+            c255_8,
+        ),
+        c127_16,
+    );
+    let lo = vshrn_n_u16::<8>(vaddq_u16(
+        vaddq_u16(num_lo, c1_16),
+        vshrq_n_u16::<8>(num_lo),
+    ));
+    let num_hi = vaddq_u16(
+        vmlal_u8(
+            vmull_u8(vget_high_u8(v), vget_high_u8(a)),
+            vget_high_u8(inv_a),
+            c255_8,
+        ),
+        c127_16,
+    );
+    let hi = vshrn_n_u16::<8>(vaddq_u16(
+        vaddq_u16(num_hi, c1_16),
+        vshrq_n_u16::<8>(num_hi),
+    ));
+    vcombine_u8(lo, hi)
 }
 
 fn composite_gray_alpha_onto_white_in_place(
@@ -749,9 +779,53 @@ fn composite_gray_alpha_onto_white_in_place(
     associated_alpha: bool,
 ) -> Vec<u8> {
     let pixel_count = pixels.len() / 2;
-    for index in 0..pixel_count {
-        let src = index * 2;
-        pixels[index] = composite_alpha_sample(pixels[src], pixels[src + 1], associated_alpha);
+    let mut i = 0usize;
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vdup_n_u8, vdupq_n_u16, vld2q_u8, vmvnq_u8, vqaddq_u8, vst1q_u8};
+        let ptr = pixels.as_mut_ptr();
+        // SAFETY: NEON is baseline on aarch64; `i * 2 + 32 <= pixels.len()`
+        // and `i <= i * 2` with all 32 source bytes loaded before storing 16.
+        unsafe {
+            if associated_alpha {
+                while i + 16 <= pixel_count {
+                    let px = vld2q_u8(ptr.add(i * 2));
+                    let out = vqaddq_u8(px.0, vmvnq_u8(px.1));
+                    vst1q_u8(ptr.add(i), out);
+                    i += 16;
+                }
+            } else {
+                let c255_8 = vdup_n_u8(255);
+                let c127_16 = vdupq_n_u16(127);
+                let c1_16 = vdupq_n_u16(1);
+                while i + 16 <= pixel_count {
+                    let px = vld2q_u8(ptr.add(i * 2));
+                    let inv_a = vmvnq_u8(px.1);
+                    let out =
+                        neon_composite_unassoc_u8x16(px.0, px.1, inv_a, c255_8, c127_16, c1_16);
+                    vst1q_u8(ptr.add(i), out);
+                    i += 16;
+                }
+            }
+        }
+    }
+    if associated_alpha {
+        while i < pixel_count {
+            let src = i * 2;
+            pixels[i] = pixels[src].saturating_add(255 - pixels[src + 1]);
+            i += 1;
+        }
+    } else {
+        while i < pixel_count {
+            let src = i * 2;
+            let a = pixels[src + 1];
+            pixels[i] = if a == 255 {
+                pixels[src]
+            } else {
+                composite_channel_over_white(pixels[src], a)
+            };
+            i += 1;
+        }
     }
     pixels.truncate(pixel_count);
     pixels
@@ -759,13 +833,39 @@ fn composite_gray_alpha_onto_white_in_place(
 
 fn composite_rgba_onto_white_in_place(mut pixels: Vec<u8>, associated_alpha: bool) -> Vec<u8> {
     let pixel_count = pixels.len() / 4;
-    for index in 0..pixel_count {
-        let src = index * 4;
-        let dst = index * 3;
-        let alpha = pixels[src + 3];
-        pixels[dst] = composite_alpha_sample(pixels[src], alpha, associated_alpha);
-        pixels[dst + 1] = composite_alpha_sample(pixels[src + 1], alpha, associated_alpha);
-        pixels[dst + 2] = composite_alpha_sample(pixels[src + 2], alpha, associated_alpha);
+    if !associated_alpha {
+        composite_rgba_in_place_over_white(&mut pixels, pixel_count);
+    } else {
+        let mut i = 0usize;
+        #[cfg(target_arch = "aarch64")]
+        {
+            use std::arch::aarch64::{uint8x16x3_t, vld4q_u8, vmvnq_u8, vqaddq_u8, vst3q_u8};
+            let ptr = pixels.as_mut_ptr();
+            // SAFETY: NEON is baseline on aarch64; `i * 4 + 64 <= pixels.len()`
+            // and `i * 3 <= i * 4`, with all 64 source bytes loaded before storing 48.
+            unsafe {
+                while i + 16 <= pixel_count {
+                    let px = vld4q_u8(ptr.add(i * 4));
+                    let inv_a = vmvnq_u8(px.3);
+                    let out = uint8x16x3_t(
+                        vqaddq_u8(px.0, inv_a),
+                        vqaddq_u8(px.1, inv_a),
+                        vqaddq_u8(px.2, inv_a),
+                    );
+                    vst3q_u8(ptr.add(i * 3), out);
+                    i += 16;
+                }
+            }
+        }
+        while i < pixel_count {
+            let src = i * 4;
+            let dst = i * 3;
+            let inv_a = 255 - pixels[src + 3];
+            pixels[dst] = pixels[src].saturating_add(inv_a);
+            pixels[dst + 1] = pixels[src + 1].saturating_add(inv_a);
+            pixels[dst + 2] = pixels[src + 2].saturating_add(inv_a);
+            i += 1;
+        }
     }
     pixels.truncate(pixel_count * 3);
     pixels
@@ -802,34 +902,160 @@ fn composite_planar_tiff_pixels(
             for y in 0..height {
                 let row_src = y * row_stride;
                 let row_dst = y * width;
-                for x in 0..width {
-                    pixels[row_dst + x] = composite_alpha_sample(
-                        pixels[row_src + x],
-                        pixels[plane_stride + row_src + x],
-                        associated_alpha,
-                    );
+                let (gray_part, alpha_part) = pixels.split_at_mut(plane_stride);
+                let alpha_row = &alpha_part[row_src..row_src + width];
+                if associated_alpha {
+                    for x in 0..width {
+                        gray_part[row_dst + x] =
+                            gray_part[row_src + x].saturating_add(255 - alpha_row[x]);
+                    }
+                } else {
+                    for x in 0..width {
+                        let a = alpha_row[x];
+                        gray_part[row_dst + x] = if a == 255 {
+                            gray_part[row_src + x]
+                        } else {
+                            composite_channel_over_white(gray_part[row_src + x], a)
+                        };
+                    }
                 }
             }
             pixels.truncate(pixel_count);
             Ok(pixels)
         }
-        TiffColorType::RGB(8) | TiffColorType::RGBA(8) => {
-            let has_alpha = color_type == TiffColorType::RGBA(8);
-            let mut rgb = Vec::with_capacity(pixel_count.checked_mul(3).ok_or(DECODED_LEN_ERR)?);
+        TiffColorType::RGB(8) => {
+            let mut rgb = vec![0u8; pixel_count.checked_mul(3).ok_or(DECODED_LEN_ERR)?];
+            let p0 = &pixels[..plane_used];
+            let p1 = &pixels[plane_stride..plane_stride + plane_used];
+            let p2 = &pixels[plane_stride * 2..plane_stride * 2 + plane_used];
             for y in 0..height {
-                let row_src = y * row_stride;
-                for x in 0..width {
-                    let alpha = if has_alpha {
-                        pixels[plane_stride * 3 + row_src + x]
-                    } else {
-                        255
+                let rs = y * row_stride;
+                let r_row = &p0[rs..rs + width];
+                let g_row = &p1[rs..rs + width];
+                let b_row = &p2[rs..rs + width];
+                let dst_row = &mut rgb[y * width * 3..(y + 1) * width * 3];
+                let mut x = 0usize;
+                #[cfg(target_arch = "aarch64")]
+                {
+                    use std::arch::aarch64::{uint8x16x3_t, vld1q_u8, vst3q_u8};
+                    // SAFETY: NEON is baseline on aarch64; `x + 16 <= width`.
+                    unsafe {
+                        while x + 16 <= width {
+                            let out = uint8x16x3_t(
+                                vld1q_u8(r_row.as_ptr().add(x)),
+                                vld1q_u8(g_row.as_ptr().add(x)),
+                                vld1q_u8(b_row.as_ptr().add(x)),
+                            );
+                            vst3q_u8(dst_row.as_mut_ptr().add(x * 3), out);
+                            x += 16;
+                        }
+                    }
+                }
+                while x < width {
+                    let d = x * 3;
+                    dst_row[d] = r_row[x];
+                    dst_row[d + 1] = g_row[x];
+                    dst_row[d + 2] = b_row[x];
+                    x += 1;
+                }
+            }
+            Ok(rgb)
+        }
+        TiffColorType::RGBA(8) => {
+            let mut rgb = vec![0u8; pixel_count.checked_mul(3).ok_or(DECODED_LEN_ERR)?];
+            let p0 = &pixels[..plane_used];
+            let p1 = &pixels[plane_stride..plane_stride + plane_used];
+            let p2 = &pixels[plane_stride * 2..plane_stride * 2 + plane_used];
+            let p3 = &pixels[plane_stride * 3..plane_stride * 3 + plane_used];
+            for y in 0..height {
+                let rs = y * row_stride;
+                let r_row = &p0[rs..rs + width];
+                let g_row = &p1[rs..rs + width];
+                let b_row = &p2[rs..rs + width];
+                let a_row = &p3[rs..rs + width];
+                let dst_row = &mut rgb[y * width * 3..(y + 1) * width * 3];
+                let mut x = 0usize;
+                #[cfg(target_arch = "aarch64")]
+                {
+                    use std::arch::aarch64::{
+                        uint8x16x3_t, vdup_n_u8, vdupq_n_u16, vld1q_u8, vmvnq_u8, vqaddq_u8,
+                        vst3q_u8,
                     };
-                    for plane in 0..3 {
-                        rgb.push(composite_alpha_sample(
-                            pixels[plane_stride * plane + row_src + x],
-                            alpha,
-                            associated_alpha,
-                        ));
+                    // SAFETY: NEON is baseline on aarch64; `x + 16 <= width`.
+                    unsafe {
+                        if associated_alpha {
+                            while x + 16 <= width {
+                                let inv_a = vmvnq_u8(vld1q_u8(a_row.as_ptr().add(x)));
+                                let out = uint8x16x3_t(
+                                    vqaddq_u8(vld1q_u8(r_row.as_ptr().add(x)), inv_a),
+                                    vqaddq_u8(vld1q_u8(g_row.as_ptr().add(x)), inv_a),
+                                    vqaddq_u8(vld1q_u8(b_row.as_ptr().add(x)), inv_a),
+                                );
+                                vst3q_u8(dst_row.as_mut_ptr().add(x * 3), out);
+                                x += 16;
+                            }
+                        } else {
+                            let c255_8 = vdup_n_u8(255);
+                            let c127_16 = vdupq_n_u16(127);
+                            let c1_16 = vdupq_n_u16(1);
+                            while x + 16 <= width {
+                                let a = vld1q_u8(a_row.as_ptr().add(x));
+                                let inv_a = vmvnq_u8(a);
+                                let out = uint8x16x3_t(
+                                    neon_composite_unassoc_u8x16(
+                                        vld1q_u8(r_row.as_ptr().add(x)),
+                                        a,
+                                        inv_a,
+                                        c255_8,
+                                        c127_16,
+                                        c1_16,
+                                    ),
+                                    neon_composite_unassoc_u8x16(
+                                        vld1q_u8(g_row.as_ptr().add(x)),
+                                        a,
+                                        inv_a,
+                                        c255_8,
+                                        c127_16,
+                                        c1_16,
+                                    ),
+                                    neon_composite_unassoc_u8x16(
+                                        vld1q_u8(b_row.as_ptr().add(x)),
+                                        a,
+                                        inv_a,
+                                        c255_8,
+                                        c127_16,
+                                        c1_16,
+                                    ),
+                                );
+                                vst3q_u8(dst_row.as_mut_ptr().add(x * 3), out);
+                                x += 16;
+                            }
+                        }
+                    }
+                }
+                if associated_alpha {
+                    while x < width {
+                        let d = x * 3;
+                        let inv_a = 255 - a_row[x];
+                        dst_row[d] = r_row[x].saturating_add(inv_a);
+                        dst_row[d + 1] = g_row[x].saturating_add(inv_a);
+                        dst_row[d + 2] = b_row[x].saturating_add(inv_a);
+                        x += 1;
+                    }
+                } else {
+                    while x < width {
+                        let d = x * 3;
+                        let a = a_row[x];
+                        if a == 255 {
+                            dst_row[d] = r_row[x];
+                            dst_row[d + 1] = g_row[x];
+                            dst_row[d + 2] = b_row[x];
+                        } else {
+                            dst_row[d] = composite_channel_over_white(r_row[x], a);
+                            dst_row[d + 1] = composite_channel_over_white(g_row[x], a);
+                            dst_row[d + 2] = composite_channel_over_white(b_row[x], a);
+                        }
+                        x += 1;
                     }
                 }
             }
@@ -1026,6 +1252,7 @@ fn swaps_tiff_axes(orientation: u16) -> bool {
 }
 
 /// The source pixel shown at `(x, y)` of a frame displayed with `orientation`.
+#[cfg(test)]
 fn tiff_orientation_source(
     orientation: u16,
     x: usize,
@@ -1042,6 +1269,125 @@ fn tiff_orientation_source(
         7 => (width - 1 - y, height - 1 - x),
         8 => (width - 1 - y, x),
         _ => (x, y),
+    }
+}
+
+fn orient_pixels_const<const C: usize>(
+    pixels: &[u8],
+    oriented: &mut [u8],
+    w: usize,
+    h: usize,
+    orientation: u16,
+) {
+    const TILE: usize = 32;
+    let row_bytes = w * C;
+    match orientation {
+        2 => {
+            for y in 0..h {
+                let src = &pixels[y * row_bytes..(y + 1) * row_bytes];
+                let dst = &mut oriented[y * row_bytes..(y + 1) * row_bytes];
+                if C == 1 {
+                    dst.copy_from_slice(src);
+                    dst.reverse();
+                } else {
+                    for (d, s) in dst.chunks_exact_mut(C).zip(src.chunks_exact(C).rev()) {
+                        d.copy_from_slice(s);
+                    }
+                }
+            }
+        }
+        3 => {
+            for y in 0..h {
+                let src = &pixels[(h - 1 - y) * row_bytes..(h - y) * row_bytes];
+                let dst = &mut oriented[y * row_bytes..(y + 1) * row_bytes];
+                if C == 1 {
+                    dst.copy_from_slice(src);
+                    dst.reverse();
+                } else {
+                    for (d, s) in dst.chunks_exact_mut(C).zip(src.chunks_exact(C).rev()) {
+                        d.copy_from_slice(s);
+                    }
+                }
+            }
+        }
+        4 => {
+            for y in 0..h {
+                let src = &pixels[(h - 1 - y) * row_bytes..(h - y) * row_bytes];
+                let dst = &mut oriented[y * row_bytes..(y + 1) * row_bytes];
+                dst.copy_from_slice(src);
+            }
+        }
+        5 => {
+            // dst(x, y) = src(y, x), dst_w = h, dst_h = w
+            for by in (0..w).step_by(TILE) {
+                let y_end = (by + TILE).min(w);
+                for bx in (0..h).step_by(TILE) {
+                    let x_end = (bx + TILE).min(h);
+                    for y in by..y_end {
+                        let dst_row = y * h;
+                        for x in bx..x_end {
+                            let s = (x * w + y) * C;
+                            let d = (dst_row + x) * C;
+                            oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
+                        }
+                    }
+                }
+            }
+        }
+        6 => {
+            // dst(x, y) = src(y, h - 1 - x), dst_w = h, dst_h = w
+            for by in (0..w).step_by(TILE) {
+                let y_end = (by + TILE).min(w);
+                for bx in (0..h).step_by(TILE) {
+                    let x_end = (bx + TILE).min(h);
+                    for y in by..y_end {
+                        let dst_row = y * h;
+                        for x in bx..x_end {
+                            let s = ((h - 1 - x) * w + y) * C;
+                            let d = (dst_row + x) * C;
+                            oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
+                        }
+                    }
+                }
+            }
+        }
+        7 => {
+            // dst(x, y) = src(w - 1 - y, h - 1 - x), dst_w = h, dst_h = w
+            for by in (0..w).step_by(TILE) {
+                let y_end = (by + TILE).min(w);
+                for bx in (0..h).step_by(TILE) {
+                    let x_end = (bx + TILE).min(h);
+                    for y in by..y_end {
+                        let dst_row = y * h;
+                        let sy = w - 1 - y;
+                        for x in bx..x_end {
+                            let s = ((h - 1 - x) * w + sy) * C;
+                            let d = (dst_row + x) * C;
+                            oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
+                        }
+                    }
+                }
+            }
+        }
+        8 => {
+            // dst(x, y) = src(w - 1 - y, x), dst_w = h, dst_h = w
+            for by in (0..w).step_by(TILE) {
+                let y_end = (by + TILE).min(w);
+                for bx in (0..h).step_by(TILE) {
+                    let x_end = (bx + TILE).min(h);
+                    for y in by..y_end {
+                        let dst_row = y * h;
+                        let sy = w - 1 - y;
+                        for x in bx..x_end {
+                            let s = (x * w + sy) * C;
+                            let d = (dst_row + x) * C;
+                            oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
+                        }
+                    }
+                }
+            }
+        }
+        _ => oriented.copy_from_slice(pixels),
     }
 }
 
@@ -1063,14 +1409,30 @@ fn orient_tiff_pixels(
         .and_then(|value| value.checked_mul(channels))
         .ok_or("TIFF orientation output is too large")?;
     let mut oriented = vec![0; output_len];
-    for y in 0..oriented_height as usize {
-        for x in 0..oriented_width as usize {
-            let (source_x, source_y) =
-                tiff_orientation_source(orientation, x, y, width as usize, height as usize);
-            let source_offset = (source_y * width as usize + source_x) * channels;
-            let target_offset = (y * oriented_width as usize + x) * channels;
-            oriented[target_offset..target_offset + channels]
-                .copy_from_slice(&pixels[source_offset..source_offset + channels]);
+    let w = width as usize;
+    let h = height as usize;
+    match channels {
+        1 => orient_pixels_const::<1>(&pixels, &mut oriented, w, h, orientation),
+        3 => orient_pixels_const::<3>(&pixels, &mut oriented, w, h, orientation),
+        _ => {
+            for y in 0..oriented_height as usize {
+                for x in 0..oriented_width as usize {
+                    let (source_x, source_y) = match orientation {
+                        2 => (w - 1 - x, y),
+                        3 => (w - 1 - x, h - 1 - y),
+                        4 => (x, h - 1 - y),
+                        5 => (y, x),
+                        6 => (y, h - 1 - x),
+                        7 => (w - 1 - y, h - 1 - x),
+                        8 => (w - 1 - y, x),
+                        _ => (x, y),
+                    };
+                    let source_offset = (source_y * w + source_x) * channels;
+                    let target_offset = (y * oriented_width as usize + x) * channels;
+                    oriented[target_offset..target_offset + channels]
+                        .copy_from_slice(&pixels[source_offset..source_offset + channels]);
+                }
+            }
         }
     }
     Ok((oriented_width, oriented_height, oriented))
@@ -1192,29 +1554,150 @@ fn read_tiff_ccitt_rows<R: BufRead + Seek>(
     }
 
     let mut bitmap = vec![0u8; row_stride * height as usize];
+    let mut strip_buf = Vec::new();
     for (strip, rows) in bitmap.chunks_mut(rows_per_strip * row_stride).enumerate() {
         let reader = decoder.inner();
         reader.seek(SeekFrom::Start(offsets[strip]))?;
-        let bytes = reader
+        strip_buf.clear();
+        reader
             .by_ref()
             .take(byte_counts[strip])
-            .bytes()
-            .map(|byte| {
-                byte.map(|byte| {
-                    if reversed_bits {
-                        byte.reverse_bits()
-                    } else {
-                        byte
-                    }
-                })
-            });
+            .read_to_end(&mut strip_buf)?;
+        if reversed_bits {
+            for byte in &mut strip_buf {
+                *byte = byte.reverse_bits();
+            }
+        }
         match compression {
-            2 => decode_modified_huffman_rows(bytes, width, row_stride, rows)?,
-            3 => decode_g3_rows(bytes, width, two_dimensional, row_stride, rows)?,
-            _ => decode_g4_rows(bytes, width, row_stride, rows)?,
+            2 => decode_modified_huffman_rows(
+                strip_buf.iter().copied().map(Ok),
+                width,
+                row_stride,
+                rows,
+            )?,
+            3 => decode_g3_rows(
+                strip_buf.iter().copied().map(Ok),
+                width,
+                two_dimensional,
+                row_stride,
+                rows,
+            )?,
+            _ => decode_g4_rows_slice(&strip_buf, width, row_stride, rows)?,
         }
     }
     Ok(bitmap)
+}
+
+#[inline(always)]
+fn transpose_8x8_bits(mut x: u64) -> u64 {
+    let t = (x ^ (x >> 7)) & 0x00aa_00aa_00aa_00aau64;
+    x ^= t ^ (t << 7);
+    let t = (x ^ (x >> 14)) & 0x0000_cccc_0000_ccccu64;
+    x ^= t ^ (t << 14);
+    let t = (x ^ (x >> 28)) & 0x0000_0000_f0f0_f0f0u64;
+    x ^= t ^ (t << 28);
+    x
+}
+
+#[inline]
+fn flip_bilevel_row_horiz(src: &[u8], dst: &mut [u8], width: usize) {
+    let stride = src.len();
+    debug_assert_eq!(dst.len(), stride);
+    if stride == 0 {
+        return;
+    }
+    let pad = (8 - (width % 8)) % 8;
+    if pad == 0 {
+        for i in 0..stride {
+            dst[i] = src[stride - 1 - i].reverse_bits();
+        }
+    } else {
+        let shift_r = 8 - pad;
+        for i in 0..stride - 1 {
+            let hi = src[stride - 1 - i].reverse_bits();
+            let lo = src[stride - 2 - i].reverse_bits();
+            dst[i] = (hi << pad) | (lo >> shift_r);
+        }
+        dst[stride - 1] = src[0].reverse_bits() << pad;
+    }
+}
+
+fn transpose_bilevel_bitmap(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    flip_dst_y: bool,
+) {
+    // dst has dimensions (src_h x src_w):
+    // flip_dst_y == false => dst(x, y) = src(y, x)           (Orientation 5)
+    // flip_dst_y == true  => dst(x, y) = src(src_w - 1 - y, x) (Orientation 8)
+    let full_bx = src_h / 8;
+    let full_by = src_w / 8;
+    const TILE_BLOCKS: usize = 8; // 64x64 pixel tiles
+
+    for ty in (0..full_by).step_by(TILE_BLOCKS) {
+        let ty_end = (ty + TILE_BLOCKS).min(full_by);
+        for tx in (0..full_bx).step_by(TILE_BLOCKS) {
+            let tx_end = (tx + TILE_BLOCKS).min(full_bx);
+            for by in ty..ty_end {
+                for bx in tx..tx_end {
+                    let base_sy = bx * 8;
+                    let packed = u64::from_be_bytes([
+                        src[base_sy * src_stride + by],
+                        src[(base_sy + 1) * src_stride + by],
+                        src[(base_sy + 2) * src_stride + by],
+                        src[(base_sy + 3) * src_stride + by],
+                        src[(base_sy + 4) * src_stride + by],
+                        src[(base_sy + 5) * src_stride + by],
+                        src[(base_sy + 6) * src_stride + by],
+                        src[(base_sy + 7) * src_stride + by],
+                    ]);
+                    let transposed = transpose_8x8_bits(packed).to_be_bytes();
+                    let base_y = by * 8;
+                    if !flip_dst_y {
+                        for (c, &byte) in transposed.iter().enumerate() {
+                            dst[(base_y + c) * dst_stride + bx] = byte;
+                        }
+                    } else {
+                        for (c, &byte) in transposed.iter().enumerate() {
+                            let dst_y = src_w - 1 - (base_y + c);
+                            dst[dst_y * dst_stride + bx] = byte;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Right edge tail: x in (full_bx * 8)..src_h, all y in 0..src_w.
+    for x in (full_bx * 8)..src_h {
+        let src_row = &src[x * src_stride..(x + 1) * src_stride];
+        let dst_byte = x / 8;
+        let dst_mask = 0x80u8 >> (x % 8);
+        for y in 0..src_w {
+            if src_row[y / 8] & (0x80 >> (y % 8)) != 0 {
+                let dst_y = if flip_dst_y { src_w - 1 - y } else { y };
+                dst[dst_y * dst_stride + dst_byte] |= dst_mask;
+            }
+        }
+    }
+
+    // Bottom edge tail: y in (full_by * 8)..src_w, x in 0..(full_bx * 8).
+    let full_x = full_bx * 8;
+    for y in (full_by * 8)..src_w {
+        let src_byte = y / 8;
+        let src_mask = 0x80u8 >> (y % 8);
+        let dst_y = if flip_dst_y { src_w - 1 - y } else { y };
+        let dst_row = &mut dst[dst_y * dst_stride..(dst_y + 1) * dst_stride];
+        for x in 0..full_x {
+            if src[x * src_stride + src_byte] & src_mask != 0 {
+                dst_row[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
 }
 
 fn orient_tiff_bilevel(image: PbmP4Image, orientation: u16) -> Result<PbmP4Image> {
@@ -1234,15 +1717,66 @@ fn orient_tiff_bilevel(image: PbmP4Image, orientation: u16) -> Result<PbmP4Image
             .checked_mul(oriented_height as usize)
             .ok_or("TIFF orientation output is too large")?
     ];
-    for y in 0..oriented_height as usize {
-        for x in 0..oriented_width as usize {
-            let (source_x, source_y) = tiff_orientation_source(orientation, x, y, width, height);
-            if image.bitmap[source_y * image.row_stride + source_x / 8] & (0x80 >> (source_x % 8))
-                != 0
-            {
-                bitmap[y * row_stride + x / 8] |= 0x80 >> (x % 8);
+    match orientation {
+        2 => {
+            for y in 0..height {
+                let src = &image.bitmap[y * image.row_stride..(y + 1) * image.row_stride];
+                let dst = &mut bitmap[y * row_stride..(y + 1) * row_stride];
+                flip_bilevel_row_horiz(src, dst, width);
             }
         }
+        3 => {
+            for y in 0..height {
+                let sy = height - 1 - y;
+                let src = &image.bitmap[sy * image.row_stride..(sy + 1) * image.row_stride];
+                let dst = &mut bitmap[y * row_stride..(y + 1) * row_stride];
+                flip_bilevel_row_horiz(src, dst, width);
+            }
+        }
+        4 => {
+            let tail_mask = if width % 8 == 0 {
+                0xFFu8
+            } else {
+                0xFFu8 << (8 - (width % 8))
+            };
+            for y in 0..height {
+                let sy = height - 1 - y;
+                let src = &image.bitmap[sy * image.row_stride..(sy + 1) * image.row_stride];
+                let dst = &mut bitmap[y * row_stride..(y + 1) * row_stride];
+                dst.copy_from_slice(src);
+                if let Some(last) = dst.last_mut() {
+                    *last &= tail_mask;
+                }
+            }
+        }
+        5 | 8 => {
+            transpose_bilevel_bitmap(
+                &image.bitmap,
+                width,
+                height,
+                image.row_stride,
+                &mut bitmap,
+                row_stride,
+                orientation == 8,
+            );
+        }
+        6 | 7 => {
+            transpose_bilevel_bitmap(
+                &image.bitmap,
+                width,
+                height,
+                image.row_stride,
+                &mut bitmap,
+                row_stride,
+                orientation == 7,
+            );
+            let mut row_buf = vec![0u8; row_stride];
+            for row in bitmap.chunks_exact_mut(row_stride) {
+                row_buf.copy_from_slice(row);
+                flip_bilevel_row_horiz(&row_buf, row, oriented_width as usize);
+            }
+        }
+        _ => bitmap.copy_from_slice(&image.bitmap),
     }
     Ok(PbmP4Image {
         width: oriented_width,

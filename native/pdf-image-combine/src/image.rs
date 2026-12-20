@@ -26,7 +26,7 @@ use evb_raster_io::{
 use crate::{
     flate::{
         deflate_up_filtered_rgb_grayscale, deflate_up_filtered_rgb_grayscale_if_smaller,
-        deflate_up_filtered_slices, deflate_up_filtered_slices_if_smaller,
+        deflate_up_filtered_slices, deflate_up_filtered_slices_if_smaller, extract_rgb_channel0,
     },
     jpx::{parse_jpx_metadata, validate_jpx_codestream},
     netpbm::{is_rgb_data_grayscale, parse_netpbm, read_netpbm_file, NetpbmData, OwnedNetpbm},
@@ -1073,14 +1073,12 @@ fn png_composited_flate_page(
         PngColorType::Gray8 | PngColorType::GrayAlpha8
     );
     let pixels = decoded.into_data();
-    let pixels = if gray {
-        pixels.iter().step_by(3).copied().collect()
-    } else {
-        pixels
-    };
     let colors = if gray { 1 } else { 3 };
-    let compressed =
-        deflate_up_filtered_slices(&pixels, png.width as usize * colors, png.height as usize)?;
+    let compressed = if gray {
+        deflate_up_filtered_rgb_grayscale(&pixels, png.width as usize, png.height as usize)?
+    } else {
+        deflate_up_filtered_slices(&pixels, png.width as usize * 3, png.height as usize)?
+    };
     let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
     Ok(ImagePage {
         width: png.width,
@@ -1448,7 +1446,9 @@ fn read_png_jpeg_page(
                 png.color_type,
                 PngColorType::Gray8 | PngColorType::GrayAlpha8
             ) {
-                (1, Cow::Owned(pixels.into_iter().step_by(3).collect()))
+                let mut gray = vec![0u8; pixels.len() / 3];
+                extract_rgb_channel0(&mut gray, &pixels);
+                (1, Cow::Owned(gray))
             } else {
                 (3, Cow::Owned(pixels))
             }

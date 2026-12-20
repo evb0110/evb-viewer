@@ -5,10 +5,7 @@
 //! Each encoder decodes its own output again and fails unless every pixel
 //! comes back unchanged, so a caller never stores a lossy re-encoding.
 
-use fax::{
-    maps::{black, white, EDFB_HALF},
-    BitWriter, Bits, VecWriter,
-};
+use fax::maps::{black, white, EDFB_HALF};
 
 use crate::Result;
 
@@ -23,69 +20,86 @@ fn validate_rows(rows: &[u8], width: u32, height: u32) -> Result<usize> {
     Ok(stride)
 }
 
-const MODE_PASS: Bits = Bits {
-    data: 0b0001,
-    len: 4,
-};
-const MODE_HORIZONTAL: Bits = Bits {
-    data: 0b001,
-    len: 3,
-};
+struct FastBitWriter {
+    data: Vec<u8>,
+    acc: u64,
+    bits: u32,
+}
 
-#[inline]
-const fn vertical_mode_bits(delta: i8) -> Bits {
-    match delta {
-        0 => Bits { data: 0b1, len: 1 },
-        1 => Bits {
-            data: 0b011,
-            len: 3,
-        },
-        2 => Bits {
-            data: 0b000011,
-            len: 6,
-        },
-        3 => Bits {
-            data: 0b0000011,
-            len: 7,
-        },
-        -1 => Bits {
-            data: 0b010,
-            len: 3,
-        },
-        -2 => Bits {
-            data: 0b000010,
-            len: 6,
-        },
-        _ => Bits {
-            data: 0b0000010,
-            len: 7,
-        },
+impl FastBitWriter {
+    #[inline]
+    fn with_capacity(byte_capacity: usize) -> Self {
+        Self {
+            data: Vec::with_capacity(byte_capacity),
+            acc: 0,
+            bits: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn write(&mut self, code: u16, len: u8) {
+        let len = u32::from(len);
+        self.acc = (self.acc << len) | u64::from(code);
+        self.bits = self.bits.wrapping_add(len);
+        if self.bits >= 32 {
+            let shift = self.bits.wrapping_sub(32);
+            let word = (self.acc >> shift) as u32;
+            self.data.extend_from_slice(&word.to_be_bytes());
+            self.bits = shift;
+        }
+    }
+
+    #[inline]
+    fn write_ones(&mut self, mut count: usize) {
+        while count >= 32 {
+            self.acc = (self.acc << 32) | u64::from(u32::MAX);
+            self.bits = self.bits.wrapping_add(32);
+            let shift = self.bits.wrapping_sub(32);
+            let word = (self.acc >> shift) as u32;
+            self.data.extend_from_slice(&word.to_be_bytes());
+            self.bits = shift;
+            count -= 32;
+        }
+        if count > 0 {
+            let mask = (1u64 << count) - 1;
+            self.acc = (self.acc << count) | mask;
+            self.bits = self.bits.wrapping_add(count as u32);
+            if self.bits >= 32 {
+                let shift = self.bits.wrapping_sub(32);
+                let word = (self.acc >> shift) as u32;
+                self.data.extend_from_slice(&word.to_be_bytes());
+                self.bits = shift;
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        while self.bits >= 8 {
+            self.bits -= 8;
+            self.data.push((self.acc >> self.bits) as u8);
+        }
+        if self.bits > 0 {
+            self.data.push((self.acc << (8 - self.bits)) as u8);
+        }
+        self.data
     }
 }
 
 /// Scans an MSB-first packed bilevel row 64 pixels at a time using hardware
 /// `leading_zeros`, pushing every color-change column index (`0..width`) into
 /// `out` starting from imaginary white before column 0.
-fn collect_row_transitions(row: &[u8], width: usize, out: &mut Vec<u32>) {
+fn collect_row_transitions(row: &[u8], width: usize, out: &mut Vec<i32>) {
     out.clear();
     let mut black = false;
-    let mut bit_offset = 0usize;
+    let mut bit_offset = 0u32;
     let full_words = (width / 64).min(row.len() / 8);
 
-    for word_idx in 0..full_words {
-        let base = word_idx * 8;
+    for chunk in row[..full_words * 8].chunks_exact(8) {
         let word = u64::from_be_bytes([
-            row[base],
-            row[base + 1],
-            row[base + 2],
-            row[base + 3],
-            row[base + 4],
-            row[base + 5],
-            row[base + 6],
-            row[base + 7],
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
         ]);
         if (!black && word == 0) || (black && word == u64::MAX) {
-            bit_offset += 64;
+            bit_offset = bit_offset.wrapping_add(64);
             continue;
         }
         let mut bit = 0u32;
@@ -94,16 +108,16 @@ fn collect_row_transitions(row: &[u8], width: usize, out: &mut Vec<u32>) {
             let shifted = word << bit;
             let probe = if black { !shifted } else { shifted };
             let run = probe.leading_zeros().min(remaining);
-            bit += run;
+            bit = bit.wrapping_add(run);
             if bit < 64 {
-                out.push((bit_offset as u32) + bit);
+                out.push(bit_offset.wrapping_add(bit) as i32);
                 black = !black;
             }
         }
-        bit_offset += 64;
+        bit_offset = bit_offset.wrapping_add(64);
     }
 
-    let tail_bits = width - bit_offset;
+    let tail_bits = width - (bit_offset as usize);
     if tail_bits > 0 {
         let byte_start = full_words * 8;
         let tail_bytes = tail_bits.div_ceil(8);
@@ -117,167 +131,139 @@ fn collect_row_transitions(row: &[u8], width: usize, out: &mut Vec<u32>) {
             let shifted = word << bit;
             let probe = if black { !shifted } else { shifted };
             let run = probe.leading_zeros().min(remaining);
-            bit += run;
+            bit = bit.wrapping_add(run);
             if bit < bits_avail {
-                out.push((bit_offset as u32) + bit);
+                out.push(bit_offset.wrapping_add(bit) as i32);
                 black = !black;
             }
         }
     }
 }
 
-#[inline]
-fn encode_run(writer: &mut VecWriter, black_run: bool, mut n: u32) -> Result<()> {
+#[inline(always)]
+fn encode_run(writer: &mut FastBitWriter, black_run: bool, mut n: u32) {
     let table = if black_run {
         &black::ENTRIES
     } else {
         &white::ENTRIES
     };
-    let mut write_code = |len: u32| -> Result<()> {
-        let idx = if len >= 64 { 63 + len / 64 } else { len } as usize;
-        let &(_, bits) = table.get(idx).ok_or("CCITT run length out of bounds")?;
-        writer
-            .write(bits)
-            .map_err(|_| "Failed to write CCITT run-length code".into())
-    };
     while n >= 2560 {
-        write_code(2560)?;
+        let (_, bits) = table[63 + 2560 / 64];
+        writer.write(bits.data, bits.len);
         n -= 2560;
     }
     if n >= 64 {
-        let makeup = n & !63;
-        write_code(makeup)?;
-        n -= makeup;
+        let idx = (63 + (n >> 6)) as usize;
+        let (_, bits) = table[idx];
+        writer.write(bits.data, bits.len);
+        n &= 63;
     }
-    write_code(n)
+    let (_, bits) = table[n as usize];
+    writer.write(bits.data, bits.len);
 }
 
-fn encode_g4_row(
-    writer: &mut VecWriter,
-    reference: &[u32],
-    current: &[u32],
-    width: u32,
-) -> Result<()> {
+fn encode_g4_row(writer: &mut FastBitWriter, reference: &[i32], current: &[i32], width_i32: i32) {
     let mut black = false;
-    let mut ref_pos = 0usize;
+    let mut p = 0usize;
     let mut cur_pos = 0usize;
-    let mut a0 = 0u32;
-    let mut start_of_line = true;
+    let mut a0 = -1i32;
 
-    while a0 < width {
-        let a1 = if cur_pos < current.len() {
-            let val = current[cur_pos];
-            cur_pos += 1;
-            val
-        } else {
-            width
-        };
+    while a0 < width_i32 {
+        let a1 = current[cur_pos];
+        cur_pos = cur_pos.wrapping_add(1);
         loop {
-            ref_pos = ref_pos.min(reference.len().saturating_sub(1));
-            while ref_pos > 0 && a0 < reference[ref_pos - 1] {
-                ref_pos -= 1;
+            while reference[p] <= a0 {
+                p = p.wrapping_add(2);
             }
-            let target_black = !black;
-            let b1 = if start_of_line {
-                if target_black {
-                    ref_pos = 1;
-                    reference.first().copied()
-                } else {
-                    ref_pos = 2;
-                    reference.get(1).copied()
-                }
-            } else {
-                while ref_pos < reference.len() {
-                    if reference[ref_pos] <= a0 {
-                        ref_pos += 1;
-                        continue;
-                    }
-                    if ref_pos.is_multiple_of(2) != target_black {
-                        ref_pos += 1;
-                    }
-                    break;
-                }
-                if ref_pos < reference.len() {
-                    let val = reference[ref_pos];
-                    ref_pos += 1;
-                    Some(val)
-                } else {
-                    None
-                }
-            }
-            .unwrap_or(width);
-            let b2 = reference.get(ref_pos).copied();
-            start_of_line = false;
-
-            if let Some(b2_pos) = b2.filter(|&b2_pos| b2_pos < a1) {
-                writer
-                    .write(MODE_PASS)
-                    .map_err(|_| "Failed to write CCITT Pass mode")?;
-                ref_pos += 1;
-                a0 = b2_pos;
+            let b1 = reference[p];
+            let b2 = reference[p + 1];
+            if b2 < a1 {
+                writer.write(0b0001, 4);
+                a0 = b2;
+                p = p.wrapping_add(2);
                 continue;
             }
-            if a1.abs_diff(b1) <= 3 {
-                let delta = (i64::from(a1) - i64::from(b1)) as i8;
-                writer
-                    .write(vertical_mode_bits(delta))
-                    .map_err(|_| "Failed to write CCITT Vertical mode")?;
+            let delta = a1.wrapping_sub(b1);
+            if delta.unsigned_abs() <= 3 {
+                match delta {
+                    0 => writer.write(0b1, 1),
+                    1 => writer.write(0b011, 3),
+                    -1 => writer.write(0b010, 3),
+                    2 => writer.write(0b000011, 6),
+                    -2 => writer.write(0b000010, 6),
+                    3 => writer.write(0b0000011, 7),
+                    _ => writer.write(0b0000010, 7),
+                }
                 a0 = a1;
                 black = !black;
-            } else {
-                let a2 = if cur_pos < current.len() {
-                    let val = current[cur_pos];
-                    cur_pos += 1;
-                    val
+                if delta >= 0 {
+                    p = p.wrapping_add(1);
+                } else if p == 0 {
+                    p = 1;
                 } else {
-                    width
-                };
-                let a0a1 = a1.saturating_sub(a0);
-                let a1a2 = a2.saturating_sub(a1);
-                writer
-                    .write(MODE_HORIZONTAL)
-                    .map_err(|_| "Failed to write CCITT Horizontal mode")?;
-                encode_run(writer, black, a0a1)?;
-                encode_run(writer, !black, a1a2)?;
+                    p -= 1;
+                    while p >= 2 && reference[p - 2] > a0 {
+                        p -= 2;
+                    }
+                }
+            } else {
+                let a2 = current[cur_pos];
+                cur_pos = cur_pos.wrapping_add(1);
+                let start = a0.max(0);
+                writer.write(0b001, 3);
+                encode_run(writer, black, (a1 - start) as u32);
+                encode_run(writer, !black, (a2 - a1) as u32);
                 a0 = a2;
             }
             break;
         }
     }
-    Ok(())
+}
+
+/// A Group 4 (`/K -1`) stream of `rows` without the decode-back verification
+/// pass, matching `fax::encoder::Encoder` bit-for-bit (including ignoring any
+/// non-zero padding bits past `width` on each row).
+pub fn encode_ccitt_g4_unverified(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+    let stride = validate_rows(rows, width, height)?;
+    let line_width = u16::try_from(width).map_err(|_| "Bilevel width exceeds CCITT limits")?;
+    let width_i32 = i32::from(line_width);
+    let mut writer = FastBitWriter::with_capacity((rows.len() / 4).max(4096).div_ceil(8));
+    let cap = (width as usize / 4).max(64) + 3;
+    let mut reference = Vec::<i32>::with_capacity(cap);
+    reference.extend_from_slice(&[width_i32, width_i32, width_i32]);
+    let mut ref_len = 0usize;
+    let mut current = Vec::<i32>::with_capacity(cap);
+    let mut prev_row: Option<&[u8]> = None;
+
+    for row in rows.chunks_exact(stride) {
+        if prev_row == Some(row) {
+            writer.write_ones(ref_len + 1);
+            continue;
+        }
+        if prev_row.is_none() && row.iter().all(|&b| b == 0) {
+            writer.write(0b1, 1);
+            prev_row = Some(row);
+            continue;
+        }
+        collect_row_transitions(row, width as usize, &mut current);
+        let cur_len = current.len();
+        current.extend_from_slice(&[width_i32, width_i32, width_i32]);
+        encode_g4_row(&mut writer, &reference, &current, width_i32);
+        std::mem::swap(&mut reference, &mut current);
+        ref_len = cur_len;
+        prev_row = Some(row);
+    }
+    writer.write(EDFB_HALF.data, EDFB_HALF.len);
+    writer.write(EDFB_HALF.data, EDFB_HALF.len);
+    Ok(writer.finish())
 }
 
 /// A Group 4 (`/K -1`) stream of `rows`, with black coded as black, so a PDF
 /// reads it with `/BlackIs1 false` and the default `/Decode [0 1]`.
 pub fn encode_ccitt_g4(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let stride = validate_rows(rows, width, height)?;
-    let line_width = u16::try_from(width).map_err(|_| "Bilevel width exceeds CCITT limits")?;
-    let line_width_u32 = u32::from(line_width);
-    let mut writer = VecWriter::with_capacity((rows.len() / 4).max(4096));
-    let mut reference = Vec::new();
-    let mut current = Vec::new();
-    for row in rows.chunks_exact(stride) {
-        collect_row_transitions(row, width as usize, &mut current);
-        encode_g4_row(&mut writer, &reference, &current, line_width_u32)?;
-        std::mem::swap(&mut reference, &mut current);
-    }
-    writer
-        .write(EDFB_HALF)
-        .map_err(|_| "Failed to finish a CCITT Group 4 stream")?;
-    writer
-        .write(EDFB_HALF)
-        .map_err(|_| "Failed to finish a CCITT Group 4 stream")?;
-    let data = writer.finish();
-    let mut decoded = vec![0u8; rows.len()];
-    crate::ccitt::decode_g4_rows(
-        data.iter().map(|&byte| Ok(byte)),
-        width,
-        stride,
-        &mut decoded,
-    )?;
-    if decoded != rows {
-        return Err("CCITT Group 4 encoding did not reproduce its bitmap".into());
-    }
+    let data = encode_ccitt_g4_unverified(rows, width, height)?;
+    crate::ccitt::verify_g4_rows_slice(&data, width, stride, rows)?;
     Ok(data)
 }
 
@@ -296,7 +282,7 @@ pub fn encode_jbig2_generic(rows: &[u8], width: u32, height: u32) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fax::{encoder::Encoder as FaxEncoder, Color};
+    use fax::{encoder::Encoder as FaxEncoder, Color, VecWriter};
 
     fn checkerboard(width: u32, height: u32) -> Vec<u8> {
         let stride = (width as usize).div_ceil(8);
@@ -452,5 +438,21 @@ mod tests {
     fn rejects_rows_that_do_not_match_their_size() {
         assert!(encode_ccitt_g4(&[0u8; 3], 13, 2).is_err());
         assert!(encode_jbig2_generic(&[0u8; 3], 13, 2).is_err());
+    }
+
+    #[test]
+    fn unverified_g4_encoder_ignores_dirty_padding_bits_like_fax() {
+        let width = 13u32;
+        let height = 5u32;
+        let stride = (width as usize).div_ceil(8);
+        let mut rows = checkerboard(width, height);
+        // Set dirty trailing padding bits (low 3 bits of byte 1 on each row).
+        for y in 0..height as usize {
+            rows[y * stride + 1] |= if y % 2 == 0 { 0b0000_0111 } else { 0b0000_0101 };
+        }
+        assert_eq!(
+            encode_ccitt_g4_unverified(&rows, width, height).unwrap(),
+            reference_encode_g4(&rows, width)
+        );
     }
 }

@@ -1,0 +1,401 @@
+//! Codex through its installed `app-server` over stdio, as
+//! `codexInstanceRuntime.ts` drives it. Per-process `-c` overrides turn the
+//! instance's own home into EVB's document assistant: read-only sandbox, no
+//! shell or web tools, and EVB's embedded server as the only MCP server,
+//! reached with the conversation's token from `EVB_MCP_TOKEN`. The user's own
+//! MCP servers and plugins are found with `config/read` and disabled by name
+//! in a second launch; one still enabled refuses the session.
+use super::{
+    Event, Events, Session, Start,
+    rpc::{Incoming, Rpc},
+};
+use crate::assistant::{process::Spec, server::EMBEDDED_NAME};
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+const INITIALIZE: Duration = Duration::from_secs(30);
+const CONTROL: Duration = Duration::from_secs(20);
+const TOOL_TIMEOUT_SECONDS: u32 = 300;
+const DISABLED_FEATURES: &[&str] = &[
+    "apps",
+    "memories",
+    "multi_agent",
+    "shell_tool",
+    "unified_exec",
+    "shell_snapshot",
+    "hooks",
+];
+
+fn toml(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
+fn dotted(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '-'))
+}
+
+/// `createCodexIsolationArgs`.
+pub fn isolation_args(url: &str, user_servers: &[String], user_plugins: &[String]) -> Vec<String> {
+    let tools = crate::assistant::mcp::contract()
+        .assistant_tools
+        .iter()
+        .map(|t| toml(t))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut overrides: Vec<String> = Vec::new();
+    overrides.extend(
+        user_servers
+            .iter()
+            .filter(|n| dotted(n))
+            .map(|n| format!("mcp_servers.{n}.enabled=false")),
+    );
+    overrides.extend(
+        user_plugins
+            .iter()
+            .filter(|n| dotted(n))
+            .map(|n| format!("plugins.{n}.enabled=false")),
+    );
+    overrides.extend(
+        DISABLED_FEATURES
+            .iter()
+            .map(|f| format!("features.{f}=false")),
+    );
+    overrides.extend(
+        [
+            "web_search=\"disabled\"",
+            "sandbox_mode=\"read-only\"",
+            "approval_policy=\"never\"",
+            "project_doc_max_bytes=0",
+            "default_permissions=\"evb-mcp-only\"",
+            "permissions.evb-mcp-only.filesystem={\":minimal\"=\"read\"}",
+            "permissions.evb-mcp-only.network={enabled=false}",
+        ]
+        .map(str::to_owned),
+    );
+    overrides.push(format!(
+        "mcp_servers.{EMBEDDED_NAME}={{url={},bearer_token_env_var={},tool_timeout_sec={TOOL_TIMEOUT_SECONDS},enabled_tools=[{tools}]}}",
+        toml(url),
+        toml("EVB_MCP_TOKEN"),
+    ));
+    overrides
+        .into_iter()
+        .flat_map(|o| ["-c".to_owned(), o])
+        .collect()
+}
+
+fn names(config: &Value, key: &str) -> Vec<String> {
+    config["config"][key]
+        .as_object()
+        .map(|m| m.keys().filter(|k| *k != EMBEDDED_NAME).cloned().collect())
+        .unwrap_or_default()
+}
+
+fn enabled_foreign(config: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    for key in ["mcp_servers", "plugins"] {
+        if let Some(table) = config["config"][key].as_object() {
+            for (name, entry) in table {
+                if name != EMBEDDED_NAME && entry.get("enabled") != Some(&Value::Bool(false)) {
+                    found.push(name.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+struct Turn {
+    thread: String,
+    id: Option<String>,
+    interrupted: bool,
+}
+
+pub struct Codex {
+    rpc: Rpc,
+    thread: String,
+    turn: Arc<Mutex<Option<Turn>>>,
+    cwd: String,
+}
+
+fn launch(
+    start: &Start,
+    extra: Vec<String>,
+    incoming: mpsc::Sender<Incoming>,
+) -> Result<Rpc, String> {
+    let mut args: Vec<std::ffi::OsString> = vec!["app-server".into()];
+    args.extend(extra.into_iter().map(Into::into));
+    args.extend(start.launch.launch_args.iter().map(Into::into));
+    let mut env = start.launch.env.clone();
+    env.push(("EVB_MCP_TOKEN".into(), start.mcp_token.clone().into()));
+    Rpc::spawn(
+        Spec {
+            program: &start.launch.program,
+            args,
+            env,
+            cwd: start.cwd,
+        },
+        incoming,
+    )
+    .map_err(|e| format!("Codex could not start: {e}"))
+}
+
+fn initialize(rpc: &Rpc) -> Result<Value, String> {
+    rpc.request(
+        "initialize",
+        json!({"clientInfo": {"name": "evb-viewer", "title": "EVB Viewer", "version": crate::version::APP_VERSION},
+            "capabilities": {"experimentalApi": true}}),
+        INITIALIZE,
+    )?;
+    rpc.notify("initialized", None)?;
+    let account = rpc.request("account/read", json!({"refreshToken": false}), CONTROL)?;
+    if account.get("account").is_some_and(Value::is_null) && account["requiresOpenaiAuth"] == true {
+        return Err("Codex needs you to sign in. Run `codex login`, then try again.".into());
+    }
+    rpc.request("config/read", json!({}), CONTROL)
+}
+
+pub fn start(start: Start, events: Events) -> Result<Codex, String> {
+    let url = start.mcp_url.clone();
+    let (incoming, mut received) = mpsc::channel();
+    let mut rpc = launch(&start, isolation_args(&url, &[], &[]), incoming)?;
+    let mut config = initialize(&rpc).inspect_err(|_| rpc.stop())?;
+    let (servers, plugins) = (names(&config, "mcp_servers"), names(&config, "plugins"));
+    if !servers.is_empty() || !plugins.is_empty() {
+        rpc.stop();
+        let (incoming, again) = mpsc::channel();
+        received = again;
+        rpc = launch(&start, isolation_args(&url, &servers, &plugins), incoming)?;
+        config = initialize(&rpc).inspect_err(|_| rpc.stop())?;
+    }
+    let exposed = enabled_foreign(&config);
+    if !exposed.is_empty() {
+        rpc.stop();
+        return Err(format!(
+            "Codex would expose tools outside EVB Viewer ({}); the session was refused.",
+            exposed.join(", ")
+        ));
+    }
+    let cwd = start.cwd.to_string_lossy().into_owned();
+    let common = json!({"cwd": cwd, "approvalPolicy": "never", "sandbox": "read-only",
+        "developerInstructions": super::role_prompt(), "personality": "friendly"});
+    let mut thread_id = None;
+    if let Some(resume) = &start.resume {
+        let mut params = common.clone();
+        params["threadId"] = resume.clone().into();
+        if rpc.request("thread/resume", params, CONTROL).is_ok() {
+            thread_id = Some(resume.clone());
+        }
+    }
+    let thread_id = match thread_id {
+        Some(id) => id,
+        None => {
+            let mut params = common.clone();
+            if let Some(model) = &start.model {
+                params["model"] = model.clone().into();
+            }
+            params["serviceName"] = "EVB Assistant".into();
+            params["ephemeral"] = false.into();
+            params["threadSource"] = "user".into();
+            let response = rpc
+                .request("thread/start", params, CONTROL)
+                .inspect_err(|_| rpc.stop())?;
+            response["thread"]["id"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    rpc.stop();
+                    "Codex did not start a conversation.".to_owned()
+                })?
+        }
+    };
+    let _ = events.send(Event::Resumable(thread_id.clone()));
+    let turn: Arc<Mutex<Option<Turn>>> = Arc::default();
+    let pump_turn = turn.clone();
+    let pump_rpc = rpc.clone();
+    let own_thread = thread_id.clone();
+    thread::Builder::new()
+        .name("evb-codex-events".into())
+        .spawn(move || pump(received, pump_rpc, pump_turn, own_thread, events))
+        .map_err(|e| e.to_string())?;
+    Ok(Codex {
+        rpc,
+        thread: thread_id,
+        turn,
+        cwd,
+    })
+}
+
+fn pump(
+    received: mpsc::Receiver<Incoming>,
+    rpc: Rpc,
+    turn: Arc<Mutex<Option<Turn>>>,
+    thread: String,
+    events: Events,
+) {
+    while let Ok(message) = received.recv() {
+        let event = match message {
+            Incoming::Exited(reason) => {
+                let _ = events.send(Event::Exited(reason));
+                return;
+            }
+            Incoming::Request(id, method) => {
+                // EVB grants no command, file or app access beyond its MCP tools.
+                match method.as_str() {
+                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                        rpc.respond(id, Ok(json!({"decision": "decline"})))
+                    }
+                    "mcpServer/elicitation/request" => {
+                        rpc.respond(id, Ok(json!({"action": "decline"})))
+                    }
+                    _ => rpc.respond(id, Err((-32601, "EVB Viewer does not allow this request."))),
+                }
+                continue;
+            }
+            Incoming::Notification(method, params) => {
+                if params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t != thread)
+                {
+                    continue;
+                }
+                match method.as_str() {
+                    "item/agentMessage/delta" => {
+                        Event::Delta(params["delta"].as_str().unwrap_or_default().to_owned())
+                    }
+                    "item/started" if params["item"]["type"] == "mcpToolCall" => {
+                        Event::Tool(params["item"]["tool"].as_str().unwrap_or("tool").to_owned())
+                    }
+                    "item/completed" if params["item"]["type"] == "agentMessage" => Event::Message(
+                        params["item"]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ),
+                    "error" if params["willRetry"] != true => {
+                        Event::Failed(crate::assistant::sanitize(
+                            params["error"]["message"]
+                                .as_str()
+                                .unwrap_or("Codex reported an error."),
+                        ))
+                    }
+                    "turn/completed" => {
+                        let ended = turn.lock().unwrap().take();
+                        match params["turn"]["status"].as_str() {
+                            Some("interrupted") => Event::Interrupted,
+                            _ if ended.as_ref().is_some_and(|t| t.interrupted) => {
+                                Event::Interrupted
+                            }
+                            Some("failed") => Event::Failed(crate::assistant::sanitize(
+                                params["turn"]["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or("The Codex turn failed."),
+                            )),
+                            _ => Event::Done,
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+        };
+        if events.send(event).is_err() {
+            return;
+        }
+    }
+}
+
+impl Session for Codex {
+    fn send(&mut self, text: &str, model: Option<&str>) -> Result<(), String> {
+        *self.turn.lock().unwrap() = Some(Turn {
+            thread: self.thread.clone(),
+            id: None,
+            interrupted: false,
+        });
+        let mut params = json!({"threadId": self.thread,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+            "cwd": self.cwd, "approvalPolicy": "never",
+            "sandboxPolicy": {"type": "readOnly", "networkAccess": false}, "personality": "friendly"});
+        if let Some(model) = model {
+            params["model"] = model.into();
+        }
+        let response = self.rpc.request("turn/start", params, CONTROL)?;
+        let id = response["turn"]["id"]
+            .as_str()
+            .ok_or("Codex did not accept the message.")?
+            .to_owned();
+        if let Some(turn) = self.turn.lock().unwrap().as_mut() {
+            turn.id = Some(id);
+        }
+        Ok(())
+    }
+
+    fn interrupt(&mut self) -> Result<(), String> {
+        let (thread, id) = {
+            let mut turn = self.turn.lock().unwrap();
+            let Some(turn) = turn.as_mut() else {
+                return Ok(());
+            };
+            turn.interrupted = true;
+            (turn.thread.clone(), turn.id.clone())
+        };
+        match id {
+            Some(id) => self
+                .rpc
+                .request(
+                    "turn/interrupt",
+                    json!({"threadId": thread, "turnId": id}),
+                    CONTROL,
+                )
+                .map(drop),
+            None => Ok(()),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.rpc.stop();
+    }
+
+    #[cfg(all(test, unix))]
+    fn process_id(&self) -> Option<u32> {
+        Some(self.rpc.process_id())
+    }
+}
+
+impl Drop for Codex {
+    fn drop(&mut self) {
+        self.rpc.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolation_disables_every_foreign_tool_surface() {
+        let args = isolation_args(
+            "http://127.0.0.1:5000",
+            &["github".into(), "bad name".into()],
+            &["notes".into()],
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("mcp_servers.github.enabled=false"));
+        assert!(!joined.contains("bad name"));
+        assert!(joined.contains("plugins.notes.enabled=false"));
+        assert!(joined.contains("features.shell_tool=false"));
+        assert!(joined.contains(&format!("mcp_servers.{EMBEDDED_NAME}={{url=\"http://127.0.0.1:5000\",bearer_token_env_var=\"EVB_MCP_TOKEN\"")));
+        assert!(joined.contains("\"evb_workspace_snapshot\", \"evb_list_capabilities\""));
+        // The token itself never appears in the arguments.
+        assert!(!joined.contains("Bearer"));
+        let config = json!({"config": {"mcp_servers": {"github": {"enabled": false}, EMBEDDED_NAME: {}},
+            "plugins": {"notes": {"enabled": true}}}});
+        assert_eq!(enabled_foreign(&config), vec!["notes".to_owned()]);
+    }
+}

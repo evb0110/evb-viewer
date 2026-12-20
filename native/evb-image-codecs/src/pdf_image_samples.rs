@@ -214,12 +214,7 @@ pub fn decode_ccitt_g4(
     admit(columns, rows, 1, max_pixels)?;
     let stride = (columns as usize).div_ceil(8);
     let mut data = vec![0u8; stride * rows as usize];
-    crate::ccitt::decode_g4_rows(
-        bytes.iter().map(|&byte| Ok(byte)),
-        columns,
-        stride,
-        &mut data,
-    )?;
+    crate::ccitt::decode_g4_rows_slice(bytes, columns, stride, &mut data)?;
     if !black_is_1 {
         invert_rows(&mut data, columns, stride);
     }
@@ -266,18 +261,14 @@ pub fn decode_jbig2_generic(
 
 /// Inverts each row's pixel bits, leaving its padding bits zero.
 fn invert_rows(data: &mut [u8], width: u32, stride: usize) {
+    for byte in data.iter_mut() {
+        *byte = !*byte;
+    }
     let tail_bits = (width % 8) as u8;
-    let tail_mask = if tail_bits == 0 {
-        0xFF
-    } else {
-        0xFFu8 << (8 - tail_bits)
-    };
-    for row in data.chunks_exact_mut(stride) {
-        for byte in row.iter_mut() {
-            *byte = !*byte;
-        }
-        if let Some(last) = row.last_mut() {
-            *last &= tail_mask;
+    if tail_bits != 0 && stride > 0 {
+        let tail_mask = 0xFFu8 << (8 - tail_bits);
+        for row in data.chunks_exact_mut(stride) {
+            row[stride - 1] &= tail_mask;
         }
     }
 }
