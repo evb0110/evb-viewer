@@ -12,6 +12,7 @@
 use super::{
     actions::*,
     checkpoint::{NotReopened, PaneState, Stored, Workspace},
+    close::{Confirmations, Decision, Scope},
     document::SharedDocument,
     layout::{Direction, Node, Orientation},
     model::{Model, Pane, Removed, new_id},
@@ -146,6 +147,7 @@ pub struct WorkspaceWindow {
     tabs: HashMap<String, Entity<Viewer>>,
     subscriptions: HashMap<String, Vec<Subscription>>,
     options: Options,
+    close_answers: Confirmations,
     checkpoint_due: bool,
     checkpoint_scheduled: bool,
     last_written: Option<Vec<u8>>,
@@ -272,6 +274,7 @@ impl WorkspaceWindow {
             tabs: HashMap::new(),
             subscriptions: HashMap::new(),
             options,
+            close_answers: Confirmations::default(),
             checkpoint_due: false,
             checkpoint_scheduled: false,
             last_written: None,
@@ -466,17 +469,25 @@ impl WorkspaceWindow {
     ) {
         match event {
             TabEvent::CloseRequested => self.close_tab(tab, window, cx),
-            TabEvent::Discarded { whole_window } => {
-                if *whole_window {
+            TabEvent::Discarded { scope, changes } => match scope {
+                Scope::Tab => {
+                    let mut answers = Confirmations::default();
+                    answers.record(changes);
+                    self.try_close_tab(tab, &answers, window, cx);
+                }
+                Scope::Window => {
+                    self.close_answers.record(changes);
                     if self.try_close(window, cx) {
                         window.remove_window();
-                        cx.defer(session::continue_quit);
                     }
-                } else {
-                    self.remove_tab(tab, window, cx);
                 }
-            }
-            TabEvent::Cancelled => session::cancel_quit(cx),
+                Scope::Quit => session::confirm_quit(changes, cx),
+            },
+            TabEvent::Cancelled(scope) => match scope {
+                Scope::Quit => session::cancel_quit(cx),
+                Scope::Window => self.close_answers = Confirmations::default(),
+                Scope::Tab => {}
+            },
             TabEvent::Ready { ok } => {
                 let ok = *ok;
                 if ok
@@ -575,6 +586,16 @@ impl WorkspaceWindow {
     }
 
     fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.try_close_tab(tab, &Confirmations::default(), window, cx);
+    }
+
+    fn try_close_tab(
+        &mut self,
+        tab: &str,
+        answers: &Confirmations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(viewer) = self.viewer(tab).cloned() else {
             return;
         };
@@ -592,10 +613,15 @@ impl WorkspaceWindow {
             .read(cx)
             .shared()
             .is_some_and(|shared| shared.read(cx).views() > 1);
-        if viewer.update(cx, |viewer, cx| {
-            viewer.may_close(false, survives, window, cx)
+        match viewer.update(cx, |viewer, cx| {
+            viewer.may_close(Scope::Tab, survives, answers, window, cx)
         }) {
-            self.remove_tab(tab, window, cx);
+            Decision::Ready => self.remove_tab(tab, window, cx),
+            Decision::Prompted => {
+                self.model.activate(tab);
+                cx.notify();
+            }
+            Decision::Blocked => {}
         }
     }
 
@@ -605,7 +631,7 @@ impl WorkspaceWindow {
             return;
         };
         self.subscriptions.remove(tab);
-        viewer.update(cx, |viewer, cx| viewer.release(cx));
+        viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = self.model.remove(tab) {
             self.add(
                 Seed {
@@ -633,11 +659,33 @@ impl WorkspaceWindow {
                 .all(|viewer| viewer.read(cx).can_restart())
     }
 
-    /// The window close handshake: every document whose last view is here and holds unsaved work
-    /// asks first, one at a time. `true` when the window may close; it has then let go of its tabs.
-    pub fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.outgoing.is_empty() || !self.incoming.is_empty() {
+    fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if session::is_quitting(cx) {
             return false;
+        }
+        let answers = std::mem::take(&mut self.close_answers);
+        match self.prepare_close(Scope::Window, &answers, window, cx) {
+            Decision::Ready => {
+                self.finish_close(cx);
+                true
+            }
+            Decision::Prompted => {
+                self.close_answers = answers;
+                false
+            }
+            Decision::Blocked => false,
+        }
+    }
+
+    pub(super) fn prepare_close(
+        &mut self,
+        scope: Scope,
+        answers: &Confirmations,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Decision {
+        if !self.outgoing.is_empty() || !self.incoming.is_empty() || !self.restoring.is_empty() {
+            return Decision::Blocked;
         }
         let mut here: HashMap<u64, usize> = HashMap::new();
         for viewer in self.tabs.values() {
@@ -647,26 +695,33 @@ impl WorkspaceWindow {
         }
         for tab in self.model.tabs() {
             let viewer = self.tabs[&tab].clone();
-            let survives = viewer.read(cx).shared().is_some_and(|shared| {
-                let shared = shared.read(cx);
-                shared.views() > here.get(&shared.key).copied().unwrap_or(0)
+            let survives = scope != Scope::Quit
+                && viewer.read(cx).shared().is_some_and(|shared| {
+                    let shared = shared.read(cx);
+                    shared.views() > here.get(&shared.key).copied().unwrap_or(0)
+                });
+            let decision = viewer.update(cx, |viewer, cx| {
+                viewer.may_close(scope, survives, answers, window, cx)
             });
-            if !viewer.update(cx, |viewer, cx| {
-                viewer.may_close(true, survives, window, cx)
-            }) {
-                self.model.activate(&tab);
-                cx.notify();
-                return false;
+            if decision != Decision::Ready {
+                if decision == Decision::Prompted {
+                    self.model.activate(&tab);
+                    cx.notify();
+                }
+                return decision;
             }
         }
-        for (_, viewer) in self.tabs.drain() {
-            viewer.update(cx, |viewer, cx| viewer.release(cx));
-        }
+        Decision::Ready
+    }
+
+    pub(super) fn finish_close(&mut self, cx: &mut Context<Self>) {
         self.subscriptions.clear();
+        for (_, viewer) in self.tabs.drain() {
+            viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
         session::retire_checkpoint(&self.id, cx);
         session::log(json!({"event": "window-closed", "window": self.id}), cx);
         cx.defer(shell::menus);
-        true
     }
 
     /// Moves `tab` to another window (`windowTabTransfer.ts`).

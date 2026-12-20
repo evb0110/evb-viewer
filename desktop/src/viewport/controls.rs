@@ -10,6 +10,7 @@ use crate::{
         commands::{Action, Focus, Origin},
         settings::{LABELS, Settings, ZOOMS},
     },
+    workspace::close::{Changes, Confirmations, Decision, Scope},
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
@@ -29,9 +30,8 @@ enum Panel {
     Updates,
     ConfirmClose {
         target: u64,
-        whole_window: bool,
-        /// Another view keeps the document's edits: only this view's note draft is at stake.
-        survives: bool,
+        scope: Scope,
+        changes: Changes,
     },
     Page(Entity<Field>),
 }
@@ -163,37 +163,45 @@ impl Viewer {
     /// work asks first, and the answer comes back as a `TabEvent`.
     pub fn may_close(
         &mut self,
-        whole_window: bool,
+        scope: Scope,
         survives: bool,
+        answers: &Confirmations,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        if !update::accepting(cx) || !self.accepts_input() || cx.global::<Settings>().saving {
-            return false;
+    ) -> Decision {
+        if !update::accepting(cx)
+            || !self.accepts_input()
+            || cx.global::<Settings>().saving
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).saving && !survives)
+        {
+            return Decision::Blocked;
         }
         let Some(document) = &self.document else {
-            return true;
+            return Decision::Ready;
         };
-        let dirty = document.edits.as_ref().is_some_and(PilotEdit::dirty)
-            && !survives
-            && !self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).discarded);
-        if !self.editor.composing() && !dirty {
-            return true;
+        let changes = Changes {
+            document: self.shared().and_then(|shared| {
+                let shared = shared.read(cx);
+                let edits = shared.edits.as_ref()?;
+                (!survives && edits.dirty()).then_some((shared.key, edits.generation()))
+            }),
+            note: self.note_draft(cx).map(|note| (self.tab.id.clone(), note)),
+        };
+        if answers.covers(&changes) {
+            return Decision::Ready;
         }
-        // Use the same keyboard and focus owner as Settings. GPUI's fallback
-        // prompt on Linux requires a click even to cancel a window close.
         self.show_panel(
             Panel::ConfirmClose {
                 target: document.id,
-                whole_window,
-                survives,
+                scope,
+                changes,
             },
             window,
             cx,
         );
-        false
+        Decision::Prompted
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,8 +223,8 @@ impl Viewer {
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
             window.focus(&dialog.previous, cx);
-            if matches!(dialog.panel, Panel::ConfirmClose { .. }) {
-                cx.emit(super::TabEvent::Cancelled);
+            if let Panel::ConfirmClose { scope, .. } = dialog.panel {
+                cx.emit(super::TabEvent::Cancelled(scope));
             }
             cx.notify();
         }
@@ -407,18 +415,18 @@ impl Viewer {
             Panel::Page(_) => self.commit_page(window, cx),
             Panel::ConfirmClose {
                 target,
-                whole_window,
-                survives,
+                scope,
+                changes,
             } => {
-                let discard =
-                    index == 1 && self.document.as_ref().is_some_and(|doc| doc.id == *target);
-                let (whole_window, survives) = (*whole_window, *survives);
-                if discard {
+                if index == 1 && self.document.as_ref().is_some_and(|doc| doc.id == *target) {
+                    let event = super::TabEvent::Discarded {
+                        scope: *scope,
+                        changes: changes.clone(),
+                    };
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
-                    self.discard(survives, cx);
-                    cx.emit(super::TabEvent::Discarded { whole_window });
+                    cx.emit(event);
                 } else {
                     self.dismiss(window, cx);
                 }

@@ -10,6 +10,7 @@
 //! - `session`: the owner across windows, start-up restore, activation, quit and the updater's hooks.
 pub mod actions;
 pub mod checkpoint;
+pub mod close;
 pub mod document;
 pub mod layout;
 pub mod model;

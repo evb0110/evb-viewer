@@ -35,8 +35,6 @@ pub struct SharedDocument {
     working: Option<ReadLease>,
     pub saving: bool,
     pub requires_save_as: bool,
-    /// The reader discarded the unsaved work: the last view's close removes it.
-    pub discarded: bool,
     views: usize,
     notes: NoteDrafts,
     drafts: Drafts,
@@ -69,7 +67,6 @@ impl SharedDocument {
             edits,
             generation: 0,
             saving: false,
-            discarded: false,
             views: 0,
             notes: NoteDrafts::new(),
             drafts: Drafts::default(),

@@ -13,6 +13,7 @@ use crate::{
     shell::{commands::Action, settings::Settings, theme::Theme},
     workspace::{
         checkpoint::TabState,
+        close::{Changes, Scope},
         document::{self, SharedDocument},
         navigation::{self, Distance, History, Step},
         recent::ReadingView,
@@ -112,12 +113,12 @@ pub struct WorkspaceContext {
 
 pub enum TabEvent {
     CloseRequested,
-    /// The reader chose to discard; `whole_window` when a window close asked.
+    /// One affirmative answer. Keep every draft intact until the last answer.
     Discarded {
-        whole_window: bool,
+        scope: Scope,
+        changes: Changes,
     },
-    /// The reader cancelled a close.
-    Cancelled,
+    Cancelled(Scope),
     /// The view's document opened, or failed to.
     Ready {
         ok: bool,
@@ -521,28 +522,26 @@ impl Viewer {
         self.close(cx);
     }
 
-    /// The reader discarded this view's unsaved work. The document's edits go only when no other view
-    /// keeps them (`survives`); a note being written is this view's alone.
-    pub(super) fn discard(&mut self, survives: bool, cx: &mut Context<Self>) {
-        self.editor = super::editor::Editor::default();
-        if survives {
+    /// Release after confirming every discard in the close request. A
+    /// transfer uses release() instead and retains this tab's draft.
+    pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
+        self.remember(cx);
+        let discard = self.unsaved(cx);
+        if self.editor.composing() {
+            self.editor = super::editor::Editor::default();
             self.sync_note(cx);
-        } else if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, _| shared.discarded = true);
         }
+        self.close_document(discard, cx);
     }
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
-    pub(super) fn detach(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.tab.attached) {
             return;
         }
         self.tab._observe = None;
         if let Some(shared) = self.tab.shared.take() {
-            shared.update(cx, |shared, cx| {
-                let discarded = shared.discarded;
-                shared.detach(discarded, cx)
-            });
+            shared.update(cx, |shared, cx| shared.detach(discarded, cx));
         }
         self.tab.history = History::default();
         self.tab.sidebar = None;

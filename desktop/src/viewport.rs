@@ -713,8 +713,12 @@ impl Viewer {
 
     /// Closes the document and lets the view's share of it go.
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.close_document(false, cx);
+    }
+
+    fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.editor = editor::Editor::default();
-        self.detach(cx);
+        self.detach(discarded, cx);
         self.close_session(cx);
     }
 

@@ -7,6 +7,7 @@
 //! and the last window's close quits the application, which runs GPUI's `on_app_quit` handlers.
 use super::{
     checkpoint::{self, Checkpoints, Claim, Stored},
+    close::{Changes, Confirmations, Decision, Scope},
     document::{self, SharedDocument},
     recent::{ReadingView, Recent},
     window::{self, Seed, WorkspaceWindow},
@@ -127,7 +128,7 @@ pub struct Session {
     waiting: Vec<Inspected>,
     log: Option<Arc<Mutex<File>>>,
     started: Instant,
-    quitting: bool,
+    quitting: Option<Confirmations>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
     pub options: Options,
@@ -161,7 +162,7 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
         waiting: Vec::new(),
         log,
         started: Instant::now(),
-        quitting: false,
+        quitting: None,
         front: None,
         options,
         size,
@@ -299,7 +300,7 @@ pub fn retire_checkpoint_tagged(window: &str, tag: &'static str, cx: &App) {
 }
 
 pub fn is_quitting(cx: &App) -> bool {
-    cx.global::<Session>().quitting
+    cx.global::<Session>().quitting.is_some()
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
@@ -318,7 +319,7 @@ pub fn can_restart(cx: &App) -> bool {
     let session = cx.global::<Session>();
     let windows = workspaces(cx);
     session.inspected.is_some()
-        && !session.quitting
+        && session.quitting.is_none()
         && !windows.is_empty()
         && windows.len() == cx.windows().len()
         && windows.iter().all(|window| {
@@ -440,34 +441,49 @@ pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
     }
 }
 
-/// Closes every window once its unsaved work is settled, then the application quits with the last one.
-/// A window that asks first stops the quit until the reader answers; Cancel ends it.
+/// Obtain every answer before releasing any window. While a prompt is
+/// visible another window can still change, so check every revision again.
 pub fn quit(cx: &mut App) {
-    cx.global_mut::<Session>().quitting = true;
-    // An action may still hold the window that issued Quit. Visit it after
-    // GPUI has returned it to the application alongside the other windows.
-    cx.defer(continue_quit);
+    if !is_quitting(cx) {
+        cx.global_mut::<Session>().quitting = Some(Confirmations::default());
+        cx.defer(continue_quit);
+    }
 }
 
-pub fn continue_quit(cx: &mut App) {
-    if !is_quitting(cx) {
-        return;
+pub fn confirm_quit(changes: &Changes, cx: &mut App) {
+    if let Some(answers) = &mut cx.global_mut::<Session>().quitting {
+        answers.record(changes);
+        cx.defer(continue_quit);
     }
-    for handle in workspaces(cx) {
-        let closed = handle
-            .update(cx, |workspace, window, cx| {
-                if workspace.try_close(window, cx) {
-                    window.remove_window();
-                    true
-                } else {
-                    window.activate_window();
-                    false
-                }
-            })
-            .unwrap_or(true);
-        if !closed {
-            return;
+}
+
+fn continue_quit(cx: &mut App) {
+    let Some(answers) = cx.global_mut::<Session>().quitting.take() else {
+        return;
+    };
+    let windows = workspaces(cx);
+    for handle in &windows {
+        let decision = handle.update(cx, |workspace, window, cx| {
+            let decision = workspace.prepare_close(Scope::Quit, &answers, window, cx);
+            if decision == Decision::Prompted {
+                window.activate_window();
+            }
+            decision
+        });
+        match decision {
+            Ok(Decision::Ready) => {}
+            Ok(Decision::Prompted) => {
+                cx.global_mut::<Session>().quitting = Some(answers);
+                return;
+            }
+            Ok(Decision::Blocked) | Err(_) => return,
         }
+    }
+    for handle in windows {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.finish_close(cx);
+            window.remove_window();
+        });
     }
     if cx.windows().is_empty() {
         cx.quit();
@@ -475,7 +491,7 @@ pub fn continue_quit(cx: &mut App) {
 }
 
 pub fn cancel_quit(cx: &mut App) {
-    cx.global_mut::<Session>().quitting = false;
+    cx.global_mut::<Session>().quitting = None;
 }
 
 /// A document directory reopened at start-up, its recovery run.
