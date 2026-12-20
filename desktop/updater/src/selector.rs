@@ -547,7 +547,7 @@ impl Updater {
                 file.sync_all().map_err(storage)?;
                 drop(file);
                 fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
-                return sync_dir(dir).map_err(storage);
+                return sync_dir(dir);
             }
             Ok(()) => {
                 Refusal::Integrity("Next installer differs from the authenticated digests".into())
