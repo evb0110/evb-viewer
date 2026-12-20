@@ -578,11 +578,11 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             dialog.selected = 0;
             dialog.scroll = Default::default();
-        }
-        if page == Page::Languages {
-            window.focus(&search.focus_handle(cx), cx);
-        } else {
-            window.focus(&self.controls.modal, cx);
+            if page == Page::Languages {
+                window.focus(&search.focus_handle(cx), cx);
+            } else {
+                window.focus(&dialog.focus, cx);
+            }
         }
         cx.notify();
     }
@@ -750,7 +750,7 @@ impl Viewer {
                     (state.selected + 1) % len
                 };
                 state.scroll.scroll_to_item(state.selected);
-                window.focus(&self.controls.modal, cx);
+                window.focus(&state.focus, cx);
                 cx.notify();
             }
             "left" | "right" if !in_field => {
@@ -824,7 +824,7 @@ impl Viewer {
         let theme = Theme::new(settings.active.dark);
         let scale = settings.active.scale();
         let (title, items) = self.ocr_items(ocr, cx);
-        let modal_focused = self.controls.modal.is_focused(window);
+        let modal_focused = dialog.focus.is_focused(window);
         let mut list = div()
             .id("ocr-rows")
             .role(Role::Group)
@@ -834,7 +834,7 @@ impl Viewer {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll)
-            .track_focus(&self.controls.modal);
+            .track_focus(&dialog.focus);
         let mut target = 0;
         for (index, item) in items.into_iter().enumerate() {
             list = list.child(match item {
@@ -963,7 +963,7 @@ impl Viewer {
             });
         }
         let panel = div()
-            .id("ocr-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(SharedString::from(title.clone()))
             .flex()

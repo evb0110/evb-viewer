@@ -65,6 +65,9 @@ enum Panel {
 
 struct Dialog {
     panel: Panel,
+    /// Keeps the panel and its accessible descendants stable until dismissal.
+    /// Orca retires their identities at that point, even if the same menu opens again.
+    focus: FocusHandle,
     previous: FocusHandle,
     selected: usize,
     scroll: gpui::ScrollHandle,
@@ -73,8 +76,8 @@ struct Dialog {
     deferred: Option<bool>,
 }
 
+#[derive(Default)]
 pub(super) struct Controls {
-    modal: FocusHandle,
     dialog: Option<Dialog>,
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>)>,
@@ -96,18 +99,6 @@ impl Controls {
         )
     }
 
-    pub(super) fn new(cx: &App) -> Self {
-        Self {
-            modal: cx.focus_handle(),
-            dialog: None,
-            picker: false,
-            error: None,
-            closing: None,
-        }
-    }
-}
-
-impl Controls {
     /// The open command menu's rows by name, for the diagnostic log.
     pub(super) fn choices(&self) -> Vec<&'static str> {
         match self.dialog.as_ref().map(|dialog| &dialog.panel) {
@@ -277,16 +268,24 @@ impl Viewer {
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        // Replacing a dialog (for example, Recents with Clear Recent) must
+        // return to the original control, not the newly retired dialog.
+        let previous = self
+            .controls
+            .dialog
+            .take()
+            .map(|dialog| dialog.previous)
+            .or_else(|| window.focused(cx))
+            .unwrap_or_else(|| self.focus.clone());
+        let modal = cx.focus_handle();
         let focus = match &panel {
             Panel::Page(field) => field.focus_handle(cx),
-            Panel::Ocr(dialog) => dialog
-                .focus(cx)
-                .unwrap_or_else(|| self.controls.modal.clone()),
-            _ => self.controls.modal.clone(),
+            Panel::Ocr(dialog) => dialog.focus(cx).unwrap_or_else(|| modal.clone()),
+            _ => modal.clone(),
         };
         self.controls.dialog = Some(Dialog {
             panel,
+            focus: modal,
             previous,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
@@ -654,9 +653,7 @@ impl Viewer {
         dialog.selected = index;
         match &dialog.panel {
             Panel::Settings if index == LABELS.len() - 1 && update::supported(cx) => {
-                dialog.panel = Panel::Updates;
-                dialog.selected = 0;
-                dialog.scroll = Default::default();
+                return self.show_panel(Panel::Updates, window, cx);
             }
             Panel::Settings if index >= LABELS.len() - 1 => self.dismiss(window, cx),
             Panel::Settings if LABELS[index] == "settings.agentMcpSetupGuide" => {
@@ -682,9 +679,7 @@ impl Viewer {
                     self.dismiss(window, cx);
                     session::open_recent(path, cx);
                 } else if index == entries.len() {
-                    dialog.panel = Panel::ClearRecent;
-                    dialog.selected = 0;
-                    dialog.scroll = Default::default();
+                    return self.show_panel(Panel::ClearRecent, window, cx);
                 }
             }
             Panel::ClearRecent => {

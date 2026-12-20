@@ -37,7 +37,7 @@ impl Viewer {
             .max_h(px(420. * scale))
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll)
-            .track_focus(&self.controls.modal);
+            .track_focus(&dialog.focus);
         for (index, (label, value)) in sheet.rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
             list = list.child(
@@ -70,7 +70,7 @@ impl Viewer {
             );
         }
         let mut panel = div()
-            .id("reader-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(SharedString::from(sheet.title.clone()))
             .flex()

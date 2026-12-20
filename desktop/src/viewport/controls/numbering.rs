@@ -401,7 +401,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .gap_1()
-            .track_focus(&self.controls.modal);
+            .track_focus(&dialog.focus);
         for (index, (label, value, stepped)) in rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
             let disabled = index == APPLY && numbering.target().is_none();
@@ -438,7 +438,7 @@ impl Viewer {
         }
         let summary = numbering.summary(cx);
         let panel = div()
-            .id("reader-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(SharedString::from(title.clone()))
             .flex()

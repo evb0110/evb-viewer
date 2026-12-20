@@ -902,7 +902,7 @@ impl Viewer {
         };
         let title = text(cx, title);
         let mut panel = div()
-            .id("reader-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(title.clone())
             .flex()
@@ -1045,7 +1045,7 @@ impl Viewer {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&dialog.scroll)
-                    .track_focus(&self.controls.modal);
+                    .track_focus(&dialog.focus);
                 for (index, (label, value)) in rows.into_iter().enumerate() {
                     let selected = index == dialog.selected;
                     let disabled = matches!(dialog.panel, Panel::Updates)

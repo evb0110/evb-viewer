@@ -532,7 +532,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .gap_1()
-            .track_focus(&self.controls.modal);
+            .track_focus(&dialog.focus);
         for (index, (label, value)) in rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
             // A password is announced by its length alone.
@@ -571,7 +571,7 @@ impl Viewer {
             );
         }
         let mut panel = div()
-            .id("reader-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(SharedString::from(title.clone()))
             .flex()
