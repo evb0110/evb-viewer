@@ -14,15 +14,50 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
   }
   return value
 }
-func field(_ app: AXUIElement) -> String? {
+func descendant(_ element: AXUIElement, depth: Int = 0, matches: (AXUIElement) -> Bool)
+  -> AXUIElement?
+{
+  if matches(element) { return element }
+  guard depth < 12, let children = attribute(element, "AXChildren") as? [AXUIElement] else {
+    return nil
+  }
+  for child in children {
+    if let result = descendant(child, depth: depth + 1, matches: matches) { return result }
+  }
+  return nil
+}
+
+// A command-line launch on the runner can leave another app frontmost.
+// AccessKit creates the view tree on the first query for window children.
+func prepareInput(_ app: AXUIElement) throws {
+  if attribute(app, "AXFrontmost") as? Bool != true {
+    let result = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    try require(result == .success, "activate viewer: \(result.rawValue)")
+  }
+  _ = descendant(app) { attribute($0, "AXRole") as? String == "AXTextArea" }
+}
+
+func focusedElement(_ app: AXUIElement) -> AXUIElement? {
   guard let value = attribute(app, "AXFocusedUIElement"),
     CFGetTypeID(value) == AXUIElementGetTypeID()
   else { return nil }
-  let focused = value as! AXUIElement
-  guard let role = attribute(focused, "AXRole") as? String,
-    ["AXTextArea", "AXTextField"].contains(role)
-  else { return nil }
-  return attribute(focused, "AXValue") as? String
+  return (value as! AXUIElement)
+}
+
+func field(_ app: AXUIElement) -> String? {
+  func isText(_ element: AXUIElement) -> Bool {
+    guard let role = attribute(element, "AXRole") as? String else { return false }
+    return role == "AXTextArea" || role == "AXTextField"
+  }
+  if let focused = focusedElement(app), isText(focused) {
+    return attribute(focused, "AXValue") as? String
+  }
+  // AppKit can point at the containing view. Only accept a field that
+  // AccessKit itself marks focused, never an arbitrary matching value.
+  guard let focus = descendant(app, matches: {
+    isText($0) && attribute($0, "AXFocused") as? Bool == true
+  }) else { return nil }
+  return attribute(focus, "AXValue") as? String
 }
 @MainActor
 func pilot() async throws {
@@ -78,6 +113,8 @@ func pilot() async throws {
   let app = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(app, 1.0)
   let limit = Date().addingTimeInterval(30)
+  var inputPrepared = false
+  var ownedCount = 0
   var window: SCWindow?
   while Date() < limit && child.isRunning {
     let content = try await SCShareableContent.excludingDesktopWindows(
@@ -86,11 +123,18 @@ func pilot() async throws {
       $0.owningApplication?.processID == pid && $0.windowLayer == 0
         && $0.title == "EVB Viewer Next probe"
     }
+    ownedCount = owned.count
     if owned.count == 1, let text = try? String(contentsOf: log, encoding: .utf8),
-      text.contains("window open"), text.contains("generated "), field(app) == ""
+      text.contains("window open"), text.contains("generated ")
     {
-      window = owned[0]
-      break
+      if !inputPrepared {
+        try prepareInput(app)
+        inputPrepared = true
+      }
+      if attribute(app, "AXFrontmost") as? Bool == true, field(app) == "" {
+        window = owned[0]
+        break
+      }
     }
     try await Task.sleep(nanoseconds: 200_000_000)
   }
@@ -99,6 +143,11 @@ func pilot() async throws {
     print(
       "running=\(child.isRunning) open=\(text.contains("window open")) generated=\(text.contains("generated ")) focused=\(field(app) != nil)"
     )
+    let role = focusedElement(app).flatMap { attribute($0, "AXRole") as? String }
+    let area = descendant(app) { attribute($0, "AXRole") as? String == "AXTextArea" }
+    let front = attribute(app, "AXFrontmost") as? Bool == true
+    let focus = area.flatMap { attribute($0, "AXFocused") as? Bool } == true
+    print("owned=\(ownedCount) frontmost=\(front) focusedRole=\(role ?? "none") textArea=\(area != nil) areaFocused=\(focus)")
     throw Failure("missing-probe-window-frame-or-focused-AX-field")
   }
   for down in [true, false] {

@@ -25,19 +25,6 @@ private func annotations(_ document: URL, expected: Set<String>) throws -> [Stri
   return names
 }
 
-private func descendant(_ element: AXUIElement, depth: Int = 0, matches: (AXUIElement) -> Bool)
-  -> AXUIElement?
-{
-  if matches(element) { return element }
-  guard depth < 12, let children = attribute(element, "AXChildren") as? [AXUIElement] else {
-    return nil
-  }
-  for child in children {
-    if let result = descendant(child, depth: depth + 1, matches: matches) { return result }
-  }
-  return nil
-}
-
 extension Viewer {
   private func key(_ key: Int, shift: Bool = false) async throws {
     try require(child.isRunning, "key target exited")
@@ -100,6 +87,10 @@ extension Viewer {
       throw Failure("selection transform")
     }
     let frame = try await window().frame
+    try prepareInput(app)
+    _ = try await ready("frontmost viewer") {
+      attribute(self.app, "AXFrontmost") as? Bool == true ? true : nil
+    }
     func pt(_ x: Double, _ y: Double) throws -> CGPoint {
       let u = (device[0] + m[0] * x + m[2] * y + m[4]) / scale
       let v = (device[1] + m[1] * x + m[3] * y + m[5]) / scale
