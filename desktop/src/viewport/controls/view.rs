@@ -1138,6 +1138,19 @@ impl Viewer {
                             s.on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                                 viewer.activate_row(index, 1, window, cx)
                             }))
+                        })
+                        .when(!disabled && window.is_a11y_active(), |s| {
+                            // GPUI's default Click hits the centre of the row,
+                            // which may be outside this scrollable dialog.
+                            let focus = dialog.focus.clone();
+                            let activate = cx.listener(move |viewer, _: &(), window, cx| {
+                                if focus.is_focused(window) {
+                                    viewer.activate_row(index, 1, window, cx);
+                                }
+                            });
+                            s.on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
+                                activate(&(), window, cx)
+                            })
                         });
                     list = list.child(row);
                 }
