@@ -467,6 +467,8 @@ impl Viewer {
         if let Some(found) = self.found_mut() {
             found.reveal = false;
         }
+        // The match is now located on its page: the next rest reports it.
+        self.rested = false;
         moved
     }
 

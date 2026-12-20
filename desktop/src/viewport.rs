@@ -1357,9 +1357,11 @@ impl Viewer {
                 }
             }));
         }
-        // A search match on a page whose text just arrived comes into view.
+        // A search match on a page whose text just arrived comes into view:
+        // lay out and plan this frame again from there (once, as the reveal
+        // is then done).
         if self.reveal_match() {
-            cx.notify();
+            return self.prepare(bounds, scale_factor, read_notes, cx);
         }
         let settling = self
             .zoom_settles
