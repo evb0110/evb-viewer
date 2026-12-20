@@ -937,6 +937,11 @@ export default {
     },
     tabs: {
         moving: 'Tabblad verplaatsen…',
+        splitView: 'Weergave splitsen',
+        anotherView: 'Andere weergave van deze pdf',
+        moveOpenTab: 'Een geopend tabblad verplaatsen',
+        joinPanes: 'Alle deelvensters samenvoegen',
+        paneActionFailed: 'De indeling van de deelvensters kon niet worden gewijzigd.',
         tabListLabel: 'Documenttabbladen',
         newTab: 'Nieuw tabblad',
         unsavedChanges: 'Niet-opgeslagen wijzigingen',

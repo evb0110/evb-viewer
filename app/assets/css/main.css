@@ -1468,31 +1468,65 @@ html[data-integrated-title-bar][data-platform='darwin'] {
     --app-window-menu-size: 0px;
 }
 
-/* The global reader toolbar comes first in split and assistant layouts.
-   Keep a draggable strip above it instead of obscuring any of its tools. */
-html[data-integrated-title-bar] .app-shell-root:not(.is-single-pane, .is-zen-mode)::before {
-    content: '';
-    flex: none;
-    height: var(--app-tabbar-height);
-    background: var(--app-tabbar-bg);
-    -webkit-app-region: drag;
-}
-
-/* File row above reader controls in a single pane. Keep tabs inside their
-   pane for focus, drag and drop and split transitions. Swapping the two
-   fixed-height rows leaves the document viewport unchanged during open. */
-html:not([data-shell-layout='compact']) .app-shell-root.is-single-pane {
+/* Keep tab bars in their pane for focus, drag and drop and split transitions.
+   Only panes on the top edge trade rows with the shared toolbar. Inherit the
+   edge reservations down the split tree, including through maximized nodes. */
+html:not([data-shell-layout='compact']) .app-shell-root:not(.is-zen-mode) {
     .editor-global-toolbar-shell {
         position: relative;
         inset-block-start: var(--app-tabbar-height);
         z-index: var(--app-z-local-raised);
     }
 
+    .editor-panes-host {
+        --pane-tab-offset: calc(-1 * var(--app-toolbar-row-height));
+        --pane-tab-start: calc(var(--app-caption-start, 0px) + var(--app-window-menu-size, 0px));
+        --pane-tab-end: calc(var(--app-menubar-width, 0px) + var(--app-caption-end, 0px) + var(--app-window-drag-space, 0px));
+    }
+
+    /* The assistant starts below the shared toolbar. Its width already
+       reserves the window controls at the end of the title row. */
+    .workspace-assistant {
+        margin-block-start: var(--app-tabbar-height);
+        height: auto;
+    }
+
+    .workspace-assistant::before {
+        content: '';
+        position: absolute;
+        inset-inline: 0;
+        bottom: calc(100% + var(--app-toolbar-row-height));
+        height: var(--app-tabbar-height);
+        background: var(--app-tabbar-bg);
+        -webkit-app-region: drag;
+    }
+
+    .editor-panes-host:has(+ .workspace-assistant) {
+        --pane-tab-end: 0px;
+    }
+
+    .editor-split {
+        overflow: visible;
+    }
+
+    .editor-split.is-horizontal:has(> .editor-sash) > .editor-split-pane-first {
+        --pane-tab-end: 0px;
+    }
+
+    .editor-split.is-horizontal > .editor-sash + .editor-split-pane {
+        --pane-tab-start: 0px;
+    }
+
+    .editor-split.is-vertical > .editor-sash + .editor-split-pane {
+        --pane-tab-offset: 0px;
+        --pane-tab-start: 0px;
+        --pane-tab-end: 0px;
+    }
+
     .tab-bar {
         position: relative;
-        inset-block-start: calc(-1 * var(--app-toolbar-row-height));
-        padding-inline: calc(var(--app-caption-start, 0px) + var(--app-window-menu-size, 0px))
-            calc(var(--app-menubar-width, 0px) + var(--app-caption-end, 0px) + var(--app-window-drag-space, 0px));
+        inset-block-start: var(--pane-tab-offset);
+        padding-inline: var(--pane-tab-start) var(--pane-tab-end);
     }
 }
 

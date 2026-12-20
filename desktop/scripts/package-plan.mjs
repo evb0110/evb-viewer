@@ -108,6 +108,7 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
         extension,
         direct,
         helper,
+        legacyLauncher: direct && mac ? 'evb-shipit' : undefined,
         files,
         appId: preview ? 'com.evb.viewer.next' : 'com.evb.viewer',
         prefix: preview ? 'EVB-Viewer-Next' : 'EVB-Viewer',

@@ -22,15 +22,20 @@ use super::{
 };
 use crate::{
     engine::Error,
-    shell::{self, commands::Action, settings::Settings, theme::Theme},
+    shell::{
+        self,
+        commands::Action,
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
     viewport::{Opened, Options, TabEvent, TabSeed, ViewState, Viewer, WorkspaceContext},
 };
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, Styled, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, prelude::*,
-    px, relative, size,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div,
+    prelude::*, px, relative, size,
 };
 use serde_json::json;
 use std::{
@@ -174,6 +179,7 @@ pub struct WorkspaceWindow {
     dragging: Option<String>,
     ready: Option<oneshot::Sender<()>>,
     _activation: Option<Subscription>,
+    _restore_focus: Subscription,
 }
 
 fn window_options(cx: &App) -> WindowOptions {
@@ -301,6 +307,11 @@ impl WorkspaceWindow {
             dragging: None,
             ready,
             _activation: Some(activation),
+            // A button can disappear when its action succeeds (clear history,
+            // dismiss an error), or when a resize folds it into the menu.
+            _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
+                workspace.focus_active(window, cx);
+            }),
         };
         let mut placed = BTreeSet::new();
         for seed in seeds {
@@ -425,6 +436,14 @@ impl WorkspaceWindow {
         self.sync_context(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
+    }
+
+    fn tab_menu(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activate_tab(tab, window, cx)
+            && let Some(viewer) = self.active_viewer()
+        {
+            viewer.update(cx, |viewer, cx| viewer.tab_menu(window, cx));
+        }
     }
 
     /// What the tab views need to know of the window for their command states.
@@ -1262,7 +1281,31 @@ impl WorkspaceWindow {
         session::checkpoint(&self.id, stored, tag, written, cx);
     }
 
+    fn select_pane(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if self.model.active_pane != pane {
+            self.model.activate_pane(pane);
+            self.schedule_checkpoint(cx);
+            cx.notify();
+        }
+    }
+
     fn pane_element(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Focus can enter either the tab strip or the reader without a mouse
+        // event. Keep the focused control in place while changing panes.
+        let workspace = cx.weak_entity();
+        let pane_id = pane.id.clone();
+        let scope = window.use_keyed_state(
+            gpui::SharedString::from(format!("pane-focus-{pane_id}")),
+            cx,
+            |window, cx| {
+                let handle = cx.focus_handle();
+                let subscription = window.on_focus_in(&handle, cx, move |_, cx| {
+                    let _ =
+                        workspace.update(cx, |workspace, cx| workspace.select_pane(&pane_id, cx));
+                });
+                (handle, subscription)
+            },
+        );
         let active_pane = pane.id == self.model.active_pane;
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
@@ -1308,6 +1351,8 @@ impl WorkspaceWindow {
                 ));
             }
             let id = tab.clone();
+            let menu_id = tab.clone();
+            let keyboard_id = tab.clone();
             let close_id = tab.clone();
             let drop_target = tab.clone();
             let dragged = DraggedTab {
@@ -1318,6 +1363,7 @@ impl WorkspaceWindow {
                 div()
                     .id(gpui::SharedString::from(format!("tab-{tab}")))
                     .role(Role::Tab)
+                    .keyboard_control(theme)
                     .aria_label(if unsaved {
                         format!("{label}, {}", strings.text("tabs.unsavedChanges"))
                     } else {
@@ -1340,6 +1386,22 @@ impl WorkspaceWindow {
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            workspace.tab_menu(&menu_id, window, cx);
+                        }),
+                    )
+                    .on_key_down(
+                        cx.listener(move |workspace, event: &KeyDownEvent, window, cx| {
+                            let key = &event.keystroke;
+                            if key.key == "f10" && key.modifiers.shift && !event.is_held {
+                                cx.stop_propagation();
+                                workspace.tab_menu(&keyboard_id, window, cx);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                         workspace.activate(&id, window, cx)
                     }))
@@ -1364,6 +1426,7 @@ impl WorkspaceWindow {
                         div()
                             .id(gpui::SharedString::from(format!("close-{close_id}")))
                             .role(Role::Button)
+                            .keyboard_control(theme)
                             .aria_label(strings.text("tabs.closeTab").to_owned())
                             .px_1()
                             .rounded_sm()
@@ -1381,6 +1444,7 @@ impl WorkspaceWindow {
             div()
                 .id(gpui::SharedString::from(format!("new-tab-{}", pane.id)))
                 .role(Role::Button)
+                .keyboard_control(theme)
                 .aria_label(strings.text("tabs.newTab").to_owned())
                 .px_2()
                 .h(px(((TAB_STRIP - 4.) * scale).round()))
@@ -1402,9 +1466,10 @@ impl WorkspaceWindow {
             .as_ref()
             .and_then(|tab| self.tabs.get(tab))
             .map(|viewer| viewer.clone().into_any_element());
-        let _ = window;
         div()
             .id(gpui::SharedString::from(format!("pane-{}", pane.id)))
+            .role(Role::Group)
+            .track_focus(&scope.read(cx).0)
             .flex()
             .flex_col()
             .size_full()
@@ -1418,12 +1483,9 @@ impl WorkspaceWindow {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |workspace, _: &MouseDownEvent, _, cx| {
-                    if workspace.model.active_pane != pane_id {
-                        workspace.model.activate_pane(&pane_id);
-                        workspace.schedule_checkpoint(cx);
-                        cx.notify();
-                    }
+                cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                    workspace.select_pane(&pane_id, cx);
+                    window.prevent_default();
                 }),
             )
             .child(strip)
@@ -1552,6 +1614,14 @@ impl Render for WorkspaceWindow {
                         div()
                             .id(("dismiss-notice", index))
                             .role(Role::Button)
+                            .keyboard_control(theme)
+                            .aria_label(
+                                cx.global::<Settings>()
+                                    .active
+                                    .strings
+                                    .text("common.dismiss")
+                                    .to_owned(),
+                            )
                             .cursor_pointer()
                             .child(
                                 cx.global::<Settings>()
@@ -1572,6 +1642,25 @@ impl Render for WorkspaceWindow {
             .collect();
         div()
             .id("workspace")
+            .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
+                let stroke = &event.keystroke;
+                let m = stroke.modifiers;
+                if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
+                    if m.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                } else if Action::shortcut(event).is_some()
+                    && let Some(viewer) = workspace.active_viewer()
+                    && viewer.update(cx, |viewer, cx| viewer.shell_key(event, window, cx))
+                {
+                    // Shortcuts that bubbled from outside the viewer (tab
+                    // strip, notices, collapsed assistant) use its commands.
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

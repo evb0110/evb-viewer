@@ -377,6 +377,11 @@ export default {
     },
     tabs: {
         moving: 'Перемещение вкладки…',
+        splitView: 'Разделить область',
+        anotherView: 'Ещё один вид этого PDF',
+        moveOpenTab: 'Переместить открытую вкладку',
+        joinPanes: 'Объединить все области',
+        paneActionFailed: 'Не удалось изменить расположение областей.',
         tabListLabel: 'Вкладки документов',
         newTab: 'Новая вкладка',
         unsavedChanges: 'Несохранённые изменения',

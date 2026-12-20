@@ -131,6 +131,12 @@ export default {
                 androidHint: 'No Android, só é possível voltar a instalar a versão estável quando houver uma versão estável mais recente.',
                 all: 'Todos os downloads e notas da versão Nightly no GitHub',
             },
+            next: {
+                title: 'EVB Viewer Next (prévia)',
+                hint: 'Uma prévia do novo aplicativo nativo. Ele é instalado ao lado do EVB Viewer e não o substitui.',
+                empty: 'Ainda não há nenhuma versão do EVB Viewer Next disponível.',
+                release: 'Versão do EVB Viewer Next no GitHub',
+            },
             noArtifacts: 'Nenhum artefato de instalador encontrado na versão mais recente.',
             recommended: 'Recomendado',
             mirror: 'Espelho',

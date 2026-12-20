@@ -10,7 +10,6 @@ import type {
 import { createPaneId, parsePaneId } from '@contracts/editorPanes';
 import { createTabId, parseTabId, type TTabId } from '@contracts/windowTabs';
 import { removeLeafNode, replaceLeafWithSplit, updateLayoutSplitRatio } from '@app/modules/workspace-shell/editor-panes/layoutTree';
-import { findDirectionalPaneId } from '@app/modules/workspace-shell/editor-panes/findDirectionalPaneId';
 import { LEGACY_MIN_SPLIT_RATIO } from '@app/modules/workspace-shell/layout/resolveEditorPaneSplitBounds';
 import {
     arraysEqual,
@@ -455,21 +454,6 @@ export const useEditorPanesManager = (managerOptions: { isTabEmpty: (tabId: stri
         };
     }
 
-    function findDirectionalPane(sourcePaneId: string, direction: TPaneDirection, wrap = true) {
-        const resolvedSourcePaneId = parsePaneId(sourcePaneId);
-        if (resolvedSourcePaneId === null) {
-            return null;
-        }
-        const targetPaneId = findDirectionalPaneId({
-            layout: layout.value,
-            sourcePaneId: resolvedSourcePaneId,
-            direction,
-            paneMru: paneMru.value,
-            wrap,
-        });
-        return targetPaneId ? getPaneById(targetPaneId) : null;
-    }
-
     function splitPane(sourcePaneId: string, direction: TPaneDirection) {
         const resolvedSourcePaneId = parsePaneId(sourcePaneId);
         if (resolvedSourcePaneId === null) {
@@ -582,7 +566,6 @@ export const useEditorPanesManager = (managerOptions: { isTabEmpty: (tabId: stri
         splitPane,
         closePane,
         setSplitRatio,
-        findDirectionalPane,
         moveTabToPane,
     };
 };

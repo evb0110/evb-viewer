@@ -30,7 +30,10 @@ stroke takes the width of its average pressure.
 **View → New Whiteboard** (Command-Shift-B on macOS, Ctrl+Shift+B on Windows
 and Linux), or **New Whiteboard** in the Annotations sidebar, opens a blank A4
 page in a new pane to the right of the document you are reading. With no
-document open, it opens in the current tab.
+document open, it opens in the current tab. To put the board on a different
+side, choose **Split view** on the tab row, pick a direction, then choose
+**New Whiteboard**. Double-click the board's tab to work on it alone and
+double-click again to bring the other panes back.
 
 - The whiteboard opens with **Draw** selected, and every tool stays on after
   each mark, as in pen tablet mode. Open the sidebar for the other tools,

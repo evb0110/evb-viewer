@@ -360,6 +360,49 @@
             </div>
           </details>
 
+          <details
+            class="next-downloads"
+            @toggle="onNextToggle"
+          >
+            <summary>{{ t('home.installers.next.title') }}</summary>
+            <p>{{ t('home.installers.next.hint') }}</p>
+            <div aria-live="polite">
+              <p v-if="nextStatus === 'pending'">{{ t('home.installers.loading') }}</p>
+              <p v-else-if="nextStatus === 'error' && isNextUnavailable">{{ t('home.installers.next.empty') }}</p>
+              <template v-else-if="nextStatus === 'error'">
+                <p>{{ t('home.installers.error') }}</p>
+                <button
+                  type="button"
+                  @click="refreshNext()"
+                  >{{ t('home.installers.retry') }}</button
+                >
+              </template>
+              <template v-else-if="nextStatus === 'success' && next">
+                <ul>
+                  <li
+                    v-for="installer in nextInstallers"
+                    :key="installer.name"
+                  >
+                    <a
+                      :href="toLandingReleaseDownloadHref(installer.browser_download_url, GITHUB_REPOSITORY_URL)"
+                      :download="installer.name"
+                    >
+                      {{ installerPlatformLabel(installer.platform) }} · {{ installerLabel(installer) }} {{ packageLabel(installer) }} ·
+                      {{ formatFileSize(installer.size) }}
+                    </a>
+                  </li>
+                </ul>
+                <a
+                  :href="next.release.htmlUrl"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {{ t('home.installers.next.release') }} ({{ next.release.tag }})
+                </a>
+              </template>
+            </div>
+          </details>
+
           <NuxtLink
             class="installer-browse"
             :to="releaseData?.release.htmlUrl ?? `${GITHUB_REPOSITORY_URL}/releases/latest`"
@@ -493,6 +536,7 @@ import {
   resolveInitialClientProfile,
   serializeClientProfileCookie,
 } from '~~/shared/clientProfileCookie';
+import type { INextReleaseResponse } from '~~/shared/nextRelease';
 import { toLandingReleaseDownloadHref } from '~~/shared/releaseDownloadRoute';
 import { selectInstallersForPlatform } from '~~/shared/selectInstallersForPlatform';
 import SentryAcknowledgement from '~/components/SentryAcknowledgement.vue';
@@ -641,6 +685,24 @@ const {
 function onNightlyToggle(event: Event) {
   if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open && nightlyStatus.value === 'idle') {
     void refreshNightly();
+  }
+}
+
+// EVB Viewer Next is a separate product, also opt-in. Its route never returns Electron releases.
+const {
+  data: next,
+  error: nextError,
+  status: nextStatus,
+  refresh: refreshNext,
+} = useAsyncData('landing-next-downloads', () => $fetch<INextReleaseResponse>('/api/releases/next', { retry: 0 }), {
+  server: false,
+  immediate: false,
+});
+const isNextUnavailable = computed(() => nextError.value?.statusCode === 503);
+const nextInstallers = computed(() => next.value?.assets.filter((asset) => asset.kind === 'installer') ?? []);
+function onNextToggle(event: Event) {
+  if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open && nextStatus.value === 'idle') {
+    void refreshNext();
   }
 }
 
@@ -919,7 +981,7 @@ function installerPlatformLabel(platform: TInstallerTab): string {
   return formatPlatform(platform);
 }
 
-function installerLabel(installer: IReleaseInstaller): string {
+function installerLabel(installer: Pick<IReleaseInstaller, 'platform' | 'arch' | 'extension'>): string {
   const arch = installer.arch;
 
   if (installer.platform === 'android') {
@@ -945,7 +1007,7 @@ function installerLabel(installer: IReleaseInstaller): string {
   return packageLabel(installer);
 }
 
-function packageLabel(installer: IReleaseInstaller): string {
+function packageLabel(installer: Pick<IReleaseInstaller, 'extension'>): string {
   if (installer.extension === 'deb') {
     return t('home.installers.package.deb');
   }
@@ -1013,36 +1075,43 @@ async function refreshReleaseData() {
 </script>
 
 <style scoped>
-.nightly-downloads {
+.nightly-downloads,
+.next-downloads {
   border-top: 1px solid var(--landing-border);
   margin-top: 1rem;
   padding-top: 0.5rem;
   overflow-wrap: anywhere;
 }
 
-.nightly-downloads summary {
+.nightly-downloads summary,
+.next-downloads summary {
   width: fit-content;
   padding: 0.75rem 0;
   font-weight: 600;
   cursor: pointer;
 }
 
-.nightly-downloads p {
+.nightly-downloads p,
+.next-downloads p {
   margin: 0.25rem 0 0.5rem;
 }
 
-.nightly-downloads ul {
+.nightly-downloads ul,
+.next-downloads ul {
   margin: 0.25rem 0;
   padding-inline-start: 1.25rem;
 }
 
 .nightly-downloads a,
-.nightly-downloads button {
+.nightly-downloads button,
+.next-downloads a,
+.next-downloads button {
   display: inline-block;
   padding-block: 0.5rem;
 }
 
-.nightly-downloads a {
+.nightly-downloads a,
+.next-downloads a {
   color: var(--landing-accent);
   text-decoration: underline;
   text-underline-offset: 0.2em;

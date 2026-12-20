@@ -131,15 +131,20 @@ impl SharedDocument {
         &self,
         pages: Vec<u32>,
         destination: PathBuf,
-        view_pages: Arc<[PageBox]>,
+        source: crate::output::Source,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<PathBuf, Error>>, Error> {
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
         }
-        let edits = self.edits.as_ref().expect("checked above");
-        let ticket = edits.begin_extract(pages, destination, view_pages)?;
-        let task = cx.background_executor().spawn(async move { ticket.run() });
+        let strings = cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings
+            .clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { source.extract(pages, destination, &strings) });
         Ok(cx.spawn(async move |this, cx| {
             let written = task.await;
             let _ = this.update(cx, |_, cx| {

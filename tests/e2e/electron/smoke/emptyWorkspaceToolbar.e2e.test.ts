@@ -1,4 +1,4 @@
-import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { clickAsUser, revealForPointer } from '@tests/e2e/electron/helpers/userInput';
 import { activateWorkspaceTab, createNewWorkspaceTab, openNewPane } from '@tests/e2e/electron/helpers/workspaceTabs';
 import { expect, it } from 'vitest';
 import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
@@ -122,4 +122,117 @@ it('shares the first row with window controls and keeps split-pane tools below t
     await createNewWorkspaceTab(session);
     await openNewPane(page, 'right');
     expect(await page.$eval('.editor-global-toolbar-shell', (node) => node.getBoundingClientRect().top)).toBeCloseTo(geometry.barBottom, 0);
+
+    const bars = await page.$$eval('[data-editor-pane-slot] .tab-bar', (nodes) => nodes.map((node) => node.getBoundingClientRect().top));
+    expect(bars).toEqual([0, 0]);
+    const selectedColor = (selector: string) => page.$eval(selector, (node) => getComputedStyle(node).backgroundColor);
+    await expect.poll(() => selectedColor('.editor-pane.is-active .tab.is-active')).toBe(geometry.toolbarBackground);
+    await expect.poll(() => selectedColor('.editor-pane:not(.is-active) .tab.is-active')).not.toBe(geometry.toolbarBackground);
+    expect(await page.$eval('.editor-pane.is-active .tab.is-active', (node) => getComputedStyle(node).boxShadow)).toBe('none');
+});
+
+it('moves a tab below the toolbar, maximizes and restores it, then joins both documents', async () => {
+    const session = sessions.getSession();
+    const { page } = session;
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Waves.pdf', 5));
+    await waitForPdfLoaded(page);
+    await createNewWorkspaceTab(session);
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Tables.pdf', 2));
+    await waitForPdfLoaded(page);
+    await clickAsUser(page, '[data-pane-split]');
+    await clickAsUser(page, '.pane-split-menu [aria-label="Split Down"]');
+    await clickAsUser(page, '[data-split-move]');
+    const labels = () => page.$$eval('[data-editor-pane-slot] .tab-label', (nodes) => nodes.map((node) => node.textContent?.trim()));
+    const paneCount = () => page.$$eval('[data-editor-pane-slot]', (nodes) => nodes.length);
+    await expect.poll(paneCount).toBe(2);
+    expect(await labels()).toEqual(['Tables.pdf', 'Waves.pdf']);
+    const tops = await page.$$eval('[data-editor-pane-slot] .tab-bar', (nodes) => nodes.map((node) => node.getBoundingClientRect().top));
+    expect(tops[0]).toBe(0);
+    expect(tops[1]).toBeGreaterThan(100);
+    await clickAsUser(page, '.editor-pane.is-active .tab.is-active', { count: 2 });
+    await expect.poll(paneCount).toBe(1);
+    expect(await labels()).toEqual(['Waves.pdf']);
+    await clickAsUser(page, '.editor-pane.is-active .tab.is-active', { count: 2 });
+    await expect.poll(paneCount).toBe(2);
+    await clickAsUser(page, '.editor-pane.is-active [data-pane-split]');
+    await clickAsUser(page, '[data-join-panes]');
+    await expect.poll(paneCount).toBe(1);
+    expect((await labels()).sort()).toEqual(['Tables.pdf', 'Waves.pdf']);
+    expect(await page.$eval('.tab.is-active .tab-label', (node) => node.textContent?.trim())).toBe('Waves.pdf');
+});
+
+it('previews and cancels edge drops, moves inactive tabs and joins linked views', async () => {
+    const session = sessions.getSession();
+    const { page } = session;
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Waves.pdf', 5));
+    await waitForPdfLoaded(page);
+    const preview = async (selector: string) => {
+        const point = await page.$eval('.editor-pane.is-active .editor-pane-content', (node) => {
+            const rect = node.getBoundingClientRect();
+            return { x: rect.right - 30, y: rect.top + rect.height / 2 };
+        });
+        await revealForPointer(page, selector);
+        await page.mouse.down();
+        await page.mouse.move(point.x, point.y, { steps: 8 });
+        await page.waitForSelector('[data-split-preview="right"]', { timeout: 3000 });
+    };
+    const paneCount = () => page.$$eval('[data-editor-pane-slot]', (nodes) => nodes.length);
+    await preview('.tab.is-active');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[data-split-preview]', { hidden: true });
+    await page.mouse.up();
+    expect(await paneCount()).toBe(1);
+    await preview('.tab.is-active');
+    await page.mouse.up();
+    await expect.poll(paneCount).toBe(2);
+    await waitForPdfLoaded(page);
+    await expect
+        .poll(() => page.$$eval('.tab-label', (nodes) => nodes.map((node) => node.textContent?.trim())))
+        .toEqual(['Waves.pdf', 'Waves.pdf']);
+    await clickAsUser(page, '.editor-pane.is-active [data-pane-split]');
+    await clickAsUser(page, '[data-join-panes]');
+    await expect.poll(paneCount).toBe(1);
+    expect(await page.$$('.tab[data-tab-id]')).toHaveLength(1);
+    await createNewWorkspaceTab(session);
+    await preview('.tab:not(.is-active)');
+    await page.mouse.up();
+    await expect.poll(paneCount).toBe(2);
+    await waitForPdfLoaded(page);
+    expect(await page.$$('.tab[data-tab-id]')).toHaveLength(2);
+    expect(await page.$eval('.editor-pane.is-active .tab-label', (node) => node.textContent?.trim())).toBe('Waves.pdf');
+});
+
+it('drags a PDF from an upper pane into the lower tab row', async () => {
+    const { page } = sessions.getSession();
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Tables.pdf', 2));
+    await waitForPdfLoaded(page);
+    await openNewPane(page, 'down');
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Waves.pdf', 5));
+    await waitForPdfLoaded(page);
+    const point = await page.$eval('.editor-pane.is-active .tab', (node) => {
+        const rect = node.getBoundingClientRect();
+        return { x: rect.left + 5, y: rect.top + rect.height / 2 };
+    });
+    await revealForPointer(page, '.editor-pane:not(.is-active) .tab');
+    await page.mouse.down();
+    await page.mouse.move(point.x, point.y, { steps: 10 });
+    await page.mouse.up();
+    await expect.poll(() => page.$$eval('[data-editor-pane-slot]', (nodes) => nodes.length)).toBe(1);
+    expect(await page.$$eval('.tab-label', (nodes) => nodes.map((node) => node.textContent?.trim()))).toEqual(['Tables.pdf', 'Waves.pdf']);
+    expect(await page.$eval('.tab:first-child.is-active .tab-label', (node) => node.textContent?.trim())).toBe('Tables.pdf');
+});
+
+it('opens a whiteboard to the left from the split menu', async () => {
+    const { page } = sessions.getSession();
+    await openPdfInApp(page, await createMultiPageTextFixturePdf('Tables.pdf', 2));
+    await waitForPdfLoaded(page);
+    await clickAsUser(page, '[data-pane-split]');
+    await clickAsUser(page, '.pane-split-menu [aria-label="Split Left"]');
+    await clickAsUser(page, '[data-split-board]');
+    await expect
+        .poll(() => page.$$eval('[data-editor-pane-slot] .tab-label', (nodes) => nodes.map((node) => node.textContent?.trim())), {
+            timeout: 10000,
+        })
+        .toEqual([expect.stringMatching(/^Whiteboard/), 'Tables.pdf']);
+    await waitForPdfLoaded(page);
 });

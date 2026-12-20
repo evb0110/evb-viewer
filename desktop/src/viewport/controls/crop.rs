@@ -260,10 +260,11 @@ impl Viewer {
         rows.push((text(cx, "crop.removeCrop"), String::new(), false));
         let mut list = div()
             .id("crop-rows")
+            .role(Role::Group)
             .flex()
             .flex_col()
             .gap_1()
-            .track_focus(&self.controls.modal);
+            .track_focus(&dialog.focus);
         for (index, (label, value, stepped)) in rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
             let step = |id: &'static str, glyph: &'static str, by: isize| {
@@ -326,7 +327,7 @@ impl Viewer {
             list = list.child(row);
         }
         let mut panel = div()
-            .id("reader-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(SharedString::from(title.clone()))
             .flex()

@@ -14,7 +14,10 @@ use super::{
 };
 use crate::{
     history::annotations::Kind,
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Role, div,
@@ -297,6 +300,7 @@ impl Viewer {
             div()
                 .id(id)
                 .role(Role::Button)
+                .keyboard_control(theme)
                 .aria_label(labels.text(label).to_owned())
                 .flex_none()
                 .px_1()
@@ -352,6 +356,7 @@ impl Viewer {
                 div()
                     .id("style-fill-none")
                     .role(Role::Button)
+                    .keyboard_swatch(theme)
                     .aria_label(labels.text("annotations.noFill").to_owned())
                     .aria_selected(none)
                     .flex_none()
@@ -377,6 +382,7 @@ impl Viewer {
                     div()
                         .id(id)
                         .role(Role::Button)
+                        .keyboard_swatch(theme)
                         .aria_label(format!("{} {color}", labels.text("annotations.fillColor")))
                         .aria_selected(picked)
                         .flex_none()

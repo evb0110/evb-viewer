@@ -103,7 +103,7 @@ impl SharedDocument {
                         document.end_ocr(Finish::Cancelled, cx)
                     }
                     Err(error) if error.code == "revision" => {
-                        document.finish_ocr(Status::Finished(Outcome::Changed), cx)
+                        document.finish_ocr(Outcome::Changed, cx)
                     }
                     Err(error) => document.end_ocr(
                         Finish::Failed {
@@ -191,31 +191,30 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) {
         self.bytes_committed(adopted, cx);
-        self.finish_ocr(Status::Finished(Outcome::Applied { outline }), cx);
+        self.finish_ocr(Outcome::Applied { outline }, cx);
     }
 
     fn end_ocr(&mut self, finish: Finish, cx: &mut Context<Self>) {
-        let status = match finish {
-            Finish::Cancelled => Status::Idle,
-            Finish::NothingToDo(outline) => Status::Finished(Outcome::NothingToDo { outline }),
-            Finish::Failed { code, outline } => Status::Finished(Outcome::Failed { code, outline }),
+        let outcome = match finish {
+            Finish::Cancelled => Outcome::Cancelled,
+            Finish::NothingToDo(outline) => Outcome::NothingToDo { outline },
+            Finish::Failed { code, outline } => Outcome::Failed { code, outline },
             Finish::Written(..) => unreachable!("a written result is adopted"),
         };
-        self.finish_ocr(status, cx);
+        self.finish_ocr(outcome, cx);
     }
 
-    fn finish_ocr(&mut self, status: Status, cx: &mut Context<Self>) {
-        let outcome = match &status {
-            Status::Idle => "cancelled".to_owned(),
-            Status::Finished(Outcome::Applied { .. }) => "applied".to_owned(),
-            Status::Finished(Outcome::NothingToDo { .. }) => "nothing-to-do".to_owned(),
-            Status::Finished(Outcome::Changed) => "changed".to_owned(),
-            Status::Finished(Outcome::Failed { code, .. }) => format!("failed:{code}"),
-            _ => "unknown".to_owned(),
+    fn finish_ocr(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        let event = match &outcome {
+            Outcome::Cancelled => "cancelled".to_owned(),
+            Outcome::Applied { .. } => "applied".to_owned(),
+            Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
+            Outcome::Changed => "changed".to_owned(),
+            Outcome::Failed { code, .. } => format!("failed:{code}"),
         };
-        session::log(json!({"event": "ocr-finished", "outcome": outcome}), cx);
-        self.ocr.unseen = status != Status::Idle;
-        self.ocr.status = status;
+        session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
+        self.ocr.unseen = true;
+        self.ocr.status = Status::Finished(outcome);
         self.ocr.handle = None;
         self.ocr.stopping = false;
         self.ocr.generation += 1;

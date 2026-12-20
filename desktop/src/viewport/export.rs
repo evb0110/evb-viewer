@@ -2,17 +2,23 @@
 //! dialog, the text from the bytes the view shows with the text review's drafts, and a status line
 //! reports pages read with Cancel, then the outcome.
 use super::Viewer;
-use crate::{engine::Error, jobs::Stop, output};
 use crate::{
-    ocr::{
-        export::{self, Cancel, Outcome, Request},
-        registry,
-        session::fill,
+    engine::Error,
+    jobs::Stop,
+    ocr::{registry, session::fill},
+    output::{
+        self,
+        docx::{Outcome, Request},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        status,
+        theme::{KeyboardControl, Theme},
+    },
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Role, SharedString, Task, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Task, Window, div,
+    prelude::*, px,
 };
 use std::path::{Path, PathBuf};
 
@@ -25,7 +31,7 @@ pub(super) struct Export {
 }
 
 enum Running {
-    Docx(Cancel),
+    Docx(Stop),
     Engine(Stop, output::Format),
     PreparingPrint(Stop),
     SystemPrint,
@@ -34,8 +40,7 @@ enum Running {
 impl Running {
     fn stop(&self) {
         match self {
-            Self::Docx(cancel) => cancel.cancel(),
-            Self::Engine(stop, _) | Self::PreparingPrint(stop) => stop.stop(),
+            Self::Docx(stop) | Self::Engine(stop, _) | Self::PreparingPrint(stop) => stop.stop(),
             Self::SystemPrint => {}
         }
     }
@@ -75,63 +80,73 @@ impl Viewer {
         if self.exporting() {
             return;
         }
-        let Some(shared) = self.shared().cloned() else {
+        let Some(source) = self.text_source(cx) else {
+            self.open_error("errors.ocr.exportDocx", None, cx);
             return;
         };
-        let (source, input, reviewed, fallback_rtl) = {
-            let document = shared.read(cx);
-            let fallback_rtl = document
-                .ocr
-                .settings
-                .languages
-                .iter()
-                .any(|code| registry::language(code).is_some_and(|l| l.rtl));
-            (
-                document.destination(),
-                document.view_path(),
-                document.review.snapshot(),
-                fallback_rtl,
-            )
+        let Some(shared) = self.shared() else {
+            return;
         };
-        let pages = self.pages().len() as u32;
+        let document = shared.read(cx);
+        let reviewed = document.review.snapshot();
+        let fallback_rtl = document
+            .ocr
+            .settings
+            .languages
+            .iter()
+            .any(|code| registry::language(code).is_some_and(|l| l.rtl));
+        let owner = source.owner;
+        let pages = source.total;
         let directory = source
+            .destination
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_owned();
         let name = source
+            .destination
             .file_stem()
             .map(|stem| format!("{}.docx", stem.to_string_lossy()))
             .unwrap_or_else(|| "document.docx".into());
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
+        self.controls.set_picker(true);
         self.export.outcome = None;
-        let mut request = Request {
-            input,
-            pages,
-            destination: PathBuf::new(),
+        let request = Request {
+            source,
             reviewed,
             fallback_rtl,
         };
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
-            let Ok(Ok(Some(path))) = destination.await else {
+            let choice = destination.await;
+            let stop = Stop::default();
+            let Ok(Some((path, strings))) = viewer.update(cx, |viewer, cx| {
+                viewer.controls.set_picker(false);
+                cx.notify();
+                if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+                    return None;
+                }
+                let path = match choice {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) => return None,
+                    _ => {
+                        viewer.open_error("errors.ocr.exportDocx", None, cx);
+                        return None;
+                    }
+                };
+                viewer.export.running = Some((Running::Docx(stop.clone()), 0, pages));
+                viewer.record(serde_json::json!({"event": "docx-started", "pages": pages}));
+                Some((path, cx.global::<Settings>().active.strings.clone()))
+            }) else {
                 return;
             };
-            request.destination = path;
-            let cancel = Cancel::default();
-            let (tx, rx) = futures::channel::mpsc::unbounded::<(u32, u32)>();
-            let _ = viewer.update(cx, |viewer, cx| {
-                viewer.export.running = Some((Running::Docx(cancel.clone()), 0, request.pages));
-                viewer.record(serde_json::json!({"event": "docx-started", "pages": request.pages}));
-                cx.notify();
-            });
-            let name = request
-                .destination
+            let name = path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let stop = cancel.clone();
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let (tx, rx) = futures::channel::mpsc::unbounded();
             let work = cx.background_executor().spawn(async move {
-                export::run(&request, &stop, &|done, total| {
+                request.run(&path, &stop, &strings, &|done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })
             });
@@ -139,6 +154,10 @@ impl Viewer {
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
+                if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+                    cx.notify();
+                    return;
+                }
                 let strings = &cx.global::<Settings>().active.strings;
                 let (event, outcome) = match result {
                     Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => (
@@ -156,14 +175,13 @@ impl Viewer {
                         )),
                     ),
                     Ok(Outcome::Saved { unavailable }) => {
-                        let mut pages: Vec<String> =
+                        let pages: Vec<String> =
                             unavailable.iter().take(5).map(u32::to_string).collect();
                         let more = unavailable.len() > 5;
                         let mut listed = pages.join(", ");
                         if more {
                             listed.push('…');
                         }
-                        pages.clear();
                         (
                             "partial",
                             Some((
@@ -183,11 +201,18 @@ impl Viewer {
                         "no-text",
                         Some((strings.text("errors.ocr.noText").to_owned(), true)),
                     ),
-                    Ok(Outcome::Cancelled) => ("cancelled", None),
-                    Err(_) => (
-                        "failed",
-                        Some((strings.text("errors.ocr.exportDocx").to_owned(), true)),
+                    Ok(Outcome::Cancelled) => (
+                        "cancelled",
+                        Some((
+                            format!(
+                                "{} · {}",
+                                strings.text("toolbar.exportDocx"),
+                                strings.text("annotations.replyStatus.cancelled")
+                            ),
+                            false,
+                        )),
                     ),
+                    Err(message) => ("failed", Some((message, true))),
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
                 viewer.export.outcome = outcome;
@@ -215,27 +240,32 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = &settings.active.strings;
-        let (line, warn, running) = match (&self.export.running, &self.export.outcome) {
-            (Some((Running::SystemPrint, ..)), _) => (
-                strings.text("print.waitingForSystem").to_owned(),
+        let running = self.exporting();
+        let (message, warn) = if let Some((active, done, total)) = &self.export.running {
+            let label = strings.text(match active {
+                Running::Docx(_) => "toolbar.exportDocx",
+                Running::Engine(_, format) => format.status(),
+                Running::PreparingPrint(_) => "print.preparing",
+                Running::SystemPrint => "print.waitingForSystem",
+            });
+            let (line, amount) = if matches!(active, Running::SystemPrint) {
+                (label.to_owned(), None)
+            } else {
+                (
+                    format!("{label} · {done}/{total}"),
+                    Some((f64::from(*done), f64::from(*total))),
+                )
+            };
+            (
+                status::progress("docx-status", line.clone(), amount).child(line),
                 false,
-                true,
-            ),
-            (Some((active, done, total)), _) => (
-                format!(
-                    "{} · {done}/{total}",
-                    strings.text(match active {
-                        Running::Docx(_) => "toolbar.exportDocx",
-                        Running::Engine(_, format) => format.status(),
-                        Running::PreparingPrint(_) => "print.preparing",
-                        Running::SystemPrint => unreachable!(),
-                    })
-                ),
-                false,
-                true,
-            ),
-            (None, Some((line, warn))) => (line.clone(), *warn, false),
-            (None, None) => return None,
+            )
+        } else {
+            let (line, warn) = self.export.outcome.as_ref()?;
+            (
+                status::outcome("docx-status", line.clone(), *warn).child(line.clone()),
+                *warn,
+            )
         };
         let action = if running {
             strings.text(
@@ -260,16 +290,7 @@ impl Viewer {
                 .bg(theme.overlay)
                 .text_sm()
                 .text_color(if warn { theme.warning } else { theme.muted })
-                .child(
-                    div()
-                        .id("docx-status")
-                        .role(if warn { Role::Alert } else { Role::Status })
-                        .aria_label(SharedString::from(line.clone()))
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(line),
-                )
+                .child(message.flex_1().min_w_0().whitespace_normal())
                 .when(
                     !matches!(self.export.running, Some((Running::SystemPrint, ..))),
                     |line| {
@@ -277,6 +298,10 @@ impl Viewer {
                             div()
                                 .id("docx-status-action")
                                 .role(Role::Button)
+                                .keyboard_control(theme)
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
                                 .aria_label(SharedString::from(action.clone()))
                                 .cursor_pointer()
                                 .text_color(theme.primary)
@@ -359,8 +384,9 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// Keep the reader's open handle and working revision alive while the user picks a file.
-    pub(super) fn output_source(&self, cx: &gpui::App) -> Option<output::Source> {
+    /// The text catalog follows the working PDF and the review drafts. Visual
+    /// annotation edits are applied separately only when rendering a page.
+    fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
         let view = self.document.as_ref()?;
         let shared = self.shared()?.read(cx);
         if shared.saving
@@ -378,10 +404,7 @@ impl Viewer {
             grant: view.grant.clone(),
             destination: shared.destination(),
             lease: shared.lease(),
-            edits: shared
-                .edits
-                .as_ref()
-                .map(|edits| edits.output_edits(view.pages.as_slice().into())),
+            edits: None,
             total: view.pages.len() as u32,
             owner: shared.key,
             store: cx
@@ -390,6 +413,18 @@ impl Viewer {
                 .clone()?,
             components,
         })
+    }
+
+    pub(super) fn output_source(&self, cx: &gpui::App) -> Option<output::Source> {
+        let mut source = self.text_source(cx)?;
+        let view = self.document.as_ref()?;
+        source.edits = self
+            .shared()?
+            .read(cx)
+            .edits
+            .as_ref()
+            .map(|edits| edits.output_edits(view.pages.as_slice().into()));
+        Some(source)
     }
 
     pub(super) fn choose_output(

@@ -434,7 +434,7 @@ impl PageTicket {
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("page-operation");
-        let directory = ensure_directory(&mut slot, document.store.as_ref(), &source, &revision)?;
+        let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let state = directory.state();
         let expected = state.current.as_ref().map(|current| current.id);
         let lease = directory.lease_current();
@@ -477,6 +477,19 @@ impl PageTicket {
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
+        // A bookmark whose page the deletion removed goes with it, its children taking its place: the
+        // engine keeps such an entry as a title that leads nowhere.
+        let pruned = match &op {
+            PageOp::Delete { pages } => {
+                prune_deleted_bookmarks(&base, count, &output, predicted, pages)?
+            }
+            PageOp::Rotate { .. }
+            | PageOp::Move { .. }
+            | PageOp::Insert { .. }
+            | PageOp::Crop { .. }
+            | PageOp::RemoveCrop { .. } => None,
+        };
+        let output = pruned.as_ref().map_or(output, |(_, pruned)| pruned.clone());
         let parsed = kinds::read(&output)?;
         let read_metadata = super::metadata::read(&output, predicted)?;
         drop(lease);
@@ -515,14 +528,62 @@ impl PageTicket {
     }
 }
 
-/// Extraction to a new PDF (`handlePageOpsExtract`), frozen on the UI thread.
-pub struct ExtractTicket {
-    pages: Vec<u32>,
-    destination: PathBuf,
-    source: PathBuf,
-    document: Arc<Slot>,
+/// Rewrites the outline of `output`, the deletion of zero-based `deleted` from `base`, without the
+/// bookmarks that led to a deleted page; `None` when there are none, or when the two outlines do not
+/// pair entry by entry (then the engine's outline stands).
+fn prune_deleted_bookmarks(
+    base: &Path,
     count: u32,
-    edits: OutputEdits,
+    output: &Path,
+    predicted: u32,
+    deleted: &[u32],
+) -> Result<Option<(Scratch, PathBuf)>, Error> {
+    let deleted: BTreeSet<u64> = deleted.iter().map(|&page| u64::from(page)).collect();
+    let before = super::metadata::read(base, count)?.bookmarks;
+    let after = super::metadata::read(output, predicted)?.bookmarks;
+    let (Some(before), Some(after)) = (before, after) else {
+        return Ok(None);
+    };
+    let Some((items, true)) = prune(&before, &after, &deleted) else {
+        return Ok(None);
+    };
+    let mut mutations = serde_json::Map::new();
+    mutations.insert(
+        "bookmarks".into(),
+        json!({"totalPages": predicted, "untitledLabel": "", "items": items}),
+    );
+    let (scratch, pruned, _) = write(output, &[], &[], &mutations, &[], None)?;
+    Ok(Some((scratch, pruned)))
+}
+
+/// `after` without the entries whose `before` page was deleted, and whether any went.
+fn prune(before: &[Value], after: &[Value], deleted: &BTreeSet<u64>) -> Option<(Vec<Value>, bool)> {
+    if before.len() != after.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(after.len());
+    let mut changed = false;
+    for (was, now) in before.iter().zip(after) {
+        if was["title"] != now["title"] {
+            return None;
+        }
+        let kids = |entry: &Value| entry["items"].as_array().cloned().unwrap_or_default();
+        let (items, pruned) = prune(&kids(was), &kids(now), deleted)?;
+        changed |= pruned;
+        let dead = now["pageIndex"].is_null()
+            && was["pageIndex"]
+                .as_u64()
+                .is_some_and(|page| deleted.contains(&page));
+        if dead {
+            changed = true;
+            out.extend(items);
+        } else {
+            let mut entry = now.clone();
+            entry["items"] = Value::Array(items);
+            out.push(entry);
+        }
+    }
+    Some((out, changed))
 }
 
 /// The name Extract proposes: `name (1-3,5).pdf`, after `formatPageRange`.
@@ -553,100 +614,6 @@ pub fn extract_name(document: &Path, pages: &[u32]) -> String {
     format!("{stem} ({}).pdf", runs.join(","))
 }
 
-impl PilotEdit {
-    /// Freezes an extraction of `pages` into `destination`; a name without `.pdf` gets it.
-    pub fn begin_extract(
-        &self,
-        pages: Vec<u32>,
-        destination: PathBuf,
-        view_pages: Arc<[PageBox]>,
-    ) -> Result<ExtractTicket, Error> {
-        let destination = match destination.extension() {
-            Some(extension) if extension.eq_ignore_ascii_case("pdf") => destination,
-            _ => {
-                let mut name = destination.into_os_string();
-                name.push(".pdf");
-                PathBuf::from(name)
-            }
-        };
-        if crate::store::fsio::same_file(&destination, &self.source())
-            || crate::store::fsio::same_file(&destination, &self.source)
-        {
-            return Err(Error::new(
-                "extract",
-                "Choose another name: the extracted pages cannot replace this document.",
-            ));
-        }
-        Ok(ExtractTicket {
-            count: view_pages.len() as u32,
-            pages,
-            destination,
-            source: self.source.clone(),
-            document: self.document.clone(),
-            edits: self.output_edits(view_pages),
-        })
-    }
-}
-
-impl ExtractTicket {
-    /// Writes the new file: the current bytes with the unsaved edits, then the chosen pages, published
-    /// in one step once complete. The document is not changed. Runs on a worker.
-    pub fn run(self) -> Result<PathBuf, Error> {
-        let lease = {
-            let slot = self.document.directory.lock().unwrap();
-            match slot.as_ref() {
-                Some(directory) => directory
-                    .lease_current()
-                    .map(|lease| (lease.path.clone(), Some(lease)))
-                    .or_else(|| {
-                        directory
-                            .state()
-                            .destination
-                            .map(|destination| (PathBuf::from(destination), None))
-                    }),
-                None => None,
-            }
-        };
-        let (input, _lease) = lease.unwrap_or_else(|| (self.source.clone(), None));
-        let (_edited, base) = self.edits.apply(&input)?;
-        if page_count(&base)? != self.count {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was written.",
-            ));
-        }
-        let mut pages = self.pages.clone();
-        pages.sort_unstable();
-        pages.dedup();
-        if pages.len() != self.pages.len() || pages.last() >= Some(&self.count) || pages.is_empty()
-        {
-            return Err(Error::new("extract", "Invalid pages"));
-        }
-        let scratch = Scratch::create()?;
-        let job = json!({"kind": "pdf-operation",
-            "options": {"operation": "extractPages", "pages": one_based(&pages)}});
-        let result = engine::run(&[base.as_path()], &scratch, job)?;
-        let output = result
-            .output
-            .ok_or_else(|| Error::new("extract", "No PDF was produced"))?;
-        if page_count(&output)? != pages.len() as u32 {
-            return Err(Error::new(
-                "extract",
-                "The new PDF did not reopen as expected",
-            ));
-        }
-        let temp = crate::store::replace::sibling_temp(&self.destination);
-        let published = std::fs::copy(&output, &temp)
-            .and_then(|_| std::fs::File::open(&temp)?.sync_all())
-            .and_then(|()| crate::ocr::export::publish(&temp, &self.destination));
-        if let Err(error) = published {
-            let _ = std::fs::remove_file(&temp);
-            return Err(Error::new("extract", error));
-        }
-        Ok(self.destination)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,5 +629,29 @@ mod tests {
             date.starts_with("D:") && date.ends_with('Z') && date.len() == 17,
             "{date}"
         );
+    }
+
+    #[test]
+    fn a_deletion_drops_the_bookmarks_of_its_pages_and_keeps_their_children() {
+        let entry = |title: &str, page: Option<u64>, items: Vec<Value>| json!({"title": title, "pageIndex": page, "items": items});
+        let deleted = BTreeSet::from([2]);
+        let before = [
+            entry("Kept", Some(0), vec![]),
+            entry("Gone", Some(2), vec![entry("Child", Some(3), vec![])]),
+            entry("Link", None, vec![]),
+        ];
+        let after = [
+            entry("Kept", Some(0), vec![]),
+            entry("Gone", None, vec![entry("Child", Some(2), vec![])]),
+            entry("Link", None, vec![]),
+        ];
+        let (items, changed) = prune(&before, &after, &deleted).unwrap();
+        assert!(changed);
+        let titles: Vec<_> = items.iter().map(|item| item["title"].clone()).collect();
+        assert_eq!(titles, [json!("Kept"), json!("Child"), json!("Link")]);
+        // Nothing pointed at a deleted page: nothing changes.
+        assert!(!prune(&before, &before, &deleted).unwrap().1);
+        // Outlines that do not pair entry by entry are left to the engine.
+        assert!(prune(&before[..2], &after, &deleted).is_none());
     }
 }

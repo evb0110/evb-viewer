@@ -7,8 +7,10 @@
 //! of each link's destination. The accessible page (M16, section 8.3) is the
 //! tagged structure in tree order when the page has one: headings, links
 //! with their destination action, figures by their alternate text and text
-//! runs. An untagged page keeps one text run, and a page without text says
-//! so without inventing structure.
+//! runs. Untagged pages use the selection geometry in logical reading order.
+//! Pages without text say so without inventing structure.
+mod reading;
+
 use super::{Inventory, Selection, Stop, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
@@ -194,8 +196,15 @@ pub(crate) struct Mark<'a> {
     pub current: bool,
 }
 
-/// A link node of the accessible page and the page it opens.
-pub(crate) type LinkAction = (accesskit::NodeId, usize);
+/// Annotation batches append to one placed page. The key lives only as
+/// long as that page remains in this view, even for a shared document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LinkKey {
+    page: usize,
+    index: usize,
+}
+
+pub(crate) type LinkAction = (accesskit::NodeId, LinkKey);
 
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
@@ -204,6 +213,7 @@ pub(crate) struct Layer {
     pub read_notes: bool,
     range: Option<(End, End)>,
     dragging: bool,
+    focused_link: Option<LinkKey>,
 }
 
 impl Layer {
@@ -488,6 +498,76 @@ impl Layer {
         })
     }
 
+    fn link_bounds(&self, key: LinkKey) -> Option<Bounds<Pixels>> {
+        let page = self.pages.get(&key.page)?;
+        let [l, b, r, t] = page.links.get(key.index)?.rect;
+        let rect = bounds_of(&[[l, t, r, t, l, b, r, b]], page.placement.matrix, 1.)?;
+        let at = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+        Some(
+            Bounds::from_corners(at(rect.x0, rect.y0), at(rect.x1, rect.y1))
+                .intersect(&page.placement.bounds),
+        )
+    }
+
+    pub fn link_target(&self, key: LinkKey) -> Option<usize> {
+        match self.pages.get(&key.page)?.links.get(key.index)?.target {
+            Target::Page(target) => Some(target),
+            _ => None,
+        }
+    }
+
+    pub fn focus_link(&mut self, key: LinkKey) {
+        self.focused_link = Some(key);
+    }
+
+    pub fn leave_link(&mut self) -> Option<LinkKey> {
+        self.focused_link.take()
+    }
+
+    pub fn retain_visible_link(&mut self, viewport: Bounds<Pixels>) {
+        if let Some(key) = self.focused_link
+            && !self
+                .link_bounds(key)
+                .is_some_and(|rect| rect.intersects(&viewport))
+        {
+            self.focused_link = None;
+        }
+    }
+
+    /// The document is a single GPUI tab stop. Tab visits its visible
+    /// destinations, then bubbles out. Backing up past the first link
+    /// returns to the document before leaving it.
+    pub fn step_link(&mut self, backwards: bool, viewport: Bounds<Pixels>) -> bool {
+        let current = self.focused_link;
+        if backwards && current.is_none() {
+            return false;
+        }
+        let mut previous = None;
+        for (&page, data) in &self.pages {
+            for (index, link) in data.links.iter().enumerate() {
+                let key = LinkKey { page, index };
+                if !matches!(link.target, Target::Page(_))
+                    || !self
+                        .link_bounds(key)
+                        .is_some_and(|rect| !rect.is_empty() && rect.intersects(&viewport))
+                {
+                    continue;
+                }
+                if backwards && current == Some(key) {
+                    self.focused_link = previous;
+                    return true;
+                }
+                if !backwards && current == previous {
+                    self.focused_link = Some(key);
+                    return true;
+                }
+                previous = Some(key);
+            }
+        }
+        self.focused_link = None;
+        false
+    }
+
     fn hit(&self, position: Point<Pixels>) -> Option<End> {
         let (page, point) = self.pdf_point(position)?;
         let State::Ready(text) = &self.pages[&page].state else {
@@ -647,6 +727,19 @@ impl Layer {
         for (number, selection) in self.selected() {
             self.paint_quads(window, number, &selection.quads, 0x357cf56b);
         }
+        if let Some(bounds) = self.focused_link.and_then(|key| self.link_bounds(key)) {
+            // A double outline stays visible on light and dark PDF content.
+            for (pad, color) in [(4., 0xffffff), (2., 0x163e60)] {
+                window.paint_quad(
+                    gpui::outline(
+                        bounds.dilate(px(pad)),
+                        gpui::rgb(color),
+                        gpui::BorderStyle::Solid,
+                    )
+                    .border_widths(px(2.)),
+                );
+            }
+        }
     }
 
     fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
@@ -666,6 +759,7 @@ impl Layer {
         builder: &mut A11ySubtreeBuilder,
     ) -> Vec<LinkAction> {
         let mut actions = Vec::new();
+        let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
         for (&number, page) in &self.pages {
             let b = page.placement.bounds;
@@ -695,7 +789,12 @@ impl Layer {
                         .collect::<Vec<_>>()
                         .join(" ");
                     let link = (tag == "Link")
-                        .then(|| page.links.iter().find(|link| leaves.contains(&link.id)))
+                        .then(|| {
+                            page.links
+                                .iter()
+                                .enumerate()
+                                .find(|(_, link)| leaves.contains(&link.id))
+                        })
                         .flatten();
                     let (role, name) = match tag.as_str() {
                         "H" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6" => {
@@ -731,7 +830,7 @@ impl Layer {
                     }
                     // A link's bounds are its annotation; others, their text.
                     let quads: Vec<[f64; 8]> = match link {
-                        Some(link) => {
+                        Some((_, link)) => {
                             let [l, bt, r, t] = link.rect;
                             vec![[l, t, r, t, l, bt, r, bt]]
                         }
@@ -743,42 +842,65 @@ impl Layer {
                     node.set_bounds(
                         bounds_of(&quads, page.placement.matrix, scale).unwrap_or(page_rect),
                     );
-                    if let Some(Link {
-                        target: Target::Page(target),
-                        ..
-                    }) = link
+                    if let Some((
+                        index,
+                        Link {
+                            target: Target::Page(target),
+                            ..
+                        },
+                    )) = link
                     {
                         node.add_action(accesskit::Action::Click);
+                        node.add_action(accesskit::Action::Focus);
                         node.set_description(format!("Page {target}"));
-                        actions.push((id, *target));
+                        actions.push((
+                            id,
+                            LinkKey {
+                                page: number,
+                                index,
+                            },
+                        ));
                     }
-                    builder.push_child(id, node);
+                    if builder.push_child(id, node)
+                        && role == Role::TextRun
+                        && let Some(selection) = &mut selection
+                    {
+                        selection.marked(number, id, &content);
+                    }
                 }
                 continue;
             }
-            let id = builder.synthetic_node_id((document, number));
-            let mut node = match text {
-                Some(text) => {
-                    let mut node = accesskit::Node::new(Role::TextRun);
-                    node.set_value(text.text());
-                    // AccessKit lengths count bytes in a u8. Scalar lengths
-                    // remain representable even for very long combining runs.
-                    node.set_character_lengths(
-                        text.text()
-                            .chars()
-                            .map(|c| c.len_utf8() as u8)
-                            .collect::<Vec<_>>(),
-                    );
-                    node
+            if let Some(text) = text {
+                let nodes = text.text_nodes(page.placement.matrix, scale, page_rect, MAX_ELEMENTS);
+                let id_at = |start: usize| (document, number, "text", start);
+                let mut previous = None;
+                let mut nodes = nodes.into_iter().peekable();
+                while let Some((start, mut node)) = nodes.next() {
+                    let id = builder.synthetic_node_id(id_at(start));
+                    if let Some(previous) = previous.take() {
+                        node.set_previous_on_line(previous);
+                    }
+                    if let Some((next, _)) = nodes.peek()
+                        && !text.text()[..*next].ends_with('\n')
+                    {
+                        node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
+                        previous = Some(id);
+                    }
+                    let mut mapped = selection;
+                    if let Some(range) = &mut mapped {
+                        range.run(number, id, start, node.character_lengths());
+                    }
+                    if builder.push_child(id, node) {
+                        selection = mapped;
+                    }
                 }
-                None => {
-                    let mut node = accesskit::Node::new(Role::Label);
-                    node.set_value(format!("Page {number}. {}", self.status(number)));
-                    node
-                }
-            };
-            node.set_bounds(page_rect);
-            builder.push_child(id, node);
+            } else {
+                let id = builder.synthetic_node_id((document, number));
+                let mut node = accesskit::Node::new(Role::Label);
+                node.set_value(format!("Page {number}. {}", self.status(number)));
+                node.set_bounds(page_rect);
+                builder.push_child(id, node);
+            }
             // Untagged links still open their page.
             for (index, link) in page.links.iter().enumerate() {
                 let Target::Page(target) = link.target else {
@@ -788,15 +910,31 @@ impl Layer {
                 let mut node = accesskit::Node::new(Role::Link);
                 node.set_label(format!("Page {target}"));
                 node.add_action(accesskit::Action::Click);
+                node.add_action(accesskit::Action::Focus);
                 let [l, bt, r, t] = link.rect;
                 if let Some(rect) =
                     bounds_of(&[[l, t, r, t, l, bt, r, bt]], page.placement.matrix, scale)
                 {
                     node.set_bounds(rect);
                 }
-                actions.push((id, target));
+                actions.push((
+                    id,
+                    LinkKey {
+                        page: number,
+                        index,
+                    },
+                ));
                 builder.push_child(id, node);
             }
+        }
+        if let Some((id, _)) = actions
+            .iter()
+            .find(|(_, key)| Some(*key) == self.focused_link)
+        {
+            builder.parent_node().set_active_descendant(*id);
+        }
+        if let Some(selection) = selection.and_then(reading::Reading::finish) {
+            builder.parent_node().set_text_selection(selection);
         }
         let saved = self
             .pages

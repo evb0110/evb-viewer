@@ -36,6 +36,7 @@ pub enum Action {
     OpenRecent,
     ClearRecent,
     Copy,
+    CopyPath,
     /// Selects the text of the pages in view (M16).
     SelectAll,
     /// Opens the sidebar on its search field (M16).
@@ -92,6 +93,7 @@ pub struct Focus {
     pub pdf: bool,
     pub editable: bool,
     pub has_selection: bool,
+    pub has_path: bool,
     /// An annotation is selected in the document (M17).
     pub annotation: bool,
     /// The creation tool the next press on a page uses (M17).
@@ -191,6 +193,7 @@ impl Action {
             Self::OpenRecent => ("open-recent", "menu.openRecent", ""),
             Self::ClearRecent => ("clear-recent", "emptyState.clearHistory", ""),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
+            Self::CopyPath => ("copy-path", "tabs.copyPath", "ph:copy"),
             Self::SelectAll => ("select-all", "menu.selectAll", ""),
             Self::Find => (
                 "search",
@@ -291,6 +294,7 @@ impl Action {
             self,
             Reader(ScanCleanup | OpenFile | Settings | Fullscreen)
                 | Menu
+                | CopyPath
                 | Close
                 | OpenRecent
                 | ClearRecent
@@ -347,6 +351,7 @@ impl Action {
             }
             DeleteAnnotation => (focus.pdf, editing && focus.annotation),
             Copy => (open, !focus.composing && focus.has_selection),
+            CopyPath => (open && focus.has_path, !focus.moving),
             SelectAll => (focus.pdf, !focus.composing),
             Find => (open, !focus.composing),
             Reader(Undo) => (focus.pdf, editing && focus.undo),

@@ -14,7 +14,7 @@
 //! render; a view holding tiles that did not render in that round is not on
 //! screen, and gives them all back at once.
 use super::Viewer;
-use gpui::{App, Context, Global};
+use gpui::{App, Context, Global, Task};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
@@ -24,10 +24,12 @@ const STUCK_AFTER: Duration = Duration::from_secs(4);
 const ENGINE_AFTER: Duration = Duration::from_secs(20);
 /// A view painted this recently is on screen; a hidden tab is not judged.
 const PAINTED_WITHIN: Duration = Duration::from_secs(2);
-/// How long a view waits for refused tiles before asking who is on screen.
-const STARVED_AFTER: Duration = Duration::from_secs(1);
-/// How long views get to render after a probe.
-const PROBE_SETTLES: Duration = Duration::from_millis(500);
+/// How long a starved multi-window view waits before asking who is on screen.
+const STARVED_AFTER: Duration = Duration::from_millis(150);
+/// How long views get to render after a visibility probe.
+const PROBE_SETTLES: Duration = Duration::from_millis(200);
+/// Minimum interval between consecutive visibility probes.
+const PROBE_COOLDOWN: Duration = Duration::from_secs(1);
 
 /// When a starved view last asked every window to render.
 #[derive(Default)]
@@ -37,6 +39,33 @@ impl Global for VisibilityProbe {}
 
 fn probe(cx: &App) -> Option<Instant> {
     cx.try_global::<VisibilityProbe>().and_then(|probe| probe.0)
+}
+
+fn starved_probe_delay(
+    starved: bool,
+    starved_elapsed: Duration,
+    probe_elapsed: Option<Duration>,
+) -> Option<Duration> {
+    if !starved {
+        return None;
+    }
+    let starved_wait = STARVED_AFTER.saturating_sub(starved_elapsed);
+    let cooldown_wait = probe_elapsed
+        .map(|elapsed| PROBE_COOLDOWN.saturating_sub(elapsed))
+        .unwrap_or(Duration::ZERO);
+    Some(starved_wait.max(cooldown_wait))
+}
+
+fn hidden_release_delay(
+    probe_at: Option<Instant>,
+    last_render: Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    let at = probe_at?;
+    if last_render.is_some_and(|rendered| rendered >= at) {
+        return None;
+    }
+    Some(PROBE_SETTLES.saturating_sub(now.saturating_duration_since(at)))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +81,9 @@ pub(super) struct Health {
     /// When the workspace last rendered this view: only shown tabs render.
     pub last_render: Option<Instant>,
     unrested_since: Option<Instant>,
+    starved_since: Option<Instant>,
+    probe_task: Option<Task<()>>,
+    release_task: Option<Task<()>>,
     recovered: bool,
     pub problem: Option<Problem>,
     paint_error: Option<String>,
@@ -59,9 +91,21 @@ pub(super) struct Health {
 }
 
 impl Viewer {
+    /// Observes visibility probes so hidden tabs shed tiles right after
+    /// `PROBE_SETTLES` without idle polling.
+    pub(super) fn watch_visibility_probe(&mut self, cx: &mut Context<Self>) {
+        if !cx.has_global::<VisibilityProbe>() {
+            cx.set_global(VisibilityProbe(None));
+        }
+        cx.observe_global::<VisibilityProbe>(|viewer, cx| {
+            viewer.schedule_hidden_release(cx);
+        })
+        .detach();
+    }
+
     /// After each painted frame: `failures` are the errors of tiles that
     /// could not be painted.
-    pub(super) fn note_paint(&mut self, failures: Vec<String>) {
+    pub(super) fn note_paint(&mut self, failures: Vec<String>, cx: &mut Context<Self>) {
         self.health.last_paint = Some(Instant::now());
         if let Some(error) = failures.first()
             && self.health.paint_error.as_ref() != Some(error)
@@ -71,6 +115,7 @@ impl Viewer {
                 "tiles": failures.len(), "error": error});
             self.record(line);
         }
+        self.note_starvation(cx);
     }
 
     /// A tile request the engine failed.
@@ -82,6 +127,8 @@ impl Viewer {
     pub(super) fn healthy(&mut self) {
         let health = &mut self.health;
         health.unrested_since = None;
+        health.starved_since = None;
+        health.probe_task = None;
         health.recovered = false;
         health.problem = None;
         health.paint_error = None;
@@ -95,39 +142,99 @@ impl Viewer {
         self.check_rest_health()
     }
 
+    fn is_starved(&self) -> bool {
+        let Some(document) = &self.document else {
+            return false;
+        };
+        !self.rested
+            && self.ledger.pool().windows() > 1
+            && document.tiles.missing() > 0
+            && document.tiles.wanted_in_flight() == 0
+            && document.tiles.draining() == 0
+    }
+
+    /// Schedules a one-shot probe when a multi-window view is blocked on tiles
+    /// refused by the shared memory budget, avoiding any idle polling.
+    fn note_starvation(&mut self, cx: &mut Context<Self>) {
+        if !self.is_starved() {
+            self.health.starved_since = None;
+            self.health.probe_task = None;
+            return;
+        }
+        let since = *self.health.starved_since.get_or_insert_with(Instant::now);
+        let Some(wait) =
+            starved_probe_delay(true, since.elapsed(), probe(cx).map(|at| at.elapsed()))
+        else {
+            return;
+        };
+        if self.health.probe_task.is_some() {
+            return;
+        }
+        self.health.probe_task = Some(cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.health.probe_task = None;
+                viewer.ask_who_is_shown(cx);
+            });
+        }));
+    }
+
+    fn schedule_hidden_release(&mut self, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            self.health.release_task = None;
+            return;
+        }
+        let Some(wait) = hidden_release_delay(probe(cx), self.health.last_render, Instant::now())
+        else {
+            self.health.release_task = None;
+            return;
+        };
+        self.health.release_task = Some(cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.health.release_task = None;
+                viewer.release_if_hidden(cx);
+            });
+        }));
+    }
+
     /// A view starved by the memory budget asks every window to render.
     fn ask_who_is_shown(&mut self, cx: &mut Context<Self>) {
         let Some(document) = &self.document else {
             return;
         };
-        let starved = !self.rested
-            && document.tiles.missing() > 0
-            && document.tiles.wanted_in_flight() == 0
-            && self
-                .health
-                .unrested_since
-                .is_some_and(|since| since.elapsed() >= STARVED_AFTER);
-        let recent = probe(cx).is_some_and(|at| at.elapsed() < STUCK_AFTER);
-        if starved && !recent {
-            let line = json!({"event": "visibility-probe", "page": self.page,
-                "missing": document.tiles.missing(), "ledger": self.ledger_json()});
-            self.record(line);
-            cx.set_global(VisibilityProbe(Some(Instant::now())));
-            cx.refresh_windows();
+        let starved_elapsed = self
+            .health
+            .starved_since
+            .or(self.health.unrested_since)
+            .map(|since| since.elapsed());
+        let Some(wait) = starved_elapsed.and_then(|elapsed| {
+            starved_probe_delay(self.is_starved(), elapsed, probe(cx).map(|at| at.elapsed()))
+        }) else {
+            return;
+        };
+        if !wait.is_zero() {
+            return;
         }
+        let line = json!({"event": "visibility-probe", "page": self.page,
+            "missing": document.tiles.missing(), "ledger": self.ledger_json()});
+        self.record(line);
+        cx.set_global(VisibilityProbe(Some(Instant::now())));
+        cx.refresh_windows();
     }
 
     /// A view that did not render after the last probe is not on screen:
     /// its tiles go back to the pool.
     fn release_if_hidden(&mut self, cx: &mut Context<Self>) {
-        let Some(at) = probe(cx).filter(|at| at.elapsed() >= PROBE_SETTLES) else {
+        let Some(wait) = hidden_release_delay(probe(cx), self.health.last_render, Instant::now())
+        else {
             return;
         };
-        if self
-            .health
-            .last_render
-            .is_some_and(|rendered| rendered >= at)
-        {
+        if !wait.is_zero() {
             return;
         }
         let Some(document) = self.document.as_mut() else {
@@ -144,11 +251,19 @@ impl Viewer {
         let images = document.tiles.release_hidden(&mut self.ledger);
         // Off screen, the view takes no share until it renders again.
         self.ledger.set_hidden(true);
+        let released = before - self.ledger.cpu();
         drop(images);
+        let trim_ms = if released > 0 {
+            let start = Instant::now();
+            crate::tiles::trim_allocator();
+            Some((start.elapsed().as_secs_f64() * 1e5).round() / 100.0)
+        } else {
+            None
+        };
         self.planned.clear();
         self.rested = false;
-        let line = json!({"event": "hidden-released", "bytes": before - self.ledger.cpu(),
-            "ledger": self.ledger_json()});
+        let line = json!({"event": "hidden-released", "bytes": released,
+            "trimMs": trim_ms, "ledger": self.ledger_json()});
         self.record(line);
         cx.refresh_windows();
     }
@@ -235,5 +350,70 @@ impl Viewer {
         self.health.recovered = false;
         self.renew_tiles();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starved_probe_delay_skips_unstarved_and_respects_starved_and_cooldown_windows() {
+        assert_eq!(
+            starved_probe_delay(false, Duration::from_secs(5), None),
+            None
+        );
+        assert_eq!(
+            starved_probe_delay(true, Duration::ZERO, None),
+            Some(STARVED_AFTER)
+        );
+        assert_eq!(
+            starved_probe_delay(true, Duration::from_millis(50), None),
+            Some(STARVED_AFTER - Duration::from_millis(50))
+        );
+        assert_eq!(
+            starved_probe_delay(true, STARVED_AFTER, None),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            starved_probe_delay(true, STARVED_AFTER, Some(Duration::from_millis(250))),
+            Some(PROBE_COOLDOWN - Duration::from_millis(250))
+        );
+        assert_eq!(
+            starved_probe_delay(true, STARVED_AFTER, Some(PROBE_COOLDOWN)),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn hidden_release_delay_skips_rendered_views_and_waits_for_settle_otherwise() {
+        let now = Instant::now();
+        let probe_at = now - Duration::from_millis(80);
+        assert_eq!(hidden_release_delay(None, None, now), None);
+        assert_eq!(
+            hidden_release_delay(Some(probe_at), Some(probe_at), now),
+            None
+        );
+        assert_eq!(
+            hidden_release_delay(
+                Some(probe_at),
+                Some(probe_at + Duration::from_millis(10)),
+                now
+            ),
+            None
+        );
+        assert_eq!(
+            hidden_release_delay(
+                Some(probe_at),
+                Some(probe_at - Duration::from_millis(50)),
+                now
+            ),
+            Some(PROBE_SETTLES - Duration::from_millis(80))
+        );
+        let settled_probe = now - PROBE_SETTLES;
+        assert_eq!(
+            hidden_release_delay(Some(settled_probe), None, now),
+            Some(Duration::ZERO)
+        );
     }
 }

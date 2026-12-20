@@ -130,6 +130,19 @@ impl Rig {
     }
 }
 
+fn say(text: &str, model: Option<String>) -> Outgoing {
+    let text = text.to_owned();
+    Outgoing {
+        shown: text.clone(),
+        text,
+        images: Vec::new(),
+        settings: Settings {
+            model,
+            ..Settings::default()
+        },
+    }
+}
+
 fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
@@ -148,14 +161,15 @@ fn each_driver_chats_through_scoped_tools_and_reports_its_bound_document() {
     for driver in [Driver::Codex, Driver::Claude, Driver::Pi] {
         let mut rig = rig("");
         let key = rig.key(driver.id(), "tab-a");
-        rig.chats.send(
-            &key,
-            &instance(driver.id(), driver),
-            1,
-            rig.guard("tab-a"),
-            "hello".into(),
-            None,
-        );
+        rig.chats
+            .send(
+                &key,
+                &instance(driver.id(), driver),
+                1,
+                rig.guard("tab-a"),
+                say("hello", None),
+            )
+            .unwrap();
         rig.settle(&key);
         // The user had tab B in front; the turn saw only its own document.
         assert_eq!(
@@ -206,14 +220,15 @@ fn two_instances_of_one_driver_in_one_tab_reset_independently() {
         rig.key("codex-personal", "tab-a"),
     );
     for key in [&work, &personal] {
-        rig.chats.send(
-            key,
-            &instance(&key.instance, Driver::Codex),
-            1,
-            rig.guard("tab-a"),
-            format!("hi {}", key.instance),
-            None,
-        );
+        rig.chats
+            .send(
+                key,
+                &instance(&key.instance, Driver::Codex),
+                1,
+                rig.guard("tab-a"),
+                say(&format!("hi {}", key.instance), None),
+            )
+            .unwrap();
         rig.settle(key);
     }
     let (a, b) = (
@@ -229,14 +244,15 @@ fn two_instances_of_one_driver_in_one_tab_reset_independently() {
         rig.last(&personal),
         "Bound to alpha.pdf (1 tab); you said: hi codex-personal"
     );
-    rig.chats.send(
-        &personal,
-        &instance("codex-personal", Driver::Codex),
-        1,
-        rig.guard("tab-a"),
-        "again".into(),
-        None,
-    );
+    rig.chats
+        .send(
+            &personal,
+            &instance("codex-personal", Driver::Codex),
+            1,
+            rig.guard("tab-a"),
+            say("again", None),
+        )
+        .unwrap();
     rig.settle(&personal);
     assert_eq!(rig.chats.get(&personal).unwrap().process_id(), Some(b));
     rig.chats.shutdown();
@@ -250,13 +266,15 @@ fn codex_resumes_its_thread_and_claude_its_session_after_the_process_ends() {
         let key = rig.key(driver.id(), "tab-a");
         let instance = instance(driver.id(), driver);
         rig.chats
-            .send(&key, &instance, 1, rig.guard("tab-a"), "one".into(), None);
+            .send(&key, &instance, 1, rig.guard("tab-a"), say("one", None))
+            .unwrap();
         rig.settle(&key);
         let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
         rig.chats
-            .send(&key, &instance, 1, rig.guard("tab-a"), "two".into(), None);
+            .send(&key, &instance, 1, rig.guard("tab-a"), say("two", None))
+            .unwrap();
         rig.settle(&key);
         assert!(
             rig.last(&key).ends_with("you said: two"),
@@ -285,14 +303,15 @@ fn codex_resumes_its_thread_and_claude_its_session_after_the_process_ends() {
 fn a_late_reply_after_the_document_is_replaced_reaches_no_conversation() {
     let mut rig = rig("slow");
     let key = rig.key("claude", "tab-a");
-    rig.chats.send(
-        &key,
-        &instance("claude", Driver::Claude),
-        1,
-        rig.guard("tab-a"),
-        "summarize".into(),
-        None,
-    );
+    rig.chats
+        .send(
+            &key,
+            &instance("claude", Driver::Claude),
+            1,
+            rig.guard("tab-a"),
+            say("summarize", None),
+        )
+        .unwrap();
     rig.pump(|c| {
         c.conversations
             .values()
@@ -320,7 +339,8 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
         let key = rig.key(driver.id(), "tab-a");
         let instance = instance(driver.id(), driver);
         rig.chats
-            .send(&key, &instance, 1, rig.guard("tab-a"), "long".into(), None);
+            .send(&key, &instance, 1, rig.guard("tab-a"), say("long", None))
+            .unwrap();
         rig.pump(|c| {
             c.conversations
                 .values()
@@ -352,14 +372,15 @@ fn provider_failures_are_reported_and_leave_no_process() {
     for (driver, behavior, expected) in cases {
         let mut rig = rig(behavior);
         let key = rig.key(driver.id(), "tab-a");
-        rig.chats.send(
-            &key,
-            &instance(driver.id(), *driver),
-            1,
-            rig.guard("tab-a"),
-            "go".into(),
-            None,
-        );
+        rig.chats
+            .send(
+                &key,
+                &instance(driver.id(), *driver),
+                1,
+                rig.guard("tab-a"),
+                say("go", None),
+            )
+            .unwrap();
         rig.settle(&key);
         let conversation = rig.chats.get(&key).unwrap();
         assert!(
@@ -399,7 +420,8 @@ fn provider_failures_are_reported_and_leave_no_process() {
     let mut missing = instance("claude", Driver::Claude);
     missing.binary_path = Some(rig.profile.path().join("no-such-claude"));
     rig.chats
-        .send(&key, &missing, 1, rig.guard("tab-a"), "go".into(), None);
+        .send(&key, &missing, 1, rig.guard("tab-a"), say("go", None))
+        .unwrap();
     rig.settle(&key);
     assert!(
         rig.last(&key).contains("Claude Code was not found"),
@@ -417,14 +439,15 @@ fn conversation_alive(rig: &Rig, key: &Key) -> bool {
 fn closing_a_provider_kills_what_it_started() {
     let mut rig = rig("child");
     let key = rig.key("codex", "tab-a");
-    rig.chats.send(
-        &key,
-        &instance("codex", Driver::Codex),
-        1,
-        rig.guard("tab-a"),
-        "go".into(),
-        None,
-    );
+    rig.chats
+        .send(
+            &key,
+            &instance("codex", Driver::Codex),
+            1,
+            rig.guard("tab-a"),
+            say("go", None),
+        )
+        .unwrap();
     rig.settle(&key);
     let child: u32 = std::fs::read_to_string(rig.profile.path().join("child.pid"))
         .unwrap()
@@ -454,15 +477,7 @@ fn as5_spike_real_claude_cli() {
     let key = rig.key("claude", "tab-a");
     let model = std::env::var("EVB_AS5_MODEL").ok().or(Some("haiku".into()));
     let started = Instant::now();
-    rig.chats.send(
-        &key,
-        &claude,
-        1,
-        rig.guard("tab-a"),
-        "Use the evb_workspace_snapshot tool and tell me only the file name of the open document."
-            .into(),
-        model.clone(),
-    );
+    rig.chats.send(&key, &claude, 1, rig.guard("tab-a"), say("Use the evb_workspace_snapshot tool and tell me only the file name of the open document.", model.clone())).unwrap();
     let mut deltas = 0;
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut first_delta = None;
@@ -495,14 +510,18 @@ fn as5_spike_real_claude_cli() {
         .clone()
         .expect("session id");
     // Stop: interrupt a long answer.
-    rig.chats.send(
-        &key,
-        &claude,
-        1,
-        rig.guard("tab-a"),
-        "Count slowly from 1 to 400, one number per line.".into(),
-        model.clone(),
-    );
+    rig.chats
+        .send(
+            &key,
+            &claude,
+            1,
+            rig.guard("tab-a"),
+            say(
+                "Count slowly from 1 to 400, one number per line.",
+                model.clone(),
+            ),
+        )
+        .unwrap();
     rig.pump(|c| {
         c.conversations.values().any(|c| {
             c.messages
@@ -519,17 +538,476 @@ fn as5_spike_real_claude_cli() {
     let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
-    rig.chats.send(
-        &key,
-        &claude,
-        1,
-        rig.guard("tab-a"),
-        "Without using any tool: what file name did you report in your first answer?".into(),
-        model,
-    );
+    rig.chats
+        .send(
+            &key,
+            &claude,
+            1,
+            rig.guard("tab-a"),
+            say(
+                "Without using any tool: what file name did you report in your first answer?",
+                model,
+            ),
+        )
+        .unwrap();
     rig.settle(&key);
     let resumed = rig.last(&key);
     println!("resumed session {session}: {resumed}");
     assert!(resumed.contains("alpha.pdf"), "{resumed}");
     rig.chats.shutdown();
+}
+
+// ---- M23b: model settings, images, presets' carriers and steering ----------
+
+fn png() -> Attachment {
+    let mut bytes = Vec::new();
+    image::RgbImage::new(3, 2)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    crate::assistant::attachments::admit(0, 7, "Image 1".into(), "image/png", bytes).unwrap()
+}
+
+fn noted<'a>(records: &'a [serde_json::Value], method: &str) -> Vec<&'a serde_json::Value> {
+    // `note_value` lines carry what the request held; bare method notes do not.
+    records
+        .iter()
+        .filter(|r| r["method"] == method && r.as_object().is_some_and(|o| o.len() > 2))
+        .collect()
+}
+
+fn streaming(rig: &mut Rig, key: &Key) {
+    let key = key.clone();
+    rig.pump(move |c| {
+        c.get(&key).is_some_and(|c| {
+            c.status == Status::Streaming
+                && c.messages.last().is_some_and(|m| m.role == Role::Assistant)
+        })
+    });
+}
+
+#[test]
+fn each_driver_receives_model_effort_speed_and_images_in_its_documented_form() {
+    let settings = |model: &str, effort: Option<&str>, tier: Option<&str>| Settings {
+        model: Some(model.into()),
+        effort: effort.map(Into::into),
+        tier: tier.map(Into::into),
+    };
+    let cases = [
+        (
+            Driver::Codex,
+            settings("gpt-test-pro", Some("high"), Some("priority")),
+        ),
+        (Driver::Claude, settings("opus", Some("high"), Some("fast"))),
+        (Driver::Pi, settings("openai/gpt-test", Some("high"), None)),
+    ];
+    for (driver, settings) in cases {
+        let mut rig = rig("");
+        let key = rig.key(driver.id(), "tab-a");
+        let image = png();
+        let outgoing = Outgoing {
+            shown: String::new(),
+            text: String::new(),
+            images: vec![image.clone()],
+            settings: settings.clone(),
+        };
+        rig.chats
+            .send(
+                &key,
+                &instance(driver.id(), driver),
+                1,
+                rig.guard("tab-a"),
+                outgoing,
+            )
+            .unwrap();
+        rig.settle(&key);
+        let user = &rig.chats.get(&key).unwrap().messages[0];
+        assert_eq!(
+            (user.role.clone(), user.images.clone()),
+            (Role::User, vec!["Image 1".to_owned()])
+        );
+        // An image-only message carries Electron's image prompt.
+        assert!(
+            rig.last(&key)
+                .contains("you said: Please answer using the attached image."),
+            "{driver:?}: {}",
+            rig.last(&key)
+        );
+        let records = rig.records();
+        let want_image = serde_json::json!([{"mime": "image/png", "bytes": image.bytes.len()}]);
+        let images = |r: &serde_json::Value| {
+            serde_json::json!(
+                r["images"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| serde_json::json!({"mime": i["mime"], "bytes": i["bytes"]}))
+                    .collect::<Vec<_>>()
+            )
+        };
+        match driver {
+            Driver::Codex => {
+                assert_eq!(noted(&records, "thread/start")[0]["model"], "gpt-test-pro");
+                let turn = noted(&records, "turn/start")[0];
+                assert_eq!(
+                    (&turn["model"], &turn["effort"], &turn["serviceTier"]),
+                    (&"gpt-test-pro".into(), &"high".into(), &"priority".into())
+                );
+                assert_eq!(images(turn), want_image);
+            }
+            Driver::Claude => {
+                let launch = records.iter().find(|r| r["mode"] == "claude").unwrap();
+                let args: Vec<&str> = launch["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|a| a.as_str())
+                    .collect();
+                let after = |flag: &str| args.iter().position(|a| *a == flag).map(|i| args[i + 1]);
+                assert_eq!(
+                    (after("--model"), after("--effort"), after("--settings")),
+                    (Some("opus"), Some("high"), Some(r#"{"fastMode":true}"#))
+                );
+                assert_eq!(images(noted(&records, "user")[0]), want_image);
+            }
+            Driver::Pi => {
+                let model = noted(&records, "set_model")[0];
+                assert_eq!(
+                    (&model["provider"], &model["modelId"]),
+                    (&"openai".into(), &"gpt-test".into())
+                );
+                assert_eq!(noted(&records, "set_thinking_level")[0]["level"], "high");
+                assert_eq!(images(noted(&records, "prompt")[0]), want_image);
+            }
+        }
+        // The same settings again send nothing more to Pi, and Codex keeps one process.
+        rig.chats
+            .send(
+                &key,
+                &instance(driver.id(), driver),
+                1,
+                rig.guard("tab-a"),
+                Outgoing {
+                    shown: "again".into(),
+                    text: "again".into(),
+                    images: Vec::new(),
+                    settings,
+                },
+            )
+            .unwrap();
+        rig.settle(&key);
+        let records = rig.records();
+        assert_eq!(
+            records.iter().filter(|r| r.get("mode").is_some()).count(),
+            1,
+            "{driver:?} restarted"
+        );
+        if driver == Driver::Pi {
+            assert_eq!(noted(&records, "set_model").len(), 1);
+            assert_eq!(noted(&records, "set_thinking_level").len(), 1);
+        }
+    }
+}
+
+#[test]
+fn claude_restarts_with_resume_when_its_fixed_settings_change() {
+    let mut rig = rig("");
+    let key = rig.key("claude", "tab-a");
+    let claude = instance("claude", Driver::Claude);
+    let with = |effort: &str| Outgoing {
+        settings: Settings {
+            model: Some("opus".into()),
+            effort: Some(effort.into()),
+            tier: None,
+        },
+        ..say("hi", None)
+    };
+    rig.chats
+        .send(&key, &claude, 1, rig.guard("tab-a"), with("low"))
+        .unwrap();
+    rig.settle(&key);
+    let first = rig.chats.get(&key).unwrap().process_id().unwrap();
+    rig.chats
+        .send(&key, &claude, 1, rig.guard("tab-a"), with("max"))
+        .unwrap();
+    rig.settle(&key);
+    assert!(gone(first));
+    let launches: Vec<serde_json::Value> = rig
+        .records()
+        .into_iter()
+        .filter(|r| r["mode"] == "claude")
+        .collect();
+    assert_eq!(launches.len(), 2);
+    let args: Vec<String> = serde_json::from_value(launches[1]["args"].clone()).unwrap();
+    assert!(args.windows(2).any(|w| w == ["--effort", "max"]));
+    assert!(args.windows(2).any(|w| w == ["--resume", "session-1"]));
+}
+
+#[test]
+fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
+    for driver in Driver::ALL {
+        let mut rig = rig("");
+        let key = rig.key(driver.id(), "tab-a");
+        let inst = instance(driver.id(), driver);
+        rig.chats
+            .send(
+                &key,
+                &inst,
+                1,
+                rig.guard("tab-a"),
+                say("[slow] first", None),
+            )
+            .unwrap();
+        streaming(&mut rig, &key);
+        rig.chats
+            .send(&key, &inst, 1, rig.guard("tab-a"), say("second", None))
+            .unwrap();
+        rig.chats
+            .send(&key, &inst, 1, rig.guard("tab-a"), say("third", None))
+            .unwrap();
+        let chat = rig.chats.get(&key).unwrap();
+        assert_eq!(chat.queued(), ["second", "third"], "{driver:?}");
+        assert_eq!(chat.status, Status::Stopping);
+        rig.pump(|c| {
+            c.get(&key)
+                .is_some_and(|c| c.queued().is_empty() && !c.busy())
+        });
+        let chat = rig.chats.get(&key).unwrap();
+        let roles: Vec<(Role, &str)> = chat
+            .messages
+            .iter()
+            .map(|m| {
+                (
+                    m.role.clone(),
+                    if m.role == Role::Assistant {
+                        "…"
+                    } else {
+                        m.text.as_str()
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                (Role::User, "[slow] first"),
+                (Role::Assistant, "…"),
+                (Role::Notice, "Interrupted"),
+                (Role::User, "second"),
+                (Role::User, "third"),
+                (Role::Assistant, "…"),
+            ],
+            "{driver:?}"
+        );
+        // The two steers reach the provider together, after the interrupt.
+        assert_eq!(
+            rig.last(&key),
+            "Bound to alpha.pdf (1 tab); you said: second\n\nthird",
+            "{driver:?}"
+        );
+        let records = rig.records();
+        let sends = match driver {
+            Driver::Codex => noted(&records, "turn/start"),
+            Driver::Claude => noted(&records, "user"),
+            Driver::Pi => noted(&records, "prompt"),
+        };
+        assert_eq!(sends.len(), 2, "{driver:?}");
+        if driver == Driver::Codex {
+            let order: Vec<&str> = records
+                .iter()
+                .filter_map(|r| r["method"].as_str())
+                .filter(|m| matches!(*m, "turn/start" | "turn/interrupt"))
+                .collect();
+            assert_eq!(
+                order,
+                [
+                    "turn/start",
+                    "turn/start",
+                    "turn/interrupt",
+                    "turn/start",
+                    "turn/start"
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    rig.chats
+        .send(
+            &key,
+            &codex,
+            1,
+            rig.guard("tab-a"),
+            say("[slow] first", None),
+        )
+        .unwrap();
+    streaming(&mut rig, &key);
+    rig.chats
+        .send(&key, &codex, 1, rig.guard("tab-a"), say("steer", None))
+        .unwrap();
+    rig.chats.stop(&key);
+    rig.settle(&key);
+    let chat = rig.chats.get(&key).unwrap();
+    assert!(chat.queued().is_empty());
+    assert!(
+        chat.messages
+            .iter()
+            .any(|m| m.role == Role::User && m.text == "steer")
+    );
+    assert_eq!(
+        noted(&rig.records(), "turn/start").len(),
+        1,
+        "a stopped steer never runs"
+    );
+    // New chat while a steer waits: nothing of it survives.
+    rig.chats
+        .send(
+            &key,
+            &codex,
+            1,
+            rig.guard("tab-a"),
+            say("[slow] again", None),
+        )
+        .unwrap();
+    streaming(&mut rig, &key);
+    rig.chats
+        .send(
+            &key,
+            &codex,
+            1,
+            rig.guard("tab-a"),
+            say("lost with the chat", None),
+        )
+        .unwrap();
+    rig.chats.discard(&key);
+    std::thread::sleep(Duration::from_millis(500));
+    while let Ok(event) = rig.events.try_recv() {
+        rig.chats.apply(event);
+    }
+    assert!(rig.chats.get(&key).is_none());
+}
+
+#[test]
+fn one_tab_runs_one_turn_across_its_instances() {
+    let mut rig = rig("");
+    let a = rig.key("codex", "tab-a");
+    let b = rig.key("codex-work", "tab-a");
+    rig.chats
+        .send(
+            &a,
+            &instance("codex", Driver::Codex),
+            1,
+            rig.guard("tab-a"),
+            say("[slow] a", None),
+        )
+        .unwrap();
+    streaming(&mut rig, &a);
+    rig.chats
+        .send(
+            &b,
+            &instance("codex-work", Driver::Codex),
+            1,
+            rig.guard("tab-a"),
+            say("b", None),
+        )
+        .unwrap();
+    rig.settle(&a);
+    rig.settle(&b);
+    assert_eq!(
+        rig.chats.get(&a).unwrap().messages.last().unwrap().text,
+        "Interrupted"
+    );
+    assert_eq!(rig.last(&b), "Bound to alpha.pdf (1 tab); you said: b");
+}
+
+#[test]
+fn each_cli_reports_its_catalog_without_a_conversation() {
+    let rig = rig("");
+    for (driver, want) in [
+        (Driver::Codex, vec!["gpt-test-pro", "gpt-test-mini"]),
+        (Driver::Claude, vec!["opus", "haiku"]),
+        (Driver::Pi, vec!["openai/gpt-test", "local/tiny"]),
+    ] {
+        let env = &rig.chats.environment;
+        let launch = providers::prepare(
+            &instance(driver.id(), driver),
+            &env.secrets,
+            &env.base_env,
+            &*env.lookup,
+        )
+        .unwrap();
+        let models = providers::probe(driver, launch, rig.profile.path()).unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            want,
+            "{driver:?}"
+        );
+        assert!(models[0].is_default);
+    }
+    let claude = providers::probe(
+        Driver::Claude,
+        providers::prepare(
+            &instance("claude", Driver::Claude),
+            &rig.chats.environment.secrets,
+            &rig.chats.environment.base_env,
+            &*rig.chats.environment.lookup,
+        )
+        .unwrap(),
+        rig.profile.path(),
+    )
+    .unwrap();
+    assert_eq!(claude[0].tiers, ["fast"]);
+    assert!(claude[1].efforts.is_none());
+    // A probe sends no message, so no turn and no MCP call happen.
+    let records = rig.records();
+    assert!(
+        records.iter().all(|r| r.get("mode").is_some()
+            || r["method"] == "initialize"
+            || r["method"] == "initialized"
+            || r["method"] == "model/list"),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn a_steer_before_the_provider_has_started_sends_only_the_steer() {
+    for driver in Driver::ALL {
+        let mut rig = rig("");
+        let key = rig.key(driver.id(), "tab-a");
+        let inst = instance(driver.id(), driver);
+        rig.chats
+            .send(&key, &inst, 1, rig.guard("tab-a"), say("first", None))
+            .unwrap();
+        assert_eq!(rig.chats.get(&key).unwrap().status, Status::Starting);
+        rig.chats
+            .send(&key, &inst, 1, rig.guard("tab-a"), say("instead", None))
+            .unwrap();
+        rig.pump(|c| {
+            c.get(&key)
+                .is_some_and(|c| c.queued().is_empty() && !c.busy())
+        });
+        assert_eq!(
+            rig.last(&key),
+            "Bound to alpha.pdf (1 tab); you said: instead",
+            "{driver:?}"
+        );
+        let records = rig.records();
+        let sends = match driver {
+            Driver::Codex => noted(&records, "turn/start"),
+            Driver::Claude => noted(&records, "user"),
+            Driver::Pi => noted(&records, "prompt"),
+        };
+        assert_eq!(
+            sends.len(),
+            1,
+            "{driver:?}: the cancelled first turn was submitted"
+        );
+    }
 }

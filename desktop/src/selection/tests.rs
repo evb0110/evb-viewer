@@ -176,6 +176,55 @@ fn active_bidi_selection_does_not_paint_intervening_digits() {
 }
 
 #[test]
+fn accessible_runs_keep_logical_order_and_rotated_character_bounds() {
+    use accesskit::{Rect, TextDirection::*};
+    for sample in ["syriac", "mixed", "emoji", "vertical", "ligature"] {
+        let page = inventory(sample);
+        for matrix in TURNS {
+            let nodes = page.text_nodes(matrix, 2., Rect::ZERO, 100);
+            let mut text = String::new();
+            for (start, node) in nodes {
+                assert_eq!(start, text.len());
+                let value = node.value().unwrap();
+                let bytes = node.character_lengths();
+                assert_eq!(
+                    bytes.iter().map(|&n| usize::from(n)).sum::<usize>(),
+                    value.len()
+                );
+                assert_eq!(bytes.len(), node.character_positions().unwrap().len());
+                assert_eq!(bytes.len(), node.character_widths().unwrap().len());
+                assert!(node.character_positions().unwrap().is_sorted());
+                text.push_str(value);
+            }
+            assert_eq!(text, page.text());
+        }
+    }
+    let vertical = inventory("vertical");
+    for (matrix, direction) in
+        TURNS
+            .into_iter()
+            .zip([TopToBottom, RightToLeft, BottomToTop, LeftToRight])
+    {
+        let nodes = vertical.text_nodes(matrix, 2., Rect::ZERO, 100);
+        let node = &nodes[0].1;
+        assert_eq!(node.text_direction(), Some(direction));
+        assert_eq!(node.character_lengths(), [3; 4]);
+        assert_eq!(node.character_positions().unwrap(), [0., 40., 80., 120.]);
+        assert_eq!(node.character_widths().unwrap(), [40.; 4]);
+    }
+    let mixed = inventory("mixed");
+    let nodes = mixed.text_nodes(TURNS[0], 1., Rect::ZERO, 100);
+    assert!(
+        nodes
+            .iter()
+            .any(|(_, n)| n.text_direction() == Some(RightToLeft))
+    );
+    let fallback = mixed.text_nodes(TURNS[0], 1., Rect::ZERO, 1);
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].1.value(), Some(mixed.text()));
+}
+
+#[test]
 fn vertical_japanese_advances_down_and_rotates_with_the_page() {
     let page = inventory("vertical");
     assert_eq!(page.text(), "日本語文");
@@ -254,8 +303,22 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
             .collect::<Vec<_>>(),
         [1, 2]
     );
+    // AccessKit addresses scalar positions in the actual nodes of this
+    // frame. The emoji is one position, two UTF-16 units and four bytes.
+    let mut partial = text.reading_selection().unwrap();
+    partial.run(1, accesskit::NodeId(10), 0, &[1, 3, 1, 1]);
+    assert!(partial.finish().is_none());
+    let mut exposed = text.reading_selection().unwrap();
+    exposed.run(1, accesskit::NodeId(10), 0, &[1, 3, 1, 1]);
+    exposed.run(2, accesskit::NodeId(20), 0, &[1, 4]);
+    let range = exposed.finish().unwrap();
+    assert_eq!(range.anchor.node, accesskit::NodeId(20));
+    assert_eq!(range.anchor.character_index, 2);
+    assert_eq!(range.focus.node, accesskit::NodeId(10));
+    assert_eq!(range.focus.character_index, 1);
     text.place([placed(1)].into_iter());
     assert!(text.copy_text().is_empty());
+    assert!(text.reading_selection().is_none());
     assert!(!text.extend(pointer(140., 92.)));
     text.place(std::iter::empty());
     assert_eq!(text.bytes(), 0);
@@ -359,6 +422,57 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     assert!(text.request(2, 1).is_none());
     text.place(std::iter::empty());
     assert_eq!(text.bytes(), 0);
+}
+
+#[test]
+fn tab_visits_only_visible_resolved_links_and_retires_the_departing_page() {
+    let mut text = layer::Layer::default();
+    let viewport = placed(1).bounds;
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+    text.receive(1, 1, Some(layer::PageData::Structure(None)));
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({
+            "kind":"annotations",
+            "annotations":[
+                {"subtype":"Link","id":"a","rect":[10,600,30,630],"dest":[1]},
+                {"subtype":"Link","id":"b","rect":[10,510,30,550]},
+                {"subtype":"Link","id":"c","rect":[10,400,30,420],"dest":[3]},
+                {"subtype":"Link","id":"d","rect":[10,0,30,25],"dest":[7]}
+            ]
+        })),
+    );
+    let visible = gpui::Bounds::from_corners(viewport.origin, pointer(612., 550.));
+    assert!(!text.step_link(true, visible));
+    assert!(text.step_link(false, visible));
+    assert!(text.step_link(false, visible));
+    let c = text.leave_link().unwrap();
+    assert_eq!(text.link_target(c), Some(4));
+    text.focus_link(c);
+    assert!(text.step_link(true, visible));
+    let a = text.leave_link().unwrap();
+    assert_eq!(text.link_target(a), Some(2));
+    text.focus_link(a);
+    assert!(text.step_link(true, visible));
+    assert!(text.leave_link().is_none());
+    text.focus_link(c);
+    assert!(!text.step_link(false, visible));
+    text.focus_link(c);
+    text.retain_visible_link(gpui::Bounds::from_corners(
+        viewport.origin,
+        pointer(612., 250.),
+    ));
+    assert!(text.leave_link().is_none());
+    text.focus_link(a);
+    text.place([placed(2)].into_iter());
+    text.retain_visible_link(viewport);
+    assert!(text.leave_link().is_none());
+    assert!(text.link_target(a).is_none());
 }
 
 #[test]

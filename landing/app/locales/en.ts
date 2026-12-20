@@ -130,6 +130,12 @@ export default {
                 androidHint: 'On Android, switching back to Stable requires a newer Stable build.',
                 all: 'All Nightly downloads and release notes on GitHub',
             },
+            next: {
+                title: 'EVB Viewer Next (preview)',
+                hint: 'A preview of the new native app. It installs beside EVB Viewer and does not replace it.',
+                empty: 'No EVB Viewer Next build is available yet.',
+                release: 'EVB Viewer Next release on GitHub',
+            },
             noArtifacts: 'No installers are available for this release yet.',
             recommended: 'Recommended',
             mirror: 'Mirror',

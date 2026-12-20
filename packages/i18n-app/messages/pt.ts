@@ -942,6 +942,11 @@ export default {
     },
     tabs: {
         moving: 'A mover o separador…',
+        splitView: 'Dividir vista',
+        anotherView: 'Outra vista deste PDF',
+        moveOpenTab: 'Mover um separador aberto',
+        joinPanes: 'Juntar todos os painéis',
+        paneActionFailed: 'Não foi possível alterar a disposição dos painéis.',
         tabListLabel: 'Separadores de documentos',
         newTab: 'Novo Separador',
         unsavedChanges: 'Alterações por guardar',

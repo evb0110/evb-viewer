@@ -18,7 +18,11 @@ use crate::{
         registry,
         session::{self, Outcome, Status},
     },
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        status,
+        theme::{KeyboardControl, Theme},
+    },
     workspace::document::SharedDocument,
 };
 use gpui::{
@@ -82,8 +86,9 @@ enum Item {
     Row(Row),
     Heading(String),
     Note { text: String, alert: bool },
+    Outcome { title: String, warn: bool },
     Field(Entity<Field>),
-    Progress(Option<f32>),
+    Progress(String, Option<f32>),
 }
 
 pub(in crate::viewport) struct OcrDialog {
@@ -96,6 +101,8 @@ pub(in crate::viewport) struct OcrDialog {
     states: Option<HashMap<&'static str, State>>,
     /// The session generation `states` was read at.
     read_at: Option<u64>,
+    /// A run finished while this panel was open. Returning to old results is silent.
+    announce_result: bool,
     /// A refusal to start, as a message key.
     refusal: Option<&'static str>,
     _changes: Vec<Subscription>,
@@ -138,7 +145,6 @@ impl Viewer {
             }),
             cx.observe(&document, |viewer, _, cx| viewer.refresh_ocr_states(cx)),
         ];
-        document.update(cx, |document, _| document.ocr.unseen = false);
         self.show_panel(
             Panel::Ocr(Box::new(OcrDialog {
                 page: Page::Main,
@@ -147,6 +153,7 @@ impl Viewer {
                 custom,
                 states: None,
                 read_at: None,
+                announce_result: false,
                 refusal: None,
                 _changes: changes,
             })),
@@ -168,7 +175,15 @@ impl Viewer {
         if dialog.read_at == Some(generation) {
             return;
         }
-        dialog.read_at = Some(generation);
+        dialog.announce_result = dialog.read_at.replace(generation).is_some();
+        // An outcome displayed in this dialog does not need a second
+        // announcement from the status bar when the dialog closes.
+        if document.read(cx).ocr.unseen {
+            document.update(cx, |document, cx| {
+                document.ocr.unseen = false;
+                cx.notify();
+            });
+        }
         let models = session::models(cx);
         let task = cx
             .background_executor()
@@ -238,11 +253,7 @@ impl Viewer {
         match (&session.status, dialog.page) {
             (Status::Running(_) | Status::Applying, _) => {
                 let (line, percent) = session::progress(&session.status, strings);
-                items.push(Item::Progress(percent));
-                items.push(Item::Note {
-                    text: line,
-                    alert: false,
-                });
+                items.push(Item::Progress(line, percent));
                 items.push(row(
                     Act::Stop,
                     t("ocr.cancel"),
@@ -257,10 +268,7 @@ impl Viewer {
                 _,
             ) => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
-                items.push(Item::Note {
-                    text: title,
-                    alert: warn,
-                });
+                items.push(Item::Outcome { title, warn });
                 for line in lines {
                     items.push(Item::Note {
                         text: line,
@@ -283,9 +291,10 @@ impl Viewer {
             }
             (_, Page::Main) => {
                 if let Status::Finished(outcome) = &session.status {
-                    let (title, _, lines) = session::outcome(outcome, strings);
-                    for text in std::iter::once(title).chain(lines) {
-                        items.push(Item::Note { text, alert: true });
+                    let (title, warn, lines) = session::outcome(outcome, strings);
+                    items.push(Item::Outcome { title, warn });
+                    for text in lines {
+                        items.push(Item::Note { text, alert: warn });
                     }
                 }
                 if let Some(key) = dialog.refusal {
@@ -570,6 +579,7 @@ impl Viewer {
             return;
         };
         dialog.page = page;
+        dialog.announce_result = false;
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
         search.update(cx, |field, cx| {
@@ -578,11 +588,11 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             dialog.selected = 0;
             dialog.scroll = Default::default();
-        }
-        if page == Page::Languages {
-            window.focus(&search.focus_handle(cx), cx);
-        } else {
-            window.focus(&self.controls.modal, cx);
+            if page == Page::Languages {
+                window.focus(&search.focus_handle(cx), cx);
+            } else {
+                window.focus(&dialog.focus, cx);
+            }
         }
         cx.notify();
     }
@@ -750,7 +760,7 @@ impl Viewer {
                     (state.selected + 1) % len
                 };
                 state.scroll.scroll_to_item(state.selected);
-                window.focus(&self.controls.modal, cx);
+                window.focus(&state.focus, cx);
                 cx.notify();
             }
             "left" | "right" if !in_field => {
@@ -824,16 +834,17 @@ impl Viewer {
         let theme = Theme::new(settings.active.dark);
         let scale = settings.active.scale();
         let (title, items) = self.ocr_items(ocr, cx);
-        let modal_focused = self.controls.modal.is_focused(window);
+        let modal_focused = dialog.focus.is_focused(window);
         let mut list = div()
             .id("ocr-rows")
+            .role(Role::Group)
             .flex()
             .flex_col()
             .gap_1()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&dialog.scroll)
-            .track_focus(&self.controls.modal);
+            .track_focus(&dialog.focus);
         let mut target = 0;
         for (index, item) in items.into_iter().enumerate() {
             list = list.child(match item {
@@ -856,26 +867,46 @@ impl Viewer {
                     .child(text)
                     .into_any_element(),
                 Item::Field(field) => div().py_1().child(field).into_any_element(),
-                Item::Progress(percent) => {
-                    let mut bar = div()
-                        .id("ocr-progress")
-                        .role(Role::ProgressIndicator)
+                Item::Outcome { title, warn } => if ocr.announce_result {
+                    status::outcome("ocr-result", title.clone(), warn)
+                } else {
+                    div()
+                        .id("ocr-result")
+                        .role(Role::Status)
+                        .aria_label(title.clone())
+                }
+                .whitespace_normal()
+                .text_sm()
+                .text_color(if warn { theme.warning } else { theme.muted })
+                .child(title)
+                .into_any_element(),
+                Item::Progress(line, percent) => status::progress(
+                    "ocr-progress",
+                    line.clone(),
+                    percent.map(|p| (f64::from(p), 100.)),
+                )
+                .flex()
+                .flex_col()
+                .gap_1()
+                .whitespace_normal()
+                .text_sm()
+                .text_color(theme.muted)
+                .child(
+                    div()
                         .h(px(6.))
                         .w_full()
                         .rounded_full()
-                        .bg(theme.border);
-                    if let Some(percent) = percent {
-                        bar = bar.aria_numeric_value(f64::from(percent));
-                    }
-                    bar.child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(theme.primary)
-                            .w(relative(percent.unwrap_or(15.) / 100.)),
-                    )
-                    .into_any_element()
-                }
+                        .bg(theme.border)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(theme.primary)
+                                .w(relative(percent.unwrap_or(15.) / 100.)),
+                        ),
+                )
+                .child(line)
+                .into_any_element(),
                 Item::Row(row) => {
                     let position = target;
                     if row.enabled {
@@ -962,7 +993,7 @@ impl Viewer {
             });
         }
         let panel = div()
-            .id("ocr-dialog")
+            .id(&dialog.focus)
             .role(Role::Dialog)
             .aria_label(SharedString::from(title.clone()))
             .flex()
@@ -1023,16 +1054,27 @@ impl Viewer {
         let document = self.shared()?.read(cx);
         let session = &document.ocr;
         let strings = &cx.global::<Settings>().active.strings;
-        let (line, warn) = match &session.status {
+        let (message, warn) = match &session.status {
             Status::Running(_) | Status::Applying => {
-                (session::progress(&session.status, strings).0, false)
+                let (line, percent) = session::progress(&session.status, strings);
+                (
+                    status::progress(
+                        "ocr-status",
+                        line.clone(),
+                        percent.map(|p| (f64::from(p), 100.)),
+                    )
+                    .child(line),
+                    false,
+                )
             }
             Status::Finished(outcome) if session.unseen => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
+                let line = match lines.first() {
+                    Some(first) => format!("{title} · {first}"),
+                    None => title,
+                };
                 (
-                    lines
-                        .first()
-                        .map_or(title.clone(), |first| format!("{title} · {first}")),
+                    status::outcome("ocr-status", line.clone(), warn).child(line),
                     warn,
                 )
             }
@@ -1051,20 +1093,14 @@ impl Viewer {
                 .bg(theme.overlay)
                 .text_sm()
                 .text_color(if warn { theme.warning } else { theme.muted })
-                .child(
-                    div()
-                        .id("ocr-status")
-                        .role(if warn { Role::Alert } else { Role::Status })
-                        .aria_label(SharedString::from(line.clone()))
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(line),
-                )
+                .child(message.flex_1().min_w_0().whitespace_normal())
                 .child(
                     div()
                         .id("ocr-status-open")
                         .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(text(cx, "textReview.open"))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .cursor_pointer()
                         .text_color(theme.primary)
                         .child(text(cx, "textReview.open"))
@@ -1077,6 +1113,11 @@ impl Viewer {
                         div()
                             .id("ocr-status-dismiss")
                             .role(Role::Button)
+                            .keyboard_control(theme)
+                            .aria_label(text(cx, "common.dismiss"))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
                             .cursor_pointer()
                             .child(text(cx, "common.dismiss"))
                             .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {

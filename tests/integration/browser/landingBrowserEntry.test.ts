@@ -567,6 +567,86 @@ it.each([
     }
 });
 
+it('offers EVB Viewer Next as a separate opt-in preview', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 850 } });
+    try {
+        const page = await context.newPage();
+        const nextRequests: string[] = [];
+        page.on('request', (request) => {
+            if (new URL(request.url()).pathname.startsWith('/api/releases/next')) {
+                nextRequests.push(request.url());
+            }
+        });
+        await page.goto(origin + '/ru');
+        const panel = page.locator('#installers');
+        await panel.locator('.installer-list a[download]').first().waitFor();
+        const details = panel.locator('.next-downloads');
+        const summary = details.locator('summary');
+        expect(await summary.textContent()).toBe('EVB Viewer Next (предварительная версия)');
+        expect(await details.getAttribute('open')).toBeNull();
+        expect(nextRequests).toHaveLength(0);
+
+        // The mock GitHub catalog has only an Electron release: the real route answers 503.
+        await summary.click();
+        await details.getByText('Сборок EVB Viewer Next пока нет.').waitFor();
+        expect(await details.getByRole('button').count()).toBe(0);
+        expect(nextRequests).toHaveLength(1);
+
+        const tag = 'next-v0.2.0-nightly.20261221.1';
+        const repo = 'https://github.com/evb0110/evb-viewer';
+        const files = [
+            ['arm64.dmg', 'installer', 'macos', 'arm64', 'dmg'],
+            ['x64-setup.exe', 'installer', 'windows', 'x64', 'exe'],
+            ['arm64-setup.exe', 'installer', 'windows', 'arm64', 'exe'],
+            ['amd64.deb', 'installer', 'linux', 'x64', 'deb'],
+            ['arm64.deb', 'installer', 'linux', 'arm64', 'deb'],
+            ['arm64.zip', 'updater', 'macos', 'arm64', 'zip'],
+        ] as const;
+        const assets = files.map(([file, kind, platform, arch, extension]) => {
+            const name = 'EVB-Viewer-Next-' + tag.slice('next-v'.length) + '-' + file;
+            return {
+                name,
+                size: 2_000_000,
+                browser_download_url: repo + '/releases/download/' + tag + '/' + name,
+                kind,
+                platform,
+                arch,
+                extension,
+            };
+        });
+        let fulfilled = 0;
+        await page.route('**/api/releases/next', async (route) => {
+            fulfilled++;
+            await (fulfilled === 1
+                ? route.fulfill({ status: 500, body: 'GitHub down' })
+                : route.fulfill({
+                      json: {
+                          release: { tag, name: tag, publishedAt: '2026-12-21T00:00:00Z', htmlUrl: repo + '/releases/tag/' + tag },
+                          assets,
+                      },
+                  }));
+        });
+        await page.goto(origin);
+        const englishDetails = page.locator('#installers .next-downloads');
+        await englishDetails.locator('summary').click();
+        const retry = englishDetails.getByRole('button', { name: 'Retry' });
+        await retry.waitFor();
+        await retry.click();
+        const installers = englishDetails.locator('a[download]');
+        await installers.first().waitFor();
+        expect(await installers.count()).toBe(5);
+        const hrefs = await installers.evaluateAll((links) => links.map((link) => link.getAttribute('href')));
+        expect(hrefs).toEqual(assets.slice(0, 5).map(({ name }) => '/api/releases/download/' + tag + '/' + name));
+        expect(await installers.first().textContent()).toContain('macOS');
+        expect(await englishDetails.getByRole('link', { name: /GitHub/u }).getAttribute('href')).toBe(repo + '/releases/tag/' + tag);
+        expect(await page.locator('#installers .installer-list a[download]').first().getAttribute('href')).toContain('/v0.1.534/');
+        expect(await page.locator('#installers .nightly-downloads').getAttribute('open')).toBeNull();
+        expect(fulfilled).toBe(2);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps a localized preview without fetching the movie for reduced-motion visitors', async () => {
     const context = await browser.newContext({
         colorScheme: 'dark',

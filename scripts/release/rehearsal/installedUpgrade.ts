@@ -209,7 +209,9 @@ export async function exerciseInstalledUpdates(
             const digest = feed.asset(candidate.tag, primary);
             assert.ok(digest);
             await finishElectronWizard(reader.executable, candidate.version, digest.sha256);
-        } else if (!direct) {
+        } else if (target.platform === 'darwin') {
+            await reader.expectShipItLaunch(candidate.version);
+        } else {
             await installLocal(reader, target, feed, candidate);
             reader.start();
         }

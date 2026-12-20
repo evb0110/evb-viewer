@@ -201,6 +201,11 @@ impl SharedDocument {
         self.destination.clone()
     }
 
+    /// A newly combined PDF only has a private working copy until its first Save As.
+    pub fn saved_path(&self) -> Option<&Path> {
+        (!self.requires_save_as).then_some(&self.destination)
+    }
+
     pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {
         self.working.clone()
     }

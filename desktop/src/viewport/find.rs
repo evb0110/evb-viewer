@@ -153,7 +153,9 @@ pub(super) struct Found {
     generation: u64,
     results: Vec<Hit>,
     truncated: bool,
-    offset: Offset,
+    /// Known once a non-provisional window reaches the end. Keep the count
+    /// when navigating back to earlier windows of the same query.
+    total: Option<usize>,
     current: Option<usize>,
     want: Want,
     searching: bool,
@@ -197,19 +199,6 @@ impl Focuses {
             scroll: UniformListScrollHandle::new(),
         }
     }
-
-    pub fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        [
-            &self.list,
-            &self.rail,
-            &self.outline,
-            &self.previous,
-            &self.next,
-        ]
-        .into_iter()
-        .chain(&self.options)
-        .any(|handle| handle.contains_focused(window, cx))
-    }
 }
 
 /// `resolveDocumentSearchQuery`: trimmed, and a quoted query keeps its spaces.
@@ -226,7 +215,7 @@ fn resolve(text: &str) -> String {
 fn step_beyond(found: &Found, forward: bool) -> Option<(Offset, Want)> {
     let first = found.results.first()?.match_index;
     let last = found.results.last()?.match_index;
-    if !found.truncated && found.offset == Offset::At(0) {
+    if !found.truncated && first == 0 {
         return None;
     }
     Some(if forward {
@@ -308,7 +297,7 @@ impl Viewer {
             generation,
             results: Vec::new(),
             truncated: false,
-            offset: Offset::At(0),
+            total: None,
             current: None,
             want: Want::First,
             searching: !query.text.is_empty() && error.is_none(),
@@ -358,6 +347,9 @@ impl Viewer {
                 found.searching = provisional;
                 found.truncated = window.truncated;
                 found.results = window.results;
+                if !provisional && !found.truncated {
+                    found.total = Some(found.results.last().map_or(0, |hit| hit.match_index + 1));
+                }
                 // Matches shown while the index was built stay current when
                 // the indexed answer replaces them.
                 let kept = found.current.filter(|&i| {
@@ -450,16 +442,22 @@ impl Viewer {
             let wrap = if forward { 0 } else { found.results.len() - 1 };
             return self.select_match(wrap, cx);
         };
+        self.request_match_window(offset, want, cx);
+    }
+
+    fn request_match_window(&mut self, offset: Offset, want: Want, cx: &mut Context<Self>) {
+        let Some(found) = self.found_mut().filter(|f| !f.searching) else {
+            return;
+        };
         let request = Request {
             generation: found.generation + 1,
             query: found.query.clone(),
             offset,
         };
-        let found = self.found_mut().unwrap();
         found.generation = request.generation;
-        found.offset = offset;
         found.want = want;
         found.searching = true;
+        found.error = None;
         found.provisional = false;
         if let Some(worker) = self.search_worker(cx) {
             worker.query(request);
@@ -478,7 +476,7 @@ impl Viewer {
             generation: 0,
             results: Vec::new(),
             truncated: false,
-            offset: Offset::At(0),
+            total: None,
             current: None,
             want: Want::First,
             searching: false,
@@ -658,7 +656,7 @@ impl Viewer {
         moved
     }
 
-    fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn list_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = self.found() else {
             return;
         };
@@ -667,19 +665,23 @@ impl Viewer {
             return;
         }
         let index = found.current.unwrap_or(0);
-        let target = match event.keystroke.key.as_str() {
-            "down" => Some((index + 1).min(count - 1)),
-            "up" => Some(index.saturating_sub(1)),
-            "home" => Some(0),
-            "end" => Some(count - 1),
-            "enter" => Some(index),
-            _ => None,
-        };
-        if let Some(target) = target {
-            self.select_match(target, cx);
-            cx.stop_propagation();
-            let _ = window;
+        // The list has document-wide ends. Unlike Next/Previous, arrows
+        // stop there, but the engine's window boundary is not an end.
+        let earlier = found.results[0].match_index > 0;
+        match event.keystroke.key.as_str() {
+            "down" if index + 1 < count => self.select_match(index + 1, cx),
+            "up" if index > 0 => self.select_match(index - 1, cx),
+            "down" if found.truncated => self.step_match(true, cx),
+            "up" if earlier => self.step_match(false, cx),
+            "down" | "up" => {}
+            "home" if earlier => self.request_match_window(Offset::At(0), Want::First, cx),
+            "end" if found.truncated => self.request_match_window(Offset::Last, Want::Last, cx),
+            "home" => self.select_match(0, cx),
+            "end" => self.select_match(count - 1, cx),
+            "enter" => self.select_match(index, cx),
+            _ => return,
         }
+        cx.stop_propagation();
     }
 
     /// The panel below the query: options, Previous and Next, a status
@@ -692,7 +694,6 @@ impl Viewer {
         let strings = active.strings.clone();
         let scale = active.scale();
         let focuses = &sidebar.focuses;
-        let total_known = found.is_some_and(|f| !f.truncated && f.offset == Offset::At(0));
         let has_matches = found.is_some_and(|f| !f.results.is_empty());
         let button =
             |id: &'static str, label: String, glyph: &'static str, handle: &FocusHandle| {
@@ -815,12 +816,12 @@ impl Viewer {
                 let current = f.current.and_then(|i| f.results.get(i));
                 let position = current.map_or(0, |hit| hit.match_index + 1);
                 let last = f.results.last().map_or(0, |hit| hit.match_index + 1);
-                let key = if total_known {
+                let key = if f.total.is_some() {
                     "search.matchPosition"
                 } else {
                     "search.matchPositionTruncated"
                 };
-                let summary = if total_known {
+                let summary = if f.total == Some(f.results.len()) {
                     strings.count("searchResults.resultCount", f.results.len())
                 } else {
                     strings
@@ -833,7 +834,7 @@ impl Viewer {
                     strings
                         .text(key)
                         .replace("{current}", &position.to_string())
-                        .replace("{total}", &last.to_string())
+                        .replace("{total}", &f.total.unwrap_or(last).to_string())
                 )
             }
         };
@@ -870,11 +871,6 @@ impl Viewer {
         if let Some(found) = found.filter(|f| !f.results.is_empty()) {
             let entity = cx.entity();
             let count = found.results.len();
-            let size = if total_known {
-                count
-            } else {
-                found.results.last().map_or(0, |hit| hit.match_index + 1)
-            };
             // One title, three lines of context and padding. Uniform height
             // keeps scrolling and keyboard navigation independent of content.
             let row_height = px(80. * scale);
@@ -966,7 +962,7 @@ impl Viewer {
                             .text("documentSourceSidebar.searchPlaceholder")
                             .to_owned(),
                     )
-                    .aria_size_of_set(size)
+                    .when_some(found.total, |list, size| list.aria_size_of_set(size))
                     .track_focus(&focuses.list)
                     .flex()
                     .flex_col()

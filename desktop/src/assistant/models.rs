@@ -1,0 +1,668 @@
+//! Each instance's model catalog and the user's choice in it (section 12.1,
+//! provider setup row). The catalog is what the installed CLI reports,
+//! normalized as `assistantModelCatalog.ts`, `claudeAgentSdkAssistant.ts` and
+//! `piInstanceRuntime.ts` normalize it, with legacy status and Claude's
+//! default effort from T3 Code's bundled manifest, the same file Electron
+//! reads. An instance's `customModels` join it and `hiddenModels` leave it.
+//! The choice resolves as `resolveSelection` does: a model the catalog no
+//! longer lists falls back to its default, and an effort or speed reaches a
+//! provider only when the chosen model reports it.
+use super::providers::Driver;
+use serde_json::Value;
+use std::sync::LazyLock;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Effort {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Model {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+    pub is_legacy: bool,
+    pub is_custom: bool,
+    /// Claude's resolved release, which marks the `default` pointer's target.
+    pub resolved: Option<String>,
+    /// `None` when the provider reports no effort support for the model.
+    pub efforts: Option<Vec<Effort>>,
+    pub default_effort: Option<String>,
+    /// Service tiers (Codex) or `fast` (Claude Fast mode).
+    pub tiers: Vec<String>,
+}
+
+/// Electron's starting effort and speed (`ASSISTANT_DEFAULT_EFFORT`, `standard`).
+pub const DEFAULT_EFFORT: &str = "medium";
+
+/// The user's choice for one instance. Kept for the app's lifetime only:
+/// Electron's renderer selection and favorites are a disclosed reset.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub fast: bool,
+}
+
+/// What one turn passes to its provider.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Codex: the service tier. Claude: `fast` for Fast mode.
+    pub tier: Option<String>,
+}
+
+fn effort_label(id: &str) -> String {
+    match id {
+        "none" => "None".into(),
+        "minimal" => "Minimal".into(),
+        "off" => "Off".into(),
+        "low" => "Low".into(),
+        "medium" => "Medium".into(),
+        "high" => "High".into(),
+        "xhigh" => "Extra High".into(),
+        "max" => "Max".into(),
+        other => other
+            .split(['-', '_', ' '])
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let mut c = s.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn effort_id(value: &Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty() && text.len() <= 80).then(|| text.to_owned())
+}
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    value[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../electron/features/agent/t3ModelManifest.json"
+    ))
+    .expect("valid model manifest")
+});
+
+/// `describeManifestModel`: (legacy, default effort) of a reported model.
+fn manifest(driver: Driver, id: &str) -> Option<(bool, Option<String>)> {
+    let key = match driver {
+        Driver::Codex => "codex",
+        Driver::Claude => "claudeAgent",
+        Driver::Pi => "pi",
+    };
+    let provider = &MANIFEST["providers"][key];
+    let mut wanted = id.trim().to_lowercase();
+    if wanted.ends_with(']')
+        && let Some(open) = wanted.rfind('[')
+    {
+        wanted.truncate(open);
+    }
+    if let Some((head, tail)) = wanted.rsplit_once('-')
+        && tail.len() == 8
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        wanted = head.to_owned();
+    }
+    let models = provider["models"].as_array()?;
+    let model = models
+        .iter()
+        .find(|m| {
+            m["slug"]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase() == wanted)
+        })
+        .or_else(|| {
+            models.iter().find(|m| {
+                m["aliases"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .any(|x| x.as_str().is_some_and(|s| s.to_lowercase() == wanted))
+                })
+            })
+        })?;
+    let effort = model["profile"].as_str().and_then(|profile| {
+        provider["profiles"][profile]["capabilities"]["optionDescriptors"]
+            .as_array()?
+            .iter()
+            .find(|d| d["id"] == "effort")?["options"]
+            .as_array()?
+            .iter()
+            .find(|o| o["isDefault"] == true)?["id"]
+            .as_str()
+            .map(str::to_owned)
+    });
+    Some((model["status"] == "legacy", effort))
+}
+
+fn dedupe(models: Vec<Model>) -> Vec<Model> {
+    let mut seen = std::collections::HashSet::new();
+    models
+        .into_iter()
+        .filter(|m| seen.insert(m.id.clone()))
+        .collect()
+}
+
+/// One page of Codex `model/list` (`normalizeCodexModelListResponse`).
+pub fn codex(page: &Value) -> Option<Vec<Model>> {
+    let data = page["data"].as_array()?;
+    let models = data
+        .iter()
+        .filter(|raw| raw.is_object() && raw["hidden"] != true)
+        .filter_map(|raw| {
+            let id = text(raw, "model").or_else(|| text(raw, "id"))?;
+            let default_effort = effort_id(&raw["defaultReasoningEffort"]);
+            let raw_efforts = raw["supportedReasoningEfforts"]
+                .as_array()
+                .or_else(|| raw["reasoningEfforts"].as_array());
+            let efforts = raw_efforts.map(|list| {
+                let mut seen = std::collections::HashSet::new();
+                list.iter()
+                    .filter_map(|e| {
+                        let id = if e.is_object() {
+                            [&e["reasoningEffort"], &e["id"], &e["value"]]
+                                .into_iter()
+                                .find(|v| !v.is_null())
+                                .and_then(effort_id)
+                        } else {
+                            effort_id(e)
+                        }?;
+                        seen.insert(id.clone()).then(|| Effort {
+                            label: text(e, "label")
+                                .or_else(|| text(e, "name"))
+                                .unwrap_or_else(|| effort_label(&id)),
+                            is_default: e["isDefault"] == true
+                                || default_effort.as_deref() == Some(id.as_str()),
+                            id,
+                        })
+                    })
+                    .collect()
+            });
+            let tiers_raw = raw["serviceTiers"]
+                .as_array()
+                .or_else(|| raw["additionalSpeedTiers"].as_array());
+            let mut tiers: Vec<String> = Vec::new();
+            for tier in tiers_raw.into_iter().flatten() {
+                let id = tier
+                    .as_str()
+                    .map(|s| s.trim().to_owned())
+                    .or_else(|| text(tier, "id"))
+                    .or_else(|| text(tier, "value"))
+                    .filter(|s| !s.is_empty());
+                if let Some(id) = id
+                    && !tiers.contains(&id)
+                {
+                    tiers.push(id);
+                }
+            }
+            Some(Model {
+                label: text(raw, "displayName").unwrap_or_else(|| id.clone()),
+                is_legacy: manifest(Driver::Codex, &id).is_some_and(|m| m.0),
+                is_default: raw["isDefault"] == true,
+                efforts,
+                default_effort,
+                tiers,
+                id,
+                ..Model::default()
+            })
+        })
+        .collect();
+    Some(dedupe(models))
+}
+
+/// "Claude Opus 5.5" from `claude-opus-5-5-20261101[1m]` (`labelClaudeSdkModel`).
+fn claude_label(id: &str, resolved: &str, display: &str) -> String {
+    let fallback = if display.is_empty() { id } else { display };
+    let qualifier = display
+        .rfind(" (")
+        .filter(|_| display.ends_with(')'))
+        .map(|i| &display[i + 1..]);
+    let mut core = resolved;
+    if core.ends_with(']') {
+        match core.rfind('[') {
+            Some(i) => core = &core[..i],
+            None => return fallback.into(),
+        }
+    }
+    let Some(rest) = core.strip_prefix("claude-") else {
+        return fallback.into();
+    };
+    let mut parts: Vec<&str> = rest.split('-').collect();
+    if parts
+        .last()
+        .is_some_and(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        parts.pop();
+    }
+    let numeric = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let (family, major, minor) = match parts.as_slice() {
+        [f, m] if numeric(m) => (*f, *m, None),
+        [f, m, n] if numeric(m) && numeric(n) && n.len() <= 2 => (*f, *m, Some(*n)),
+        _ => return fallback.into(),
+    };
+    if family.is_empty() || !family.bytes().all(|b| b.is_ascii_lowercase()) {
+        return fallback.into();
+    }
+    let mut name = family[..1].to_uppercase() + &family[1..] + " " + major;
+    if let Some(minor) = minor {
+        name = format!("{name}.{minor}");
+    }
+    match qualifier {
+        Some(q) => format!("Claude {name} {q}"),
+        None => format!("Claude {name}"),
+    }
+}
+
+/// The `models` of Claude's `initialize` response (`normalizeClaudeSdkModelList`).
+pub fn claude(raw: &Value) -> Vec<Model> {
+    let mut models: Vec<Model> = Vec::new();
+    let mut pointer: Option<Model> = None;
+    for raw in raw.as_array().into_iter().flatten() {
+        let Some(id) = text(raw, "value") else {
+            continue;
+        };
+        if models.iter().any(|m| m.id == id) || pointer.as_ref().is_some_and(|p| p.id == id) {
+            continue;
+        }
+        let resolved = text(raw, "resolvedModel");
+        let display = text(raw, "displayName").unwrap_or_default();
+        let known = manifest(Driver::Claude, resolved.as_deref().unwrap_or(&id));
+        let efforts = (raw["supportsEffort"] != false)
+            .then(|| raw["supportedEffortLevels"].as_array())
+            .flatten()
+            .map(|levels| {
+                let default = known.as_ref().and_then(|k| k.1.clone());
+                let mut out: Vec<Effort> = Vec::new();
+                for id in levels.iter().filter_map(effort_id) {
+                    if !out.iter().any(|e| e.id == id) {
+                        out.push(Effort {
+                            label: effort_label(&id),
+                            is_default: default.as_deref() == Some(id.as_str()),
+                            id,
+                        });
+                    }
+                }
+                out
+            });
+        let model = Model {
+            label: claude_label(&id, resolved.as_deref().unwrap_or_default(), &display),
+            is_legacy: known.as_ref().is_some_and(|k| k.0),
+            resolved,
+            efforts,
+            tiers: if raw["supportsFastMode"] == true {
+                vec!["fast".into()]
+            } else {
+                Vec::new()
+            },
+            id: id.clone(),
+            ..Model::default()
+        };
+        if id == "default" {
+            pointer = Some(model);
+        } else {
+            models.push(model);
+        }
+    }
+    if let Some(pointer) = pointer {
+        match models
+            .iter_mut()
+            .find(|m| m.resolved.is_some() && m.resolved == pointer.resolved)
+        {
+            Some(target) => target.is_default = true,
+            None => models.insert(
+                0,
+                Model {
+                    is_default: true,
+                    ..pointer
+                },
+            ),
+        }
+    }
+    models
+}
+
+const PI_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn pi_levels(model: &Value) -> Vec<&'static str> {
+    if model["reasoning"] != true {
+        return Vec::new();
+    }
+    match model["thinkingLevelMap"].as_object() {
+        Some(map) => PI_LEVELS
+            .into_iter()
+            .filter(|level| match map.get(*level) {
+                Some(Value::Null) => false,
+                Some(Value::String(s)) => !s.trim().is_empty(),
+                None => *level != "xhigh" && *level != "max",
+                Some(_) => false,
+            })
+            .collect(),
+        None => vec!["off", "minimal", "low", "medium", "high"],
+    }
+}
+
+fn pi_clamp(input: Option<&str>, available: &[&'static str]) -> Option<&'static str> {
+    let first = available.first().copied();
+    let Some(input) = input else {
+        return first;
+    };
+    if let Some(exact) = available.iter().find(|l| **l == input) {
+        return Some(exact);
+    }
+    let Some(at) = PI_LEVELS.iter().position(|l| *l == input) else {
+        return first;
+    };
+    PI_LEVELS[at + 1..]
+        .iter()
+        .chain(PI_LEVELS[..at].iter().rev())
+        .find(|l| available.contains(l))
+        .copied()
+        .or(first)
+}
+
+/// Pi's `get_available_models` with its `get_state` (`normalizePiModels`).
+pub fn pi(models: &Value, state: &Value) -> Option<Vec<Model>> {
+    let raw = models["models"].as_array()?;
+    let active = match (
+        state["model"]["provider"].as_str(),
+        state["model"]["id"].as_str(),
+    ) {
+        (Some(p), Some(i)) => Some(format!("{p}/{i}")),
+        _ => None,
+    };
+    let thinking = state["thinkingLevel"].as_str();
+    let mut out: Vec<Model> = Vec::new();
+    for entry in raw.iter().filter(|e| e.is_object()) {
+        let (Some(provider), Some(id)) = (text(entry, "provider"), text(entry, "id")) else {
+            continue;
+        };
+        let slug = format!("{provider}/{id}");
+        if out.iter().any(|m| m.id == slug) {
+            continue;
+        }
+        let levels = pi_levels(entry);
+        let is_default = active.as_deref() == Some(slug.as_str());
+        let default_effort = pi_clamp(if is_default { thinking } else { Some("medium") }, &levels)
+            .filter(|_| !levels.is_empty());
+        out.push(Model {
+            label: text(entry, "name").unwrap_or_else(|| slug.clone()),
+            is_default,
+            efforts: (!levels.is_empty()).then(|| {
+                levels
+                    .iter()
+                    .map(|l| Effort {
+                        id: (*l).into(),
+                        label: effort_label(l),
+                        is_default: false,
+                    })
+                    .collect()
+            }),
+            default_effort: default_effort.map(str::to_owned),
+            id: slug,
+            ..Model::default()
+        });
+    }
+    if !out.iter().any(|m| m.is_default)
+        && let Some(first) = out.first_mut()
+    {
+        first.is_default = true;
+    }
+    Some(out)
+}
+
+/// `mergeInstanceModels` then `visibleModelsOf`.
+pub fn merge(
+    reported: Vec<Model>,
+    custom: &[(String, Option<String>)],
+    hidden: &[String],
+) -> Vec<Model> {
+    let mut models: Vec<Model> = reported
+        .into_iter()
+        .map(|mut m| {
+            if let Some((_, name)) = custom.iter().find(|(slug, _)| *slug == m.id) {
+                m.is_custom = true;
+                if let Some(name) = name.as_ref().filter(|n| !n.trim().is_empty()) {
+                    m.label = name.trim().into();
+                }
+            }
+            m
+        })
+        .collect();
+    for (slug, name) in custom {
+        if !models.iter().any(|m| &m.id == slug) {
+            models.push(Model {
+                id: slug.clone(),
+                label: name
+                    .as_ref()
+                    .map(|n| n.trim())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(slug)
+                    .into(),
+                is_custom: true,
+                ..Model::default()
+            });
+        }
+    }
+    models.retain(|m| m.is_custom || !hidden.contains(&m.id));
+    models
+}
+
+/// `resolveSelection` for one instance's catalog, then each driver's compile
+/// step: what the turn passes to the provider.
+pub fn resolve(models: &[Model], choice: &Choice) -> Settings {
+    if models.is_empty() {
+        // Unknown catalog: the provider's own default, as before a probe.
+        return Settings {
+            model: choice.model.clone(),
+            ..Settings::default()
+        };
+    }
+    let model = choice
+        .model
+        .as_ref()
+        .and_then(|id| models.iter().find(|m| &m.id == id))
+        .or_else(|| models.iter().find(|m| m.is_default))
+        .unwrap_or(&models[0]);
+    let requested = choice.effort.as_deref().unwrap_or(DEFAULT_EFFORT);
+    let effort = model
+        .efforts
+        .as_ref()
+        .filter(|e| !e.is_empty())
+        .map(|efforts| {
+            if efforts.iter().any(|e| e.id == requested) {
+                requested.to_owned()
+            } else {
+                model
+                    .default_effort
+                    .clone()
+                    .filter(|d| efforts.iter().any(|e| &e.id == d))
+                    .or_else(|| efforts.iter().find(|e| e.is_default).map(|e| e.id.clone()))
+                    .unwrap_or_else(|| efforts[0].id.clone())
+            }
+        });
+    let tier = choice
+        .fast
+        .then(|| {
+            model
+                .tiers
+                .iter()
+                .find(|t| matches!(t.as_str(), "priority" | "fast"))
+                .cloned()
+        })
+        .flatten();
+    Settings {
+        model: Some(model.id.clone()),
+        effort,
+        tier,
+    }
+}
+
+/// The model a choice lands on, for the panel.
+pub fn chosen<'a>(models: &'a [Model], choice: &Choice) -> Option<&'a Model> {
+    let id = resolve(models, choice).model?;
+    models.iter().find(|m| m.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_catalog_keeps_efforts_tiers_and_manifest_legacy_status() {
+        let page = json!({"data": [
+            {"model": "gpt-6.1-sol", "displayName": "GPT-6.1 Sol", "isDefault": true,
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}, {"reasoningEffort": "low"}],
+             "defaultReasoningEffort": "medium", "serviceTiers": [{"id": "priority", "name": "Fast"}, "priority"]},
+            {"model": "gpt-hidden", "hidden": true},
+            {"id": "plain"},
+            {"id": "plain"}
+        ]});
+        let models = codex(&page).unwrap();
+        assert_eq!(models.len(), 2);
+        let sol = &models[0];
+        assert!(sol.is_default && !sol.is_legacy);
+        let efforts = sol.efforts.as_ref().unwrap();
+        assert_eq!(
+            efforts.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["low", "medium", "high"]
+        );
+        assert!(efforts[1].is_default && efforts[1].label == "Medium");
+        assert_eq!(sol.tiers, ["priority"]);
+        assert_eq!(models[1].label, "plain");
+        assert!(models[1].efforts.is_none());
+        assert!(codex(&json!({"nope": 1})).is_none());
+    }
+
+    #[test]
+    fn claude_catalog_labels_releases_and_folds_the_default_pointer() {
+        let raw = json!([
+            {"value": "default", "displayName": "Default", "resolvedModel": "claude-opus-5-5"},
+            {"value": "opus", "displayName": "Opus", "resolvedModel": "claude-opus-5-5",
+             "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": true},
+            {"value": "opus[1m]", "displayName": "Opus (1M context)", "resolvedModel": "claude-opus-5-5-20261101[1m]",
+             "supportsEffort": false, "supportedEffortLevels": ["low"]},
+            {"value": "haiku", "displayName": "Haiku"}
+        ]);
+        let models = claude(&raw);
+        assert_eq!(
+            models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
+            ["Claude Opus 5.5", "Claude Opus 5.5 (1M context)", "Haiku"]
+        );
+        assert!(models[0].is_default);
+        assert_eq!(models[0].tiers, ["fast"]);
+        // T3 Code's manifest gives Opus 5.5 its default reasoning level.
+        let efforts = models[0].efforts.as_ref().unwrap();
+        assert!(efforts.iter().any(|e| e.id == "medium" && e.is_default));
+        assert!(models[1].efforts.is_none());
+    }
+
+    #[test]
+    fn pi_catalog_offers_thinking_levels_the_model_maps() {
+        let models = json!({"models": [
+            {"provider": "openai", "id": "gpt-test", "name": "GPT Test", "reasoning": true},
+            {"provider": "local", "id": "tiny", "reasoning": false},
+            {"provider": "x", "id": "deep", "reasoning": true, "thinkingLevelMap": {"off": null, "low": "l", "xhigh": "x"}}
+        ]});
+        let state = json!({"model": {"provider": "x", "id": "deep"}, "thinkingLevel": "medium"});
+        let catalog = pi(&models, &state).unwrap();
+        assert_eq!(catalog[0].efforts.as_ref().unwrap().len(), 5);
+        assert_eq!(catalog[0].default_effort.as_deref(), Some("medium"));
+        assert!(catalog[1].efforts.is_none());
+        let deep = &catalog[2];
+        assert!(deep.is_default);
+        assert_eq!(
+            deep.efforts
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["minimal", "low", "medium", "high", "xhigh"]
+        );
+        assert_eq!(deep.default_effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn selection_falls_back_and_passes_only_what_the_model_supports() {
+        let models = vec![
+            Model {
+                id: "a".into(),
+                label: "A".into(),
+                efforts: Some(vec![
+                    Effort {
+                        id: "low".into(),
+                        label: "Low".into(),
+                        is_default: false,
+                    },
+                    Effort {
+                        id: "high".into(),
+                        label: "High".into(),
+                        is_default: true,
+                    },
+                ]),
+                tiers: vec!["priority".into()],
+                ..Model::default()
+            },
+            Model {
+                id: "b".into(),
+                label: "B".into(),
+                is_default: true,
+                ..Model::default()
+            },
+        ];
+        // No choice: the catalog's default model, no effort it does not report.
+        assert_eq!(
+            resolve(&models, &Choice::default()),
+            Settings {
+                model: Some("b".into()),
+                ..Settings::default()
+            }
+        );
+        // A chosen model with an unsupported effort falls back to the model's default.
+        let choice = Choice {
+            model: Some("a".into()),
+            effort: Some("max".into()),
+            fast: true,
+        };
+        assert_eq!(
+            resolve(&models, &choice),
+            Settings {
+                model: Some("a".into()),
+                effort: Some("high".into()),
+                tier: Some("priority".into())
+            }
+        );
+        // A model the catalog no longer lists falls back; Fast without a tier is dropped.
+        let gone = Choice {
+            model: Some("gone".into()),
+            effort: None,
+            fast: true,
+        };
+        assert_eq!(resolve(&models, &gone).model.as_deref(), Some("b"));
+        assert_eq!(resolve(&models, &gone).tier, None);
+        let merged = merge(
+            models,
+            &[("custom-x".into(), Some(" X ".into()))],
+            &["a".into()],
+        );
+        assert_eq!(
+            merged.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
+            ["B", "X"]
+        );
+    }
+}
