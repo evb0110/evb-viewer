@@ -6,8 +6,8 @@ pub mod settings;
 pub mod status;
 pub mod theme;
 
-use crate::application::update;
-use gpui::{App, Menu, MenuItem, Window, actions};
+use crate::{application::update, field};
+use gpui::{App, Menu, MenuItem, OsAction, Window, actions};
 use settings::Settings;
 
 actions!(
@@ -62,6 +62,16 @@ pub fn menus(cx: &mut App) {
                 .chain(file)
                 .chain([MenuItem::action(label("menu.closeTab"), Close)]),
         ),
+        Menu::new(label("menu.edit")).items([
+            MenuItem::os_action(label("menu.cut"), field::Cut, OsAction::Cut),
+            MenuItem::os_action(label("menu.copy"), field::Copy, OsAction::Copy),
+            MenuItem::os_action(label("menu.paste"), field::Paste, OsAction::Paste),
+            MenuItem::os_action(
+                label("menu.selectAll"),
+                field::SelectAll,
+                OsAction::SelectAll,
+            ),
+        ]),
         Menu::new(label("menu.view")).items(
             [MenuItem::action(label("toolbar.fullscreen"), Fullscreen)]
                 .into_iter()

@@ -101,7 +101,7 @@ impl Controls {
         // Typed text belongs to the dialog's field.
         matches!(
             self.dialog.as_ref().map(|d| &d.panel),
-            Some(Panel::Page(_) | Panel::Ocr(_) | Panel::Output(_))
+            Some(Panel::Page(_) | Panel::Ocr(_) | Panel::Output(_) | Panel::Numbering(_))
         )
     }
 
@@ -646,7 +646,7 @@ impl Viewer {
                     let selected: Vec<usize> = self.rail.selection.pages.iter().copied().collect();
                     let total = self.pages().len() as u32;
                     let dialog =
-                        numbering::NumberingDialog::new(&selected, self.page, total, labels);
+                        numbering::NumberingDialog::new(&selected, self.page, total, labels, cx);
                     self.show_panel(Panel::Numbering(dialog), window, cx);
                 }
             }

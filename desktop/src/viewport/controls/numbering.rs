@@ -5,17 +5,17 @@
 //!
 //! Every row takes the keyboard: Tab, Up and Down walk them, Left and Right step a choice, typing fills
 //! the range, the prefix and the start, Enter or Space activates a row. The preview line shows the
-//! target and the first page's label as it would be. D28: the prefix takes characters as typed, without
-//! an input method.
+//! target and the first page's label as it would be. The focused prefix field owns text input and undo.
 use super::{Dialog, Panel, Viewer};
 use crate::{
+    field::{self, Field},
     history::metadata::{self, LabelRange},
     page_labels::PageLabels,
     shell::{settings::Settings, theme::Theme},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, div, prelude::*, px, rgba,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, KeyDownEvent, MouseButton,
+    MouseDownEvent, Role, SharedString, Window, div, prelude::*, px, rgba,
 };
 use serde_json::json;
 
@@ -45,13 +45,37 @@ enum Scope {
     All,
 }
 
-pub(in crate::viewport) struct NumberingDialog {
+pub(super) struct NumberingDialog {
+    values: Numbering,
+    prefix: Entity<Field>,
+    _changed: gpui::Subscription,
+}
+
+impl NumberingDialog {
+    pub(super) fn new(
+        selected: &[usize],
+        current: usize,
+        total: u32,
+        labels: Vec<LabelRange>,
+        cx: &mut Context<Viewer>,
+    ) -> Self {
+        let label = text(cx, "pageNumbering.prefix");
+        let prefix = cx.new(|cx| Field::prefix(label, cx));
+        let changed = cx.observe(&prefix, |_, _, cx| cx.notify());
+        Self {
+            values: Numbering::new(selected, current, total, labels),
+            prefix,
+            _changed: changed,
+        }
+    }
+}
+
+struct Numbering {
     scope: Scope,
     /// The page list's selection as one run, when it is contiguous.
     selection: Option<(u32, u32)>,
     range: String,
     style: usize,
-    prefix: String,
     start: String,
     total: u32,
     labels: Vec<LabelRange>,
@@ -68,14 +92,9 @@ fn parse_range(text: &str, total: u32) -> Option<(u32, u32)> {
     (first >= 1 && last >= first && last <= total).then_some((first, last))
 }
 
-impl NumberingDialog {
+impl Numbering {
     /// `selected` are the page list's one-based pages; `labels` the document's ranges.
-    pub(in crate::viewport) fn new(
-        selected: &[usize],
-        current: usize,
-        total: u32,
-        labels: Vec<LabelRange>,
-    ) -> Self {
+    fn new(selected: &[usize], current: usize, total: u32, labels: Vec<LabelRange>) -> Self {
         let selection = match (selected.first(), selected.last()) {
             (Some(&first), Some(&last)) if last + 1 - first == selected.len() => {
                 Some((first as u32, last as u32))
@@ -97,7 +116,6 @@ impl NumberingDialog {
             selection,
             range,
             style: 0,
-            prefix: String::new(),
             start: "1".into(),
             total,
             labels,
@@ -113,29 +131,29 @@ impl NumberingDialog {
         }
     }
 
-    fn replacement(&self) -> LabelRange {
+    fn replacement(&self, prefix: &str) -> LabelRange {
         let style = STYLES[self.style].0;
         LabelRange {
             start_page: 1,
             style: style.map(str::to_owned),
-            prefix: self.prefix.clone(),
+            prefix: prefix.to_owned(),
             start_number: metadata::admit_start_number(style, self.start.parse().unwrap_or(1)),
         }
     }
 
     /// The labels Apply would leave.
-    fn applied(&self) -> Option<Vec<LabelRange>> {
+    fn applied(&self, prefix: &str) -> Option<Vec<LabelRange>> {
         let (first, last) = self.target()?;
         Some(metadata::replace(
             self.total,
             &self.labels,
             first,
             last,
-            &self.replacement(),
+            &self.replacement(prefix),
         ))
     }
 
-    fn summary(&self, cx: &App) -> String {
+    fn summary(&self, prefix: &str, cx: &App) -> String {
         let strings = &cx.global::<Settings>().active.strings;
         let Some((first, last)) = self.target() else {
             return strings
@@ -162,7 +180,7 @@ impl NumberingDialog {
                 .replace("{range}", &range),
         };
         let preview = self
-            .applied()
+            .applied(prefix)
             .and_then(|labels| {
                 PageLabels::from_ranges(&labels, self.total as usize).label(first as usize)
             })
@@ -207,7 +225,6 @@ impl NumberingDialog {
                 self.range.push_str(typed);
                 self.scope = Scope::Range;
             }
-            PREFIX if self.prefix.chars().count() < 64 => self.prefix.push_str(typed),
             START if typed.chars().all(|c| c.is_ascii_digit()) && self.start.len() < 10 => {
                 if self.start == "1" {
                     self.start.clear();
@@ -224,9 +241,6 @@ impl NumberingDialog {
                 self.range.pop();
                 self.scope = Scope::Range;
             }
-            PREFIX => {
-                self.prefix.pop();
-            }
             START => {
                 self.start.pop();
             }
@@ -240,16 +254,23 @@ fn text(cx: &App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    fn numbering_dialog(&mut self) -> Option<(&mut usize, &mut NumberingDialog)> {
-        let Dialog {
-            panel: Panel::Numbering(numbering),
+    fn focus_numbering(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog {
+            panel: Panel::Numbering(d),
             selected,
+            focus,
             ..
-        } = self.controls.dialog.as_mut()?
+        }) = &mut self.controls.dialog
         else {
-            return None;
+            return;
         };
-        Some((selected, numbering))
+        *selected = index;
+        if index == PREFIX {
+            window.focus(&d.prefix.focus_handle(cx), cx);
+        } else {
+            window.focus(focus, cx);
+        }
+        cx.notify();
     }
 
     /// The labels as edited, as one undoable metadata change; `name` is the log's.
@@ -282,14 +303,24 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((selected, numbering)) = self.numbering_dialog() else {
+        self.focus_numbering(index, window, cx);
+        let Some(Dialog {
+            panel: Panel::Numbering(d),
+            ..
+        }) = &mut self.controls.dialog
+        else {
             return;
         };
-        *selected = index;
+        let numbering = &mut d.values;
         match index {
             SCOPE | STYLE | START => numbering.step(index, delta >= 0),
             APPLY => {
-                let Some(labels) = numbering.applied() else {
+                let Some(labels) = d
+                    .prefix
+                    .read(cx)
+                    .entry()
+                    .and_then(|prefix| numbering.applied(prefix))
+                else {
                     return;
                 };
                 self.dismiss(window, cx);
@@ -313,28 +344,32 @@ impl Viewer {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
-        let Some((row, numbering)) = self.numbering_dialog() else {
+        let Some(Dialog {
+            panel: Panel::Numbering(d),
+            selected,
+            ..
+        }) = &mut self.controls.dialog
+        else {
             return false;
         };
-        let selected = *row;
+        let selected = *selected;
+        let numbering = &mut d.values;
         match key {
             "escape" => self.dismiss(window, cx),
             "tab" | "down" | "up" => {
                 let back = key == "up" || (key == "tab" && m.shift);
-                *row = if back {
-                    (selected + ROWS - 1) % ROWS
-                } else {
-                    (selected + 1) % ROWS
-                };
+                let next = (selected + if back { ROWS - 1 } else { 1 }) % ROWS;
+                self.focus_numbering(next, window, cx);
             }
+            _ if selected == PREFIX => return true,
             "left" | "right" if matches!(selected, SCOPE | STYLE | START) => {
                 numbering.step(selected, key == "right")
             }
             "backspace" => numbering.erase(selected),
-            "enter" if !event.is_held && matches!(selected, RANGE | PREFIX | START) => *row = APPLY,
-            "enter" | "space" if !event.is_held && selected != PREFIX => {
-                self.numbering_row(selected, 1, window, cx)
+            "enter" if !event.is_held && matches!(selected, RANGE | START) => {
+                self.focus_numbering(APPLY, window, cx)
             }
+            "enter" | "space" if !event.is_held => self.numbering_row(selected, 1, window, cx),
             _ if !m.control && !m.platform && !m.alt => {
                 if let Some(typed) = event.keystroke.key_char.as_deref() {
                     numbering.type_into(selected, typed);
@@ -352,9 +387,10 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Panel::Numbering(numbering) = &dialog.panel else {
+        let Panel::Numbering(d) = &dialog.panel else {
             return div().into_any_element();
         };
+        let numbering = &d.values;
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let scale = settings.active.scale();
@@ -378,11 +414,7 @@ impl Viewer {
                 text(cx, STYLES[numbering.style].1),
                 true,
             ),
-            (
-                text(cx, "pageNumbering.prefix"),
-                numbering.prefix.clone(),
-                false,
-            ),
+            (text(cx, "pageNumbering.prefix"), String::new(), false),
             (
                 text(cx, "pageNumbering.startAt"),
                 numbering.start.clone(),
@@ -404,6 +436,41 @@ impl Viewer {
             .track_focus(&dialog.focus);
         for (index, (label, value, stepped)) in rows.into_iter().enumerate() {
             let selected = index == dialog.selected;
+            if index == PREFIX {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .rounded_md()
+                        .px_2()
+                        .gap_3()
+                        .when(selected, |row| row.bg(theme.selected))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                                viewer.focus_numbering(PREFIX, window, cx);
+                            }),
+                        )
+                        .capture_action(cx.listener(|viewer, _: &field::Up, window, cx| {
+                            cx.stop_propagation();
+                            viewer.focus_numbering(STYLE, window, cx)
+                        }))
+                        .capture_action(cx.listener(|viewer, _: &field::Down, window, cx| {
+                            cx.stop_propagation();
+                            viewer.focus_numbering(START, window, cx)
+                        }))
+                        .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
+                            viewer.focus_numbering(APPLY, window, cx)
+                        }))
+                        .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                            viewer.dismiss(window, cx)
+                        }))
+                        .child(div().min_w_0().whitespace_normal().child(label))
+                        .child(d.prefix.clone()),
+                );
+                continue;
+            }
             let disabled = index == APPLY && numbering.target().is_none();
             list = list.child(
                 div()
@@ -436,7 +503,7 @@ impl Viewer {
                     })),
             );
         }
-        let summary = numbering.summary(cx);
+        let summary = numbering.summary(d.prefix.read(cx).text(), cx);
         let panel = div()
             .id(&dialog.focus)
             .role(Role::Dialog)
@@ -497,16 +564,15 @@ mod tests {
 
     #[test]
     fn the_target_follows_the_scope_and_apply_keeps_the_numbering_after_it() {
-        let mut dialog = NumberingDialog::new(&[2, 3, 4], 1, 10, metadata::normalize(&[], 10));
+        let dialog = Numbering::new(&[2, 3, 4], 1, 10, metadata::normalize(&[], 10));
         assert_eq!(dialog.scope, Scope::Selection);
         assert_eq!(dialog.target(), Some((2, 4)));
-        dialog.type_into(PREFIX, "A-");
-        let applied = dialog.applied().unwrap();
+        let applied = dialog.applied("A-").unwrap();
         let labels = PageLabels::from_ranges(&applied, 10);
         assert_eq!(labels.label(2).as_deref(), Some("A-1"));
         assert_eq!(labels.label(5).as_deref(), Some("5"));
         // A broken selection names no target; a typed range does.
-        let mut broken = NumberingDialog::new(&[2, 5], 1, 10, Vec::new());
+        let mut broken = Numbering::new(&[2, 5], 1, 10, Vec::new());
         assert_eq!(broken.target(), None);
         broken.erase(RANGE);
         broken.type_into(RANGE, "7-9");
@@ -517,10 +583,10 @@ mod tests {
         assert_eq!(parse_range("9-7", 10), None);
         assert_eq!(parse_range("11", 10), None);
         // Roman from 2 on every page.
-        let mut all = NumberingDialog::new(&[], 1, 3, Vec::new());
+        let mut all = Numbering::new(&[], 1, 3, Vec::new());
         all.step(STYLE, true);
         all.start = "2".into();
-        let labels = PageLabels::from_ranges(&all.applied().unwrap(), 3);
+        let labels = PageLabels::from_ranges(&all.applied("").unwrap(), 3);
         assert_eq!(labels.label(1).as_deref(), Some("ii"));
     }
 }

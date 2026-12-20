@@ -2570,6 +2570,17 @@ impl Render for Viewer {
             .on_action(cx.listener(|viewer, _: &shell::Close, window, cx| {
                 viewer.platform(Action::Close, window, cx)
             }))
+            // Focused fields consume these actions first. Else the native
+            // Edit menu has the same target as the reader shortcuts.
+            .on_action(cx.listener(|viewer, _: &field::SelectAll, window, cx| {
+                viewer.platform(Action::SelectAll, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::Copy, window, cx| {
+                viewer.platform(Action::Copy, window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &field::Paste, window, cx| {
+                viewer.platform(Action::PasteImage, window, cx)
+            }))
             .on_action(cx.listener(|viewer, _: &field::CommitPage, window, cx| {
                 viewer.commit_page(window, cx)
             }))

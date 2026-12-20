@@ -153,6 +153,7 @@ enum Mode {
     Page,
     /// A single-line query: the sidebar's search (M14).
     Search,
+    Prefix,
     Draft,
     Pending,
     Composer,
@@ -233,6 +234,13 @@ impl Field {
             label: Some(label),
             width: 220.,
             ..Self::search("", cx)
+        }
+    }
+
+    pub fn prefix(label: String, cx: &mut Context<Self>) -> Self {
+        Self {
+            mode: Mode::Prefix,
+            ..Self::range(label, cx)
         }
     }
 
@@ -381,6 +389,15 @@ impl Field {
         cx.notify();
     }
 
+    fn accepts_replacement(&self, range: &Range<usize>, value: &str) -> bool {
+        self.mode != Mode::Prefix
+            || (!value.contains(['\n', '\r'])
+                && self.text[..range.start].chars().count()
+                    + value.chars().count()
+                    + self.text[range.end..].chars().count()
+                    <= 64)
+    }
+
     /// Replaces `range` with `new_text` and records one undo step, merging
     /// consecutive typed characters.
     fn edit(
@@ -390,6 +407,10 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.accepts_replacement(&range, new_text) {
+            self.cancel_composition(window, cx);
+            return;
+        }
         let typed = self.composition.is_none()
             && range.is_empty()
             && !new_text.is_empty()
@@ -922,7 +943,7 @@ impl EntityInputHandler for Field {
         }
         // XIM sends an empty preedit on cancellation. Deleting it in
         // place would also delete the committed selection it replaced.
-        if new_text.is_empty() {
+        if new_text.is_empty() || !self.accepts_replacement(&range, new_text) {
             self.cancel_composition(window, cx);
             return;
         }
@@ -1055,6 +1076,11 @@ impl Render for Field {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
             Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
             Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
+            Mode::Prefix => (
+                "label-prefix",
+                "pageNumbering.prefix",
+                "TextField SearchQuery",
+            ),
             Mode::Draft => ("note-field", "", "TextField Note"),
             Mode::Pending => ("note-field", "", "PendingNote"),
             Mode::Paragraph => ("paragraph-field", "", CONTEXT),
@@ -1075,11 +1101,13 @@ impl Render for Field {
             .then(|| Rc::new(accessibility::Text::default()));
         div()
             .id(id)
-            .role(if matches!(self.mode, Mode::Page | Mode::Search) {
-                Role::TextInput
-            } else {
-                Role::MultilineTextInput
-            })
+            .role(
+                if matches!(self.mode, Mode::Page | Mode::Search | Mode::Prefix) {
+                    Role::TextInput
+                } else {
+                    Role::MultilineTextInput
+                },
+            )
             .aria_label(SharedString::from(label.to_owned()))
             .aria_value(SharedString::from(self.text.clone()))
             .key_context(context)
@@ -1368,7 +1396,10 @@ impl Element for FieldElement {
         let width = self.field.read(cx).width;
         let mut style = Style::default();
         style.size.width = px(width).into();
-        let lines = if matches!(self.field.read(cx).mode, Mode::Page | Mode::Search) {
+        let lines = if matches!(
+            self.field.read(cx).mode,
+            Mode::Page | Mode::Search | Mode::Prefix
+        ) {
             1
         } else {
             VISIBLE_LINES
