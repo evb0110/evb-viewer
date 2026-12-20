@@ -1382,6 +1382,7 @@ impl Viewer {
             return;
         }
         self.rested = true;
+        crate::application::update::page_ready(cx);
         let sf = f64::from(self.scale_factor);
         let geometry = self.geometry.clone().expect("laid out");
         let placed = self.place(&geometry, self.scale_factor);
@@ -1566,6 +1567,7 @@ impl Render for Viewer {
         let pages = settings.strings.text("sidebar.pages").to_owned();
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
+        let update = self.update_notice(cx);
         let modal = self.overlay(window, cx);
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
@@ -1669,15 +1671,12 @@ impl Render for Viewer {
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
                         for (bounds, image, key) in frame.images {
-                            let _ = window.paint_image(
-                                bounds,
-                                bounds,
-                                Corners::default(),
-                                image,
-                                0,
-                                false,
-                            );
-                            keys.extend(key);
+                            if window
+                                .paint_image(bounds, bounds, Corners::default(), image, 0, false)
+                                .is_ok()
+                            {
+                                keys.extend(key);
+                            }
                         }
                         if let Some(document) = &entity.read(cx).document {
                             document.text.paint(
@@ -1741,6 +1740,7 @@ impl Render for Viewer {
             .text_color(theme.text)
             .child(toolbar)
             .children(status)
+            .children(update)
             .child(area)
             .children(modal)
     }

@@ -4,12 +4,19 @@ pub mod icons;
 pub mod settings;
 pub mod theme;
 
+use crate::application::update;
 use gpui::{App, Menu, MenuItem, Window, actions};
 use settings::Settings;
 
-actions!(workspace, [Open, Preferences, Fullscreen, Close]);
+actions!(
+    workspace,
+    [Open, Preferences, Fullscreen, Close, CheckForUpdates]
+);
 
 pub fn install(cx: &mut App) {
+    if update::supported(cx) {
+        cx.on_action(|_: &CheckForUpdates, cx| update::perform(update::Command::Check, cx));
+    }
     menus(cx);
     // A native text field handles Escape as an action before key-down
     // bubbles. In Zen mode the first Escape belongs to the window instead.
@@ -30,9 +37,15 @@ pub fn install(cx: &mut App) {
 pub fn menus(cx: &App) {
     let strings = &cx.global::<Settings>().active.strings;
     let label = |key| strings.text(key).to_owned();
+    let mut app_items = vec![MenuItem::action(label("toolbar.settings"), Preferences)];
+    if update::supported(cx) {
+        app_items.push(MenuItem::action(
+            label("menu.checkForUpdates"),
+            CheckForUpdates,
+        ));
+    }
     cx.set_menus([
-        Menu::new(crate::version::product_name())
-            .items([MenuItem::action(label("toolbar.settings"), Preferences)]),
+        Menu::new(crate::version::product_name()).items(app_items),
         Menu::new(label("menu.file")).items([
             MenuItem::action(label("menu.openFile"), Open),
             MenuItem::action(label("common.close"), Close),

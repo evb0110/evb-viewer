@@ -168,10 +168,10 @@ impl Installer for Probe {
 
 fn ready(app: &mut Updates) {
     let check = app.check().unwrap();
-    let progress = app.finish(check.run());
-    assert_eq!(progress.event, Event::Downloading);
+    assert_eq!(app.finish(check.run()), Event::Available);
     assert_eq!(app.cohort(), Some(COHORT));
-    assert_eq!(app.finish(progress.next.unwrap().run()).event, Event::Ready);
+    let download = app.download().unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
     assert_eq!(
         app.state(),
         &State::Ready(ReleaseTag::parse_version("0.1.631").unwrap())
@@ -184,6 +184,33 @@ fn preserved(app: &mut Updates, ticket: PreservationTicket) -> Job {
     };
     assert!(!app.accepts_mutations());
     job
+}
+
+#[test]
+fn checking_and_an_unavailable_channel_never_download_or_invalidate_an_offer() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    assert!(app.set_channel(Channel::Stable));
+    assert!(app.download().is_none());
+    let job = app.check().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Available);
+    assert!(app.begin_install().is_none());
+    assert!(app.probe_nightly().unwrap()().unwrap().is_none());
+    assert_eq!(app.channel(), Some(Channel::Stable));
+    assert!(matches!(app.state(), State::Available(_)));
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|(url, _)| url.ends_with(ARTIFACT))
+    );
+    assert!(!probe.dir.exists());
+    let download = app.download().unwrap();
+    assert!(app.download().is_none());
+    assert!(app.cancel_check());
+    assert_eq!(app.finish(download.run()), Event::Stale);
+    assert!(!probe.dir.exists());
+    probe.uncharged();
 }
 
 #[test]
@@ -219,7 +246,7 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
     let job = preserved(&mut app, fresh);
     let completion = std::thread::spawn(move || job.run()).join().unwrap();
     probe.uncharged();
-    assert_eq!(app.finish(completion).event, Event::Exit);
+    assert_eq!(app.finish(completion), Event::Exit);
     assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
     assert!(!app.cancel_install() && !app.accepts_mutations());
     drop(app);
@@ -250,25 +277,26 @@ fn cancelled_workers_and_late_ready_never_charge_or_release() {
     let mut app = probe.start(&server, "0.1.630");
     let checked = app.check().unwrap().run();
     assert!(app.cancel_check());
-    assert_eq!(app.finish(checked).event, Event::Stale);
+    assert_eq!(app.finish(checked), Event::Stale);
     let checked = app.check().unwrap().run();
-    let staged = app.finish(checked).next.unwrap().run();
+    assert_eq!(app.finish(checked), Event::Available);
+    let staged = app.download().unwrap().run();
     assert!(app.set_channel(Channel::Stable));
-    assert_eq!(app.finish(staged).event, Event::Stale);
+    assert_eq!(app.finish(staged), Event::Stale);
     ready(&mut app);
     let ticket = app.begin_install().unwrap();
     assert!(!app.set_channel(Channel::Nightly));
     let queued = preserved(&mut app, ticket);
     assert!(app.cancel_install());
     let before = server.requests().len();
-    assert_eq!(app.finish(queued.run()).event, Event::Stale);
+    assert_eq!(app.finish(queued.run()), Event::Stale);
     assert_eq!(server.requests().len(), before);
     ready(&mut app);
     let ticket = app.begin_install().unwrap();
     let prepared = preserved(&mut app, ticket).run();
     assert!(app.cancel_install());
     let new_check = app.check().unwrap();
-    assert_eq!(app.finish(prepared).event, Event::Stale);
+    assert_eq!(app.finish(prepared), Event::Stale);
     assert_eq!(app.state(), &State::Checking);
     drop(new_check);
     assert!(app.cancel_check() && app.accepts_mutations());
@@ -288,7 +316,7 @@ fn withdrawal_and_corruption_after_download_block_handoff() {
             fs::write(probe.dir.join(ARTIFACT), b"changed").unwrap();
         }
         let result = preserved(&mut app, ticket).run();
-        let event = app.finish(result).event;
+        let event = app.finish(result);
         if withdraw {
             assert!(matches!(event, Event::Refused(Refusal::Withdrawn { .. })));
         } else {
@@ -311,10 +339,7 @@ fn marker_failure_and_spawn_refusal_keep_the_app_usable() {
         if !spawn {
             fs::create_dir(probe.store().legacy_marker_path()).unwrap();
         }
-        assert!(matches!(
-            app.finish(prepared).event,
-            Event::InstallFailed(_)
-        ));
+        assert!(matches!(app.finish(prepared), Event::InstallFailed(_)));
         assert!(app.accepts_mutations());
         if !spawn {
             fs::remove_dir(probe.store().legacy_marker_path()).unwrap();
@@ -473,7 +498,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
         );
         if count == 3 {
             let job = app.check().unwrap();
-            assert_eq!(app.finish(job.run()).event, Event::Suppressed);
+            assert_eq!(app.finish(job.run()), Event::Suppressed);
             assert!(app.begin_install().is_none() && !probe.dir.join(ARTIFACT).exists());
         }
     }
@@ -510,7 +535,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     assert_eq!(manifest.channel, HandoffChannel::Nightly);
     assert_eq!(manifest.cohort.as_deref(), Some(COHORT));
     assert!(app.cancel_install());
-    assert_eq!(app.finish(prepared).event, Event::Stale);
+    assert_eq!(app.finish(prepared), Event::Stale);
     assert!(!path.exists() && !probe.dir.join(LAUNCHER_EXECUTABLE).exists());
     assert!(
         !probe
@@ -594,7 +619,7 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
     ));
     assert!(!probe.dir.join(ARTIFACT).exists());
     let job = app.check().unwrap();
-    assert!(matches!(app.finish(job.run()).event, Event::UpToDate(_)));
+    assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
 }
 
 #[cfg(target_os = "macos")]
@@ -625,10 +650,10 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
         Some(PreviousHandoff::Finalizing)
     );
     let job = app.check().unwrap();
-    assert_eq!(app.finish(job.run()).event, Event::Refused(Refusal::Busy));
+    assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
     assert!(server.requests().is_empty());
     assert_eq!(fs::read(probe.dir.join(ARTIFACT)).unwrap(), BYTES);
     drop(lock);
     let job = app.check().unwrap();
-    assert!(matches!(app.finish(job.run()).event, Event::UpToDate(_)));
+    assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
 }

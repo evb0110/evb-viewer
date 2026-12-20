@@ -196,6 +196,57 @@ fn available(updater: &Updater, request: &CheckRequest<'_>) -> Candidate {
 }
 
 #[test]
+fn nightly_opt_in_checks_the_target_feed_even_when_stable_is_newer() {
+    let mut release = Release::new(WIN, TAG);
+    landing(&release.server, LATEST, "v9.0.0");
+    let updater = release.updater(WIN, UNSIGNED);
+    let probe = updater.probe_nightly(None).unwrap().unwrap();
+    assert!(
+        release
+            .updater(ARM, UNSIGNED)
+            .probe_nightly(None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !release
+            .server
+            .requests()
+            .iter()
+            .any(|(url, _)| url == LATEST || url.ends_with(&release.artifact))
+    );
+    let running = tag("v9.0.0");
+    assert!(matches!(updater.check_after_opt_in(&running, probe),
+        Ok(Selection::UpToDate { latest: Some(newest), .. }) if newest == running));
+    let probe = updater.probe_nightly(None).unwrap().unwrap();
+    let before = release.server.requests().len();
+    release.server.set(NIGHTLY, Response::status(503));
+    release.server.set(LATEST, Response::status(503));
+    let Selection::Available(offer) = updater.check_after_opt_in(&tag(STABLE), probe).unwrap()
+    else {
+        panic!("expected the already authenticated offer");
+    };
+    assert_eq!(offer.tag, tag(TAG));
+    assert_eq!(offer.cohort.as_deref(), Some(COHORT));
+    let requests = release.server.requests();
+    assert_eq!(requests.len(), before + 1);
+    assert_eq!(requests.last().unwrap().0, LATEST);
+    let dir = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        updater.stage(&check(&tag(STABLE)), &offer, dir.path(), &Signer("")),
+        Err(Refusal::Withdrawn { .. })
+    ));
+    landing(&release.server, NIGHTLY, TAG);
+    release.replace_feed(release.feed.replace("x64-setup", "arm64-setup"));
+    assert!(matches!(
+        updater.probe_nightly(None),
+        Err(Refusal::Metadata(_))
+    ));
+    release.server.set(NIGHTLY, Response::status(503));
+    assert!(updater.probe_nightly(None).unwrap().is_none());
+}
+
+#[test]
 fn authenticated_download_and_locked_handoff_for_each_direct_target() {
     for (target, policy, signer) in [
         (WIN, UNSIGNED, ""),
