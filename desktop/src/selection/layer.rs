@@ -463,6 +463,18 @@ impl Layer {
         ))
     }
 
+    /// Where a placed page is in the window, while it is laid out.
+    pub fn placement(&self, number: usize) -> Option<Placement> {
+        self.pages.get(&number).map(|page| page.placement)
+    }
+
+    /// A window position in the PDF space of page `number`, even off the page.
+    pub fn pdf_point_on(&self, number: usize, position: Point<Pixels>) -> Option<[f64; 2]> {
+        let place = self.pages.get(&number)?.placement;
+        let pointer = [position.x, position.y].map(|v| f64::from(f32::from(v)));
+        Some(super::geometry::inverse(place.matrix, pointer))
+    }
+
     /// The page a link under the pointer opens.
     pub fn link_at(&self, position: Point<Pixels>) -> Option<usize> {
         let (number, [x, y]) = self.pdf_point(position)?;
@@ -625,20 +637,12 @@ impl Layer {
         (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), top, bottom))
     }
 
-    pub fn paint(
-        &self,
-        window: &mut Window,
-        highlight: Option<(usize, &[[f64; 8]])>,
-        marks: &[Mark],
-    ) {
+    pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
         for mark in marks {
             if let Some(quads) = self.mark_quads(mark) {
                 let color = if mark.current { CURRENT_MARK } else { MARK };
                 self.paint_quads(window, mark.page, &quads, color);
             }
-        }
-        if let Some((number, quads)) = highlight {
-            self.paint_quads(window, number, quads, 0xffdf4080);
         }
         for (number, selection) in self.selected() {
             self.paint_quads(window, number, &selection.quads, 0x357cf56b);

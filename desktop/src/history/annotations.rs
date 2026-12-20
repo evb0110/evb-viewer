@@ -8,8 +8,7 @@
 //! a command can still restore them, so undo after a save recreates the annotation without its retired
 //! object reference.
 //!
-//! Left to M17: kind-specific field normalization (text, quantized geometry, colours), shape stable-key
-//! aliases, foreign records, replies, page-scoped reads and page renumbering.
+//! The semantic comparison is `semantic.rs`. Left to M18: page-scoped reads and page renumbering.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -53,15 +52,6 @@ pub struct Entity {
     pub fields: Map<String, Value>,
 }
 
-/// Fields no semantic comparison reads: writer timestamps change in a round trip, and the recovery graph
-/// and selected text are compared on their own.
-const NOT_SEMANTIC: [&str; 5] = [
-    "createdAt",
-    "modifiedAt",
-    "recoveryData",
-    "selectedText",
-    "replies",
-];
 const NOT_AUTHORED: [&str; 4] = ["kind", "pageIndex", "deleted", "author"];
 
 impl Entity {
@@ -85,24 +75,38 @@ impl Entity {
     }
 
     fn canonical(&self) -> BTreeMap<String, Value> {
-        let mut canonical: BTreeMap<String, Value> = self
-            .fields
-            .iter()
-            .filter(|(key, _)| !NOT_SEMANTIC.contains(&key.as_str()))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
+        let mut canonical = super::semantic::fields(self.kind, &self.fields);
         canonical.insert("kind".into(), serde_json::to_value(self.kind).unwrap());
         canonical.insert("pageIndex".into(), self.page_index.into());
         canonical.insert("deleted".into(), self.deleted.into());
         canonical.insert(
             "author".into(),
-            self.author
-                .as_deref()
-                .map(str::trim)
-                .filter(|author| !author.is_empty())
-                .into(),
+            super::semantic::text(
+                self.author
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|author| !author.is_empty())
+                    .map(Value::from)
+                    .as_ref(),
+            ),
         );
         canonical
+    }
+
+    /// The semantic field names whose value differs from `fingerprint`, a working entry of the same
+    /// annotation (`semanticChangesSince`); every field when the working bytes hold none of it.
+    pub fn changed_since(&self, fingerprint: Option<&str>) -> Vec<String> {
+        let base: Option<BTreeMap<String, Value>> =
+            fingerprint.and_then(|fingerprint| serde_json::from_str(fingerprint).ok());
+        let current = self.canonical();
+        super::semantic::names(self.kind)
+            .iter()
+            .filter(|key| {
+                base.as_ref()
+                    .is_none_or(|base| base.get(**key) != current.get(**key))
+            })
+            .map(|key| (*key).to_owned())
+            .collect()
     }
 
     pub fn fingerprint(&self) -> String {
@@ -381,6 +385,31 @@ impl AnnotationStore {
     /// The entities whose revision the working bytes do not hold.
     pub fn dirty_entities(&self) -> Vec<&Entity> {
         self.list().filter(|entity| entity.is_dirty()).collect()
+    }
+
+    /// The annotations whose state the working bytes do not hold, each with the semantic fields that
+    /// differ from them (`pendingChanges`): what a recovery draft records.
+    pub fn pending_changes(&self) -> Vec<(&Entity, Vec<String>)> {
+        self.list()
+            .filter_map(|entity| {
+                let working = self.working.get(entity.id());
+                if !entity.is_dirty() && working.is_some() && working == self.saved.get(entity.id())
+                {
+                    return None;
+                }
+                let holds_none = working.is_none_or(|working| working.deleted);
+                let changed = if entity.deleted && holds_none {
+                    Vec::new()
+                } else {
+                    entity.changed_since(
+                        working
+                            .filter(|_| !holds_none)
+                            .map(|working| working.fingerprint.as_str()),
+                    )
+                };
+                (entity.is_dirty() || !changed.is_empty()).then_some((entity, changed))
+            })
+            .collect()
     }
 
     /// Whether the live annotations differ from what the saved file holds; tombstones hold nothing.

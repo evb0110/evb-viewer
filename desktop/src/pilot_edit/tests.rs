@@ -43,7 +43,8 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     let note = entity(
         Kind::TextBox,
         0,
-        json!({ "text": "ܫܠܳܡܳܐ", "rect": [10., 20., 140., 60.], "fontSize": 12. }),
+        json!({ "text": "ܫܠܳܡܳܐ", "rect": {"left": 0.1, "top": 0.2, "width": 0.4, "height": 0.3},
+            "fontSize": 12., "rotation": 0, "color": "#111827" }),
     );
     let id = note.identity.id.clone();
     edits.appearances.insert(
@@ -54,36 +55,142 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
         }),
     );
     edits.push(note).unwrap();
-    let mutation = mutation(edits.history.annotations().get(&id).unwrap());
+    let request = kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap();
     assert!(!edits.discard_preview("superseded"));
     assert_eq!(edits.displays().count(), 1);
+    assert_eq!(edits.overlays().count(), 0, "the engine paints the preview");
     assert!(edits.discard_preview("current"));
-    assert!(edits.appearance().is_none());
+    assert!(edits.appearances().is_empty());
     assert_eq!(edits.displays().count(), 0);
+    assert_eq!(edits.overlays().count(), 1, "the view outlines it instead");
     assert!(edits.dirty());
     assert!(edits.undo());
     assert!(!edits.dirty());
     assert!(edits.redo());
-    assert_eq!(edits.note().unwrap().text, "ܫܠܳܡܳܐ");
+    assert_eq!(edits.note_edits(&[page()]).added[0].text, "ܫܠܳܡܳܐ");
     assert_eq!(
-        super::mutation(edits.history.annotations().get(&id).unwrap()),
-        mutation
+        kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap(),
+        request
     );
 }
 
 #[test]
-fn the_pilot_keeps_one_highlight_and_one_note_live() {
+fn every_kind_lives_many_times_and_undoes_one_command_at_a_time() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let quad = [[30., 100., 110., 100., 30., 90., 110., 90.]];
     edits.highlight(0, page(), &quad).unwrap();
-    assert_eq!(
-        edits.highlight(0, page(), &quad).unwrap_err().code,
-        "pilot-limit"
+    edits.highlight(0, page(), &quad).unwrap();
+    let underline = edits
+        .markup("Underline", 0, page(), &quad, "#00aa00", 1.)
+        .unwrap();
+    assert!(
+        edits
+            .markup("Bold", 0, page(), &quad, "#00aa00", 1.)
+            .is_err()
+    );
+    let shape = edits
+        .create(
+            Kind::Shape,
+            0,
+            json!({"tool": "rectangle", "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+                "strokeColor": "#ff0000", "strokeWidth": 2, "fill": null, "opacity": 1}),
+        )
+        .unwrap();
+    assert!(shape.starts_with(kinds::SHAPE_PREFIX));
+    assert_eq!(edits.overlays().count(), 4);
+    assert!(edits.move_by(&shape, 0.05, 0.05).unwrap());
+    assert!(
+        !edits.move_by(&underline, 0.05, 0.).unwrap(),
+        "markup stays with its text"
+    );
+    edits.remove(&underline).unwrap();
+    assert!(edits.get(&underline).is_none());
+    assert_eq!(edits.overlays().count(), 3);
+    assert!(edits.undo());
+    assert!(edits.get(&underline).is_some());
+    assert!(edits.undo());
+    let moved = edits.get(&shape).unwrap();
+    assert_eq!(moved.fields["rect"]["left"], 0.1);
+    // A new edit discards the redo tail.
+    edits.highlight(0, page(), &quad).unwrap();
+    assert!(!edits.redo());
+}
+
+#[test]
+fn a_press_finds_the_topmost_annotation_of_its_page() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let below = edits
+        .create(
+            Kind::Note,
+            0,
+            json!({"contents": "", "position": {"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.3},
+                "color": "#ffcc00", "open": false}),
+        )
+        .unwrap();
+    let above = edits
+        .create(
+            Kind::Note,
+            0,
+            json!({"contents": "", "position": {"left": 0.2, "top": 0.2, "width": 0.3, "height": 0.3},
+                "color": "#ffcc00", "open": false}),
+        )
+        .unwrap();
+    let at = |page, point| {
+        edits
+            .entity_at(page, point, 0.005)
+            .map(|e| e.identity.id.clone())
+    };
+    assert_eq!(at(0, [0.25, 0.25]), Some(above.clone()));
+    assert_eq!(at(0, [0.15, 0.15]), Some(below.clone()));
+    assert_eq!(at(1, [0.25, 0.25]), None);
+    assert_eq!(at(0, [0.9, 0.9]), None);
+    assert_eq!(at(0, [0.097, 0.2]), Some(below.clone()), "within the slop");
+    assert_eq!(at(0, [0.09, 0.2]), None);
+}
+
+#[test]
+fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let entities: Vec<Entity> =
+        serde_json::from_str::<Vec<Value>>(include_str!("kinds.parse.json"))
+            .unwrap()
+            .iter()
+            .filter_map(kinds::from_parse)
+            .collect();
+    edits.import(entities, "1").unwrap();
+    assert!(edits.ready());
+    assert!(!edits.dirty());
+    assert_eq!(edits.displays().count(), 0);
+    let icons = |edits: &PilotEdit| {
+        edits
+            .note_icons()
+            .map(|e| e.identity.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(icons(&edits), ["anno_n1"]);
+    assert!(edits.move_by("anno_n1", -0.1, 0.).unwrap());
+    assert!(
+        icons(&edits).is_empty(),
+        "a changed note paints as an overlay"
     );
     assert!(edits.undo());
-    edits.highlight(0, page(), &quad).unwrap();
-    assert!(!edits.redo(), "a new edit discards the redo tail");
-    assert_eq!(edits.highlight_overlay().unwrap().0, 1);
+    assert!(edits.move_by("evb-shape:anno_s1", 0.1, 0.).unwrap());
+    edits.remove("evb-shape:anno_ink").unwrap();
+    let (page_number, slice) = edits.displays().next().unwrap();
+    assert_eq!(page_number, 1);
+    assert_eq!(
+        slice["edits"]["entries"],
+        json!([{"action":"delete","id":"17R"}, {"action":"delete","id":"15R"}])
+    );
+    assert_eq!(
+        edits
+            .overlays()
+            .map(|e| e.identity.id.as_str())
+            .collect::<Vec<_>>(),
+        ["evb-shape:anno_s1"]
+    );
+    let removed = edits.note_edits(&[page()]).removed;
+    assert!(removed.contains(&(1, "15R".to_owned())));
 }
 
 #[test]
@@ -124,13 +231,13 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     assert!(drafts.is_empty());
     assert!(!recovered.history.dirty());
     assert_eq!(fs::read(&source).unwrap(), original);
-    assert_eq!(recovered.save(None, "").unwrap(), Saved::Done);
+    assert_eq!(recovered.save(None, "", &[]).unwrap(), Saved::Done);
     assert_eq!(
         fs::read(&source).unwrap(),
         [original.as_slice(), delta.as_slice()].concat()
     );
     assert!(!recovered.dirty());
-    assert_eq!(recovered.save(None, "").unwrap_err().code, "unchanged");
+    assert_eq!(recovered.save(None, "", &[]).unwrap_err().code, "unchanged");
     recovered.retire(false).unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -148,4 +255,33 @@ fn a_cancelled_draft_worker_does_not_reopen_a_retired_document() {
     )]);
     edits.store_drafts("", &notes, &pending).unwrap();
     assert!(edits.directory_id().is_none());
+}
+
+#[test]
+fn drafts_wait_for_the_read_of_the_bytes() {
+    let root = store::testing::scratch("drafts-wait");
+    let source = root.join("source.pdf");
+    std::fs::write(&source, b"%PDF-1.7\n% source\n%%EOF\n").unwrap();
+    let store = Store::open(&root.join("profile-copy/document-store")).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits
+        .highlight(0, page(), &[[30., 100., 110., 100., 30., 90., 110., 90.]])
+        .unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let permit = Arc::new(());
+    let notes = NoteDrafts::new();
+    edits
+        .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+        .unwrap();
+    assert!(
+        edits.directory_id().is_none(),
+        "no checkpoint before the read"
+    );
+    edits.import(Vec::new(), "1").unwrap();
+    edits
+        .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+        .unwrap();
+    assert!(edits.directory_id().is_some());
+    edits.retire(true).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
