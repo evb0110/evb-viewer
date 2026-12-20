@@ -527,6 +527,7 @@ impl Viewer {
             cx.refresh_windows();
         })
         .detach();
+        viewer.watch_visibility_probe(cx);
         cx.refresh_windows();
         viewer.defaults(cx);
         viewer.record(
@@ -2492,8 +2493,9 @@ impl Render for Viewer {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
                         let dropped = entity.update(cx, |viewer, cx| {
-                            viewer.note_paint(failures);
-                            viewer.painted(keys, window, cx)
+                            let dropped = viewer.painted(keys, window, cx);
+                            viewer.note_paint(failures, cx);
+                            dropped
                         });
                         let had_dropped = !dropped.is_empty();
                         for image in dropped {
