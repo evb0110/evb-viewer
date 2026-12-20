@@ -777,8 +777,17 @@ impl Viewer {
             }
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
+                // P0: a tile the reader cancelled after a jump can fail while a
+                // page-text read is owed (read-ahead tiles run beside it).
+                // Handing the tile's failure to the text layer kept its
+                // in-flight slot forever: no further tile was ever requested.
+                // The reader serves in order and a view sends its tile before
+                // its read, so a tile still owed for this generation is the
+                // one that failed; text reads are never cancelled by a plan.
                 if let Some(generation) = generation
-                    && document.text.reading()
+                    && error.code != "cancelled"
+                    && document.tiles.pending(generation).is_none()
+                    && document.text.awaits(generation)
                 {
                     document.text.receive(generation, self.generation, None);
                 } else if let Some(generation) = generation
