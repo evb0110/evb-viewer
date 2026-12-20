@@ -1,12 +1,13 @@
 import { copyFile, mkdir, mkdtemp, readdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PDFDocument, PDFHexString } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
 import { getAppTempNamespacePath, getAppTempUserId } from '@node-runtime/appTempNamespace';
 import { savedNotes } from '@scripts/release/rehearsal/installedProof';
 import { checkLegacyProxy } from '@scripts/release/rehearsal/installedMcp';
+import { displaceExecutable } from '@scripts/release/rehearsal/installedReader';
 import {
     readCheckpoint,
     rendererFiles,
@@ -16,6 +17,21 @@ import {
 } from '@scripts/release/rehearsal/installedProfile';
 
 describe('installed update proof', () => {
+    it('keeps the disabled executable on the installation drive and outside the repair destination', async ({ onTestFinished }) => {
+        const root = await mkdtemp(join(tmpdir(), 'Custom Location '));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const install = join(root, 'EVB Viewer');
+        await mkdir(install);
+        const executable = join(install, 'EVB Viewer.exe');
+        await writeFile(executable, 'withdrawn');
+        const displaced = await displaceExecutable(executable);
+        expect(dirname(dirname(displaced))).toBe(root);
+        expect(await readdir(install)).toEqual([]);
+        await writeFile(executable, 'repair', { flag: 'wx' });
+        expect(await readFile(displaced, 'utf8')).toBe('withdrawn');
+        expect(await readFile(executable, 'utf8')).toBe('repair');
+    });
+
     it('requires a live legacy proxy before and after the installer attempt', async ({ onTestFinished }) => {
         const root = await mkdtemp(join(tmpdir(), 'EVB Viewer '));
         onTestFinished(() => rm(root, { recursive: true, force: true }));
