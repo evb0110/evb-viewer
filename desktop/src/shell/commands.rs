@@ -10,6 +10,14 @@ pub enum Action {
     RotateLeft,
     RotateRight,
     Highlight,
+    /// Text markups over the selected text (M17).
+    Underline,
+    StrikeOut,
+    Squiggly,
+    /// Arms a FreeText box at the next click (M17).
+    TextBox,
+    /// Arms freehand ink: each stroke is one annotation (M17).
+    Draw,
     /// Deletes the selected annotation (M17).
     DeleteAnnotation,
     Close,
@@ -51,6 +59,8 @@ pub struct Focus {
     pub has_selection: bool,
     /// An annotation is selected in the document (M17).
     pub annotation: bool,
+    /// The creation tool the next press on a page uses (M17).
+    pub tool: Option<Action>,
     pub dirty: bool,
     pub undo: bool,
     pub redo: bool,
@@ -106,6 +116,15 @@ impl Action {
             ),
             Self::Highlight => ("highlight", "annotations.highlight", "ph:highlighter"),
             Self::DeleteAnnotation => ("delete-annotation", "annotations.delete", "ph:trash"),
+            Self::Underline => ("underline", "annotations.underline", "ph:text-underline"),
+            Self::StrikeOut => (
+                "strikethrough",
+                "annotations.strikethrough",
+                "ph:text-strikethrough",
+            ),
+            Self::Squiggly => ("squiggly", "annotations.squiggly", "ph:wave-sine"),
+            Self::TextBox => ("text-box", "annotations.text", "ph:text-t"),
+            Self::Draw => ("draw", "annotations.draw", "ph:scribble"),
             Self::Close => ("close", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
@@ -195,6 +214,7 @@ impl Action {
             ZoomToArea => focus.zoom_area,
             Reader(ToggleSidebar) => focus.sidebar,
             Reader(ToggleTextReview) => focus.review,
+            Reader(QuickNote) | TextBox | Draw => focus.tool == Some(self),
             _ => false,
         };
         let (visible, available) = match self {
@@ -209,7 +229,10 @@ impl Action {
             | RotateLeft
             | RotateRight => (open, !focus.composing),
             Reader(QuickNote) | Edit => (focus.pdf, editing),
-            Highlight => (focus.pdf, editing && focus.has_selection),
+            Highlight | Underline | StrikeOut | Squiggly => {
+                (focus.pdf, editing && focus.has_selection)
+            }
+            TextBox | Draw => (focus.pdf, editing),
             DeleteAnnotation => (focus.pdf, editing && focus.annotation),
             Copy => (open, !focus.composing && focus.has_selection),
             SelectAll => (focus.pdf, !focus.composing),

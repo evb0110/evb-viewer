@@ -431,3 +431,53 @@ fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
         "a page the document does not have"
     );
 }
+
+/// The real capture with open editors on a saved note and a saved label (no changed fields), and a new
+/// sticky note and ink stroke. Electron writes no owner; the native extension gives each editor its tab.
+#[test]
+fn electron_editors_on_saved_annotations_reopen_with_their_text() {
+    let mut record: Value =
+        serde_json::from_str(include_str!("electron-m17-editors.json")).unwrap();
+    record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
+    let unowned = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    });
+    assert!(
+        unowned.is_err(),
+        "two editors cannot both be the claiming tab's"
+    );
+    let drafts = &mut record["annotationRecovery"]["payload"]["drafts"];
+    drafts[0]["ownerTabId"] = json!("left");
+    drafts[1]["ownerTabId"] = json!("right");
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert_eq!(read.entities.len(), 2, "the sticky note and the stroke");
+    assert_eq!(read.notes["left"].text, "typing ܫܠܡܐ");
+    assert!(read.notes["left"].sticky_note());
+    assert_eq!(read.notes["right"].text, "box edited");
+    assert_eq!(read.notes["right"].base.fields["rect"]["top"], 0.7);
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.history.recover(read.entities);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    let output = encode(&edits, &read.notes, "book", 2).unwrap();
+    let payload = &output["annotationRecovery"]["payload"];
+    assert_eq!(
+        payload["changedFields"],
+        record["annotationRecovery"]["payload"]["changedFields"]
+    );
+    assert_eq!(payload["drafts"].as_array().unwrap().len(), 2);
+    let replay = decode(&output, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert_eq!(replay.notes["left"].text, "typing ܫܠܡܐ");
+    // Committing the reopened editor changes the saved note in place.
+    let mut note = replay.notes["left"].clone();
+    note.text = "committed".into();
+    edits.accept_sticky(note).unwrap();
+    let saved = edits.get("anno_n1").unwrap();
+    assert_eq!(saved.fields["contents"], "committed");
+    assert_eq!(saved.identity.pdf_ref.as_deref(), Some("5 0 R"));
+}

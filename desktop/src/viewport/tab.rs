@@ -508,7 +508,21 @@ impl Viewer {
     /// view reopens them where it is.
     fn reopen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.tab.reopening = true;
-        let view = self.capture_view(true);
+        let mut view = self.capture_view(true);
+        // The same pages come back: hold the point at the viewport's centre, which lies on a page, so the
+        // view returns exactly where it was. The top edge can lie in the gap above the first page, whose
+        // clamped fraction would scroll that gap away.
+        if let Some(geometry) = &self.geometry {
+            let centre = geometry.anchor_from_scroll(self.scroll, (0.5, 0.5));
+            view.anchor = Some(crate::layout::Anchor {
+                page: if self.continuous {
+                    centre.page
+                } else {
+                    self.page
+                },
+                ..centre
+            });
+        }
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         let task = cx
