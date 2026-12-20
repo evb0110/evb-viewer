@@ -1935,6 +1935,8 @@ Newest last. One or two lines each: date, stage, what was decided, the number or
 - 2026-12-20 · M21 · SC10's Mixed note. The native client never writes a foreground decision. The engine reads the detection record's `softAlphaForegroundRecommendation`, so a decision that is absent stays absent through review and reopen, and Mixed measures it as `document_analysis.rs` requires.
 - 2026-12-20 · M24 · D08. The application skips unchanged menus, but it cannot free GPUI's old action clones when Recents, locale or window targets change. [GPUI #760](https://github.com/zed-industries/gpui/issues/760) and [#761](https://github.com/zed-industries/gpui/pull/761) are tracked in [the 0.3.0 backport](../desktop/vendor/gpui_platform_macos/README.md). The main and Dock menus keep separate live actions. Remove the patch when the pinned release includes the fix.
 
+- 2026-12-20 · M26 · macOS U3. Electron 44.9.1 pins [Squirrel.Mac fffea30e](https://github.com/Squirrel/Squirrel.Mac/blob/fffea30e4a339a7f7d69a3391314b72548d209bd/Squirrel/ShipIt-main.m#L169-L205). After the swap it runs the new bundle’s `Resources/ShipIt ___launch___ <app>` at the original framework path. Keep the signed, launch-only helper in every direct native macOS package through M29 and M30 until no Electron installation can update to native. It opens only its enclosing app through LaunchServices.
+
 ## 18. Needs the owner
 
 Add an item the moment you find it. None of these blocks building (AS4). Items 1–5 are waived for Nightly publication (D24) and block M29 unless the owner waives them there too.
