@@ -74,9 +74,20 @@ pub fn args(start: &Start) -> Vec<String> {
     // As the SDK's `claude_code` preset with `append`.
     args.push("--append-system-prompt".into());
     args.push(super::role_prompt().into());
-    if let Some(model) = &start.model {
+    // Model, effort and Fast mode are fixed for the process, as for the
+    // SDK query; a change starts a new process that resumes the session.
+    let settings = &start.settings;
+    if let Some(model) = &settings.model {
         args.push("--model".into());
         args.push(model.clone());
+    }
+    if let Some(effort) = &settings.effort {
+        args.push("--effort".into());
+        args.push(effort.clone());
+    }
+    if settings.tier.as_deref() == Some("fast") {
+        args.push("--settings".into());
+        args.push(json!({"fastMode": true}).to_string());
     }
     if let Some(resume) = &start.resume {
         args.push("--resume".into());
@@ -118,6 +129,7 @@ pub fn refuse_reserved(args: &[String]) -> Result<(), String> {
         "output-format",
         "input-format",
         "model",
+        "effort",
     ];
     for arg in args {
         let Some(name) = arg.strip_prefix("--") else {
@@ -329,10 +341,20 @@ fn pump(
 }
 
 impl Session for Claude {
-    fn send(&mut self, text: &str, _model: Option<&str>) -> Result<(), String> {
+    fn send(&mut self, turn: &super::Turn) -> Result<(), String> {
+        let mut content = vec![json!({"type": "text", "text": turn.prompt()})];
+        for image in &turn.images {
+            if !matches!(
+                image.mime.as_str(),
+                "image/jpeg" | "image/png" | "image/gif" | "image/webp"
+            ) {
+                return Err("Claude Assistant accepts PNG, JPEG, GIF, or WebP images.".into());
+            }
+            content.push(json!({"type": "image", "source": {"type": "base64",
+                "media_type": image.mime, "data": image.base64}}));
+        }
         self.state.lock().unwrap().busy = true;
-        let message = json!({"type": "user", "message": {"role": "user",
-            "content": [{"type": "text", "text": text}]}});
+        let message = json!({"type": "user", "message": {"role": "user", "content": content}});
         self.provider
             .lock()
             .unwrap()
@@ -376,6 +398,80 @@ impl Drop for Claude {
     fn drop(&mut self) {
         self.provider.lock().unwrap().stop(Duration::ZERO);
     }
+}
+
+/// The models Claude Code reports in its `initialize` control response, as
+/// the SDK's `initializationResult` reads them: no prompt is sent, so no
+/// model turn runs, and no session is written.
+pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::Model>, String> {
+    refuse_reserved(&launch.launch_args)?;
+    let mut args: Vec<std::ffi::OsString> = [
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        "",
+        "--no-session-persistence",
+    ]
+    .map(Into::into)
+    .into();
+    args.extend(launch.launch_args.iter().map(Into::into));
+    let (lines, received) = mpsc::channel();
+    let mut provider = Provider::spawn(
+        Spec {
+            program: &launch.program,
+            args,
+            env: launch.env.clone(),
+            cwd,
+        },
+        lines,
+    )
+    .map_err(|e| format!("Claude could not start: {e}"))?;
+    let request = json!({"type": "control_request", "request_id": "evb-models",
+        "request": {"subtype": "initialize"}});
+    let result = (|| {
+        provider
+            .write_line(&request.to_string())
+            .map_err(|e| format!("Claude stopped reading: {e}"))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let line = match received.recv_timeout(left) {
+                Ok(Line::Text(line)) => line,
+                Ok(Line::Oversized) => continue,
+                Ok(Line::Closed) | Err(_) => {
+                    return Err("Claude did not report its models.".to_owned());
+                }
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if message["type"] == "control_response"
+                && message["response"]["request_id"] == "evb-models"
+            {
+                if message["response"]["subtype"] == "error" {
+                    return Err(crate::assistant::sanitize(
+                        message["response"]["error"]
+                            .as_str()
+                            .unwrap_or("Claude did not report its models."),
+                    ));
+                }
+                return Ok(crate::assistant::models::claude(
+                    &message["response"]["response"]["models"],
+                ));
+            }
+        }
+    })();
+    provider.stop(Duration::ZERO);
+    result
 }
 
 #[cfg(test)]

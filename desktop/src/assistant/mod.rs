@@ -1,9 +1,11 @@
 //! EVB Assistant and external automation (M23, section 12).
+pub mod attachments;
 pub mod bridge;
 pub mod chat;
 pub mod codex_registration;
 pub mod http;
 pub mod mcp;
+pub mod models;
 pub mod panel;
 pub mod process;
 pub mod providers;
