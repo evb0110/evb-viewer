@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Page } from 'puppeteer-core';
 import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { writeDesktopEngineHoldHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import { activateMenuItemAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import { openPdfInApp, waitForActiveDocumentSource, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 
@@ -167,6 +168,7 @@ const readStatusSize = (page: Page) =>
 describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', () => {
     let session: IElectronE2ESession | null = null;
     let scratch: string | null = null;
+    let extraCleanupDirs: string[] = [];
 
     afterEach(async (context) => {
         if (context.task.result?.state === 'fail') {
@@ -174,6 +176,10 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         }
         await session?.stop();
         session = null;
+        for (const directory of extraCleanupDirs) {
+            rmSync(directory, { recursive: true, force: true });
+        }
+        extraCleanupDirs = [];
         if (scratch && context.task.result?.state !== 'fail') {
             rmSync(scratch, {
                 recursive: true,
@@ -185,7 +191,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         scratch = null;
     });
 
-    async function openFixture(source: string) {
+    async function openFixture(source: string, extraEnv: Record<string, string> = {}) {
         scratch = mkdtempSync(resolve('.devkit/optimize-dialog-'));
         const inputPath = join(scratch, basename(source));
         const outputPath = join(scratch, 'document-optimized.pdf');
@@ -194,6 +200,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
             clean: true,
             extraEnv: {
                 EVB_E2E_SAVE_DIALOG_PATH: outputPath,
+                ...extraEnv,
             },
         });
         await openPdfInApp(session.page, inputPath, TIMEOUT_MS);
@@ -289,17 +296,31 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
     // is ready behind the hidden dialog, the menu command shows that copy
     // instead of starting over. The dialog's edges never move.
     it('hides a running Optimize to the pane activity row and reveals the same run and its copy', async () => {
-        const fixturePath = join(mkdtempSync(resolve('.devkit/optimize-session-')), 'many-scans.pdf');
+        const fixtureDir = mkdtempSync(resolve('.devkit/optimize-session-'));
+        extraCleanupDirs.push(fixtureDir);
+        const fixturePath = join(fixtureDir, 'many-scans.pdf');
+        const armedPath = join(fixtureDir, 'optimize-armed');
+        const heldPath = join(fixtureDir, 'optimize-held');
+        const releasedPath = join(fixtureDir, 'optimize-released');
+        // Hold the `evb-engine` optimize result boundary until the hide/reveal/Escape
+        // cycle finishes, so fast multi-core hosts cannot complete before Escape hides
+        // the re-opened dialog.
+        const holdEnv = writeDesktopEngineHoldHook(join(fixtureDir, 'hold-optimize.cjs'), {
+            armedPath,
+            heldPath,
+            releasedPath,
+            operations: ['optimize'],
+            consumeArmed: true,
+            onlyOnSuccess: true,
+        });
         const jpeg = readFileSync(resolve('tests/fixtures/electron/early-print/breviary-1677-rubrics.jpg'));
         const pdf = await PDFDocument.create();
-        // Separate images on every page give the lossy run real work, so it is still running when hidden.
-        for (let index = 0; index < 80; index += 1) {
+        for (let index = 0; index < 8; index += 1) {
             const image = await pdf.embedJpg(jpeg);
             pdf.addPage([200, 218]).drawImage(image, { x: 0, y: 0, width: 200, height: 218 });
         }
         writeFileSync(fixturePath, await pdf.save());
-        const { page, outputPath } = await openFixture(fixturePath);
-        rmSync(resolve(fixturePath, '..'), { recursive: true, force: true });
+        const { page, outputPath } = await openFixture(fixturePath, holdEnv);
         const row = '.document-activity-row[data-activity-kind="optimize"]';
         // Measured once the open animation's scale has settled.
         const dialogEdges = () =>
@@ -318,6 +339,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         await openOptimizeDialog(page);
         const edges = await dialogEdges();
         await choosePresetAsUser(page, 'Compact');
+        writeFileSync(armedPath, 'hold optimize result');
         await clickDialogButtonAsUser(page, 'optimize-pdf-submit', 'Optimize in Optimize PDF');
         await page.waitForSelector(inDialog('optimize-pdf-progress'), { visible: true });
         // While the dialog is open, it owns the progress indicator: no duplicate chip row and no spinning submit button.
@@ -344,6 +366,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
 
         await page.keyboard.press('Escape');
         await page.waitForSelector(inDialog('optimize-pdf-dialog'), { hidden: true });
+        writeFileSync(releasedPath, 'release optimize result');
         await page.waitForFunction(
             (selector: string) => document.querySelector(selector)?.textContent?.includes('Optimized copy ready') === true,
             { timeout: TIMEOUT_MS },
