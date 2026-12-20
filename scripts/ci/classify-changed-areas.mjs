@@ -122,6 +122,8 @@ const DESKTOP_NATIVE_INPUT_PATTERNS = Object.freeze([
     'packages/i18n-app/locales.ts',
     'packages/i18n-core/**',
     'packages/contracts/readerCommands.ts',
+    // T3 Code's model manifest, read by the assistant's model catalog.
+    'electron/features/agent/t3ModelManifest.json',
 ]);
 
 const LANDING_PATTERNS = Object.freeze([

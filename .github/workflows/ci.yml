@@ -950,12 +950,18 @@ jobs:
         with:
           persist-credentials: false
           filter: blob:none
+          # Root files, the desktop workspace and exactly the inputs it embeds
+          # from outside desktop/ (classify-changed-areas.mjs lists the same).
           sparse-checkout: |
-            desktop
-            public/fonts/annotation
-            packages/i18n-app
-            packages/i18n-core
-            packages/contracts
+            /*
+            !/*/
+            /desktop/
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /electron/features/agent/t3ModelManifest.json
+          sparse-checkout-cone-mode: false
 
       - name: Install Node for the native locale export
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
