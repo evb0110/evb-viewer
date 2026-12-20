@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Android tints only the alpha mask. Keep the spine and text cut out. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M2,4 Q7,3.7 11.25,6.5 V21 Q7,18.5 2,19 Z
+            M4,9 Q7,9 9.25,10 V11.5 Q7,10.5 4,10.5 Z
+            M22,4 Q17,3.7 12.75,6.5 V21 Q17,18.5 22,19 Z
+            M20,9 Q17,9 14.75,10 V11.5 Q17,10.5 20,10.5 Z" />
+</vector>
