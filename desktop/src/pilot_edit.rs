@@ -37,7 +37,7 @@ use std::{
 pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
-pub use ocr::Adopted;
+pub use ocr::{Adopted, OcrBasis};
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
