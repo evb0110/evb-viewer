@@ -51,6 +51,10 @@ url = "2"
 libc = "0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Refresh the running application's Dock tile from its own signed bundle.
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSString"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 # Keychain items for D15 provider secrets; the versions GPUI already links.
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString"] }

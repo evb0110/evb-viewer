@@ -31,6 +31,7 @@ interface IRequiredExtraResource {
 }
 
 interface IAfterPackModule {
+    installMacIcons: (source: string, resources: string) => void;
     moveMacNativeToolResources: (context: IAfterPackContext) => void;
     makeTreeOwnerWritable: (rootPath: string) => void;
     configureWindowsNsisArchiveFilter: (context: IAfterPackContext) => void;
@@ -56,6 +57,7 @@ const requireScript = createRequire(import.meta.url);
 const {
     assertRequiredExtraResources,
     configureWindowsNsisArchiveFilter,
+    installMacIcons,
     makeTreeOwnerWritable,
     moveMacNativeToolResources,
     pruneChromiumLocales,
@@ -107,6 +109,22 @@ function captureErrorMessage(action: () => void) {
 }
 
 describe('afterPack extraResources preflight', () => {
+    it.runIf(process.platform === 'darwin')('replaces stale Dock artwork with the full-size Mac icon', async () => {
+        const resources = await mkdtemp(path.join(tmpdir(), 'evb-dock-'));
+        try {
+            const source = path.resolve('resources/icon.icns');
+            const png = path.join(resources, 'icon.png');
+            await writeFile(png, await readFile('resources/icon.png'));
+            installMacIcons(source, resources);
+            expect((await readFile(path.join(resources, 'icon.icns'))).equals(await readFile(source))).toBe(true);
+            const image = await readFile(png);
+            expect(image.toString('ascii', 1, 4)).toBe('PNG');
+            expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual([1024, 1024]);
+        } finally {
+            await rm(resources, { recursive: true, force: true });
+        }
+    });
+
     it('keeps macOS runtime data in Resources while moving code to MacOS', async () => {
         const root = await mkdtemp(path.join(tmpdir(), 'evb-mac-native-data-'));
         const app = path.join(root, 'EVB Viewer.app');

@@ -1,3 +1,4 @@
+const { execFileSync } = require('node:child_process');
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
@@ -392,17 +393,18 @@ exports.default = async function afterPack(context) {
     makeTreeOwnerWritable(nativeToolsDir);
     console.log('[afterPack] Made macOS native tools owner-writable for ShipIt updates:', nativeToolsDir);
 
-    const src = path.resolve(__dirname, '..', 'resources', 'icon.icns');
-    const dst = path.join(appPathForContext(context), 'Contents', 'Resources', 'icon.icns');
-
-    if (!fs.existsSync(src)) {
-        console.warn('[afterPack] Source icon not found:', src);
-        return;
-    }
-
-    fs.copyFileSync(src, dst);
-    console.log('[afterPack] Restored original icon.icns (bypassing app-builder alpha corruption)');
+    installMacIcons(path.join(projectRoot, 'resources', 'icon.icns'), resourcesDirForContext(context));
 };
+
+function installMacIcons(source, resources) {
+    // Keep the original ICNS (app-builder can corrupt its alpha). Electron's
+    // nativeImage cannot decode ICNS, so give Dock and About the same Mac grid.
+    const icon = path.join(resources, 'icon.icns');
+    fs.copyFileSync(source, icon);
+    execFileSync('/usr/bin/sips', ['-s', 'format', 'png', icon, '--out', path.join(resources, 'icon.png')]);
+}
+
+exports.installMacIcons = installMacIcons;
 exports.assertRequiredExtraResources = assertRequiredExtraResources;
 exports.configureWindowsNsisArchiveFilter = configureWindowsNsisArchiveFilter;
 exports.makeTreeOwnerWritable = makeTreeOwnerWritable;
