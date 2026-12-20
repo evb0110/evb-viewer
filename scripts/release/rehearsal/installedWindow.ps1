@@ -13,45 +13,84 @@ if ($reader.Count -gt 1) { throw 'Multiple installed reader windows' }
 if (!$reader.Count) { Write-Output 0; exit 0 }
 $process = $reader[0]
 if ($Keys.Count -ne 0) {
-    Add-Type -AssemblyName System.Windows.Forms
+    # Hosted runners can paint in a non-interactive session without a foreground
+    # window. Post only to this reader's queue. GPUI translates queued keydown
+    # messages and reads shortcuts with GetKeyState on the window thread.
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class RehearsalFocus {
-    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+using System.Threading;
+public static class ReaderInput {
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out Rect r);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern uint GetQueueStatus(uint flags);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("user32.dll")] static extern bool GetKeyboardState([Out] byte[] state);
+    [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] state);
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key, uint mode);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    static uint Owner(IntPtr hwnd, int pid) {
+        int owner;
+        uint thread = GetWindowThreadProcessId(hwnd, out owner);
+        if (thread == 0 || owner != pid) throw new InvalidOperationException("Reader window changed");
+        return thread;
+    }
+    static void Post(IntPtr hwnd, int pid, uint message, int key, int data) {
+        Owner(hwnd, pid);
+        if (!PostMessage(hwnd, message, (IntPtr)key, (IntPtr)data)) throw new InvalidOperationException("Reader input failed");
+    }
+    public static void Place(IntPtr hwnd, int pid) {
+        Rect r;
+        Owner(hwnd, pid);
+        if (!GetClientRect(hwnd, out r) || r.Right < 400 || r.Bottom < 300) throw new InvalidOperationException("Reader bounds");
+        int point = (r.Bottom * 3 / 5 << 16) | (r.Right / 2);
+        Post(hwnd, pid, 0x200, 0, point);
+        Post(hwnd, pid, 0x201, 1, point);
+        Post(hwnd, pid, 0x202, 0, point);
+        Thread.Sleep(300);
+    }
+    public static void Key(IntPtr hwnd, int pid, int key, bool control, bool shift) {
+        uint target = Owner(hwnd, pid), current = GetCurrentThreadId();
+        GetQueueStatus(0x1FF);
+        if (!AttachThreadInput(current, target, true)) throw new InvalidOperationException("Cannot join reader input queue");
+        try {
+            byte[] saved = new byte[256];
+            if (!GetKeyboardState(saved)) throw new InvalidOperationException("Cannot read key state");
+            byte[] state = new byte[256];
+            if (control) state[0x11] = state[0xa2] = 128;
+            if (shift) state[0x10] = state[0xa0] = 128;
+            if (!SetKeyboardState(state)) throw new InvalidOperationException("Cannot set key state");
+            try {
+                int bits = 1 | ((int)MapVirtualKey((uint)key, 0) << 16);
+                if (key == 0x23 || key == 0x26 || key == 0x28) bits |= 1 << 24;
+                Post(hwnd, pid, 0x100, key, bits);
+                Post(hwnd, pid, 0x101, key, bits | (3 << 30));
+                Thread.Sleep(150);
+            } finally {
+                if (!SetKeyboardState(saved)) throw new InvalidOperationException("Cannot restore key state");
+            }
+        } finally {
+            AttachThreadInput(current, target, false);
+        }
+    }
 }
 '@
     $window = $process.MainWindowHandle
-    if ([RehearsalFocus]::GetForegroundWindow() -ne $window) {
-        [void][RehearsalFocus]::SetForegroundWindow($window)
-        Start-Sleep -Milliseconds 300
-    }
     $bindings = @{
-        settings = '^,'; save = '^s'; close = '^w'; quit = '^q'; commit = '^{ENTER}'
-        up = '{UP}'; down = '{DOWN}'; enter = '{ENTER}'; escape = '{ESC}'; end = '{END}'
-        space = ' '; '2' = '2'; '3' = '3'; '4' = '4'; note = '^+n'; place = 'pointer'
+        settings = 0xbc; save = 0x53; close = 0x57; quit = 0x51; commit = 0x0d
+        up = 0x26; down = 0x28; enter = 0x0d; escape = 0x1b; end = 0x23
+        space = 0x20; '2' = 0x32; '3' = 0x33; '4' = 0x34; note = 0x4e
     }
     foreach ($key in $Keys) {
-        if (!$bindings.ContainsKey($key) -or $process.HasExited -or [RehearsalFocus]::GetForegroundWindow() -ne $window) {
-            throw 'Reader input target changed or unknown key'
-        }
+        if ($process.HasExited) { throw 'Reader exited during input' }
         if ($key -eq 'place') {
-            $r = New-Object RehearsalFocus+Rect
-            if (![RehearsalFocus]::GetWindowRect($window, [ref]$r)) { throw 'Reader bounds' }
-            if (![RehearsalFocus]::SetCursorPos(($r.Left + $r.Right) / 2, $r.Top + ($r.Bottom - $r.Top) * 0.6)) { throw 'Pointer' }
-            Start-Sleep -Milliseconds 100
-            [RehearsalFocus]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
-            [RehearsalFocus]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 300
-        } else {
-            [System.Windows.Forms.SendKeys]::SendWait($bindings[$key])
-        }
-        Start-Sleep -Milliseconds 150
+            [ReaderInput]::Place($window, $process.Id)
+        } elseif ($bindings.ContainsKey($key)) {
+            $control = $key -in @('settings', 'save', 'close', 'quit', 'commit', 'note')
+            [ReaderInput]::Key($window, $process.Id, $bindings[$key], $control, $key -eq 'note')
+        } else { throw "Unknown reader key $key" }
     }
 }
 Write-Output $process.Id

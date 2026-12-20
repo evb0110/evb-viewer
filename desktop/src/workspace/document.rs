@@ -233,7 +233,7 @@ impl SharedDocument {
         self.views = self.views.saturating_sub(1);
         if self.views == 0 {
             self.ocr.cancel();
-            self.scan.stop();
+            self.scan.stop_all();
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
         if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {

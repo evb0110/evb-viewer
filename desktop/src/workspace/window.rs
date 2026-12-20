@@ -582,6 +582,14 @@ impl WorkspaceWindow {
                 self.arrived(tab, ok, window, cx);
             }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
+            TabEvent::OpenDocument(document) => {
+                let seed = Seed::of(TabSeed {
+                    shared: Some(document.clone()),
+                    ..TabSeed::default()
+                });
+                let id = self.add(seed, false, window, cx);
+                self.activate(&id, window, cx);
+            }
         }
     }
 

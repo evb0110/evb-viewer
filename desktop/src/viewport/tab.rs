@@ -125,6 +125,8 @@ pub enum TabEvent {
         ok: bool,
     },
     Workspace(Action),
+    /// A document this view made, such as a scan cleanup's output: open it in a new tab in front.
+    OpenDocument(Entity<SharedDocument>),
 }
 
 impl EventEmitter<TabEvent> for Viewer {}
@@ -559,6 +561,7 @@ impl Viewer {
             self.tab.generation = generation;
             self.reopen(path, moved, cx);
         }
+        self.scan_take_output(cx);
         cx.notify();
     }
 
