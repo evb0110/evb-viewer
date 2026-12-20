@@ -11,8 +11,8 @@ use evb_updater::health::{
     LegacyStartup, StartTicket,
 };
 use evb_updater::{
-    Channel, CheckRequest, Disposition, Distribution, PublisherPolicy, PublisherVerifier, Refusal,
-    ReleaseTag, Selection, Updater, VerifiedStage,
+    Candidate, Channel, CheckRequest, Disposition, Distribution, NightlyProbe, PublisherPolicy,
+    PublisherVerifier, Refusal, ReleaseTag, Selection, Updater, VerifiedStage,
 };
 
 #[cfg(target_os = "macos")]
@@ -83,6 +83,7 @@ pub enum State {
     Disabled(Disabled),
     Idle,
     Checking,
+    Available(Box<Candidate>),
     Downloading(ReleaseTag),
     Ready(ReleaseTag),
     Preserving(ReleaseTag),
@@ -97,7 +98,7 @@ pub enum Event {
     Stale,
     UpToDate(Option<ReleaseTag>),
     NoFeed(ReleaseTag),
-    Downloading,
+    Available,
     Ready,
     Suppressed,
     Refused(Refusal),
@@ -105,11 +106,6 @@ pub enum Event {
     InstallFailed(String),
     /// The installer has been released. Exit now.
     Exit,
-}
-
-pub struct Progress {
-    pub event: Event,
-    pub next: Option<Job>,
 }
 
 /// A dropped preparation must never install, including after a late completion.
@@ -303,6 +299,19 @@ impl Updates {
         self.engine.as_ref()?.cohort.as_deref()
     }
 
+    pub fn channel(&self) -> Option<Channel> {
+        self.engine.as_ref().map(|engine| engine.channel)
+    }
+
+    /// Leave a Stable selection and any verified bytes intact until the
+    /// service actually offers a Nightly feed for this machine.
+    pub fn probe_nightly(
+        &self,
+    ) -> Option<impl FnOnce() -> Result<Option<NightlyProbe>, Refusal> + Send + 'static> {
+        let engine = self.engine.clone()?;
+        Some(move || engine.updater.probe_nightly(engine.cohort.as_deref()))
+    }
+
     pub fn accepts_mutations(&self) -> bool {
         !matches!(
             self.state,
@@ -311,7 +320,14 @@ impl Updates {
     }
 
     pub fn check(&mut self) -> Option<Job> {
-        if !matches!(self.state, State::Idle | State::Suppressed(_)) {
+        self.check_with(None)
+    }
+
+    pub fn check_with(&mut self, probe: Option<NightlyProbe>) -> Option<Job> {
+        if !matches!(
+            self.state,
+            State::Idle | State::Available(_) | State::Suppressed(_)
+        ) {
             return None;
         }
         let engine = self.engine.clone()?;
@@ -331,9 +347,13 @@ impl Updates {
                 {
                     return Err(Refusal::Busy);
                 }
-                Ok(Done::Checked(Box::new(
-                    engine.updater.check(&engine.request())?,
-                )))
+                let selection = match probe {
+                    Some(probe) if engine.channel == Channel::Nightly => {
+                        engine.updater.check_after_opt_in(&engine.running, probe)?
+                    }
+                    _ => engine.updater.check(&engine.request())?,
+                };
+                Ok(Done::Checked(Box::new(selection)))
             }),
         })
     }
@@ -354,6 +374,13 @@ impl Updates {
         true
     }
 
+    /// Remove just the offer. A later manual check may offer the same tag.
+    pub fn dismiss_offer(&mut self) {
+        if matches!(self.state, State::Available(_)) {
+            self.state = State::Idle;
+        }
+    }
+
     pub fn cancel_check(&mut self) -> bool {
         if !matches!(self.state, State::Checking | State::Downloading(_)) {
             return false;
@@ -363,12 +390,33 @@ impl Updates {
         true
     }
 
-    pub fn finish(&mut self, completion: Completion) -> Progress {
-        let mut next = None;
-        let event = if !completion.attempt.ptr_eq(&Arc::downgrade(&self.attempt)) {
+    /// Offer metadata first. Starting a download is a separate user action.
+    pub fn download(&mut self) -> Option<Job> {
+        let State::Available(candidate) = &self.state else {
+            return None;
+        };
+        let engine = self.engine.clone()?;
+        let candidate = candidate.clone();
+        self.state = State::Downloading(candidate.tag.clone());
+        Some(Job {
+            attempt: Arc::downgrade(&self.attempt),
+            work: Box::new(move || {
+                engine.updater.stage(
+                    &engine.request(),
+                    &candidate,
+                    engine.installer.dir(),
+                    engine.installer.verifier(),
+                )?;
+                Ok(Done::Staged)
+            }),
+        })
+    }
+
+    pub fn finish(&mut self, completion: Completion) -> Event {
+        if !completion.attempt.ptr_eq(&Arc::downgrade(&self.attempt)) {
             Event::Stale
         } else {
-            match self.apply(completion.result, &mut next) {
+            match self.apply(completion.result) {
                 Ok(event) => event,
                 Err(refusal) => {
                     self.state = if refusal.disposition() == Disposition::Unsupported {
@@ -380,15 +428,10 @@ impl Updates {
                     Event::Refused(refusal)
                 }
             }
-        };
-        Progress { event, next }
+        }
     }
 
-    fn apply(
-        &mut self,
-        result: Result<Done, Refusal>,
-        next: &mut Option<Job>,
-    ) -> Result<Event, Refusal> {
+    fn apply(&mut self, result: Result<Done, Refusal>) -> Result<Event, Refusal> {
         let (Some(engine), Some(health)) = (&mut self.engine, &self.health) else {
             return Ok(Event::Stale);
         };
@@ -418,21 +461,8 @@ impl Updates {
                     self.state = State::Suppressed(version);
                     return Ok(Event::Suppressed);
                 }
-                self.state = State::Downloading(candidate.tag.clone());
-                let engine = engine.clone();
-                *next = Some(Job {
-                    attempt: Arc::downgrade(&self.attempt),
-                    work: Box::new(move || {
-                        engine.updater.stage(
-                            &engine.request(),
-                            &candidate,
-                            engine.installer.dir(),
-                            engine.installer.verifier(),
-                        )?;
-                        Ok(Done::Staged)
-                    }),
-                });
-                Ok(Event::Downloading)
+                self.state = State::Available(Box::new(candidate));
+                Ok(Event::Available)
             }
             Done::Staged => {
                 let State::Downloading(tag) = &self.state else {

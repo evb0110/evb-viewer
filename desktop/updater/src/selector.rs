@@ -84,6 +84,16 @@ struct Asset {
     mirror_url: String,
 }
 
+/// A one-use result from the Nightly opt-in probe. This feed is already
+/// authenticated for a target, but it may be older than the installed app.
+#[derive(Debug)]
+pub struct NightlyProbe {
+    tag: ReleaseTag,
+    cohort: Option<String>,
+    artifact: Asset,
+    target: Target,
+}
+
 pub struct Updater {
     transport: Transport,
     endpoints: Endpoints,
@@ -186,11 +196,69 @@ impl Updater {
         &self.policy
     }
 
+    /// A channel switch requires a real feed even if the running version is
+    /// ahead, or a newer Stable would win an ordinary update check.
+    pub fn probe_nightly(&self, cohort: Option<&str>) -> Result<Option<NightlyProbe>, Refusal> {
+        let mut cohort = cohort.filter(|value| is_cohort(value)).map(str::to_owned);
+        let Some(tag) = self.query_landing(Channel::Nightly, &mut cohort)? else {
+            return Ok(None);
+        };
+        Ok(self.authenticate(&tag)?.map(|artifact| NightlyProbe {
+            tag,
+            cohort,
+            artifact,
+            target: self.target,
+        }))
+    }
+
+    /// Use the same Nightly decision and cohort the user opted into. Stable
+    /// can still win. Stage and handoff always perform fresh eligibility checks.
+    pub fn check_after_opt_in(
+        &self,
+        running: &ReleaseTag,
+        probe: NightlyProbe,
+    ) -> Result<Selection, Refusal> {
+        let NightlyProbe {
+            tag,
+            mut cohort,
+            artifact,
+            target,
+        } = probe;
+        if target != self.target {
+            return Err(Refusal::Metadata("Nightly probe target changed".into()));
+        }
+        if let Some(stable) = self.query_landing(Channel::Stable, &mut cohort)?
+            && stable > tag
+        {
+            return self.selection(running, Some(stable), cohort);
+        }
+        if tag <= *running {
+            return Ok(Selection::UpToDate {
+                latest: Some(tag),
+                cohort,
+            });
+        }
+        Ok(Selection::Available(Candidate {
+            tag,
+            cohort,
+            artifact,
+        }))
+    }
+
     /// Selects and authenticates the newest eligible release for this target.
     pub fn check(&self, request: &CheckRequest<'_>) -> Result<Selection, Refusal> {
         let (selected, cohort) = self.select_tag(request)?;
+        self.selection(request.running, selected, cohort)
+    }
+
+    fn selection(
+        &self,
+        running: &ReleaseTag,
+        selected: Option<ReleaseTag>,
+        cohort: Option<String>,
+    ) -> Result<Selection, Refusal> {
         let tag = match selected {
-            Some(tag) if tag > *request.running => tag,
+            Some(tag) if tag > *running => tag,
             latest => return Ok(Selection::UpToDate { latest, cohort }),
         };
         match self.authenticate(&tag)? {

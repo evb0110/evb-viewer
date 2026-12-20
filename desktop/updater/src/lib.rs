@@ -23,7 +23,7 @@ pub mod windows;
 use std::fmt;
 use std::path::Path;
 
-pub use selector::{Candidate, CheckRequest, Selection, Updater, VerifiedStage};
+pub use selector::{Candidate, CheckRequest, NightlyProbe, Selection, Updater, VerifiedStage};
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
 /// Package verification runs this before signing and again on the installed

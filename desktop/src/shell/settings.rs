@@ -2,6 +2,8 @@
 //! preferences it implements, retaining the rest of the Electron object intact.
 use super::catalog::{LANGUAGES, Strings, language};
 use crate::store::fsio;
+use evb_updater::{Channel, ReleaseTag};
+use futures::channel::oneshot;
 use gpui::{App, Global};
 use serde_json::{Value, json};
 use std::{
@@ -93,7 +95,7 @@ impl Preferences {
         }
     }
 
-    fn patch(&self, data: &mut Value, row: usize) {
+    fn migrate(data: &mut Value) {
         // The v1 to v2 migration in contracts/settings.ts supplies these
         // two defaults. Leave a mixed client its other preferences intact.
         if data["version"].as_u64().unwrap_or(1) == 1 {
@@ -105,6 +107,10 @@ impl Preferences {
             }
         }
         data["version"] = VERSION.into();
+    }
+
+    fn patch(&self, data: &mut Value, row: usize) {
+        Self::migrate(data);
         match row {
             0 => data["locale"] = LANGUAGES[self.strings.language].0.into(),
             1 => data["theme"] = if self.dark { "dark" } else { "light" }.into(),
@@ -114,6 +120,34 @@ impl Preferences {
             _ => {}
         }
     }
+}
+
+#[derive(Clone)]
+pub enum UpdateEdit {
+    Channel(Channel),
+    Skip(ReleaseTag),
+}
+
+impl UpdateEdit {
+    fn apply(&self, data: &mut Value) {
+        Preferences::migrate(data);
+        match self {
+            Self::Channel(channel) => {
+                data["updateChannel"] = match channel {
+                    Channel::Stable => "stable",
+                    Channel::Nightly => "nightly",
+                }
+                .into();
+                data.as_object_mut().unwrap().remove("skippedUpdateVersion");
+            }
+            Self::Skip(tag) => data["skippedUpdateVersion"] = tag.version().into(),
+        }
+    }
+}
+
+struct Proposed {
+    edit: UpdateEdit,
+    done: oneshot::Sender<bool>,
 }
 
 pub struct Settings {
@@ -127,6 +161,7 @@ pub struct Settings {
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    proposed: Option<Proposed>,
 }
 
 impl Global for Settings {}
@@ -190,7 +225,54 @@ impl Settings {
             writable: error.is_none(),
             saving: false,
             pending: false,
+            proposed: None,
         }
+    }
+
+    pub fn channel(&self, build: Channel) -> Channel {
+        match self.data["updateChannel"].as_str() {
+            Some("nightly") => Channel::Nightly,
+            Some("stable") => Channel::Stable,
+            _ => build,
+        }
+    }
+
+    pub fn skipped(&self, tag: &ReleaseTag) -> bool {
+        self.data["skippedUpdateVersion"]
+            .as_str()
+            .is_some_and(|value| evb_updater::health::normalize_version(value) == tag.version())
+    }
+
+    pub fn cohort(&self) -> Option<&str> {
+        self.data["nativeUpdateCohort"].as_str()
+    }
+
+    pub fn remember_cohort(cookie: &str, cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if !store.writable || store.path.is_none() || store.cohort() == Some(cookie) {
+            return;
+        }
+        Preferences::migrate(&mut store.data);
+        store.data["nativeUpdateCohort"] = cookie.into();
+        store.pending = true;
+        Self::flush(cx);
+    }
+
+    pub fn settled(&self) -> bool {
+        self.writable && !self.saving && !self.pending && self.proposed.is_none()
+    }
+
+    /// A new channel or skip is effective only after its snapshot commits.
+    /// The writer still accepts and coalesces unrelated edits meanwhile.
+    pub fn save_update(edit: UpdateEdit, cx: &mut App) -> Option<oneshot::Receiver<bool>> {
+        let store = cx.global_mut::<Self>();
+        if !store.writable || store.path.is_none() || store.proposed.is_some() {
+            return None;
+        }
+        let (done, result) = oneshot::channel();
+        store.proposed = Some(Proposed { edit, done });
+        Self::flush(cx);
+        Some(result)
     }
 
     pub fn change(row: usize, delta: isize, cx: &mut App) {
@@ -210,16 +292,21 @@ impl Settings {
 
     pub fn flush(cx: &mut App) {
         let store = cx.global_mut::<Self>();
-        if store.saving || !store.pending {
+        if store.saving || (!store.pending && store.proposed.is_none()) {
             return;
         }
         let Some(path) = store.path.clone() else {
             return;
         };
-        let bytes = serde_json::to_vec_pretty(&store.data).expect("settings object");
+        let proposal = store.proposed.take();
+        let mut snapshot = store.data.clone();
+        if let Some(proposal) = &proposal {
+            proposal.edit.apply(&mut snapshot);
+        }
+        let bytes = serde_json::to_vec_pretty(&snapshot).expect("settings object");
         let before = store.saved.clone();
         store.saving = true;
-        store.pending = false;
+        let edited = std::mem::take(&mut store.pending);
         let task = cx
             .background_executor()
             .spawn(async move { write(&path, before.as_deref(), &bytes).map(|()| bytes) });
@@ -232,10 +319,19 @@ impl Settings {
                     Ok(bytes) => {
                         store.saved = Some(bytes);
                         store.error = None;
+                        if let Some(proposal) = proposal {
+                            proposal.edit.apply(&mut store.data);
+                            let _ = proposal.done.send(true);
+                        }
                         Self::flush(cx);
                     }
                     Err(_) => {
-                        store.pending = true;
+                        store.pending |= edited;
+                        // A failed preference must not leak into a later
+                        // unrelated write. Also release any queued waiter.
+                        for proposal in proposal.into_iter().chain(store.proposed.take()) {
+                            let _ = proposal.done.send(false);
+                        }
                         store.error = Some("errors.settings.save");
                     }
                 }
@@ -249,6 +345,84 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_switch_is_backward_readable_and_clears_only_the_skip() {
+        let dir = crate::store::testing::scratch("update-channel");
+        let file = dir.join("settings.json");
+        let tag = ReleaseTag::parse_version("0.1.630-nightly.20261220.2").unwrap();
+        let initial = Settings::load(Some(&dir));
+        assert_eq!(initial.channel(Channel::Nightly), Channel::Nightly);
+        let mut data = json!({"version":1, "locale":"pt-BR", "future":{"key":7},
+            "nativeUpdateCohort":"1111-abcd-3456-7890"});
+        UpdateEdit::Skip(tag.clone()).apply(&mut data);
+        let bytes = serde_json::to_vec(&data).unwrap();
+        write(&file, None, &bytes).unwrap();
+        let before = Settings::load(Some(&dir));
+        assert!(before.skipped(&tag));
+        UpdateEdit::Channel(Channel::Stable).apply(&mut data);
+        let next = serde_json::to_vec(&data).unwrap();
+        write(&file, Some(&bytes), &next).unwrap();
+        let after = Settings::load(Some(&dir));
+        assert_eq!(after.channel(Channel::Nightly), Channel::Stable);
+        assert!(!after.skipped(&tag));
+        assert_eq!(after.data["future"]["key"], 7);
+        assert_eq!(after.data["locale"], "pt-BR");
+        assert_eq!(after.cohort(), before.cohort());
+        assert_eq!(after.data["version"], VERSION);
+        assert_eq!(after.data["tabMemoryPolicy"], "conservative");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn channel_write_and_interleaved_edits_commit_in_order(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut done = cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::change(1, 1, cx);
+            let done = Settings::save_update(UpdateEdit::Channel(Channel::Nightly), cx).unwrap();
+            Settings::change(3, 1, cx);
+            Settings::remember_cohort("1111-abcd-3456-7890", cx);
+            let store = cx.global::<Settings>();
+            assert_eq!(store.channel(Channel::Stable), Channel::Stable);
+            assert!(!store.settled());
+            done
+        });
+        cx.run_until_parked();
+        assert_eq!(done.try_recv().unwrap(), Some(true));
+        cx.read(|cx| {
+            let store = cx.global::<Settings>();
+            assert!(store.settled());
+            assert_eq!(store.channel(Channel::Stable), Channel::Nightly);
+            assert_eq!(store.data, Settings::load(Some(dir.path())).data);
+            assert_eq!(store.data["theme"], "dark");
+            assert_eq!(store.data["defaultZoomPreset"], "fit-height");
+            assert_eq!(store.cohort(), Some("1111-abcd-3456-7890"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_channel_commit_cannot_leak_into_a_different_edit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let before = br#"{"version":2,"updateChannel":"stable","skippedUpdateVersion":"0.1.631"}"#;
+        fs::write(&file, before).unwrap();
+        let mut done = cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            fs::write(&file, b"foreign write").unwrap();
+            Settings::save_update(UpdateEdit::Channel(Channel::Nightly), cx).unwrap()
+        });
+        cx.run_until_parked();
+        assert_eq!(done.try_recv().unwrap(), Some(false));
+        assert_eq!(fs::read(&file).unwrap(), b"foreign write");
+        fs::write(&file, before).unwrap();
+        cx.update(|cx| Settings::change(1, 1, cx));
+        cx.run_until_parked();
+        let store = Settings::load(Some(dir.path()));
+        assert_eq!(store.channel(Channel::Nightly), Channel::Stable);
+        assert_eq!(store.data["skippedUpdateVersion"], "0.1.631");
+        assert!(store.active.dark);
+    }
 
     #[test]
     fn migrating_one_preference_retains_the_other_clients_data() {
