@@ -352,6 +352,20 @@ impl Viewer {
                 self.hand = !self.hand;
                 self.drag = None;
             }
+            Reader(TextSelect) => {
+                self.hand = false;
+                self.drag = None;
+            }
+            SelectAll => {
+                // In the query field, Select All is the field's own.
+                if self.focus.is_focused(window)
+                    && let Some(document) = &mut self.document
+                    && document.text.select_all()
+                {
+                    self.input("select-all", json!({}));
+                }
+            }
+            Find => self.focus_search(window, cx),
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
@@ -399,6 +413,8 @@ impl Viewer {
                         RotateLeft,
                         RotateRight,
                         Copy,
+                        SelectAll,
+                        Find,
                         Highlight,
                         Edit,
                         NewTab,

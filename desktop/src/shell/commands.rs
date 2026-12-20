@@ -13,6 +13,10 @@ pub enum Action {
     Close,
     Menu,
     Copy,
+    /// Selects the text of the pages in view (M16).
+    SelectAll,
+    /// Opens the sidebar on its search field (M16).
+    Find,
     Edit,
     /// Arms one drag that zooms to the dragged area (#2510).
     ZoomToArea,
@@ -98,6 +102,12 @@ impl Action {
             Self::Close => ("close", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
+            Self::SelectAll => ("select-all", "menu.selectAll", ""),
+            Self::Find => (
+                "search",
+                "documentSourceSidebar.searchPlaceholder",
+                "ph:magnifying-glass",
+            ),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
@@ -152,6 +162,8 @@ impl Action {
             Reader(FitHeight) => "2",
             Action::Close => "W",
             Action::Copy => "C",
+            Action::SelectAll => "A",
+            Action::Find => "F",
             Action::Highlight => "Shift+H",
             Action::Menu => return "F10".into(),
             _ => return String::new(),
@@ -170,6 +182,7 @@ impl Action {
             Reader(FitWidth) => focus.fit_width,
             Reader(FitHeight) => focus.fit_height,
             Reader(DragMode) => focus.hand,
+            Reader(TextSelect) => !focus.hand,
             Reader(ViewMode) => focus.facing,
             ZoomToArea => focus.zoom_area,
             Reader(ToggleSidebar) => focus.sidebar,
@@ -180,7 +193,7 @@ impl Action {
             Close => (true, true),
             Reader(
                 Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation
-                | DragMode | ViewMode,
+                | DragMode | ViewMode | TextSelect,
             )
             | ZoomToArea
             | ZoomOut
@@ -189,6 +202,8 @@ impl Action {
             Reader(QuickNote) | Edit => (focus.pdf, editing),
             Highlight => (focus.pdf, editing && focus.has_selection),
             Copy => (open, !focus.composing && focus.has_selection),
+            SelectAll => (focus.pdf, !focus.composing),
+            Find => (open, !focus.composing),
             Reader(Undo) => (focus.pdf, editing && focus.undo),
             Reader(Redo) => (focus.pdf, editing && focus.redo),
             Reader(Save | SaveAs) => (focus.pdf, editing && focus.dirty && !focus.saving),
@@ -264,6 +279,8 @@ impl Action {
             (true, true, "h") => Highlight,
             (true, true, "n") => Reader(QuickNote),
             (true, false, "c") => Copy,
+            (true, false, "a") => SelectAll,
+            (true, false, "f") => Find,
             (true, false, "w") => Close,
             (true, false, "z") => Reader(Undo),
             // Ctrl+Y as well, never Cmd+Y (`useTabsShellBindings.ts`).

@@ -1,0 +1,793 @@
+//! The searchable text of one PDF page, as Electron indexes it (M16, section
+//! 8.1). A port of `readVisibleSearchProjection` in `packages/pdf-core`
+//! (`pdfPageText.ts`, with `pdfTextItems.ts` for right-to-left repair and glyph
+//! merging and `pdfSearchAlgorithms.ts` for joining, hyphenation and repeated
+//! layers). The engine's matcher reports UTF-16 offsets into this text, so the
+//! projection also keeps, for every UTF-16 unit, the source item and the
+//! UTF-16 range of that item's string it came from. Highlights use that map.
+//!
+//! `tests/fixtures/search-text.json` holds pages read by the engine and the
+//! text the TypeScript produced for each of them.
+use serde::Deserialize;
+use std::collections::HashMap;
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+
+/// `SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES`: one page's text budget.
+pub const MAX_PAGE_TEXT_BYTES: usize = 8 << 20;
+
+#[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+    Ttb,
+}
+
+/// The engine's `text` reply content, as far as the projection reads it.
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Content {
+    pub items: Vec<Entry>,
+    #[serde(default)]
+    pub styles: HashMap<String, Style>,
+    #[serde(default)]
+    pub has_unmapped_text: bool,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(untagged)]
+pub enum Entry {
+    Item(Item),
+    Marker {},
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub str: String,
+    #[serde(default)]
+    pub dir: Direction,
+    pub transform: Option<Vec<f64>>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub font_name: Option<String>,
+    #[serde(rename = "hasEOL", default)]
+    pub has_eol: bool,
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+pub struct Style {
+    pub vertical: Option<bool>,
+    pub ascent: Option<f64>,
+    pub descent: Option<f64>,
+}
+
+/// The page's visible box (`view` of the engine's page reply).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewBox {
+    pub x_min: f64,
+    pub y_min: f64,
+    pub x_max: f64,
+    pub y_max: f64,
+}
+
+impl ViewBox {
+    pub fn from_view(view: [f64; 4]) -> Self {
+        let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+        Self {
+            x_min: finite(view[0]),
+            y_min: finite(view[1]),
+            x_max: finite(view[2]),
+            y_max: finite(view[3]),
+        }
+    }
+
+    fn usable(&self) -> bool {
+        self.x_max - self.x_min > 0.0 && self.y_max - self.y_min > 0.0
+    }
+}
+
+/// Where one UTF-16 unit of page text came from: an item (its index among
+/// the reply's entries, markers included) and a UTF-16 range of its string.
+/// A generated separator has an empty range where it was inserted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub entry: u32,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// What a page contributes to the index.
+#[derive(Debug, PartialEq)]
+pub enum PageText {
+    /// Text, flagged incomplete when the page also has unmapped glyphs.
+    Text { text: String, incomplete: bool },
+    /// The page declined text extraction or holds only unmapped glyphs.
+    Unavailable,
+    /// The page's text is over `MAX_PAGE_TEXT_BYTES`. The index ends here.
+    OverBudget,
+}
+
+/// The projection with its source map, for highlights.
+pub struct Mapped {
+    pub text: String,
+    /// One entry per UTF-16 unit of `text`.
+    pub sources: Vec<Source>,
+}
+
+impl Mapped {
+    /// `mapAssembledSearchablePageTextRange`: the source span of a hit.
+    /// Returns the first and last sources it touches.
+    pub fn range(&self, start: usize, end: usize) -> Option<(Source, Source)> {
+        if end <= start || end > self.sources.len() {
+            return None;
+        }
+        Some((self.sources[start], self.sources[end - 1]))
+    }
+}
+
+// ---- Character classes, as JavaScript's `u`-mode regular expressions see them.
+
+/// `\s`: ECMAScript WhiteSpace and LineTerminator.
+fn space(c: char) -> bool {
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// `\p{M}`.
+fn mark(c: char) -> bool {
+    c.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+/// `\p{Zs}`.
+fn space_separator(c: char) -> bool {
+    c.general_category() == GeneralCategory::SpaceSeparator
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+
+/// `^\s*\S\p{M}*$`: one drawn glyph and the marks drawn on it.
+fn glyph_run(text: &str) -> bool {
+    let mut chars = text.chars().skip_while(|&c| space(c));
+    match chars.next() {
+        Some(c) if !space(c) => chars.all(mark),
+        _ => false,
+    }
+}
+
+fn starts_with_space(text: &str) -> bool {
+    text.chars().next().is_some_and(space)
+}
+
+fn ends_with_mark(text: &str) -> bool {
+    text.chars().next_back().is_some_and(mark)
+}
+
+/// `^(\p{M}+)([^\p{M}])` → `$2$1` for a right-to-left item.
+fn restore_mark_order(text: &str, dir: Direction) -> String {
+    if dir != Direction::Rtl {
+        return text.to_owned();
+    }
+    let marks: usize = text
+        .chars()
+        .take_while(|&c| mark(c))
+        .map(char::len_utf8)
+        .sum();
+    match text[marks..].chars().next() {
+        Some(base) if marks > 0 => {
+            let after = marks + base.len_utf8();
+            format!("{base}{}{}", &text[..marks], &text[after..])
+        }
+        _ => text.to_owned(),
+    }
+}
+
+// ---- Positioned items (`IPositionedPdfTextItem`).
+
+#[derive(Clone, Debug)]
+struct Positioned {
+    text: String,
+    dir: Direction,
+    line_after: bool,
+    transform: Option<[f64; 6]>,
+    width: Option<f64>,
+    font: Option<String>,
+    /// The source items this one holds and the text each contributes.
+    parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug)]
+struct Part {
+    entry: u32,
+    /// UTF-16 length of the item's original string.
+    original: u32,
+    /// The text this item contributes after repair.
+    text: String,
+    /// Whether repair kept the item's string unchanged.
+    unchanged: bool,
+}
+
+impl Positioned {
+    fn new(entry: usize, item: &Item) -> Self {
+        let transform = item
+            .transform
+            .as_ref()
+            .and_then(|t| <[f64; 6]>::try_from(t.as_slice()).ok());
+        Self {
+            text: item.str.clone(),
+            dir: item.dir,
+            line_after: item.has_eol,
+            // `toPdfTextItem` keeps a transform of any length; a short one
+            // still counts as present for `hasGlyphGeometry`.
+            transform: transform.or(item.transform.as_ref().map(|_| [f64::NAN; 6])),
+            width: item.width,
+            font: item.font_name.clone(),
+            parts: vec![Part {
+                entry: entry as u32,
+                original: utf16_len(&item.str) as u32,
+                text: item.str.clone(),
+                unchanged: true,
+            }],
+        }
+    }
+
+    fn geometry(&self) -> bool {
+        self.transform.is_some() && self.width.is_some()
+    }
+
+    /// A mirrored right-to-left glyph, which advances leftwards.
+    fn logical_rtl(&self) -> bool {
+        self.dir == Direction::Rtl
+            && self
+                .transform
+                .is_some_and(|[a, b, c, d, ..]| a * d - b * c < 0.0)
+    }
+}
+
+/// `areAdjacentPdfGlyphs`: `current` starts where `previous` ends.
+fn adjacent(previous: &Positioned, previous_text: &str, current: &Positioned) -> bool {
+    if previous.line_after {
+        return false;
+    }
+    if !previous.geometry() || !current.geometry() {
+        return true;
+    }
+    let (Some(pw), Some(cw)) = (previous.width, current.width) else {
+        return false;
+    };
+    if previous.font != current.font || !pw.is_finite() || !cw.is_finite() {
+        return false;
+    }
+    let [a, b, _, vertical, px, py] = previous.transform.unwrap();
+    let [.., cx, cy] = current.transform.unwrap();
+    // `undefined` entries of a short transform fail as NaN here.
+    if [a, b, vertical, px, py, cx, cy].iter().any(|v| v.is_nan()) {
+        return false;
+    }
+    let scale = a.hypot(b);
+    if !scale.is_finite() || scale <= f64::EPSILON {
+        return false;
+    }
+    let expected_x = px + (a / scale) * pw;
+    let expected_y = py + (b / scale) * pw;
+    let tolerance = if ends_with_mark(previous_text) {
+        0.75f64.max(vertical.abs() * 0.75)
+    } else {
+        0.75f64.max(pw * 0.2)
+    };
+    (cx - expected_x).hypot(cy - expected_y) <= tolerance
+}
+
+/// `isPdfMarkAdvanceSpace`.
+fn mark_advance_space(
+    previous: Option<(&Positioned, &str)>,
+    item: &Positioned,
+    next_text: Option<&str>,
+) -> bool {
+    let Some((previous, previous_text)) = previous else {
+        return false;
+    };
+    let Some(next_text) = next_text else {
+        return false;
+    };
+    !item.text.is_empty()
+        && item.text.chars().all(|c| c == ' ')
+        && previous.logical_rtl()
+        && ends_with_mark(previous_text)
+        && glyph_run(next_text)
+        && !starts_with_space(next_text)
+        && (!item.geometry()
+            || !previous.geometry()
+            || item.width.unwrap() <= 0.75f64.max(previous.width.unwrap() * 1.25))
+}
+
+/// `restorePdfRtlItemTexts`: each item's text in logical order.
+fn restore_rtl(items: &[Positioned]) -> Vec<String> {
+    let texts: Vec<String> = items
+        .iter()
+        .map(|item| restore_mark_order(&item.text, item.dir))
+        .collect();
+    (0..items.len())
+        .map(|index| {
+            let item = &items[index];
+            let text = &texts[index];
+            let previous = index.checked_sub(1).map(|i| (&items[i], texts[i].as_str()));
+            let next_text = texts.get(index + 1).map(String::as_str);
+            if mark_advance_space(previous, item, next_text) {
+                return String::new();
+            }
+            if item.logical_rtl()
+                && let Some((glyph, spaces)) = glyph_then_spaces(text)
+                && let (Some(next), Some(next_text)) = (items.get(index + 1), next_text)
+                && glyph_run(next_text)
+                && !starts_with_space(next_text)
+                && adjacent(item, text, next)
+            {
+                return format!("{spaces}{glyph}");
+            }
+            text.clone()
+        })
+        .collect()
+}
+
+/// `^(\S\p{M}*)(\s+)$`.
+fn glyph_then_spaces(text: &str) -> Option<(&str, &str)> {
+    let mut chars = text.char_indices();
+    let (_, first) = chars.next()?;
+    if space(first) {
+        return None;
+    }
+    let glyph_end = text
+        .char_indices()
+        .skip(1)
+        .find(|&(_, c)| !mark(c))
+        .map_or(text.len(), |(i, _)| i);
+    let rest = &text[glyph_end..];
+    (!rest.is_empty() && rest.chars().all(space)).then(|| (&text[..glyph_end], rest))
+}
+
+/// `createPositionedPdfGlyphMerger`: joins a word's positioned glyphs.
+fn merge(items: Vec<Positioned>, restored: Vec<String>) -> Vec<Positioned> {
+    let mut merged = Vec::new();
+    let mut pending: Option<(Positioned, bool)> = None;
+    for (mut item, text) in items.into_iter().zip(restored) {
+        if text.is_empty() && !item.text.is_empty() {
+            continue;
+        }
+        let glyph = glyph_run(&text);
+        if let Some((current, true)) = &mut pending
+            && glyph
+            && !starts_with_space(&text)
+            && current.geometry()
+            && item.geometry()
+            && adjacent(current, &current.text.clone(), &item)
+        {
+            current.text.push_str(&text);
+            current.line_after = item.line_after;
+            current.transform = item.transform;
+            current.width = item.width;
+            let mut part = item.parts.pop().unwrap();
+            part.unchanged = part.text == text;
+            part.text = text;
+            current.parts.push(part);
+            continue;
+        }
+        if let Some((done, _)) = pending.take() {
+            merged.push(done);
+        }
+        let part = &mut item.parts[0];
+        part.unchanged = part.text == text;
+        part.text = text.clone();
+        item.text = text;
+        pending = Some((item, glyph));
+    }
+    merged.extend(pending.map(|(item, _)| item));
+    merged
+}
+
+/// `pdfTextItemIntersectsBox`, reached through `visibleSearchItemIntersects`.
+fn intersects(item: &Item, view: &ViewBox, style: Option<&Style>) -> bool {
+    if utf16_len(&item.str) == 1 {
+        return true;
+    }
+    let (Some(transform), Some(width), Some(height)) = (&item.transform, item.width, item.height)
+    else {
+        return true;
+    };
+    let Some(vertical) = style.and_then(|style| style.vertical) else {
+        return true;
+    };
+    let style = style.unwrap();
+    let Ok([a, b, c, d, x, y]) = <[f64; 6]>::try_from(transform.as_slice()) else {
+        return true;
+    };
+    if ![a, b, c, d, x, y].iter().all(|v| v.is_finite()) {
+        return true;
+    }
+    let baseline = a.hypot(b);
+    let font_height = c.hypot(d);
+    let advance = if vertical { height } else { width };
+    if baseline == 0.0 || font_height == 0.0 || !advance.is_finite() || advance <= 0.0 {
+        return true;
+    }
+    let ux = if vertical { b } else { a } / baseline;
+    let uy = if vertical { -a } else { b } / baseline;
+    let metrics = [
+        style.ascent.unwrap_or(0.0),
+        1.0 + style.descent.unwrap_or(0.0),
+    ];
+    if !metrics.iter().all(|v| v.is_finite()) {
+        return true;
+    }
+    let cross = font_height
+        * metrics
+            .iter()
+            .flat_map(|v| [v.abs(), (v - 1.0).abs()])
+            .fold(1.0f64, f64::max);
+    let x_radius = uy.abs() * cross;
+    let y_radius = ux.abs() * cross;
+    let end_x = x + ux * advance;
+    let end_y = y + uy * advance;
+    if ![end_x, end_y, x_radius, y_radius]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return true;
+    }
+    x.max(end_x) + x_radius >= view.x_min
+        && x.min(end_x) - x_radius <= view.x_max
+        && y.max(end_y) + y_radius >= view.y_min
+        && y.min(end_y) - y_radius <= view.y_max
+}
+
+// ---- Serialization (`createSearchablePageTextSerializer`) with a source map.
+
+struct Serializer {
+    raw: String,
+    /// One entry per UTF-16 unit of `raw`.
+    sources: Vec<Source>,
+    last: Option<char>,
+    cursor: Source,
+}
+
+impl Serializer {
+    fn new() -> Self {
+        Self {
+            raw: String::new(),
+            sources: Vec::new(),
+            last: None,
+            cursor: Source {
+                entry: 0,
+                start: 0,
+                end: 0,
+            },
+        }
+    }
+
+    fn generated(&mut self, c: char) {
+        self.raw.push(c);
+        self.sources.push(self.cursor);
+        self.last = Some(c);
+    }
+
+    fn append(&mut self, item: &Positioned) {
+        let first = item.text.chars().next();
+        if let (Some(last), Some(first)) = (self.last, first)
+            && !space(last)
+            && !space(first)
+            && !mark(first)
+        {
+            if let Some(part) = item.parts.first() {
+                self.cursor = Source {
+                    entry: part.entry,
+                    start: 0,
+                    end: 0,
+                };
+            }
+            self.generated(' ');
+        }
+        for part in &item.parts {
+            let mut offset = 0u32;
+            for c in part.text.chars() {
+                let units = c.len_utf16() as u32;
+                for _ in 0..units {
+                    self.sources.push(if part.unchanged {
+                        Source {
+                            entry: part.entry,
+                            start: offset,
+                            end: offset + units,
+                        }
+                    } else {
+                        Source {
+                            entry: part.entry,
+                            start: 0,
+                            end: part.original,
+                        }
+                    });
+                }
+                offset += units;
+                self.raw.push(c);
+                self.last = Some(c);
+            }
+            self.cursor = Source {
+                entry: part.entry,
+                start: part.original,
+                end: part.original,
+            };
+        }
+        if item.line_after && (self.last != Some('\n') || item.text.is_empty()) {
+            self.generated('\n');
+        }
+    }
+}
+
+/// `SEARCH_LINE_HYPHENATION`: `\u00AD|-[\p{Zs}\t]*(?:\r\n?|\n)[\p{Zs}\t]*`,
+/// as UTF-16 ranges of `text` to remove.
+fn hyphenation(text: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut units = Vec::with_capacity(chars.len() + 1);
+    let mut at = 0;
+    for c in &chars {
+        units.push(at);
+        at += c.len_utf16();
+    }
+    units.push(at);
+    let gap = |c: char| c == '\t' || space_separator(c);
+    let mut removed = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\u{ad}' {
+            removed.push((units[i], units[i + 1]));
+            i += 1;
+            continue;
+        }
+        if chars[i] == '-' {
+            let mut j = i + 1;
+            while j < chars.len() && gap(chars[j]) {
+                j += 1;
+            }
+            let newline = match chars.get(j) {
+                Some('\r') if chars.get(j + 1) == Some(&'\n') => Some(j + 2),
+                Some('\r' | '\n') => Some(j + 1),
+                _ => None,
+            };
+            if let Some(mut k) = newline {
+                while k < chars.len() && gap(chars[k]) {
+                    k += 1;
+                }
+                removed.push((units[i], units[k]));
+                i = k;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    removed
+}
+
+/// `collapseRepeatedPdfSearchPageText` with every copy taken as in place,
+/// as the index's `finishNormalized` does. Returns the kept UTF-16 length.
+fn collapse_repeated(units: &[u16]) -> usize {
+    const MIN_SEGMENT: usize = 48;
+    const MIN_TWO_COPY_SEGMENT: usize = 160;
+    const MAX_COPIES: usize = 16;
+    let length = units.len();
+    let max_repeat = MAX_COPIES.min(length / MIN_SEGMENT);
+    for repeat in (2..=max_repeat).rev() {
+        if !length.is_multiple_of(repeat) {
+            continue;
+        }
+        let segment = length / repeat;
+        let min = if repeat == 2 {
+            MIN_TWO_COPY_SEGMENT
+        } else {
+            MIN_SEGMENT
+        };
+        if segment < min {
+            continue;
+        }
+        let first = &units[..segment];
+        if units.chunks(segment).all(|copy| copy == first) {
+            return segment;
+        }
+    }
+    length
+}
+
+/// Joins items into page text: separators, hyphenation and repeated layers.
+fn assemble(items: &[Positioned]) -> Mapped {
+    let mut serializer = Serializer::new();
+    for item in items {
+        serializer.append(item);
+    }
+    let removed = hyphenation(&serializer.raw);
+    let mut units: Vec<u16> = Vec::with_capacity(serializer.sources.len());
+    let mut sources = Vec::with_capacity(serializer.sources.len());
+    let mut span = 0;
+    for (offset, unit) in serializer.raw.encode_utf16().enumerate() {
+        while span < removed.len() && removed[span].1 <= offset {
+            span += 1;
+        }
+        if span < removed.len() && removed[span].0 <= offset {
+            continue;
+        }
+        units.push(unit);
+        sources.push(serializer.sources[offset]);
+    }
+    let kept = collapse_repeated(&units);
+    units.truncate(kept);
+    sources.truncate(kept);
+    Mapped {
+        text: String::from_utf16(&units).unwrap_or_else(|_| String::from_utf16_lossy(&units)),
+        sources,
+    }
+}
+
+/// The text Electron's `visible-search` projection gives this page, with
+/// the source map. `None` when the page is over budget.
+pub fn project(content: &Content, view: ViewBox) -> Result<Mapped, PageText> {
+    let view = view.usable().then_some(view);
+    let mut accepted: Vec<Positioned> = Vec::new();
+    let mut bytes = 0usize;
+    for (entry, item) in content.items.iter().enumerate() {
+        let Entry::Item(item) = item else { continue };
+        if let Some(view) = &view
+            && !intersects(
+                item,
+                view,
+                item.font_name.as_ref().and_then(|f| content.styles.get(f)),
+            )
+        {
+            if item.has_eol
+                && let Some(last) = accepted.last_mut()
+            {
+                last.line_after = true;
+            }
+            continue;
+        }
+        bytes += item.str.len() + usize::from(item.has_eol);
+        if bytes > MAX_PAGE_TEXT_BYTES {
+            return Err(PageText::OverBudget);
+        }
+        accepted.push(Positioned::new(entry, item));
+    }
+    let restored = restore_rtl(&accepted);
+    Ok(assemble(&merge(accepted, restored)))
+}
+
+/// The page's index entry.
+pub fn page_text(content: Option<&Content>, view: ViewBox) -> PageText {
+    let Some(content) = content else {
+        return PageText::Unavailable;
+    };
+    let mapped = match project(content, view) {
+        Ok(mapped) => mapped,
+        Err(over) => return over,
+    };
+    if content.has_unmapped_text && mapped.text.chars().all(space) {
+        return PageText::Unavailable;
+    }
+    if mapped.text.len() > MAX_PAGE_TEXT_BYTES {
+        return PageText::OverBudget;
+    }
+    PageText::Text {
+        text: mapped.text,
+        incomplete: content.has_unmapped_text,
+    }
+}
+
+/// `normalizeExtractedPageText` over a pure EVB OCR layer's lines, which
+/// Electron indexes instead of the positioned items on an uncropped page.
+pub fn ocr_lines_text<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let joined = lines.collect::<Vec<_>>().join("\n");
+    let stripped: String = joined
+        .chars()
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    normalize(stripped.trim_matches(space))
+}
+
+/// `normalizeSearchablePageText` of text read as one item.
+pub fn normalize(text: &str) -> String {
+    let removed = hyphenation(text);
+    let mut units = Vec::new();
+    let mut span = 0;
+    for (offset, unit) in text.encode_utf16().enumerate() {
+        while span < removed.len() && removed[span].1 <= offset {
+            span += 1;
+        }
+        if span < removed.len() && removed[span].0 <= offset {
+            continue;
+        }
+        units.push(unit);
+    }
+    units.truncate(collapse_repeated(&units));
+    String::from_utf16_lossy(&units)
+}
+
+/// DjVu page text: zones joined with a line break between lines and a space
+/// within one (`buildParsedTextPage` in `electron/features/djvu`), with
+/// each zone's UTF-16 span of the page text.
+pub fn djvu_text(zones: &[(Option<i64>, &str)], fallback: &str) -> (String, Vec<(usize, usize)>) {
+    let mut raw = String::new();
+    let mut last: Option<char> = None;
+    let mut spans = Vec::new();
+    let mut length = 0usize;
+    let push = |raw: &mut String, last: &mut Option<char>, text: &str, length: &mut usize| {
+        if let Some(c) = text.chars().next_back() {
+            *last = Some(c);
+        }
+        raw.push_str(text);
+        *length += utf16_len(text);
+    };
+    let zones: Vec<_> = zones.iter().filter(|(_, text)| !text.is_empty()).collect();
+    let items: Vec<(&str, u8)> = if zones.is_empty() {
+        let cleaned = fallback.trim_end_matches(space);
+        if cleaned.is_empty() {
+            Vec::new()
+        } else {
+            vec![(cleaned, 0)]
+        }
+    } else {
+        zones
+            .iter()
+            .enumerate()
+            .map(|(i, (line, text))| {
+                let separator = match zones.get(i + 1) {
+                    Some((next, _)) if line.is_some() && next != line => 2,
+                    Some(_) => 1,
+                    None => 0,
+                };
+                (*text, separator)
+            })
+            .collect()
+    };
+    for (text, separator) in &items {
+        let first = text.chars().next();
+        if let (Some(l), Some(f)) = (last, first)
+            && !space(l)
+            && !space(f)
+            && !mark(f)
+        {
+            push(&mut raw, &mut last, " ", &mut length);
+        }
+        let start = length;
+        push(&mut raw, &mut last, text, &mut length);
+        spans.push((start, length));
+        match separator {
+            2 if last != Some('\n') => push(&mut raw, &mut last, "\n", &mut length),
+            1 if last.is_some_and(|c| !space(c)) => push(&mut raw, &mut last, " ", &mut length),
+            _ => {}
+        }
+    }
+    // Hyphenation and repeated layers move later offsets; DjVu highlights
+    // map zones by their spans in the joined text.
+    let removed = hyphenation(&raw);
+    let shift = |offset: usize| -> usize {
+        offset
+            - removed
+                .iter()
+                .map(|&(s, e)| e.min(offset).saturating_sub(s))
+                .sum::<usize>()
+    };
+    let text = normalize(&raw);
+    let total = utf16_len(&text);
+    let spans = spans
+        .into_iter()
+        .map(|(s, e)| (shift(s), shift(e).min(total)))
+        .map(|(s, e)| if s < e { (s, e) } else { (0, 0) })
+        .collect();
+    (text, spans)
+}

@@ -19,6 +19,7 @@ actions!(
         CommitPage,
         CancelPage,
         CommitSearch,
+        PreviousSearch,
         CancelSearch,
         Backspace,
         Delete,
@@ -100,6 +101,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("enter", CommitPage, Some("PageNumber")),
         KeyBinding::new("escape", CancelPage, Some("PageNumber")),
         KeyBinding::new("enter", CommitSearch, Some("SearchQuery")),
+        KeyBinding::new("shift-enter", PreviousSearch, Some("SearchQuery")),
         KeyBinding::new("escape", CancelSearch, Some("SearchQuery")),
         KeyBinding::new(secondary!("a"), SelectAll, context),
         KeyBinding::new(secondary!("c"), Copy, context),
@@ -489,6 +491,11 @@ impl Field {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_everything(window, cx);
+    }
+
+    /// Selects the whole text, as Ctrl+F leaves the search query.
+    pub fn select_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.anchor = 0;
         self.set_caret(self.text.len(), Affinity::Upstream, true, window, cx);
     }

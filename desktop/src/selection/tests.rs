@@ -213,6 +213,7 @@ fn placed(number: usize) -> layer::Placement {
             pointer(0., y as f32),
             gpui::size(gpui::px(612.), gpui::px(792.)),
         ),
+        view: [0., 0., 612., 792.],
     }
 }
 
@@ -236,7 +237,7 @@ fn scroll_during_read_then_reverse_drag_and_unmount() {
     text.place([placed(2), placed(1)].into_iter());
     assert_eq!(text.request(3, 2), Some(text_query(1)));
     text.receive(3, 3, Some(layer::PageData::Text(inventory("ligature"))));
-    text.begin(pointer(130., 904.));
+    text.begin(pointer(130., 904.), 1);
     assert!(text.extend(pointer(110., 92.)));
     assert_eq!(text.copy_text(), "ﬃce\nA😀");
     assert_eq!(
@@ -259,7 +260,7 @@ fn selection_keeps_pdf_quads_after_view_rotation_and_escape_clears_it() {
     text.place([placed(1)].into_iter());
     text.request(1, 1);
     text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
-    text.begin(pointer(203., 92.));
+    text.begin(pointer(203., 92.), 1);
     text.extend(pointer(167., 92.));
     text.end();
     let original = text.selected()[0].1.quads.clone();
@@ -272,7 +273,11 @@ fn selection_keeps_pdf_quads_after_view_rotation_and_escape_clears_it() {
     );
     assert_eq!(text.copy_text(), "3 ע");
     assert_eq!(text.selected()[0].1.quads, original);
-    assert!(text.request(2, 1).is_none());
+    // After its text, a page's structure tree is read (M16).
+    assert_eq!(
+        text.request(2, 1),
+        Some(serde_json::json!({"kind": "structure", "pageNumber": 1}))
+    );
     text.clear();
     assert!(text.copy_text().is_empty());
 }
@@ -292,8 +297,12 @@ fn broken_and_oversized_text_reads_leave_other_pages_usable() {
     assert_eq!(text.bytes(), 0);
     assert_eq!(text.request(1, 1), Some(text_query(3)));
     text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
-    assert!(text.request(1, 1).is_none());
-    text.begin(pointer(110., 1716.));
+    // Every text read comes before any structure read.
+    assert_eq!(
+        text.request(1, 1),
+        Some(serde_json::json!({"kind": "structure", "pageNumber": 1}))
+    );
+    text.begin(pointer(110., 1716.), 1);
     text.extend(pointer(130., 1716.));
     assert_eq!(text.copy_text(), "😀");
 }
@@ -305,6 +314,16 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     text.request(1, 1);
     text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
     let text_bytes = text.bytes();
+    // Without notes, the structure and then the links are read (M16).
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({"kind":"structure","tree":null})),
+    );
+    let links = json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":0});
+    assert_eq!(text.request(1, 1), Some(links));
+    text.lost_in_flight();
     assert!(text.request(1, 1).is_none());
     text.read_notes = true;
     let first = json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":0});
@@ -345,7 +364,70 @@ fn a_refused_annotation_read_does_not_retire_valid_text() {
     let before = text.bytes();
     assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
     text.lost_in_flight();
+    // Structure and links still follow; a refusal of each ends only it.
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+    text.lost_in_flight();
+    assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+    text.lost_in_flight();
     assert!(text.request(1, 1).is_none());
     assert_eq!(text.status(1), "");
     assert_eq!(text.bytes(), before);
+}
+
+/// M16: every engine hit of the corpus maps back through the search
+/// projection's source map onto the same logical range of the inventory.
+#[test]
+fn search_hits_map_onto_the_inventory_through_the_projection() {
+    let data = corpus();
+    let mut checked = 0;
+    for sample in data["search"].as_array().unwrap() {
+        let mut page = inventory(sample["page"].as_str().unwrap());
+        page.index_search([0., 0., 612., 792.]);
+        let units: Vec<u16> = page.text().encode_utf16().collect();
+        let occurrences: Vec<Occurrence> = serde_json::from_value(sample["hits"].clone()).unwrap();
+        for hit in occurrences {
+            let matched = String::from_utf16(&units[hit.start_offset..hit.end_offset]).unwrap();
+            assert_eq!(
+                page.hit_range(hit.start_offset, hit.end_offset, &matched),
+                Some((hit.start_offset, hit.end_offset)),
+                "{sample}"
+            );
+            checked += 1;
+        }
+        // A hit whose text differs from the page's (another projection) is refused.
+        assert_eq!(page.hit_range(0, 1, "\u{fffd}"), None);
+    }
+    assert!(checked >= 8, "{checked}");
+}
+
+#[test]
+fn double_and_triple_clicks_select_a_word_and_a_line_and_select_all_spans_pages() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1), placed(2)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.request(2, 1);
+    text.receive(2, 2, Some(layer::PageData::Text(inventory("syriac"))));
+    let word = inventory("mixed");
+    let start = word.text().find("abc").unwrap();
+    let offset = word.text()[..start].encode_utf16().count() + 1;
+    assert_eq!(word.word_at(offset), (offset - 1, offset + 2));
+    assert_eq!(word.line_at(offset), (0, word.end_offset()));
+    let syriac = inventory("syriac");
+    assert!(syriac.text().contains('\n'));
+    let (line_start, line_end) = syriac.line_at(1);
+    assert_eq!(line_start, 0);
+    assert_eq!(
+        &syriac.text()[..syriac.text().find('\n').unwrap()],
+        syriac.select(line_start, line_end).unwrap().text
+    );
+    assert!(text.select_all());
+    assert_eq!(
+        text.copy_text(),
+        format!(
+            "{}\n{}",
+            inventory("mixed").text(),
+            inventory("syriac").text()
+        )
+    );
 }
