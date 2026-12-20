@@ -1,12 +1,13 @@
 //! A multiline text field on GPUI's input handler (section 8.2). Layout and
 //! caret geometry come from `text_layout`; GPUI shapes each directional run.
+mod accessibility;
 use crate::text_layout::{self, Affinity, BaseDirection, Layout, Shaped};
 use gpui::{
-    A11ySubtreeBuilder, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    Role, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
+    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
 };
 use std::{borrow::Cow, ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
@@ -1026,6 +1027,9 @@ impl Render for Field {
         } else {
             label
         };
+        let access = window
+            .is_a11y_active()
+            .then(|| Rc::new(accessibility::Text::default()));
         div()
             .id(id)
             .role(if matches!(self.mode, Mode::Page | Mode::Search) {
@@ -1037,6 +1041,7 @@ impl Render for Field {
             .aria_value(SharedString::from(self.text.clone()))
             .key_context(context)
             .track_focus(&self.focus_handle)
+            .when_some(access.clone(), |input, access| access.attach(input, cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::cancel_note))
             .on_action(cx.listener(Self::backspace))
@@ -1073,9 +1078,8 @@ impl Render for Field {
             .bg(rgb(0xffffff))
             .child(FieldElement {
                 field: cx.entity(),
-                text: None,
+                access,
                 first_line: 0,
-                scale: 1.0,
             })
     }
 }
@@ -1296,8 +1300,7 @@ fn line_y(line: usize, first: usize) -> f32 {
 struct FieldElement {
     first_line: usize,
     field: Entity<Field>,
-    text: Option<String>,
-    scale: f32,
+    access: Option<Rc<accessibility::Text>>,
 }
 
 impl Element for FieldElement {
@@ -1306,54 +1309,6 @@ impl Element for FieldElement {
 
     fn id(&self) -> Option<ElementId> {
         Some("field-text".into())
-    }
-
-    fn a11y_role(&self) -> Option<Role> {
-        Some(Role::GenericContainer)
-    }
-
-    /// One text run per laid-out line, so platform text interfaces (AT-SPI
-    /// Text in particular) can read the field. The focused node is the
-    /// field's div, which GPUI 0.3.0 gives no way to carry a text selection.
-    fn a11y_synthetic_children(
-        &mut self,
-        layout: &mut Self::PrepaintState,
-        builder: &mut A11ySubtreeBuilder,
-    ) {
-        let Some(text) = self.text.take() else { return };
-        let origin = builder.parent_node().bounds();
-        let scale = self.scale;
-        for (index, line) in layout.lines.iter().enumerate() {
-            let next = layout.lines.get(index + 1).map(|next| next.range.start);
-            let end = match next {
-                Some(start) if start > line.range.end => line.range.end + 1,
-                _ => line.range.end,
-            };
-            let value = &text[line.range.start..end];
-            let mut node = accesskit::Node::new(Role::TextRun);
-            node.set_value(value);
-            node.set_character_lengths(
-                value
-                    .graphemes(true)
-                    .map(|g| g.len() as u8)
-                    .collect::<Vec<u8>>(),
-            );
-            node.set_text_direction(if line.rtl {
-                accesskit::TextDirection::RightToLeft
-            } else {
-                accesskit::TextDirection::LeftToRight
-            });
-            if let Some(origin) = origin {
-                let top = origin.y0 + f64::from(line_y(index, self.first_line) * scale);
-                node.set_bounds(accesskit::Rect {
-                    x0: origin.x0,
-                    y0: top,
-                    x1: origin.x1,
-                    y1: top + f64::from(LINE_HEIGHT * scale),
-                });
-            }
-            builder.push_child(builder.synthetic_node_id(index), node);
-        }
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
@@ -1383,16 +1338,23 @@ impl Element for FieldElement {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
         let field = self.field.read(cx);
-        self.text = Some(field.text.clone());
-        self.scale = window.scale_factor();
         let layout = field.layout(window);
         self.first_line = field.first_visible(&layout);
+        if let Some(access) = &self.access {
+            access.prepare(
+                field,
+                &layout,
+                bounds,
+                self.first_line,
+                window.scale_factor(),
+            );
+        }
         Rc::new(layout)
     }
 
