@@ -55,7 +55,7 @@ pub struct ViewState {
     continuous: bool,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, usize)>,
+    sidebar: Option<(bool, String, usize, Panel)>,
 }
 
 fn zoom_mode(zoom: Zoom) -> &'static str {
@@ -129,8 +129,20 @@ pub enum TabEvent {
 
 impl EventEmitter<TabEvent> for Viewer {}
 
+/// The sidebar's tabs (`TDocumentSidebarTab`): the page list with its search, or the annotations.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Panel {
+    #[default]
+    Pages,
+    Annotations,
+}
+
 pub(super) struct Sidebar {
     pub open: bool,
+    pub panel: Panel,
+    /// The Annotations tab's filter and its list, keyed by the rows it shows.
+    pub notes_query: Option<Entity<Field>>,
+    pub notes: Option<(gpui::ListState, u64)>,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
@@ -143,6 +155,9 @@ impl Sidebar {
     fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
         Self {
             open,
+            panel: Panel::Pages,
+            notes_query: None,
+            notes: None,
             query: None,
             text,
             selected,
@@ -304,7 +319,7 @@ impl Viewer {
         self.editor.note_draft(cx)
     }
 
-    fn live_anchor(&self) -> Anchor {
+    pub(super) fn live_anchor(&self) -> Anchor {
         let anchor = self
             .geometry
             .as_ref()
@@ -337,7 +352,7 @@ impl Viewer {
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.selected)),
+                .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
         }
     }
 
@@ -461,8 +476,10 @@ impl Viewer {
             self.rotation = view.rotation;
             self.continuous = view.continuous;
             self.tab.anchor = view.anchor;
-            if let Some((open, text, selected)) = view.sidebar {
-                self.tab.sidebar = Some(Sidebar::new(open, text, selected, cx));
+            if let Some((open, text, selected, panel)) = view.sidebar {
+                let mut sidebar = Sidebar::new(open, text, selected, cx);
+                sidebar.panel = panel;
+                self.tab.sidebar = Some(sidebar);
             }
         }
         if let Some(note) = self.tab.pending_note.take() {
@@ -616,7 +633,7 @@ impl Viewer {
         );
     }
 
-    fn history_key(&self, cx: &gpui::App) -> Option<u64> {
+    pub(super) fn history_key(&self, cx: &gpui::App) -> Option<u64> {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
@@ -713,7 +730,7 @@ impl Viewer {
             let text = sidebar.text.clone();
             let query = sidebar
                 .query
-                .get_or_insert_with(|| cx.new(|cx| Field::search(&text, cx)))
+                .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
                 .clone();
             window.focus(&query.focus_handle(cx), cx);
         } else {
@@ -753,7 +770,12 @@ impl Viewer {
 
     /// Enter in the query: run the search (M16).
     pub(super) fn commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sidebar) = &mut self.tab.sidebar else {
+        let Some(sidebar) = self
+            .tab
+            .sidebar
+            .as_mut()
+            .filter(|s| s.panel == Panel::Pages)
+        else {
             return;
         };
         if let Some(query) = &sidebar.query {
@@ -781,9 +803,10 @@ impl Viewer {
         self.tab.sidebar.as_ref().is_some_and(|s| {
             s.open
                 && (s.focuses.contains_focused(window, cx)
-                    || s.query
-                        .as_ref()
-                        .is_some_and(|q| q.focus_handle(cx).contains_focused(window, cx)))
+                    || [&s.query, &s.notes_query]
+                        .into_iter()
+                        .flatten()
+                        .any(|q| q.focus_handle(cx).contains_focused(window, cx)))
         })
     }
 
@@ -795,8 +818,10 @@ impl Viewer {
     pub(super) fn sidebar_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
+            self.clear_note_bounds();
             return None;
         };
+        let panel = sidebar.panel;
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
@@ -807,19 +832,30 @@ impl Viewer {
         let text = sidebar.text.clone();
         let query = sidebar
             .query
-            .get_or_insert_with(|| cx.new(|cx| Field::search(&text, cx)))
+            .get_or_insert_with(|| cx.new(|cx| Field::sidebar(&text, cx)))
             .clone();
         let searched = sidebar
             .found
             .as_ref()
             .is_some_and(|found| !found.query_text().is_empty());
+        let tabs = self.sidebar_tabs(panel, cx);
         // Without a query the page list is the thumbnail rail (M15).
-        let body = if text.trim().is_empty() && !searched {
-            self.rail_element(cx)
-        } else {
+        let pages = (panel == Panel::Pages).then(|| {
+            let body = if text.trim().is_empty() && !searched {
+                self.rail_element(cx)
+            } else {
+                self.rail.hide();
+                self.results_element(cx)
+            };
+            (query, body)
+        });
+        let notes = (panel == Panel::Annotations).then(|| {
             self.rail.hide();
-            self.results_element(cx)
-        };
+            self.notes_element(cx)
+        });
+        if panel != Panel::Annotations {
+            self.clear_note_bounds();
+        }
         Some(
             div()
                 .id("sidebar")
@@ -844,14 +880,18 @@ impl Viewer {
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.cancel_search(window, cx)
                 }))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted)
-                        .child(strings.text("sidebar.search").to_owned()),
-                )
-                .child(query)
-                .children(body)
+                .child(tabs)
+                .when_some(pages, |d, (query, body)| {
+                    d.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted)
+                            .child(strings.text("sidebar.search").to_owned()),
+                    )
+                    .child(query)
+                    .children(body)
+                })
+                .children(notes)
                 .into_any_element(),
         )
     }

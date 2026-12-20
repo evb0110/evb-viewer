@@ -225,6 +225,14 @@ impl Field {
         field
     }
 
+    /// A search field that fits the sidebar: its 200 logical pixels less the padding and the field's frame.
+    pub fn sidebar(text: &str, cx: &mut Context<Self>) -> Self {
+        Self {
+            width: 172.0,
+            ..Self::search(text, cx)
+        }
+    }
+
     /// A paragraph of the text review, named `label` for assistive technology.
     pub fn paragraph(text: &str, label: String, width: f32, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Paragraph, width);

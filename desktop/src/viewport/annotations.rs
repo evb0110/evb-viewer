@@ -201,6 +201,22 @@ impl Viewer {
     }
 
     /// The `delete-annotation` command on the selected annotation.
+    /// The selected annotation for the diagnostic log: its identity, page and frame in marker space.
+    pub(super) fn selected_json(&self) -> Value {
+        let Some(entity) = self.editor.selected().and_then(|id| {
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .and_then(|edits| edits.get(id))
+        }) else {
+            return Value::Null;
+        };
+        let rect = kinds::bounds(entity)
+            .map(|b| json!([b.left, b.top, b.width, b.height]))
+            .unwrap_or(Value::Null);
+        json!({"id": entity.identity.id, "page": entity.page_index + 1, "rect": rect})
+    }
+
     pub(super) fn delete_annotation(&mut self, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
