@@ -348,6 +348,11 @@ pub fn resolve(instance: &Instance, env: &dyn Fn(&str) -> Option<OsString>) -> O
         .find(|p| p.is_absolute() && executable(p))
 }
 
+/// The installed Codex CLI, for the External MCP registration.
+pub fn codex_cli(lookup: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    resolve(&Instance::slot(Driver::Codex, "codex"), lookup)
+}
+
 /// Everything one launch needs, with secrets resolved through D15.
 pub fn prepare(
     instance: &Instance,

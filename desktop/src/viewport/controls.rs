@@ -439,6 +439,10 @@ impl Viewer {
                 dialog.scroll = Default::default();
             }
             Panel::Settings if index >= LABELS.len() - 1 => self.dismiss(window, cx),
+            Panel::Settings if LABELS[index] == "settings.agentMcpSetupGuide" => {
+                self.dismiss(window, cx);
+                crate::assistant::panel::open_guide(window, cx);
+            }
             Panel::Settings if update::accepting(cx) => Settings::change(index, delta, cx),
             Panel::Settings => return,
             Panel::Updates => {

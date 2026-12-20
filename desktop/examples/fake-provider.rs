@@ -480,8 +480,110 @@ fn pi() {
     }
 }
 
+/// `codex mcp add|get|remove` against `$CODEX_HOME/config.toml`, the subset
+/// of the real CLI's format the registration reads and rewrites.
+fn codex_mcp(args: &[String]) -> i32 {
+    let home = std::path::PathBuf::from(env::var("CODEX_HOME").unwrap_or_default());
+    let config = home.join("config.toml");
+    if let Ok(mut log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join("calls.log"))
+    {
+        let _ = writeln!(log, "{}", args.join(" "));
+    }
+    let text = std::fs::read_to_string(&config).unwrap_or_default();
+    let name = args.get(2).cloned().unwrap_or_default();
+    let header = format!("[mcp_servers.{name}]");
+    let env_header = format!("[mcp_servers.{name}.env]");
+    // Splits off this server's two sections.
+    let mut kept = Vec::new();
+    let mut ours = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with('[') {
+            inside = line == header || line == env_header;
+        }
+        if inside {
+            ours.push(line.to_owned())
+        } else {
+            kept.push(line.to_owned())
+        }
+    }
+    let value = |key: &str| -> Option<String> {
+        ours.iter()
+            .find_map(|l| l.strip_prefix(&format!("{key} = ")).map(str::to_owned))
+    };
+    match args.get(1).map(String::as_str) {
+        Some("get") => {
+            if ours.is_empty() {
+                eprintln!("No MCP server named '{name}' found.");
+                return 1;
+            }
+            let mut env_map = serde_json::Map::new();
+            let mut in_env = false;
+            for line in &ours {
+                if line.starts_with('[') {
+                    in_env = *line == env_header;
+                } else if in_env && let Some((k, v)) = line.split_once(" = ") {
+                    env_map.insert(k.to_owned(), serde_json::from_str(v).unwrap_or_default());
+                }
+            }
+            let command: Value =
+                serde_json::from_str(&value("command").unwrap_or_default()).unwrap_or_default();
+            let arguments: Value =
+                serde_json::from_str(&value("args").unwrap_or_default()).unwrap_or_default();
+            println!(
+                "{}",
+                json!({"name": name, "enabled": true, "transport": {"type": "stdio",
+                "command": command, "args": arguments, "env": env_map}})
+            );
+            0
+        }
+        Some("remove") => {
+            if ours.is_empty() {
+                eprintln!("No MCP server named '{name}' found.");
+                return 1;
+            }
+            let _ = std::fs::write(&config, kept.join("\n") + "\n");
+            0
+        }
+        Some("add") => {
+            let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            let mut env_lines = Vec::new();
+            let mut i = 3;
+            while i < split {
+                if args[i] == "--env"
+                    && let Some((k, v)) = args.get(i + 1).and_then(|e| e.split_once('='))
+                {
+                    env_lines.push(format!("{k} = {}", json!(v)));
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let command = args.get(split + 1).cloned().unwrap_or_default();
+            let rest: Vec<String> = args.iter().skip(split + 2).cloned().collect();
+            let mut out = kept;
+            out.push(String::new());
+            out.push(header);
+            out.push(format!("command = {}", json!(command)));
+            out.push(format!("args = {}", json!(rest)));
+            out.push(String::new());
+            out.push(env_header);
+            out.extend(env_lines);
+            let _ = std::fs::write(&config, out.join("\n") + "\n");
+            0
+        }
+        _ => 2,
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "mcp") {
+        std::process::exit(codex_mcp(&args));
+    }
     spawn_child();
     if args.first().is_some_and(|a| a == "app-server") {
         record("codex", &args);
