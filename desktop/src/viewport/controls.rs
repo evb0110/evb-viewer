@@ -746,7 +746,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn shell_key(
+    pub(crate) fn shell_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,

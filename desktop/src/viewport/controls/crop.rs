@@ -260,6 +260,7 @@ impl Viewer {
         rows.push((text(cx, "crop.removeCrop"), String::new(), false));
         let mut list = div()
             .id("crop-rows")
+            .role(Role::Group)
             .flex()
             .flex_col()
             .gap_1()

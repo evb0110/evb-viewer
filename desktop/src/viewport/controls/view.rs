@@ -2,7 +2,11 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, LABELS, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
-use crate::shell::{commands::Focus, icons, theme::Theme};
+use crate::shell::{
+    commands::Focus,
+    icons,
+    theme::{KeyboardControl, Theme},
+};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, IntoElement, MouseButton, MouseDownEvent, Render, Role,
@@ -129,6 +133,7 @@ impl Viewer {
         }
         if state.enabled {
             button = button
+                .keyboard_control(theme)
                 .cursor_pointer()
                 .hover(move |s| s.bg(theme.selected))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -165,6 +170,8 @@ impl Viewer {
             width
         };
         let mut bar = div()
+            .id("reader-toolbar")
+            .role(Role::Toolbar)
             .flex()
             .flex_none()
             .items_center()
@@ -213,6 +220,7 @@ impl Viewer {
                         .child(self.zoom_label())
                         .when(state.enabled, |button| {
                             button
+                                .keyboard_control(theme)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(theme.selected))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -640,6 +648,7 @@ impl Viewer {
                 div()
                     .id("clear-history")
                     .role(Role::Button)
+                    .keyboard_control(theme)
                     .aria_label(clear.clone())
                     .text_sm()
                     .text_color(theme.primary)
@@ -663,6 +672,7 @@ impl Viewer {
             let row = div()
                 .id(("recent-file", index))
                 .role(Role::Button)
+                .keyboard_control(theme)
                 .aria_label(format!("{name}  ·  {location}"))
                 .aria_description(tip.clone())
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
@@ -760,6 +770,7 @@ impl Viewer {
                                 div()
                                     .id("open-document")
                                     .role(Role::Button)
+                                    .keyboard_control(theme)
                                     .aria_label(label.clone())
                                     .flex()
                                     .items_center()
@@ -1016,6 +1027,7 @@ impl Viewer {
             _ => {
                 let mut list = div()
                     .id("commands")
+                    .role(Role::Group)
                     .flex()
                     .flex_col()
                     .min_h_0()

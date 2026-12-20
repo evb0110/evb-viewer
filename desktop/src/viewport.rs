@@ -442,7 +442,7 @@ impl Viewer {
             editor: editor::Editor::default(),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             // The workspace focuses the selected tab. A new view can also open behind it.
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             options: options.clone(),
             ledger: Self::join_pool(&options, cx),
             document: None,
@@ -1335,7 +1335,7 @@ impl Viewer {
         if self.shell_key(event, window, cx) {
             // Enter and Escape are field actions. Leave character input
             // to the OS without forwarding it to the reader shortcuts.
-            if !self.controls.entering_page() {
+            if !self.controls.entering_page() || event.keystroke.key == "tab" {
                 cx.stop_propagation();
             }
             return;
@@ -1351,8 +1351,9 @@ impl Viewer {
         if self.review_focused(window, cx) {
             return;
         }
-        // Keys on the sidebar's buttons and result list are theirs (M16).
-        if self.sidebar_focused(window, cx) {
+        // Only the reading surface turns a page with Space. GPUI turns
+        // Enter/Space on a focused button into one click on key release.
+        if !self.focus.is_focused(window) {
             return;
         }
         // Local text and composition never enter the document shortcuts or log.
@@ -2166,10 +2167,12 @@ impl Render for Viewer {
             None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
+        let reading = self.document.is_some() && scan.is_none();
         let area = div()
             .id("pages")
             .role(Role::Document)
             .aria_label(pages)
+            .when(reading, |area| area.track_focus(&self.focus))
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
@@ -2419,7 +2422,23 @@ impl Render for Viewer {
             .children(style_strip);
         div()
             .id("viewer")
-            .track_focus(&self.focus)
+            .when(!reading, |view| {
+                view.role(Role::Group)
+                    .aria_label(if scan.is_some() {
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("scanCleanup.workspaceTitle")
+                            .to_owned()
+                    } else {
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("status.noFileOpen")
+                            .to_owned()
+                    })
+                    .track_focus(&self.focus)
+            })
             .on_key_down(cx.listener(Self::on_key))
             .on_drop(cx.listener(|viewer, paths: &gpui::ExternalPaths, _, cx| {
                 if viewer.accepts_input() {

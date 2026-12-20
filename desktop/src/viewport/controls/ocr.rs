@@ -827,6 +827,7 @@ impl Viewer {
         let modal_focused = self.controls.modal.is_focused(window);
         let mut list = div()
             .id("ocr-rows")
+            .role(Role::Group)
             .flex()
             .flex_col()
             .gap_1()

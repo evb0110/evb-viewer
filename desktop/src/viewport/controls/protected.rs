@@ -528,6 +528,7 @@ impl Viewer {
         };
         let mut list = div()
             .id("protected-rows")
+            .role(Role::Group)
             .flex()
             .flex_col()
             .gap_1()

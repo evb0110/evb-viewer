@@ -30,6 +30,7 @@ impl Viewer {
         let scale = settings.active.scale();
         let mut list = div()
             .id("sheet-rows")
+            .role(Role::Group)
             .flex()
             .flex_col()
             .gap_1()

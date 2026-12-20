@@ -197,19 +197,6 @@ impl Focuses {
             scroll: UniformListScrollHandle::new(),
         }
     }
-
-    pub fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        [
-            &self.list,
-            &self.rail,
-            &self.outline,
-            &self.previous,
-            &self.next,
-        ]
-        .into_iter()
-        .chain(&self.options)
-        .any(|handle| handle.contains_focused(window, cx))
-    }
 }
 
 /// `resolveDocumentSearchQuery`: trimmed, and a quoted query keeps its spaces.

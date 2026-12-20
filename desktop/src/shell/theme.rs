@@ -1,6 +1,20 @@
 //! Semantic Folio tokens from app/assets/css/main.css. These apply to the
 //! workspace and its controls, never to the document or annotation colors.
-use gpui::{Hsla, rgb};
+use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgb};
+
+/// A button or tab with GPUI's standard Enter/Space activation. The ring
+/// leaves the control's size and its neighbours' hit targets unchanged.
+pub trait KeyboardControl: StatefulInteractiveElement {
+    fn keyboard_control(self, theme: Theme) -> Self {
+        self.focusable().tab_stop(true).focus_visible(move |style| {
+            style.shadow(vec![
+                BoxShadow::new(px(0.), px(0.), theme.primary).spread_radius(px(2.)),
+            ])
+        })
+    }
+}
+
+impl KeyboardControl for gpui::Stateful<gpui::Div> {}
 
 #[derive(Clone, Copy)]
 pub struct Theme {

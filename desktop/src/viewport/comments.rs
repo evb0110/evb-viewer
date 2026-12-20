@@ -11,7 +11,10 @@ use crate::{
     field::Field,
     history::annotations::{Entity, Kind},
     pilot_edit::kinds,
-    shell::{settings::Settings, theme::Theme},
+    shell::{
+        settings::Settings,
+        theme::{KeyboardControl, Theme},
+    },
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Focusable, ListAlignment, ListState, MouseButton,
@@ -447,6 +450,7 @@ impl Viewer {
             div()
                 .id(id)
                 .role(Role::Tab)
+                .keyboard_control(theme)
                 .aria_label(strings.text(key).to_owned())
                 .aria_selected(on)
                 .flex()
