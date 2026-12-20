@@ -415,7 +415,7 @@ async function getOrdinaryFreeTextEditorCount(page: Page) {
  * before typing. This is the packaged-smoke seam: the active toolbar button
  * alone is not enough to prove that the editor layer can accept a box.
  */
-export async function createCanonicalTextBoxWithPointer(
+export async function startCanonicalTextBoxWithPointer(
     page: Page,
     text: string,
     position: {
@@ -470,6 +470,11 @@ export async function createCanonicalTextBoxWithPointer(
         editorSelector,
     );
     await page.keyboard.type(text, { delay: 10 });
+    return editorSelector;
+}
+
+export async function createCanonicalTextBoxWithPointer(page: Page, text: string, position: { x: number; y: number }, pageNumber = 1) {
+    const editorSelector = await startCanonicalTextBoxWithPointer(page, text, position, pageNumber);
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.keyboard.down(modifier);
     try {

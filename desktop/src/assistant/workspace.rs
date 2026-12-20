@@ -1,0 +1,433 @@
+//! What the MCP tools see of a window, as typed state, and the commands they
+//! may run. The UI thread answers through `Workspace`; checks use a double.
+//!
+//! A document's identity is its shared document (`instance`) and `revision`,
+//! a token that changes whenever its content does: an edit, an undo, a Save or
+//! a reopen. A command may carry a `Guard`. The UI thread compares the guard
+//! with the live tab in the same step that applies the effect, so an effect
+//! never lands on a document the user replaced or changed in the meantime.
+use super::http::Cancel;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Empty,
+    Pdf,
+    Djvu,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::Pdf => "pdf",
+            Self::Djvu => "djvu",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabView {
+    pub tab_id: String,
+    pub pane_id: Option<String>,
+    pub file_name: Option<String>,
+    pub path: Option<PathBuf>,
+    pub kind: Kind,
+    pub dirty: bool,
+    pub saving: bool,
+    pub opening: bool,
+    pub open_error: bool,
+    pub current_page: Option<u64>,
+    pub total_pages: Option<u64>,
+    /// The shared document's process-unique key.
+    pub instance: Option<u64>,
+    pub revision: Option<String>,
+}
+
+impl TabView {
+    pub fn has_document(&self) -> bool {
+        self.kind != Kind::Empty && (self.file_name.is_some() || self.path.is_some())
+    }
+
+    pub fn guard(&self) -> Guard {
+        Guard {
+            tab_id: self.tab_id.clone(),
+            instance: self.instance,
+            revision: self.revision.clone(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let readiness = match self.kind {
+            Kind::Empty => json!({"status": "empty", "reasons": [], "recommendations": []}),
+            Kind::Pdf => json!({"status": "unknown", "reasons": [], "recommendations": []}),
+            Kind::Djvu => json!({"status": "needs-preparation",
+                "reasons": ["DjVu documents have no searchable PDF text in EVB Viewer."],
+                "recommendations": [{"id": "convert-to-pdf", "title": "Convert to PDF",
+                    "reason": "Convert the DjVu document to PDF before deep text analysis."}]}),
+        };
+        let path = self.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let identity = self
+            .revision
+            .as_ref()
+            .zip(path.as_ref())
+            .map(|(token, path)| json!({"version": 1, "documentRef": path, "token": token}));
+        json!({
+            "tabId": self.tab_id,
+            "paneId": self.pane_id,
+            "fileName": self.file_name,
+            "originalPath": path,
+            "documentInstanceId": self.instance.map(|k| format!("native-{k}")),
+            "documentIdentity": identity,
+            "isDirty": self.dirty,
+            "kind": self.kind.name(),
+            "workspaceAttached": self.has_document() && !self.opening,
+            "hasPdf": self.kind == Kind::Pdf,
+            "isDjvu": self.kind == Kind::Djvu,
+            "isOpeningDocument": self.opening,
+            "hasOpenError": self.open_error,
+            "currentPage": self.current_page,
+            "totalPages": self.total_pages,
+            "readiness": readiness,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaneView {
+    pub pane_id: String,
+    pub tab_ids: Vec<String>,
+    pub active_tab: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkspaceView {
+    pub window: u64,
+    pub active_pane: Option<String>,
+    pub active_tab: Option<String>,
+    pub panes: Vec<PaneView>,
+    pub tabs: Vec<TabView>,
+    pub recent: Vec<(String, PathBuf)>,
+}
+
+impl WorkspaceView {
+    pub fn tab(&self, id: &str) -> Option<&TabView> {
+        self.tabs.iter().find(|t| t.tab_id == id)
+    }
+
+    pub fn to_json(&self) -> Value {
+        let documents = self.tabs.iter().filter(|t| t.has_document()).count();
+        let active = self
+            .active_tab
+            .as_deref()
+            .and_then(|id| self.tab(id))
+            .filter(|t| t.has_document());
+        let mode = match (documents, active) {
+            (0, _) => "empty-workspace",
+            (_, Some(_)) => "open-document",
+            _ => "documents-open-no-active-document",
+        };
+        let reference = active.map(|t| {
+            let tab = t.to_json();
+            json!({"tabId": tab["tabId"], "paneId": tab["paneId"], "fileName": tab["fileName"],
+                "originalPath": tab["originalPath"], "documentInstanceId": tab["documentInstanceId"],
+                "documentIdentity": tab["documentIdentity"], "kind": tab["kind"]})
+        });
+        let captured = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        json!({
+            "capturedAt": iso(captured),
+            "windowId": self.window,
+            "activePaneId": self.active_pane,
+            "activeTabId": self.active_tab,
+            "summary": {
+                "mode": mode,
+                "activeDocument": reference,
+                "documentCount": documents,
+                "recentFileCount": self.recent.len(),
+                "recentFilesResolved": true,
+            },
+            "panes": self.panes.iter().map(|p| json!({
+                "paneId": p.pane_id, "tabIds": p.tab_ids, "activeTabId": p.active_tab,
+            })).collect::<Vec<_>>(),
+            "tabs": self.tabs.iter().map(TabView::to_json).collect::<Vec<_>>(),
+            "recentFiles": self.recent.iter().map(|(name, path)| json!({
+                "fileName": name,
+                "originalPath": path.to_string_lossy(),
+                "kind": kind_of(path).name(),
+            })).collect::<Vec<_>>(),
+            "layout": null,
+        })
+    }
+
+    /// Only the bound tab, as `projectAssistantMcpWorkspaceSnapshot` shows an
+    /// embedded turn: switching tabs never exposes another document.
+    pub fn project(&self, tab: &str) -> Self {
+        let Some(view) = self.tab(tab).cloned() else {
+            return Self {
+                window: self.window,
+                ..Self::default()
+            };
+        };
+        Self {
+            window: self.window,
+            active_pane: view.pane_id.clone(),
+            active_tab: Some(view.tab_id.clone()),
+            panes: view
+                .pane_id
+                .clone()
+                .map(|pane_id| PaneView {
+                    pane_id,
+                    tab_ids: vec![view.tab_id.clone()],
+                    active_tab: Some(view.tab_id.clone()),
+                })
+                .into_iter()
+                .collect(),
+            tabs: vec![view],
+            recent: Vec::new(),
+        }
+    }
+}
+
+pub fn kind_of(path: &std::path::Path) -> Kind {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("pdf") => Kind::Pdf,
+        Some("djvu" | "djv") => Kind::Djvu,
+        _ => Kind::Empty,
+    }
+}
+
+fn iso(millis: u64) -> String {
+    let secs = millis / 1000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        millis % 1000
+    )
+}
+
+/// The document a command was planned against.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guard {
+    pub tab_id: String,
+    pub instance: Option<u64>,
+    pub revision: Option<String>,
+}
+
+impl Guard {
+    pub fn check(&self, tab: Option<&TabView>) -> Result<(), String> {
+        match tab {
+            None => Err("The active assistant document tab is no longer open.".into()),
+            Some(tab) if tab.instance != self.instance || tab.revision != self.revision => Err(
+                "The active assistant document changed before the internal EVB MCP request completed."
+                    .into(),
+            ),
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    ActivateTab { tab_id: String },
+    GoToPage { tab_id: Option<String>, page: u64 },
+    Save { tab_id: Option<String> },
+}
+
+/// A command's answer, and the revision it committed when it changed the
+/// document. The turn that ran it follows that successor (section 12.1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub result: Value,
+    pub successor: Option<Guard>,
+}
+
+pub trait Workspace: Send + Sync {
+    /// The window an external caller means: the given one or the front one.
+    fn view(&self, window: Option<u64>, cancel: &Cancel) -> Result<WorkspaceView, String>;
+    fn run(
+        &self,
+        window: Option<u64>,
+        command: Command,
+        guard: Option<Guard>,
+        cancel: &Cancel,
+    ) -> Result<Outcome, String>;
+    /// Extracted text of one-based pages of the tab's document, at its revision.
+    fn read_pages(
+        &self,
+        tab: &TabView,
+        pages: &[u64],
+        max_chars: usize,
+        cancel: &Cancel,
+    ) -> Result<Vec<(u64, String)>, String>;
+}
+
+#[cfg(test)]
+pub mod double {
+    //! A workspace in memory, for the protocol, scope and late-effect checks.
+    use super::*;
+    use std::sync::Mutex;
+
+    type Interleave = Mutex<Option<Box<dyn FnOnce(&mut WorkspaceView) + Send>>>;
+
+    pub struct Fake {
+        pub view: Mutex<WorkspaceView>,
+        /// Runs between the guard's planning and its check: the user's action.
+        pub interleave: Interleave,
+        pub applied: Mutex<Vec<Command>>,
+    }
+
+    pub fn tab(id: &str, name: &str, revision: &str) -> TabView {
+        TabView {
+            tab_id: id.into(),
+            pane_id: Some("pane-1".into()),
+            file_name: Some(name.into()),
+            path: Some(PathBuf::from(format!("/books/{name}"))),
+            kind: Kind::Pdf,
+            dirty: false,
+            saving: false,
+            opening: false,
+            open_error: false,
+            current_page: Some(1),
+            total_pages: Some(4),
+            instance: Some(id.len() as u64),
+            revision: Some(revision.into()),
+        }
+    }
+
+    impl Fake {
+        pub fn new(tabs: Vec<TabView>) -> Self {
+            Self {
+                view: Mutex::new(WorkspaceView {
+                    window: 1,
+                    active_pane: Some("pane-1".into()),
+                    active_tab: tabs.first().map(|t| t.tab_id.clone()),
+                    panes: vec![PaneView {
+                        pane_id: "pane-1".into(),
+                        tab_ids: tabs.iter().map(|t| t.tab_id.clone()).collect(),
+                        active_tab: tabs.first().map(|t| t.tab_id.clone()),
+                    }],
+                    tabs,
+                    recent: Vec::new(),
+                }),
+                interleave: Mutex::new(None),
+                applied: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Workspace for Fake {
+        fn view(&self, _: Option<u64>, _: &Cancel) -> Result<WorkspaceView, String> {
+            Ok(self.view.lock().unwrap().clone())
+        }
+
+        fn run(
+            &self,
+            _: Option<u64>,
+            command: Command,
+            guard: Option<Guard>,
+            cancel: &Cancel,
+        ) -> Result<Outcome, String> {
+            let mut view = self.view.lock().unwrap();
+            if let Some(user) = self.interleave.lock().unwrap().take() {
+                user(&mut view);
+            }
+            if cancel.is_cancelled() {
+                return Err("MCP request cancelled.".into());
+            }
+            let target = match &command {
+                Command::ActivateTab { tab_id } => Some(tab_id.clone()),
+                Command::GoToPage { tab_id, .. } | Command::Save { tab_id } => tab_id.clone(),
+            }
+            .or_else(|| view.active_tab.clone());
+            if let Some(guard) = &guard {
+                guard.check(target.as_deref().and_then(|id| view.tab(id)))?;
+            }
+            self.applied.lock().unwrap().push(command.clone());
+            let id = target.ok_or("No active tab is available.")?;
+            let tab = view
+                .tabs
+                .iter_mut()
+                .find(|t| t.tab_id == id)
+                .ok_or_else(|| format!("Tab {id} is not open."))?;
+            Ok(match command {
+                Command::ActivateTab { .. } => {
+                    view.active_tab = Some(id.clone());
+                    Outcome {
+                        result: json!({"ok": true, "activeTabId": id}),
+                        successor: None,
+                    }
+                }
+                Command::GoToPage { page, .. } => {
+                    tab.current_page = Some(page);
+                    Outcome {
+                        result: json!({"ok": true, "tabId": id, "page": page}),
+                        successor: None,
+                    }
+                }
+                Command::Save { .. } => {
+                    let next = format!("{}+saved", tab.revision.clone().unwrap_or_default());
+                    tab.revision = Some(next);
+                    tab.dirty = false;
+                    Outcome {
+                        result: json!({"ok": true, "saved": true}),
+                        successor: Some(tab.guard()),
+                    }
+                }
+            })
+        }
+
+        fn read_pages(
+            &self,
+            tab: &TabView,
+            pages: &[u64],
+            _: usize,
+            _: &Cancel,
+        ) -> Result<Vec<(u64, String)>, String> {
+            Ok(pages
+                .iter()
+                .map(|p| {
+                    (
+                        *p,
+                        format!(
+                            "{} page {p} at {}",
+                            tab.tab_id,
+                            tab.revision.clone().unwrap_or_default()
+                        ),
+                    )
+                })
+                .collect())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn iso_timestamps_match_javascript() {
+        assert_eq!(super::iso(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(super::iso(1_766_188_800_123), "2025-12-20T00:00:00.123Z");
+        assert_eq!(super::iso(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    }
+}

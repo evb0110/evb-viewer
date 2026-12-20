@@ -1,6 +1,14 @@
 //! One PDF document's visible text. The view process serves one request at a
 //! time. A text reply has a generation but no page, so keep its slot until it
 //! arrives, even when the viewport has already moved on.
+//!
+//! Each placed page is read in order: its text, its structure tree, then its
+//! annotations (links always, FreeText notes when asked), and the page index
+//! of each link's destination. The accessible page (M16, section 8.3) is the
+//! tagged structure in tree order when the page has one: headings, links
+//! with their destination action, figures by their alternate text and text
+//! runs. An untagged page keeps one text run, and a page without text says
+//! so without inventing structure.
 use super::{Inventory, Selection, Stop, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
@@ -14,12 +22,17 @@ use std::{collections::BTreeMap, sync::Arc};
 /// Retained inventory storage, separate from the 48 MiB raster pool and
 /// the transient JSON reply bounded by the engine reader.
 const TEXT_BYTES: usize = 8 << 20;
+/// Links resolved per page, and structure elements exposed per page.
+const MAX_LINKS: usize = 256;
+const MAX_ELEMENTS: usize = 4096;
 
-/// The view session uses the same response envelope for page text and
-/// annotations. Decode both on the reader thread, before touching the UI.
+/// The view session uses the same response envelope for page text,
+/// structure and annotations. Decode them on the reader thread.
 pub(crate) enum PageData {
     Text(Inventory),
     Annotations(Annotations),
+    Structure(Option<Element>),
+    PageIndex(Option<usize>),
 }
 
 impl PageData {
@@ -27,6 +40,12 @@ impl PageData {
         match data.get("kind")?.as_str()? {
             "text" => Inventory::from_data(data).ok().map(Self::Text),
             "annotations" => serde_json::from_value(data).ok().map(Self::Annotations),
+            "structure" => Some(Self::Structure(
+                serde_json::from_value(data.get("tree")?.clone()).ok(),
+            )),
+            "pageIndex" => Some(Self::PageIndex(
+                data.get("pageIndex")?.as_u64().map(|i| i as usize),
+            )),
             _ => None,
         }
     }
@@ -48,6 +67,11 @@ enum Annotation {
         #[serde(rename = "contentsObj")]
         contents: Option<Contents>,
     },
+    Link {
+        id: String,
+        rect: [f64; 4],
+        dest: Option<Value>,
+    },
     #[serde(other)]
     Other,
 }
@@ -57,10 +81,51 @@ struct Contents {
     str: String,
 }
 
+/// One node of the engine's structure tree.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub(crate) enum Element {
+    Node {
+        role: String,
+        #[serde(default)]
+        alt: Option<String>,
+        #[serde(default)]
+        children: Vec<Element>,
+    },
+    Leaf {
+        id: String,
+        #[serde(rename = "type")]
+        kind: String,
+    },
+}
+
+/// Where a link goes.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    /// A page reference, until its index is read.
+    Reference(Value),
+    Page(usize),
+    None,
+}
+
+#[derive(Clone, Debug)]
+struct Link {
+    id: String,
+    rect: [f64; 4],
+    target: Target,
+}
+
 #[derive(Clone, Copy)]
 enum Read {
     Text,
-    Annotations(usize),
+    Structure,
+    /// Annotations from a cursor: for notes (and links at the same
+    /// cursor), or for links alone.
+    Annotations {
+        start: usize,
+        notes: bool,
+    },
+    PageIndex(usize),
 }
 
 impl Inventory {
@@ -70,6 +135,10 @@ impl Inventory {
             + self.stops.capacity() * size_of::<Stop>()
             + self.runs.capacity() * size_of::<Run>()
             + self.runs.iter().map(Run::cluster_bytes).sum::<usize>()
+            + self.search.as_ref().map_or(0, |search| {
+                search.text.capacity()
+                    + search.sources.capacity() * size_of::<crate::search::text::Source>()
+            })
     }
 }
 
@@ -79,6 +148,8 @@ pub(crate) struct Placement {
     pub number: usize,
     pub matrix: [f64; 6],
     pub bounds: Bounds<Pixels>,
+    /// The page's visible box in PDF space, which search text is clipped to.
+    pub view: [f64; 4],
 }
 
 #[derive(Clone)]
@@ -93,7 +164,13 @@ struct Page {
     placement: Placement,
     state: State,
     notes: Arc<Vec<Note>>,
+    /// The notes cursor, read only while notes are asked for.
     next_index: Option<usize>,
+    /// The links cursor, always read.
+    link_index: Option<usize>,
+    /// `None` until read; `Some(None)` for an untagged page.
+    structure: Option<Option<Arc<Element>>>,
+    links: Arc<Vec<Link>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -101,6 +178,19 @@ struct End {
     page: usize,
     offset: usize,
 }
+
+/// A search match to paint: its page, its UTF-16 range in the page's
+/// indexed text and the text the engine matched there.
+pub(crate) struct Mark<'a> {
+    pub page: usize,
+    pub start: usize,
+    pub end: usize,
+    pub matched: &'a str,
+    pub current: bool,
+}
+
+/// A link node of the accessible page and the page it opens.
+pub(crate) type LinkAction = (accesskit::NodeId, usize);
 
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
@@ -121,6 +211,9 @@ impl Layer {
                 state: State::Waiting,
                 notes: Arc::default(),
                 next_index: Some(0),
+                link_index: Some(0),
+                structure: None,
+                links: Arc::default(),
             });
             page.placement = placement;
             self.pages.insert(number, page);
@@ -136,33 +229,55 @@ impl Layer {
         self.pending.is_some()
     }
 
+    fn next_read(page: &Page, read_notes: bool) -> Option<(Read, u8)> {
+        if matches!(page.state, State::Waiting) {
+            return Some((Read::Text, 0));
+        }
+        if let Some(start) = page.next_index.filter(|_| read_notes) {
+            return Some((Read::Annotations { start, notes: true }, 1));
+        }
+        if page.structure.is_none() {
+            return Some((Read::Structure, 1));
+        }
+        if let Some(start) = page.link_index {
+            return Some((
+                Read::Annotations {
+                    start,
+                    notes: false,
+                },
+                1,
+            ));
+        }
+        page.links
+            .iter()
+            .position(|link| matches!(link.target, Target::Reference(_)))
+            .map(|link| (Read::PageIndex(link), 1))
+    }
+
     pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
         if self.reading() {
             return None;
         }
-        let (&number, page) = self
+        let (number, read) = self
             .pages
             .iter()
-            .filter(|(_, page)| {
-                matches!(page.state, State::Waiting)
-                    || (self.read_notes && page.next_index.is_some())
+            .filter_map(|(&number, page)| {
+                Self::next_read(page, self.read_notes).map(|(read, rank)| (number, read, rank))
             })
-            .min_by_key(|(number, page)| {
-                (
-                    !matches!(page.state, State::Waiting),
-                    number.abs_diff(preferred),
-                )
-            })?;
-        let (read, query) = if matches!(page.state, State::Waiting) {
-            (Read::Text, super::text_query(number as u32))
-        } else {
-            let index = page.next_index?;
-            (
-                Read::Annotations(index),
-                json!({
-                    "kind":"annotations", "pageNumber":number, "intent":"display", "startIndex":index
-                }),
-            )
+            .min_by_key(|(number, _, rank)| (*rank, number.abs_diff(preferred)))
+            .map(|(number, read, _)| (number, read))?;
+        let query = match read {
+            Read::Text => super::text_query(number as u32),
+            Read::Structure => json!({"kind": "structure", "pageNumber": number}),
+            Read::Annotations { start, .. } => json!({
+                "kind":"annotations", "pageNumber":number, "intent":"display", "startIndex":start
+            }),
+            Read::PageIndex(link) => {
+                let Target::Reference(reference) = &self.pages[&number].links[link].target else {
+                    return None;
+                };
+                json!({"kind": "pageIndex", "ref": reference})
+            }
         };
         self.pending = Some((generation, number, read));
         Some(query)
@@ -174,15 +289,23 @@ impl Layer {
         if let Some((_, number, read)) = self.pending.take()
             && let Some(page) = self.pages.get_mut(&number)
         {
-            match read {
-                Read::Text => page.state = State::Unavailable,
-                Read::Annotations(_) => page.next_index = None,
-            }
+            Self::give_up(page, read);
+        }
+    }
+
+    fn give_up(page: &mut Page, read: Read) {
+        match read {
+            Read::Text => page.state = State::Unavailable,
+            Read::Structure => page.structure = Some(None),
+            Read::Annotations { notes: true, .. } => page.next_index = None,
+            Read::Annotations { notes: false, .. } => page.link_index = None,
+            Read::PageIndex(link) => Arc::make_mut(&mut page.links)[link].target = Target::None,
         }
     }
 
     /// The session has already checked the process epoch. The current plan
     /// can have advanced without sending a new request during this read.
+    /// Returns the page whose text arrived.
     pub fn receive(
         &mut self,
         generation: u64,
@@ -195,44 +318,95 @@ impl Layer {
         }
         let mut bytes_left = TEXT_BYTES - self.bytes();
         let page = self.pages.get_mut(&number)?;
-        if let Read::Annotations(start) = read {
-            page.next_index = None;
-            let Some(PageData::Annotations(batch)) = data else {
-                return None;
-            };
-            let notes = Arc::make_mut(&mut page.notes);
-            for entry in batch.annotations {
-                let Annotation::FreeText {
-                    id,
-                    rect,
-                    contents: Some(contents),
-                } = entry
-                else {
-                    continue;
-                };
-                if contents.str.is_empty() || id.is_empty() {
-                    continue;
+        match (read, data) {
+            (
+                Read::Annotations {
+                    start,
+                    notes: for_notes,
+                },
+                Some(PageData::Annotations(batch)),
+            ) => {
+                // A notes read also takes the links at the links cursor.
+                let for_links = page.link_index == Some(start);
+                // A repeated or backwards cursor must not spin the reader.
+                let next = batch.next_index.filter(|&next| next > start);
+                if for_notes {
+                    page.next_index = None;
                 }
-                let note = Note {
-                    page: number,
-                    name: id,
-                    rect,
-                    text: contents.str,
+                if for_links {
+                    page.link_index = None;
+                }
+                let notes = Arc::make_mut(&mut page.notes);
+                let links = Arc::make_mut(&mut page.links);
+                for entry in batch.annotations {
+                    match entry {
+                        Annotation::FreeText {
+                            id,
+                            rect,
+                            contents: Some(contents),
+                        } if for_notes && !contents.str.is_empty() && !id.is_empty() => {
+                            let note = Note {
+                                page: number,
+                                name: id,
+                                rect,
+                                text: contents.str,
+                            };
+                            bytes_left = bytes_left.checked_sub(note_bytes(&note))?;
+                            notes.push(note);
+                        }
+                        Annotation::Link { id, rect, dest }
+                            if for_links && links.len() < MAX_LINKS =>
+                        {
+                            let target = match dest.as_ref().and_then(|d| d.get(0)) {
+                                Some(reference) if reference.get("num").is_some() => {
+                                    Target::Reference(reference.clone())
+                                }
+                                Some(Value::Number(index)) => {
+                                    Target::Page(index.as_u64().map_or(0, |i| i as usize) + 1)
+                                }
+                                _ => Target::None,
+                            };
+                            links.push(Link { id, rect, target });
+                        }
+                        _ => {}
+                    }
+                }
+                if for_notes {
+                    page.next_index = next;
+                }
+                if for_links {
+                    page.link_index = next;
+                }
+                None
+            }
+            (Read::Structure, Some(PageData::Structure(tree))) => {
+                page.structure = Some(tree.map(Arc::new));
+                None
+            }
+            (Read::PageIndex(link), Some(PageData::PageIndex(index))) => {
+                Arc::make_mut(&mut page.links)[link].target =
+                    index.map_or(Target::None, |index| Target::Page(index + 1));
+                None
+            }
+            (Read::Text, data) => {
+                page.state = match data {
+                    Some(PageData::Text(mut text)) => {
+                        text.index_search(page.placement.view);
+                        if text.retained_bytes() <= bytes_left {
+                            State::Ready(Arc::new(text))
+                        } else {
+                            State::Unavailable
+                        }
+                    }
+                    _ => State::Unavailable,
                 };
-                bytes_left = bytes_left.checked_sub(note_bytes(&note))?;
-                notes.push(note);
+                Some(number)
             }
-            // A repeated or backwards cursor must not spin the reader.
-            page.next_index = batch.next_index.filter(|&next| next > start);
-            return None;
+            (read, _) => {
+                Self::give_up(page, read);
+                None
+            }
         }
-        page.state = match data {
-            Some(PageData::Text(text)) if text.retained_bytes() <= bytes_left => {
-                State::Ready(Arc::new(text))
-            }
-            _ => State::Unavailable,
-        };
-        Some(number)
     }
 
     pub fn bytes(&self) -> usize {
@@ -257,6 +431,13 @@ impl Layer {
         }
     }
 
+    /// Whether this page's text has arrived (or failed).
+    pub fn settled(&self, number: usize) -> bool {
+        self.pages
+            .get(&number)
+            .is_some_and(|page| !matches!(page.state, State::Waiting))
+    }
+
     /// Locate a pointer even on a scan. New notes and text selection use
     /// the same page origin, crop, scale, rotation and PDF coordinates.
     pub fn pdf_point(&self, position: Point<Pixels>) -> Option<(usize, [f64; 2])> {
@@ -272,6 +453,19 @@ impl Layer {
         ))
     }
 
+    /// The page a link under the pointer opens.
+    pub fn link_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let (number, [x, y]) = self.pdf_point(position)?;
+        self.pages[&number].links.iter().find_map(|link| {
+            let [l, b, r, t] = link.rect;
+            let inside = x >= l.min(r) && x <= l.max(r) && y >= b.min(t) && y <= b.max(t);
+            match link.target {
+                Target::Page(page) if inside => Some(page),
+                _ => None,
+            }
+        })
+    }
+
     fn hit(&self, position: Point<Pixels>) -> Option<End> {
         let (page, point) = self.pdf_point(position)?;
         let State::Ready(text) = &self.pages[&page].state else {
@@ -280,9 +474,26 @@ impl Layer {
         text.hit(point).map(|offset| End { page, offset })
     }
 
-    pub fn begin(&mut self, position: Point<Pixels>) {
-        self.range = self.hit(position).map(|anchor| (anchor, anchor));
-        self.dragging = self.range.is_some();
+    /// A press: one click starts a drag, two select the word and three
+    /// the line under the pointer.
+    pub fn begin(&mut self, position: Point<Pixels>, clicks: usize) {
+        let anchor = self.hit(position);
+        self.range = anchor.map(|anchor| {
+            let State::Ready(text) = &self.pages[&anchor.page].state else {
+                return (anchor, anchor);
+            };
+            let (start, end) = match clicks {
+                2 => text.word_at(anchor.offset),
+                n if n >= 3 => text.line_at(anchor.offset),
+                _ => return (anchor, anchor),
+            };
+            let at = |offset| End {
+                page: anchor.page,
+                offset,
+            };
+            (at(start), at(end))
+        });
+        self.dragging = self.range.is_some() && clicks < 2;
     }
 
     pub fn extend(&mut self, position: Point<Pixels>) -> bool {
@@ -306,6 +517,33 @@ impl Layer {
         self.range = None;
     }
 
+    /// Selects the text of every page whose text is here, in order.
+    pub fn select_all(&mut self) -> bool {
+        let ready = || {
+            self.pages
+                .iter()
+                .filter_map(|(&number, page)| match &page.state {
+                    State::Ready(text) => Some((number, text.end_offset())),
+                    _ => None,
+                })
+        };
+        let (Some((first, _)), Some((last, end))) = (ready().next(), ready().next_back()) else {
+            return false;
+        };
+        self.dragging = false;
+        self.range = Some((
+            End {
+                page: first,
+                offset: 0,
+            },
+            End {
+                page: last,
+                offset: end,
+            },
+        ));
+        true
+    }
+
     /// The same ranges drive live paint, clipboard and future markup. Never
     /// return a partial copy across pages still waiting for their inventory.
     pub fn selected(&self) -> Vec<(usize, Selection<'_>)> {
@@ -326,7 +564,7 @@ impl Layer {
             let end = if number == last.page {
                 last.offset
             } else {
-                text.stops.last().unwrap().utf16
+                text.end_offset()
             };
             let Ok(selected) = text.select(start, end) else {
                 return Vec::new();
@@ -346,7 +584,57 @@ impl Layer {
             .join("\n")
     }
 
-    pub fn paint(&self, window: &mut Window, highlight: Option<(usize, &[[f64; 8]])>) {
+    /// A search match's quads in PDF space, when its page reads as indexed.
+    pub fn mark_quads(&self, mark: &Mark) -> Option<Vec<[f64; 8]>> {
+        let State::Ready(text) = &self.pages.get(&mark.page)?.state else {
+            return None;
+        };
+        let (start, end) = text.hit_range(mark.start, mark.end, mark.matched)?;
+        Some(text.select(start, end).ok()?.quads)
+    }
+
+    /// A match's bounding box in window logical pixels.
+    pub fn mark_rect(&self, mark: &Mark) -> Option<[f64; 4]> {
+        let page = self.pages.get(&mark.page)?;
+        let quads = self.mark_quads(mark)?;
+        let points: Vec<f64> = super::project(&quads, page.placement.matrix)
+            .flatten()
+            .collect();
+        let xs = points.iter().step_by(2);
+        let ys = points.iter().skip(1).step_by(2);
+        let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+        (x0 <= x1).then_some([x0, y0, x1, y1])
+    }
+
+    /// A match's vertical centre on its page, from 0 at the top to 1, and
+    /// its top and bottom in window coordinates.
+    pub fn mark_fraction(&self, mark: &Mark) -> Option<(f64, f64, f64)> {
+        let page = self.pages.get(&mark.page)?;
+        let quads = self.mark_quads(mark)?;
+        let projected = super::project(&quads, page.placement.matrix);
+        let ys: Vec<f64> = projected.flat_map(|q| [q[1], q[3], q[5], q[7]]).collect();
+        let (top, bottom) = ys
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(t, b), &y| (t.min(y), b.max(y)));
+        let bounds = page.placement.bounds;
+        let height = f64::from(f32::from(bounds.size.height));
+        let fraction = ((top + bottom) / 2.0 - f64::from(f32::from(bounds.top()))) / height;
+        (height > 0.0).then(|| (fraction.clamp(0.0, 1.0), top, bottom))
+    }
+
+    pub fn paint(
+        &self,
+        window: &mut Window,
+        highlight: Option<(usize, &[[f64; 8]])>,
+        marks: &[Mark],
+    ) {
+        for mark in marks {
+            if let Some(quads) = self.mark_quads(mark) {
+                let color = if mark.current { 0xff8c0090 } else { 0xffd23f5c };
+                self.paint_quads(window, mark.page, &quads, color);
+            }
+        }
         if let Some((number, quads)) = highlight {
             self.paint_quads(window, number, quads, 0xffdf4080);
         }
@@ -376,19 +664,110 @@ impl Layer {
         });
     }
 
-    /// As in M03, supply real TextRun descendants for the platform text
-    /// interface. Node IDs stay stable through zoom and view rotation.
+    /// As in M03, supply real descendants for the platform accessibility
+    /// interfaces. Node IDs stay stable through zoom and view rotation.
+    /// Returns each link node with the page it opens, for its action.
     pub fn accessible(
         &self,
         document: u64,
         scale: f32,
         edits: NoteEdits,
         builder: &mut A11ySubtreeBuilder,
-    ) {
+    ) -> Vec<LinkAction> {
+        let mut actions = Vec::new();
+        let device = |px: Pixels| f64::from(f32::from(px) * scale);
         for (&number, page) in &self.pages {
+            let b = page.placement.bounds;
+            let page_rect = accesskit::Rect {
+                x0: device(b.left()),
+                y0: device(b.top()),
+                x1: device(b.right()),
+                y1: device(b.bottom()),
+            };
+            let text = match &page.state {
+                State::Waiting => continue,
+                State::Ready(text) if !text.text().trim().is_empty() => Some(text),
+                _ => None,
+            };
+            let tagged = text.zip(page.structure.as_ref().and_then(Option::as_ref));
+            if let Some((text, tree)) = tagged {
+                let mut index = 0;
+                let mut walk = Vec::new();
+                flatten(tree, &mut walk);
+                for (tag, alt, leaves) in walk.into_iter().take(MAX_ELEMENTS) {
+                    let content: Vec<Selection> =
+                        leaves.iter().filter_map(|id| text.marked(id)).collect();
+                    let spoken: String = content
+                        .iter()
+                        .map(|s| s.text.trim())
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let link = (tag == "Link")
+                        .then(|| page.links.iter().find(|link| leaves.contains(&link.id)))
+                        .flatten();
+                    let (role, name) = match tag.as_str() {
+                        "H" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6" => {
+                            (Role::Heading, spoken.clone())
+                        }
+                        "Link" => (Role::Link, alt.clone().unwrap_or_else(|| spoken.clone())),
+                        "Figure" => (Role::Image, alt.clone().unwrap_or_else(|| spoken.clone())),
+                        _ if spoken.is_empty() => continue,
+                        _ => (Role::TextRun, String::new()),
+                    };
+                    if name.is_empty() && role != Role::TextRun {
+                        continue;
+                    }
+                    let id = builder.synthetic_node_id((document, number, index));
+                    index += 1;
+                    let mut node = accesskit::Node::new(role);
+                    if role == Role::TextRun {
+                        node.set_value(spoken.as_str());
+                        node.set_character_lengths(
+                            spoken
+                                .chars()
+                                .map(|c| c.len_utf8() as u8)
+                                .collect::<Vec<_>>(),
+                        );
+                    } else {
+                        node.set_label(name);
+                        if !spoken.is_empty() {
+                            node.set_value(spoken.as_str());
+                        }
+                    }
+                    if let Some(level) = tag.strip_prefix('H').and_then(|l| l.parse().ok()) {
+                        node.set_level(level);
+                    }
+                    // A link's bounds are its annotation; others, their text.
+                    let quads: Vec<[f64; 8]> = match link {
+                        Some(link) => {
+                            let [l, bt, r, t] = link.rect;
+                            vec![[l, t, r, t, l, bt, r, bt]]
+                        }
+                        None => content
+                            .iter()
+                            .flat_map(|s| s.quads.iter().copied())
+                            .collect(),
+                    };
+                    node.set_bounds(
+                        bounds_of(&quads, page.placement.matrix, scale).unwrap_or(page_rect),
+                    );
+                    if let Some(Link {
+                        target: Target::Page(target),
+                        ..
+                    }) = link
+                    {
+                        node.add_action(accesskit::Action::Click);
+                        node.set_description(format!("Page {target}"));
+                        actions.push((id, *target));
+                    }
+                    builder.push_child(id, node);
+                }
+                continue;
+            }
             let id = builder.synthetic_node_id((document, number));
-            let mut node = match &page.state {
-                State::Ready(text) if !text.text().trim().is_empty() => {
+            let mut node = match text {
+                Some(text) => {
                     let mut node = accesskit::Node::new(Role::TextRun);
                     node.set_value(text.text());
                     // AccessKit lengths count bytes in a u8. Scalar lengths
@@ -401,22 +780,32 @@ impl Layer {
                     );
                     node
                 }
-                State::Waiting => continue,
-                _ => {
+                None => {
                     let mut node = accesskit::Node::new(Role::Label);
                     node.set_value(format!("Page {number}. {}", self.status(number)));
                     node
                 }
             };
-            let b = page.placement.bounds;
-            let device = |px: Pixels| f64::from(f32::from(px) * scale);
-            node.set_bounds(accesskit::Rect {
-                x0: device(b.left()),
-                y0: device(b.top()),
-                x1: device(b.right()),
-                y1: device(b.bottom()),
-            });
+            node.set_bounds(page_rect);
             builder.push_child(id, node);
+            // Untagged links still open their page.
+            for (index, link) in page.links.iter().enumerate() {
+                let Target::Page(target) = link.target else {
+                    continue;
+                };
+                let id = builder.synthetic_node_id((document, number, "link", index));
+                let mut node = accesskit::Node::new(Role::Link);
+                node.set_label(format!("Page {target}"));
+                node.add_action(accesskit::Action::Click);
+                let [l, bt, r, t] = link.rect;
+                if let Some(rect) =
+                    bounds_of(&[[l, t, r, t, l, bt, r, bt]], page.placement.matrix, scale)
+                {
+                    node.set_bounds(rect);
+                }
+                actions.push((id, target));
+                builder.push_child(id, node);
+            }
         }
         let saved = self
             .pages
@@ -458,7 +847,54 @@ impl Layer {
             });
             builder.push_child(id, node);
         }
+        actions
     }
+}
+
+/// Elements that hold content directly, in tree order: role, alternate
+/// text and the content and annotation ids they own.
+fn flatten(element: &Element, out: &mut Vec<(String, Option<String>, Vec<String>)>) {
+    let Element::Node {
+        role,
+        alt,
+        children,
+    } = element
+    else {
+        return;
+    };
+    let leaves: Vec<String> = children
+        .iter()
+        .filter_map(|child| match child {
+            Element::Leaf { id, kind } if kind == "content" || kind == "annotation" => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    if !leaves.is_empty() {
+        out.push((role.clone(), alt.clone(), leaves));
+    }
+    for child in children {
+        flatten(child, out);
+    }
+}
+
+fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accesskit::Rect> {
+    let points: Vec<f64> = super::project(quads, matrix).flatten().collect();
+    if points.is_empty() {
+        return None;
+    }
+    let s = f64::from(scale);
+    let xs = points.iter().step_by(2);
+    let ys = points.iter().skip(1).step_by(2);
+    let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+    let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+    Some(accesskit::Rect {
+        x0: x0 * s,
+        y0: y0 * s,
+        x1: x1 * s,
+        y1: y1 * s,
+    })
 }
 
 fn note_bytes(note: &Note) -> usize {

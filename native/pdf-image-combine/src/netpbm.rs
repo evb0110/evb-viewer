@@ -535,16 +535,7 @@ fn is_whitespace_byte(byte: u8) -> bool {
 }
 
 pub(crate) fn is_rgb_data_grayscale(pixels: &[u8], total_pixels: usize) -> bool {
-    let Some(expected_len) = total_pixels.checked_mul(3) else {
-        return false;
-    };
-    let Some(pixels) = pixels.get(..expected_len) else {
-        return false;
-    };
-
-    pixels
-        .chunks_exact(3)
-        .all(|pixel| pixel[0] == pixel[1] && pixel[0] == pixel[2])
+    evb_image_codecs::is_rgb_data_grayscale(pixels, total_pixels)
 }
 
 #[cfg(test)]

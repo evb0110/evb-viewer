@@ -8,17 +8,23 @@ use std::{
 use crate::Result;
 
 const COMPRESS_OUT_BUF_BYTES: usize = 32 * 1024;
+const COMPRESS_STAGE_BUF_BYTES: usize = 32 * 1024;
 
 struct ReusableCompress {
     compress: Compress,
     out_buf: Vec<u8>,
+    stage_buf: Vec<u8>,
 }
 
 thread_local! {
     static ZLIB_COMPRESS: RefCell<Option<ReusableCompress>> = const { RefCell::new(None) };
+    static ZLIB_COMPRESS_BEST: RefCell<Option<ReusableCompress>> = const { RefCell::new(None) };
 }
 
-struct CompressGuard(Option<ReusableCompress>);
+struct CompressGuard {
+    state: Option<ReusableCompress>,
+    best: bool,
+}
 
 impl CompressGuard {
     fn acquire() -> Self {
@@ -27,22 +33,53 @@ impl CompressGuard {
             .unwrap_or_else(|| ReusableCompress {
                 compress: Compress::new(Compression::default(), true),
                 out_buf: vec![0u8; COMPRESS_OUT_BUF_BYTES],
+                stage_buf: vec![0u8; COMPRESS_STAGE_BUF_BYTES],
             });
         state.compress.reset();
-        Self(Some(state))
+        Self {
+            state: Some(state),
+            best: false,
+        }
     }
 
-    fn parts_mut(&mut self) -> (&mut Compress, &mut [u8]) {
-        let state = self.0.as_mut().expect("compress state present until drop");
-        (&mut state.compress, &mut state.out_buf)
+    fn acquire_best() -> Self {
+        let mut state = ZLIB_COMPRESS_BEST
+            .with(|slot| slot.borrow_mut().take())
+            .unwrap_or_else(|| ReusableCompress {
+                compress: Compress::new(Compression::best(), true),
+                out_buf: vec![0u8; COMPRESS_OUT_BUF_BYTES],
+                stage_buf: Vec::new(),
+            });
+        state.compress.reset();
+        Self {
+            state: Some(state),
+            best: true,
+        }
+    }
+
+    fn parts_mut(&mut self) -> (&mut Compress, &mut [u8], &mut [u8]) {
+        let state = self
+            .state
+            .as_mut()
+            .expect("compress state present until drop");
+        (
+            &mut state.compress,
+            &mut state.out_buf,
+            &mut state.stage_buf,
+        )
     }
 }
 
 impl Drop for CompressGuard {
     fn drop(&mut self) {
-        if let Some(state) = self.0.take() {
-            let _ = ZLIB_COMPRESS.try_with(|slot| {
-                *slot.borrow_mut() = Some(state);
+        if let Some(state) = self.state.take() {
+            let slot = if self.best {
+                &ZLIB_COMPRESS_BEST
+            } else {
+                &ZLIB_COMPRESS
+            };
+            let _ = slot.try_with(|cell| {
+                *cell.borrow_mut() = Some(state);
             });
         }
     }
@@ -163,6 +200,122 @@ fn finish_bounded(
     }
 }
 
+#[inline]
+fn up_filter_row(dst: &mut [u8], current: &[u8], previous: &[u8]) {
+    debug_assert_eq!(dst.len(), current.len());
+    debug_assert_eq!(dst.len(), previous.len());
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vld1q_u8, vst1q_u8, vsubq_u8};
+        let n = dst.len();
+        let mut i = 0usize;
+        let dp = dst.as_mut_ptr();
+        let cp = current.as_ptr();
+        let pp = previous.as_ptr();
+        // SAFETY: NEON is baseline on aarch64; `i + 32 <= n` and `i + 16 <= n`
+        // keep all loads and stores within the equal-length slices.
+        unsafe {
+            while i + 32 <= n {
+                let c0 = vld1q_u8(cp.add(i));
+                let p0 = vld1q_u8(pp.add(i));
+                let c1 = vld1q_u8(cp.add(i + 16));
+                let p1 = vld1q_u8(pp.add(i + 16));
+                vst1q_u8(dp.add(i), vsubq_u8(c0, p0));
+                vst1q_u8(dp.add(i + 16), vsubq_u8(c1, p1));
+                i += 32;
+            }
+            if i + 16 <= n {
+                let c0 = vld1q_u8(cp.add(i));
+                let p0 = vld1q_u8(pp.add(i));
+                vst1q_u8(dp.add(i), vsubq_u8(c0, p0));
+                i += 16;
+            }
+        }
+        for ((d, &c), &p) in dst[i..].iter_mut().zip(&current[i..]).zip(&previous[i..]) {
+            *d = c.wrapping_sub(p);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for ((d, &c), &p) in dst.iter_mut().zip(current).zip(previous) {
+            *d = c.wrapping_sub(p);
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn extract_rgb_channel0(dst: &mut [u8], src_rgb: &[u8]) {
+    debug_assert_eq!(src_rgb.len(), dst.len() * 3);
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vld3q_u8, vst1q_u8};
+        let n = dst.len();
+        let mut i = 0usize;
+        let dp = dst.as_mut_ptr();
+        let sp = src_rgb.as_ptr();
+        // SAFETY: NEON is baseline on aarch64; `i + 16 <= n` implies
+        // `(i + 16) * 3 <= src_rgb.len()`.
+        unsafe {
+            while i + 16 <= n {
+                let px = vld3q_u8(sp.add(i * 3));
+                vst1q_u8(dp.add(i), px.0);
+                i += 16;
+            }
+        }
+        for (d, rgb) in dst[i..].iter_mut().zip(src_rgb[i * 3..].chunks_exact(3)) {
+            *d = rgb[0];
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for (d, rgb) in dst.iter_mut().zip(src_rgb.chunks_exact(3)) {
+            *d = rgb[0];
+        }
+    }
+}
+
+#[inline]
+fn up_filter_rgb_channel0(dst: &mut [u8], cur_rgb: &[u8], prev_rgb: &[u8]) {
+    debug_assert_eq!(cur_rgb.len(), dst.len() * 3);
+    debug_assert_eq!(prev_rgb.len(), dst.len() * 3);
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::{vld3q_u8, vst1q_u8, vsubq_u8};
+        let n = dst.len();
+        let mut i = 0usize;
+        let dp = dst.as_mut_ptr();
+        let cp = cur_rgb.as_ptr();
+        let pp = prev_rgb.as_ptr();
+        // SAFETY: NEON is baseline on aarch64; `i + 16 <= n` keeps all 48-byte
+        // loads and 16-byte stores inside slice bounds.
+        unsafe {
+            while i + 16 <= n {
+                let c = vld3q_u8(cp.add(i * 3));
+                let p = vld3q_u8(pp.add(i * 3));
+                vst1q_u8(dp.add(i), vsubq_u8(c.0, p.0));
+                i += 16;
+            }
+        }
+        for ((d, cur), prev) in dst[i..]
+            .iter_mut()
+            .zip(cur_rgb[i * 3..].chunks_exact(3))
+            .zip(prev_rgb[i * 3..].chunks_exact(3))
+        {
+            *d = cur[0].wrapping_sub(prev[0]);
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        for ((d, cur), prev) in dst
+            .iter_mut()
+            .zip(cur_rgb.chunks_exact(3))
+            .zip(prev_rgb.chunks_exact(3))
+        {
+            *d = cur[0].wrapping_sub(prev[0]);
+        }
+    }
+}
+
 fn write_up_filtered_slices<W: Write>(
     mut writer: W,
     pixels: &[u8],
@@ -170,8 +323,17 @@ fn write_up_filtered_slices<W: Write>(
     height: usize,
 ) -> io::Result<W> {
     let mut guard = CompressGuard::acquire();
-    let (compress, out_buf) = guard.parts_mut();
-    let mut filtered_row = vec![0u8; bytes_per_row];
+    let (compress, out_buf, stage_buf) = guard.parts_mut();
+    let mut wide_row = if bytes_per_row > stage_buf.len() {
+        vec![0u8; bytes_per_row]
+    } else {
+        Vec::new()
+    };
+    let filtered_row: &mut [u8] = if bytes_per_row <= stage_buf.len() {
+        &mut stage_buf[..bytes_per_row]
+    } else {
+        &mut wide_row
+    };
     for y in 0..height {
         let src_row = y * bytes_per_row;
         let current = &pixels[src_row..src_row + bytes_per_row];
@@ -180,10 +342,8 @@ fn write_up_filtered_slices<W: Write>(
             compress_chunk(compress, out_buf, &mut writer, current)?;
         } else {
             let previous = &pixels[src_row - bytes_per_row..src_row];
-            for ((dst, &cur), &prev) in filtered_row.iter_mut().zip(current).zip(previous) {
-                *dst = cur.wrapping_sub(prev);
-            }
-            compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
+            up_filter_row(filtered_row, current, previous);
+            compress_chunk(compress, out_buf, &mut writer, filtered_row)?;
         }
     }
     finish_compress(compress, out_buf, &mut writer)?;
@@ -197,31 +357,70 @@ fn write_up_filtered_rgb_grayscale<W: Write>(
     height: usize,
 ) -> io::Result<W> {
     let mut guard = CompressGuard::acquire();
-    let (compress, out_buf) = guard.parts_mut();
-    let mut current_row = vec![0u8; width];
-    let mut previous_row = vec![0u8; width];
-    let mut filtered_row = vec![0u8; width];
-
+    let (compress, out_buf, stage_buf) = guard.parts_mut();
+    let mut wide_row = if width > stage_buf.len() {
+        vec![0u8; width]
+    } else {
+        Vec::new()
+    };
+    let filtered_row: &mut [u8] = if width <= stage_buf.len() {
+        &mut stage_buf[..width]
+    } else {
+        &mut wide_row
+    };
+    let rgb_stride = width * 3;
     for y in 0..height {
-        let src_row = &pixels[y * width * 3..(y + 1) * width * 3];
-        for (gray, rgb) in current_row.iter_mut().zip(src_row.chunks_exact(3)) {
-            *gray = rgb[0];
-        }
-
+        let src_off = y * rgb_stride;
+        let cur_rgb = &pixels[src_off..src_off + rgb_stride];
         compress_chunk(compress, out_buf, &mut writer, &[2])?;
         if y == 0 {
-            compress_chunk(compress, out_buf, &mut writer, &current_row)?;
+            extract_rgb_channel0(filtered_row, cur_rgb);
         } else {
-            for ((dst, &cur), &prev) in filtered_row.iter_mut().zip(&current_row).zip(&previous_row)
-            {
-                *dst = cur.wrapping_sub(prev);
-            }
-            compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
+            let prev_rgb = &pixels[src_off - rgb_stride..src_off];
+            up_filter_rgb_channel0(filtered_row, cur_rgb, prev_rgb);
         }
-
-        std::mem::swap(&mut current_row, &mut previous_row);
+        compress_chunk(compress, out_buf, &mut writer, filtered_row)?;
     }
 
+    finish_compress(compress, out_buf, &mut writer)?;
+    Ok(writer)
+}
+
+pub(crate) fn deflate_best_bytes(data: &[u8]) -> Result<Vec<u8>> {
+    let mut guard = CompressGuard::acquire_best();
+    let (compress, out_buf, _) = guard.parts_mut();
+    let mut writer = Vec::new();
+    compress_chunk(compress, out_buf, &mut writer, data)?;
+    finish_compress(compress, out_buf, &mut writer)?;
+    writer.shrink_to_fit();
+    Ok(writer)
+}
+
+pub(crate) fn deflate_constant_up_filtered_rows(first_row: &[u8], height: u32) -> Result<Vec<u8>> {
+    let mut guard = CompressGuard::acquire();
+    let (compress, out_buf, stage_buf) = guard.parts_mut();
+    let mut writer = Vec::new();
+    let row_bytes = first_row.len();
+    let wide_zero = if row_bytes > stage_buf.len() {
+        vec![0u8; row_bytes]
+    } else {
+        Vec::new()
+    };
+    let zero_delta: &[u8] = if row_bytes <= stage_buf.len() {
+        stage_buf[..row_bytes].fill(0);
+        &stage_buf[..row_bytes]
+    } else {
+        &wide_zero
+    };
+    for row in 0..height {
+        compress_chunk(compress, out_buf, &mut writer, &[2])?;
+        compress_chunk(
+            compress,
+            out_buf,
+            &mut writer,
+            if row == 0 { first_row } else { zero_delta },
+        )?;
+    }
     finish_compress(compress, out_buf, &mut writer)?;
     Ok(writer)
 }

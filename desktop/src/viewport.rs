@@ -11,8 +11,10 @@
 //! text readiness separately, plus the ledger after a close. `--script STEPS` drives the viewer without
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
+pub(crate) mod agent;
 mod controls;
 mod editor;
+mod find;
 mod reader;
 pub(crate) use reader::Readers;
 mod tab;
@@ -118,6 +120,10 @@ struct Document {
     grant: Grant,
     id: u64,
     name: String,
+    /// The file the search worker reads (M16).
+    path: PathBuf,
+    /// The document's search, started by its first query.
+    search: Option<(crate::search::Search, Task<()>)>,
     revision: Arc<str>,
     pages: Vec<PageBox>,
     session: reader::Client,
@@ -379,6 +385,8 @@ pub struct Viewer {
     stepping: bool,
     /// Toolbar controls in window logical pixels, for the lanes' pointer.
     buttons: Vec<(&'static str, Bounds<Pixels>)>,
+    /// Sidebar search controls in window logical pixels, for the lanes (M16).
+    sidebar_bounds: std::collections::BTreeMap<&'static str, Bounds<Pixels>>,
     /// The last frame gave bytes back: refused tiles may fit now.
     released: bool,
     /// Read-ahead tiles of the last plan, just past the viewport.
@@ -432,6 +440,7 @@ impl Viewer {
             script: options.script.iter().copied().collect(),
             stepping: false,
             buttons: Vec::new(),
+            sidebar_bounds: Default::default(),
             released: false,
             tab: tab::Tab::default(),
             ahead: Vec::new(),
@@ -587,6 +596,7 @@ impl Viewer {
             json!({"event": "opened", "document": id, "name": name, "pages": pages.len(),
             "pid": session.process_id(), "edits": self.options.edits.is_some()}),
         );
+        let search_path = path.clone();
         let edits = (matches!(source, Source::Pdf(_))
             && self.options.edits.is_none()
             && self.options.script.is_empty())
@@ -602,6 +612,8 @@ impl Viewer {
             grant,
             id,
             name,
+            path: search_path,
+            search: None,
             revision: revision.into(),
             pages,
             session,
@@ -1206,6 +1218,10 @@ impl Viewer {
             }
             return;
         }
+        // Keys on the sidebar's buttons and result list are theirs (M16).
+        if self.sidebar_focused(window, cx) {
+            return;
+        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
         if self.editor.composing()
@@ -1332,6 +1348,7 @@ impl Viewer {
                 matrix[5] += y;
                 Placement {
                     number: page.page,
+                    view: source.view_box,
                     matrix,
                     bounds: Bounds::new(
                         point(px(x as f32), px(y as f32)),
@@ -1342,6 +1359,12 @@ impl Viewer {
                     ),
                 }
             }));
+        }
+        // A search match on a page whose text just arrived comes into view:
+        // lay out and plan this frame again from there (once, as the reveal
+        // is then done).
+        if self.reveal_match() {
+            return self.prepare(bounds, scale_factor, read_notes, cx);
         }
         let settling = self
             .zoom_settles
@@ -1746,6 +1769,7 @@ impl Viewer {
             "hand": self.hand,
             "label": document.labels.label(self.page),
             "thumbnails": self.rail.logged(),
+            "searchMark": self.current_mark_json(),
             "scaleFactor": self.scale_factor,
             "clientSize": [f32::from(client.width), f32::from(client.height)],
             "viewport": [self.viewport.0, self.viewport.1],
@@ -1759,6 +1783,7 @@ impl Viewer {
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
             "buttons": self.buttons.iter()
+                .chain(self.sidebar_bounds.iter().map(|(name, bounds)| (*name, *bounds)).collect::<Vec<_>>().iter())
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, bounds)| {
                     let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
@@ -1918,15 +1943,17 @@ impl Render for Viewer {
         let accessible = Rc::new(Cell::new(
             None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits)>,
         ));
+        let links = Rc::new(Cell::new(Vec::new()));
         let area = div()
             .id("pages")
             .role(Role::Document)
             .aria_label(pages)
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
+                let links = links.clone();
                 move |builder| {
                     if let Some((id, scale, text, note)) = accessible.take() {
-                        text.accessible(id, scale, note, builder);
+                        links.set(text.accessible(id, scale, note, builder));
                     }
                 }
             })
@@ -1955,8 +1982,14 @@ impl Render for Viewer {
                     } else if viewer.hand {
                         viewer.input("pan-start", json!({}));
                         viewer.drag = Some(Drag::Pan(event.position));
+                    } else if let Some(target) = (event.click_count == 1)
+                        .then(|| viewer.document.as_ref()?.text.link_at(event.position))
+                        .flatten()
+                    {
+                        viewer.input("link", json!({"page": target}));
+                        viewer.follow_link(target, cx);
                     } else if let Some(document) = &mut viewer.document {
-                        document.text.begin(event.position);
+                        document.text.begin(event.position, event.click_count);
                     }
                     cx.notify();
                 }),
@@ -2076,7 +2109,8 @@ impl Render for Viewer {
                                     .border_color(hsla(0.58, 0.6, 0.45, 0.9)),
                             );
                         }
-                        if let Some(document) = &entity.read(cx).document {
+                        let viewer = entity.read(cx);
+                        if let Some(document) = &viewer.document {
                             let overlay = document
                                 .edits
                                 .as_ref()
@@ -2086,6 +2120,22 @@ impl Render for Viewer {
                                 overlay
                                     .as_ref()
                                     .map(|(number, quads)| (*number, quads.as_slice())),
+                                &viewer.search_marks(),
+                            );
+                        }
+                        // The link nodes of the accessible page open their
+                        // destination through the same jump as a click.
+                        for (node, target) in links.take() {
+                            let entity = entity.clone();
+                            window.on_a11y_action(
+                                node,
+                                accesskit::Action::Click,
+                                move |_, _, cx| {
+                                    entity.update(cx, |viewer, cx| {
+                                        viewer.input("link", json!({"page": target, "a11y": true}));
+                                        viewer.follow_link(target, cx);
+                                    });
+                                },
                             );
                         }
                         if entity.read(cx).pilot.is_some() {

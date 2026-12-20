@@ -160,6 +160,64 @@ pub(crate) fn decode(
     )
 }
 
+pub(crate) fn verify_encoded(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    expected_rows: &[u8],
+) -> Result<(), Jbig2Error> {
+    let (page_header, page_data, remaining) = read_segment(data)?;
+    if page_header.number != 0
+        || page_header.segment_type != PAGE_INFORMATION
+        || page_header.page != 1
+        || page_data.len() != PAGE_INFORMATION_LENGTH
+    {
+        return Err(Jbig2Error::InvalidSegment("expected page information"));
+    }
+    let page_width = read_u32(page_data, 0)?;
+    let page_height = read_u32(page_data, 4)?;
+    if (page_width, page_height) != (width, height)
+        || page_data[16] != 1
+        || page_data[17..19] != [0, 0]
+    {
+        return Err(Jbig2Error::VerificationFailed);
+    }
+    let (region_header, region_data, trailing) = read_segment(remaining)?;
+    if region_header.number != 1
+        || !matches!(
+            region_header.segment_type,
+            IMMEDIATE_GENERIC_REGION | IMMEDIATE_LOSSLESS_GENERIC_REGION
+        )
+        || region_header.page != 1
+        || !trailing.is_empty()
+        || region_data.len() < GENERIC_REGION_HEADER_LENGTH
+    {
+        return Err(Jbig2Error::VerificationFailed);
+    }
+    let region_width = read_u32(region_data, 0)?;
+    let region_height = read_u32(region_data, 4)?;
+    let x = read_u32(region_data, 8)?;
+    let y = read_u32(region_data, 12)?;
+    if (region_width, region_height) != (width, height)
+        || x != 0
+        || y != 0
+        || region_data[16] != 0
+        || region_data[17] != 0x08
+        || region_data[18..GENERIC_REGION_HEADER_LENGTH] != NOMINAL_AT
+    {
+        return Err(Jbig2Error::VerificationFailed);
+    }
+    generic::verify_decode(
+        region_width,
+        region_height,
+        stride,
+        &region_data[GENERIC_REGION_HEADER_LENGTH..],
+        true,
+        expected_rows,
+    )
+}
+
 fn validate_trailing_segments(
     mut trailing: &[u8],
     mut last_segment_number: u32,

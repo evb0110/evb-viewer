@@ -40,6 +40,12 @@ use std::{
     time::Duration,
 };
 
+/// M23: the active tab, then each tab with its pane, whether it is shown, and its view.
+pub type AgentTabs<'a> = (
+    Option<&'a String>,
+    Vec<(&'a String, &'a String, bool, &'a Entity<Viewer>)>,
+);
+
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
 const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
 const TAB_STRIP: f32 = 32.0;
@@ -375,6 +381,32 @@ impl WorkspaceWindow {
 
     fn active_viewer(&self) -> Option<&Entity<Viewer>> {
         self.viewer(self.model.active_tab()?)
+    }
+
+    /// M23, read-only: the active tab, then each tab in pane order with its
+    /// pane, whether it is that pane's shown tab, and its view.
+    pub fn agent_tabs(&self) -> AgentTabs<'_> {
+        let tabs = self
+            .model
+            .panes
+            .iter()
+            .flat_map(|pane| {
+                pane.tabs.iter().filter_map(move |tab| {
+                    let viewer = self.tabs.get(tab)?;
+                    Some((tab, &pane.id, pane.active.as_ref() == Some(tab), viewer))
+                })
+            })
+            .collect();
+        (self.model.active_tab(), tabs)
+    }
+
+    /// M23: brings a tab to the front as clicking it would.
+    pub fn activate_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.tabs.contains_key(tab) {
+            return false;
+        }
+        self.activate(tab, window, cx);
+        true
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut App) {
@@ -1497,7 +1529,20 @@ impl Render for WorkspaceWindow {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(self.node_element(&layout, window, cx)),
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .size_full()
+                            .child(self.node_element(&layout, window, cx)),
+                    )
+                    .children(crate::assistant::panel::mount(
+                        self.model.active_tab().cloned(),
+                        self.active_viewer().cloned(),
+                        window,
+                        cx,
+                    )),
             )
     }
 }

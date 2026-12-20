@@ -3,6 +3,11 @@
 //! demand-first thumbnails), so it shares the view's ledger share and its
 //! tiles retire with the rest. `rail_element` is the one mount point: the
 //! per-tab sidebar (M14) shows it as its page list while no query narrows it.
+//!
+//! The rail takes the keyboard (M16, AT03): Up and Down, Page Up and Page
+//! Down, Home and End go to another page as a click does, the rail follows
+//! the page, and the current thumbnail is the focused rail's active
+//! descendant with its page number and the page count.
 use super::{Placed, Viewer};
 use crate::{
     layout::pixel_grid,
@@ -10,8 +15,8 @@ use crate::{
     tiles::{self, TileKey},
 };
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, MouseButton, Pixels, Point, Role, ScrollEvent, canvas,
-    div, fill, point, prelude::*, px, rgb, size,
+    AnyElement, Bounds, ClickEvent, Context, KeyDownEvent, MouseButton, Pixels, Point, Role,
+    ScrollEvent, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 
 /// Margin around and between thumbnails, logical pixels.
@@ -164,9 +169,30 @@ impl Viewer {
         changed
     }
 
+    fn rail_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let count = self.pages().len();
+        if count == 0 || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let page = self.page;
+        let target = match event.keystroke.key.as_str() {
+            "down" | "right" => page + 1,
+            "up" | "left" => page.saturating_sub(1),
+            "pagedown" => page + 5,
+            "pageup" => page.saturating_sub(5),
+            "home" => 1,
+            "end" => count,
+            _ => return,
+        };
+        self.sidebar_jump(target.clamp(1, count), cx);
+        cx.stop_propagation();
+    }
+
     /// The thumbnails of the open document, as the sidebar's page list.
     pub(super) fn rail_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let document = self.document.as_ref()?;
+        let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
+        let count = self.pages().len();
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
@@ -191,13 +217,21 @@ impl Viewer {
                     .role(Role::ListItem)
                     .aria_label(name)
                     .aria_selected(page == self.page)
+                    // AccessKit counts positions from 0 and reads the
+                    // size from the list.
+                    .aria_position_in_set(page - 1)
+                    .when(page == self.page, |item| item.aria_active_descendant())
                     .absolute()
                     .left(at.x)
                     .top(at.y)
                     .w(item.bounds.size.width)
                     .h(item.bounds.size.height)
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    // The rail takes the keys after a click.
+                    .on_mouse_down(MouseButton::Left, {
+                        let focus = focus.clone();
+                        move |_, window, cx| window.focus(&focus, cx)
+                    })
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                         viewer.sidebar_jump(page, cx)
                     }))
@@ -208,6 +242,9 @@ impl Viewer {
                 .id("thumbnails")
                 .role(Role::List)
                 .aria_label(label)
+                .aria_size_of_set(count)
+                .track_focus(&focus)
+                .on_key_down(cx.listener(Self::rail_key))
                 .relative()
                 .flex_1()
                 .min_h_0()

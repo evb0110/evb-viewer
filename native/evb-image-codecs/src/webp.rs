@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 use image_webp::WebPDecoder;
 
-use crate::{assert_pixel_limit, composite_channel_over_white, DecodedRaster, Result};
+use crate::{assert_pixel_limit, composite_rgba_in_place_over_white, DecodedRaster, Result};
 
 const MAX_WEBP_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -69,27 +69,7 @@ pub fn decode_webp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         // Composite RGBA onto white in place (3*i <= 4*i) so peak decode memory
         // stays at 4 bytes/pixel instead of holding RGBA and RGB buffers at once.
         let pixel_count = (width as usize) * (height as usize);
-        for i in 0..pixel_count {
-            let src = i * 4;
-            let dst = i * 3;
-            let r = raw[src];
-            let g = raw[src + 1];
-            let b = raw[src + 2];
-            let a = raw[src + 3];
-            if a == 255 {
-                raw[dst] = r;
-                raw[dst + 1] = g;
-                raw[dst + 2] = b;
-            } else if a == 0 {
-                raw[dst] = 255;
-                raw[dst + 1] = 255;
-                raw[dst + 2] = 255;
-            } else {
-                raw[dst] = composite_channel_over_white(r, a);
-                raw[dst + 1] = composite_channel_over_white(g, a);
-                raw[dst + 2] = composite_channel_over_white(b, a);
-            }
-        }
+        composite_rgba_in_place_over_white(&mut raw, pixel_count);
         raw.truncate(pixel_count * 3);
         raw.shrink_to_fit();
         raw
