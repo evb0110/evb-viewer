@@ -24,6 +24,7 @@
 //! inherited pipes, and `--teardown-check LOG [CYCLES]` opens and closes a
 //! second window beside an idle first one.
 mod application;
+mod assistant;
 mod djvu;
 mod djvu_check;
 mod engine;
@@ -77,6 +78,15 @@ fn main() {
             _ => println!("{}", version::build_info(env!("CARGO_BIN_NAME"))),
         }
         return;
+    }
+    // M23: the stdio launcher Electron wrote into MCP client configurations.
+    let legacy: Vec<_> = first
+        .iter()
+        .cloned()
+        .chain(std::env::args_os().skip(2))
+        .collect();
+    if assistant::proxy::recognized(&legacy, std::env::var_os("ELECTRON_RUN_AS_NODE").as_deref()) {
+        std::process::exit(assistant::proxy::main());
     }
     if first.as_deref() == Some("--probe".as_ref()) {
         let log = args.next().map(PathBuf::from);

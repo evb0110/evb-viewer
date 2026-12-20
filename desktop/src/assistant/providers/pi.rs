@@ -1,0 +1,350 @@
+//! Pi through its installed RPC mode, as `piInstanceRuntime.ts` runs it:
+//! offline, no session file, no built-in tools, skills, templates, themes or
+//! context files, and only EVB's extension, which connects to the embedded
+//! server and registers exactly the seven assistant tools. The extension
+//! confirms that tool surface by echoing a per-process nonce through
+//! `setStatus`; a process that has not confirmed it by `get_state` is
+//! refused. Pi keeps no session, so a new chat is a new process.
+//!
+//! The extension is the same script the Electron app ships. Pi, a Node
+//! program, loads it itself; this app only writes it, byte for byte, into
+//! the profile and passes its path.
+use super::{Event, Events, Session, Start};
+use crate::assistant::process::{Line, Provider, Spec};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+const VERIFY_KEY: &str = "evb-mcp-isolation";
+const CONTROL: Duration = Duration::from_secs(20);
+
+/// The reserved flags of `PI_RESERVED_FLAGS`: an instance cannot pass them.
+const RESERVED: &[&str] = &[
+    "--continue",
+    "-c",
+    "--export",
+    "--fork",
+    "--help",
+    "-h",
+    "--list-models",
+    "--mode",
+    "--no-session",
+    "--print",
+    "-p",
+    "--resume",
+    "-r",
+    "--session",
+    "--session-id",
+    "--session-dir",
+    "--agent-dir",
+    "--version",
+    "-v",
+    "--tools",
+    "-t",
+    "--no-tools",
+    "-nt",
+    "--no-builtin-tools",
+    "-nbt",
+    "--exclude-tools",
+    "-xt",
+    "--extension",
+    "-e",
+    "--no-extensions",
+    "-ne",
+    "--mcp",
+    "--no-mcp",
+    "--tui-mode",
+    "--",
+    "--skill",
+    "--no-skills",
+    "-ns",
+    "--prompt-template",
+    "--no-prompt-templates",
+    "-np",
+    "--theme",
+    "--use-theme",
+    "--no-themes",
+    "--no-context-files",
+    "-nc",
+    "--approve",
+    "-a",
+    "--no-approve",
+    "-na",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--model",
+    "--provider",
+    "--thinking",
+    "--offline",
+];
+
+pub fn refuse_reserved(args: &[String]) -> Result<(), String> {
+    for arg in args {
+        let flag = arg.split('=').next().unwrap_or_default();
+        if RESERVED.contains(&flag) {
+            return Err(format!("Unsupported Pi launch argument {flag}."));
+        }
+    }
+    Ok(())
+}
+
+/// Writes the extension into the profile unless the same bytes are there.
+pub fn extension(profile: &Path) -> std::io::Result<PathBuf> {
+    let source = crate::assistant::mcp::contract().pi_extension.as_bytes();
+    let dir = profile.join("assistant").join("pi");
+    crate::store::fsio::ensure_dir(&dir)?;
+    let path = dir.join("evb-pi-mcp-extension.mjs");
+    let current = std::fs::read(&path).ok();
+    if current.as_deref().map(Sha256::digest) != Some(Sha256::digest(source)) {
+        crate::store::fsio::write_atomic(&path, source)?;
+    }
+    Ok(path)
+}
+
+#[derive(Default)]
+struct State {
+    pending: HashMap<String, mpsc::Sender<Result<Value, String>>>,
+    verified: bool,
+    busy: bool,
+    interrupted: bool,
+    next: u64,
+}
+
+pub struct Pi {
+    provider: Arc<Mutex<Provider>>,
+    state: Arc<Mutex<State>>,
+}
+
+pub fn start(start: Start, events: Events) -> Result<Pi, String> {
+    refuse_reserved(&start.launch.launch_args)?;
+    let profile = start
+        .profile
+        .ok_or("Pi needs a profile for its EVB extension.")?;
+    let extension = extension(profile)
+        .map_err(|e| format!("The EVB Pi extension could not be written: {e}"))?;
+    let tools = crate::assistant::mcp::contract().assistant_tools.join(",");
+    let nonce = crate::assistant::token::generate().map_err(|e| e.to_string())?;
+    let mut args: Vec<std::ffi::OsString> = [
+        "--mode",
+        "rpc",
+        "--offline",
+        "--no-session",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-builtin-tools",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-approve",
+        "--system-prompt",
+    ]
+    .map(Into::into)
+    .into();
+    args.push(super::role_prompt().into());
+    args.push("-e".into());
+    args.push(extension.into());
+    args.push("--tools".into());
+    args.push(tools.clone().into());
+    args.extend(start.launch.launch_args.iter().map(Into::into));
+    let mut env = start.launch.env.clone();
+    env.push(("EVB_MCP_URL".into(), start.mcp_url.clone().into()));
+    env.push(("EVB_MCP_TOKEN".into(), start.mcp_token.clone().into()));
+    env.push(("EVB_MCP_ALLOWED_TOOLS".into(), tools.into()));
+    env.push(("EVB_PI_VERIFY_NONCE".into(), nonce.clone().into()));
+    let (lines, received) = mpsc::channel();
+    let provider = Provider::spawn(
+        Spec {
+            program: &start.launch.program,
+            args,
+            env,
+            cwd: start.cwd,
+        },
+        lines,
+    )
+    .map_err(|e| format!("Pi could not start: {e}"))?;
+    let provider = Arc::new(Mutex::new(provider));
+    let state: Arc<Mutex<State>> = Arc::default();
+    let pump_state = state.clone();
+    let weak = Arc::downgrade(&provider);
+    thread::Builder::new()
+        .name("evb-pi-events".into())
+        .spawn(move || pump(received, weak, pump_state, nonce, events))
+        .map_err(|e| e.to_string())?;
+    let mut pi = Pi { provider, state };
+    match pi.request(json!({"type": "get_state"})) {
+        Ok(_) if pi.state.lock().unwrap().verified => Ok(pi),
+        Ok(_) => {
+            pi.stop();
+            Err("Pi failed to confirm EVB document-only tool isolation.".into())
+        }
+        Err(error) => {
+            pi.stop();
+            Err(error)
+        }
+    }
+}
+
+fn pump(
+    received: mpsc::Receiver<Line>,
+    provider: std::sync::Weak<Mutex<Provider>>,
+    state: Arc<Mutex<State>>,
+    nonce: String,
+    events: Events,
+) {
+    let reason = loop {
+        let line = match received.recv() {
+            Ok(Line::Text(line)) => line,
+            Ok(Line::Oversized) => continue,
+            Ok(Line::Closed) | Err(_) => {
+                let detail = provider
+                    .upgrade()
+                    .map(|p| p.lock().unwrap().diagnostic())
+                    .unwrap_or_default();
+                break if detail.is_empty() {
+                    "Pi exited.".to_owned()
+                } else {
+                    format!("Pi exited: {detail}")
+                };
+            }
+        };
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let event = match message["type"].as_str().unwrap_or_default() {
+            "response" => {
+                if let Some(id) = message["id"].as_str()
+                    && let Some(waiter) = state.lock().unwrap().pending.remove(id)
+                {
+                    let _ = waiter.send(if message["success"] == false {
+                        Err(crate::assistant::sanitize(
+                            message["error"]
+                                .as_str()
+                                .unwrap_or("Pi RPC request failed."),
+                        ))
+                    } else {
+                        Ok(message["data"].clone())
+                    });
+                }
+                continue;
+            }
+            "extension_ui_request" => {
+                if message["method"] == "setStatus"
+                    && message["statusKey"] == VERIFY_KEY
+                    && message["statusText"] == nonce.as_str()
+                {
+                    state.lock().unwrap().verified = true;
+                }
+                continue;
+            }
+            _ if !state.lock().unwrap().verified => continue,
+            "message_update" => {
+                let delta = &message["assistantMessageEvent"];
+                match delta["type"].as_str() {
+                    Some("text_delta") => {
+                        Event::Delta(delta["delta"].as_str().unwrap_or_default().to_owned())
+                    }
+                    Some("text_end") if delta["content"].is_string() => {
+                        Event::Message(delta["content"].as_str().unwrap_or_default().to_owned())
+                    }
+                    _ => continue,
+                }
+            }
+            "tool_execution_start" => {
+                Event::Tool(message["toolName"].as_str().unwrap_or("tool").to_owned())
+            }
+            "agent_settled" => {
+                let mut s = state.lock().unwrap();
+                s.busy = false;
+                let interrupted = std::mem::take(&mut s.interrupted) || message["aborted"] == true;
+                drop(s);
+                if interrupted {
+                    Event::Interrupted
+                } else {
+                    Event::Done
+                }
+            }
+            "auto_retry_end" if message["success"] == false => {
+                Event::Failed(crate::assistant::sanitize(
+                    message["finalError"]
+                        .as_str()
+                        .unwrap_or("Pi reported a model error."),
+                ))
+            }
+            _ => continue,
+        };
+        if events.send(event).is_err() {
+            return;
+        }
+    };
+    for (_, waiter) in state.lock().unwrap().pending.drain() {
+        let _ = waiter.send(Err(reason.clone()));
+    }
+    let _ = events.send(Event::Exited(reason));
+}
+
+impl Pi {
+    fn request(&mut self, mut command: Value) -> Result<Value, String> {
+        let (send, receive) = mpsc::channel();
+        let id = {
+            let mut state = self.state.lock().unwrap();
+            state.next += 1;
+            let id = format!("evb-{}", state.next);
+            state.pending.insert(id.clone(), send);
+            id
+        };
+        command["id"] = id.clone().into();
+        self.provider
+            .lock()
+            .unwrap()
+            .write_line(&command.to_string())
+            .map_err(|e| format!("Pi stopped reading: {e}"))?;
+        receive.recv_timeout(CONTROL).map_err(|_| {
+            self.state.lock().unwrap().pending.remove(&id);
+            "Pi did not answer in time.".to_owned()
+        })?
+    }
+}
+
+impl Session for Pi {
+    fn send(&mut self, text: &str, _model: Option<&str>) -> Result<(), String> {
+        self.state.lock().unwrap().busy = true;
+        self.request(json!({"type": "prompt", "message": text}))
+            .map(drop)
+    }
+
+    fn interrupt(&mut self) -> Result<(), String> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if !state.busy {
+                return Ok(());
+            }
+            state.interrupted = true;
+        }
+        self.request(json!({"type": "abort"})).map(drop)
+    }
+
+    fn stop(&mut self) {
+        self.provider
+            .lock()
+            .unwrap()
+            .stop(Duration::from_millis(500));
+    }
+
+    #[cfg(all(test, unix))]
+    fn process_id(&self) -> Option<u32> {
+        Some(self.provider.lock().unwrap().id())
+    }
+}
+
+impl Drop for Pi {
+    fn drop(&mut self) {
+        self.provider.lock().unwrap().stop(Duration::ZERO);
+    }
+}
