@@ -80,6 +80,7 @@ async function buildLeg(build: INativeBuild, out: string, stage: string, signing
 async function rehearse(directory: string, commit: string, signing: NodeJS.ProcessEnv, builder: NodeJS.ProcessEnv) {
     const { hostRelease, verifyHostRelease } = await import('./nativeMatrix');
     const { startPrivateUpdateFeed } = await import('./privateUpdateFeed');
+    const { fetchAccountModels } = await import('./installedAccount');
     const { packagePredecessor } = await import('./installedPredecessor');
     const { exerciseInstalledUpdates } = await import('./installedUpgrade');
     // All legs use the same day, even across midnight.
@@ -89,6 +90,7 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
         const out = join(directory, version);
         return { version, tag: 'v' + version, out, stage: out + '-delivery' };
     });
+    const models = await fetchAccountModels();
     const feed = await startPrivateUpdateFeed({
         workDir: join(directory, 'feed'),
         releases: [],
@@ -108,7 +110,7 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
             ...signing,
             ...builder,
         });
-        await exerciseInstalledUpdates(target, directory, feed, builds, predecessor);
+        await exerciseInstalledUpdates(target, directory, feed, builds, predecessor, models);
     } finally {
         await feed.close();
     }
