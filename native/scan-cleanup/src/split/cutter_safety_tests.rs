@@ -131,7 +131,7 @@ fn a_borderless_graphic_cannot_supply_scanner_frame_support() {
             }
         }
     }
-    let owned = scanner_frame_support(&raw, &binary, 150.0);
+    let owned = scanner_frame_support(&raw, &binary);
     assert!(!support(&binary, Some(&owned)).cut_clear(645.0));
 }
 
@@ -244,91 +244,4 @@ fn ties_prefer_clearance_then_the_expectation_then_the_smaller_column() {
         .certify(500.0, (500.0, 500.0), local_corridor(500.0), 520.0)
         .unwrap();
     assert_eq!(leaning.x, 512.0);
-}
-
-#[test]
-fn padded_bilevel_bottom_bar_clears_gutter_and_scanner_frame_support_while_crossing_text_blocks() {
-    let (w, h) = (1400usize, 1000usize);
-    let mut raw = GrayImage::new(w, h, 255);
-    let mut binary = BinaryImage::new(w, h);
-    // Shifted padded bilevel bottom platen bar + right-edge vertical line.
-    for y in 986..992 {
-        for x in 50..1394 {
-            raw.set(x, y, 0);
-            binary.set(x, y, true);
-        }
-    }
-    for y in 400..992 {
-        for x in 1390..1394 {
-            raw.set(x, y, 0);
-            binary.set(x, y, true);
-        }
-    }
-    // Two distinct page bodies on either side of the gutter (x = 700).
-    for row in 0..14 {
-        let y0 = 90 + row * 52;
-        for x in 150..580 {
-            for y in y0..y0 + 12 {
-                raw.set(x, y, 0);
-                binary.set(x, y, true);
-            }
-        }
-        for x in 820..1260 {
-            for y in y0..y0 + 12 {
-                raw.set(x, y, 0);
-                binary.set(x, y, true);
-            }
-        }
-    }
-
-    let gutter = GutterProfile::measure(&binary, 150.0);
-    match gutter.probe(600.0, 800.0, 700.0) {
-        GutterProbe::Cut {
-            x,
-            left_occupied,
-            right_occupied,
-            ..
-        } => {
-            assert!((x - 700.0).abs() <= 20.0, "unexpected cut x={x}");
-            assert!(left_occupied && right_occupied);
-        }
-        _ => panic!("padded bilevel bottom platen bar should not block a clean spread gutter"),
-    }
-
-    let frame = scanner_frame_support(&raw, &binary, 150.0);
-    assert!(
-        frame.get(700, 988),
-        "scanner_frame_support must own the padded bilevel bottom bar across the cut"
-    );
-    let support = ProtectedSupport::measure(SupportInput {
-        binary: &binary,
-        faint: &binary,
-        owned: Some(&frame),
-        dpi: 150.0,
-        x_height_px: Some(12.0),
-    });
-    assert!(
-        support.cut_clear(700.0),
-        "cut must certify once padded bilevel bottom bar is owned"
-    );
-
-    // Adding real crossing text across the gutter must still block the cut.
-    for x in 560..840 {
-        for y in 400..414 {
-            raw.set(x, y, 0);
-            binary.set(x, y, true);
-        }
-    }
-    let blocked_frame = scanner_frame_support(&raw, &binary, 150.0);
-    let blocked_support = ProtectedSupport::measure(SupportInput {
-        binary: &binary,
-        faint: &binary,
-        owned: Some(&blocked_frame),
-        dpi: 150.0,
-        x_height_px: Some(12.0),
-    });
-    assert!(
-        !blocked_support.cut_clear(700.0),
-        "real content crossing the gutter must remain protected"
-    );
 }

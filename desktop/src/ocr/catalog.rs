@@ -49,57 +49,90 @@ pub enum Read {
 
 /// Reads page `number` of `path`. Runs the engine: call it off the interface thread.
 pub fn read_page(path: &Path, number: u32) -> Result<Read, Error> {
+    Ok(read_pages(path, &[number])?
+        .into_iter()
+        .next()
+        .map_or(Read::Empty, |(_, read)| read))
+}
+
+/// Reads `numbers` of `path` with two engine runs: the OCR layers of all, then the text of the rest.
+/// Pages past the document's end are left out.
+pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Error> {
     let scratch = Scratch::create()?;
     let inspected = engine::run(
         &[path],
         &scratch,
         json!({"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
-            "afterPage": 0, "pages": [number], "payload": "with-evb-ocr-text"}}),
+            "afterPage": 0, "pages": numbers, "payload": "with-evb-ocr-text"}}),
     )?;
-    let pages: Vec<Visibility> = serde_json::from_value(inspected.report["data"]["pages"].clone())
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Numbered {
+        page_number: u32,
+        #[serde(flatten)]
+        visibility: Visibility,
+    }
+    let pages: Vec<Numbered> = serde_json::from_value(inspected.report["data"]["pages"].clone())
         .map_err(|error| Error::new("protocol", error))?;
-    if let Some(page) = pages.into_iter().next()
-        && page.evb_ocr_layer
-        && !page.painted_text
-        && !page.hidden_text
-        && page.uncertain.is_none()
-        && page.unsupported.is_none()
-        && let Some(lines) = page.evb_ocr_lines
+    let mut read: std::collections::BTreeMap<u32, Read> = std::collections::BTreeMap::new();
+    for Numbered {
+        page_number: number,
+        visibility: page,
+    } in pages
     {
-        let text = search::text::ocr_lines_text(lines.iter().map(|line| line.text.as_str()));
-        if text.trim().is_empty() {
-            return Ok(Read::Empty);
-        }
-        return Ok(Read::Page(Page {
-            number,
-            digest: digest(number, &text),
-            layout: Some(layout::read(&lines)),
-            text,
-        }));
-    }
-    let result = engine::run(
-        &[path],
-        &scratch,
-        json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search", "pages": [number]}}),
-    )?;
-    let output = result
-        .output
-        .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
-    for line in BufReader::new(File::open(output)?).split(b'\n') {
-        let (page, text) = search::pdf_line(&line?)?;
-        if page != number {
-            continue;
-        }
-        return Ok(match text {
-            PageText::Text { text, .. } if !text.trim().is_empty() => Read::Page(Page {
+        if page.evb_ocr_layer
+            && !page.painted_text
+            && !page.hidden_text
+            && page.uncertain.is_none()
+            && page.unsupported.is_none()
+            && let Some(lines) = page.evb_ocr_lines
+        {
+            let text = search::text::ocr_lines_text(lines.iter().map(|line| line.text.as_str()));
+            read.insert(
                 number,
-                digest: digest(number, &text),
-                layout: None,
-                text,
-            }),
-            PageText::Text { .. } => Read::Empty,
-            PageText::Unavailable | PageText::OverBudget => Read::Unavailable,
-        });
+                if text.trim().is_empty() {
+                    Read::Empty
+                } else {
+                    Read::Page(Page {
+                        number,
+                        digest: digest(number, &text),
+                        layout: Some(layout::read(&lines)),
+                        text,
+                    })
+                },
+            );
+        }
     }
-    Ok(Read::Empty)
+    let rest: Vec<u32> = numbers
+        .iter()
+        .copied()
+        .filter(|n| !read.contains_key(n))
+        .collect();
+    if !rest.is_empty() {
+        let result = engine::run(
+            &[path],
+            &scratch,
+            json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search", "pages": rest}}),
+        )?;
+        let output = result
+            .output
+            .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
+        for line in BufReader::new(File::open(output)?).split(b'\n') {
+            let (number, text) = search::pdf_line(&line?)?;
+            read.insert(
+                number,
+                match text {
+                    PageText::Text { text, .. } if !text.trim().is_empty() => Read::Page(Page {
+                        number,
+                        digest: digest(number, &text),
+                        layout: None,
+                        text,
+                    }),
+                    PageText::Text { .. } => Read::Empty,
+                    PageText::Unavailable | PageText::OverBudget => Read::Unavailable,
+                },
+            );
+        }
+    }
+    Ok(read.into_iter().collect())
 }

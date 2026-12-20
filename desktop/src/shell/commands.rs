@@ -79,6 +79,8 @@ pub struct Focus {
     pub saving: bool,
     /// The text review is open (A25).
     pub review: bool,
+    /// A DOCX export of the document runs (A05).
+    pub exporting: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -223,6 +225,7 @@ impl Action {
             // A12 (M20): the result joins the document's history, so it needs an editable PDF.
             Reader(Ocr) => (focus.pdf, editing),
             Reader(ToggleTextReview) => (focus.pdf, !focus.composing || focus.review),
+            Reader(ExportDocx) => (focus.pdf, !focus.composing && !focus.exporting),
             NewTab | Quit => (true, true),
             NextTab | PreviousTab => (true, focus.tabs > 1),
             NewPaneRight | NewPaneDown => (true, focus.can_split),
@@ -291,6 +294,7 @@ impl Action {
             (true, true, "s") => Reader(SaveAs),
             (true, true, "h") => Highlight,
             (true, true, "n") => Reader(QuickNote),
+            (true, true, "e") => Reader(ExportDocx),
             (true, false, "c") => Copy,
             (true, false, "a") => SelectAll,
             (true, false, "f") => Find,

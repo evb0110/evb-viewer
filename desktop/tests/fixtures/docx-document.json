@@ -1,0 +1,385 @@
+[
+ {
+  "name": "plain text pages with page breaks",
+  "pages": [
+   {
+    "text": "First line\nSecond line"
+   },
+   {
+    "text": "Next page"
+   }
+  ],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t xml:space=\"preserve\">First line</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">Second line</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">Next page</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ },
+ {
+  "name": "mixed right-to-left runs and brackets",
+  "pages": [
+   {
+    "text": "שלום (ABC-123) עולם"
+   },
+   {
+    "text": "English with עברית inside 42"
+   },
+   {
+    "text": "ܫܠܡܐ ܥܠܝܟܘܢ 12 (Ms) ܐܚܝ"
+   },
+   {
+    "text": "a < b & \"c\" \u0007 d"
+   }
+  ],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">שלום (</w:t></w:r><w:r><w:t xml:space=\"preserve\">ABC-123</w:t></w:r><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">) עולם</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">English with </w:t></w:r><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">עברית</w:t></w:r><w:r><w:t xml:space=\"preserve\"> inside 42</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">ܫܠܡܐ ܥܠܝܟܘܢ 12 (</w:t></w:r><w:r><w:t xml:space=\"preserve\">Ms</w:t></w:r><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">) ܐܚܝ</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">a &lt; b &amp; &quot;c&quot;  d</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ },
+ {
+  "name": "two columns and a right-to-left region",
+  "pages": [
+   {
+    "text": "Left column paragraph one.\nRight column paragraph one.\nעמודה ימנית.\nעמודה שמאלית.",
+    "pageNumber": 1,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "Left column paragraph one."
+        ],
+        [
+         "Right column paragraph one."
+        ]
+       ],
+       "direction": "ltr"
+      },
+      {
+       "columns": [
+        [
+         "עמודה ימנית."
+        ],
+        [
+         "עמודה שמאלית."
+        ]
+       ],
+       "direction": "rtl"
+      }
+     ]
+    },
+    "directions": []
+   }
+  ],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders><w:top w:val=\"nil\"/><w:left w:val=\"nil\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/><w:insideH w:val=\"nil\"/><w:insideV w:val=\"nil\"/></w:tblBorders><w:tblCellMar><w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"360\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"4680\"/><w:gridCol w:w=\"4680\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"2500\" w:type=\"pct\"/></w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">Left column paragraph one.</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w=\"2500\" w:type=\"pct\"/></w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">Right column paragraph one.</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders><w:top w:val=\"nil\"/><w:left w:val=\"nil\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/><w:insideH w:val=\"nil\"/><w:insideV w:val=\"nil\"/></w:tblBorders><w:tblCellMar><w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"360\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"4680\"/><w:gridCol w:w=\"4680\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"2500\" w:type=\"pct\"/></w:tcPr><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">עמודה ימנית.</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w=\"2500\" w:type=\"pct\"/></w:tcPr><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">עמודה שמאלית.</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ },
+ {
+  "name": "headings notes captions and a structured table",
+  "pages": [
+   {
+    "text": "Chapter\nAlpha\tBravo\nA note at the foot.\nFigure 1.\nSection",
+    "pageNumber": 1,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "Chapter"
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "heading",
+       "headingLevel": 1
+      },
+      {
+       "columns": [
+        [
+         "Alpha\tBravo"
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "table",
+       "table": {
+        "rows": 2,
+        "cols": 2,
+        "cells": [
+         {
+          "row": 0,
+          "col": 0,
+          "paragraphs": [
+           "Alpha"
+          ],
+          "direction": "ltr"
+         },
+         {
+          "row": 0,
+          "col": 1,
+          "paragraphs": [
+           "Bravo"
+          ],
+          "direction": "ltr"
+         },
+         {
+          "row": 1,
+          "col": 0,
+          "colSpan": 2,
+          "paragraphs": [
+           "Spanning"
+          ],
+          "direction": "ltr"
+         }
+        ]
+       }
+      },
+      {
+       "columns": [
+        [
+         "A note at the foot."
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "note"
+      },
+      {
+       "columns": [
+        [
+         "Figure 1."
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "caption"
+      },
+      {
+       "columns": [
+        [
+         "Section"
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "heading",
+       "headingLevel": 3
+      }
+     ]
+    },
+    "directions": []
+   }
+  ],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t xml:space=\"preserve\">Chapter</w:t></w:r></w:p><w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/></w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"4680\"/><w:gridCol w:w=\"4680\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"2500\" w:type=\"pct\"/></w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">Alpha</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w=\"2500\" w:type=\"pct\"/></w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">Bravo</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:tcW w:w=\"5000\" w:type=\"pct\"/><w:gridSpan w:val=\"2\"/></w:tcPr><w:p><w:r><w:t xml:space=\"preserve\">Spanning</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:pPr><w:pStyle w:val=\"NoteText\"/></w:pPr><w:r><w:t xml:space=\"preserve\">A note at the foot.</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Caption\"/></w:pPr><w:r><w:t xml:space=\"preserve\">Figure 1.</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Heading3\"/></w:pPr><w:r><w:t xml:space=\"preserve\">Section</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ },
+ {
+  "name": "a paragraph broken across a page turn joins and running headers repeat once",
+  "pages": [
+   {
+    "text": "RUNNING TITLE 1\nThe first page ends in the middle of a long sentence that runs",
+    "pageNumber": 1,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "RUNNING TITLE 1"
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "header"
+      },
+      {
+       "columns": [
+        [
+         "The first page ends in the middle of a long sentence that runs"
+        ]
+       ],
+       "direction": "ltr"
+      }
+     ]
+    },
+    "directions": []
+   },
+   {
+    "text": "RUNNING TITLE 2\non to the next page, where it ends.\nA new paragraph.\n12",
+    "pageNumber": 2,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "RUNNING TITLE 2"
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "header"
+      },
+      {
+       "columns": [
+        [
+         "on to the next page, where it ends.",
+         "A new paragraph."
+        ]
+       ],
+       "direction": "ltr"
+      },
+      {
+       "columns": [
+        [
+         "12"
+        ]
+       ],
+       "direction": "ltr",
+       "kind": "footer"
+      }
+     ]
+    },
+    "directions": []
+   },
+   {
+    "text": "After a gap the page starts afresh and keeps an open tail",
+    "pageNumber": 4,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "After a gap the page starts afresh and keeps an open tail"
+        ]
+       ],
+       "direction": "ltr"
+      }
+     ]
+    },
+    "directions": []
+   }
+  ],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:pPr><w:pStyle w:val=\"AsideText\"/></w:pPr><w:r><w:t xml:space=\"preserve\">RUNNING TITLE 1</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">The first page ends in the middle of a long sentence that runs on to the next page, where it ends.</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">A new paragraph.</w:t></w:r></w:p><w:p><w:r><w:br w:type=\"page\"/></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">After a gap the page starts afresh and keeps an open tail</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ },
+ {
+  "name": "a hyphenated word across pages",
+  "pages": [
+   {
+    "text": "A word split at the line end exam-",
+    "pageNumber": 1,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "A word split at the line end exam-"
+        ]
+       ],
+       "direction": "ltr"
+      }
+     ]
+    },
+    "directions": []
+   },
+   {
+    "text": "ple joins here.",
+    "pageNumber": 2,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "ple joins here."
+        ]
+       ],
+       "direction": "ltr"
+      }
+     ]
+    },
+    "directions": []
+   }
+  ],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t xml:space=\"preserve\">A word split at the line end example joins here.</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ },
+ {
+  "name": "reviewer directions override the automatic one",
+  "pages": [
+   {
+    "text": "Plain English\nAnother",
+    "pageNumber": 1,
+    "layout": {
+     "regions": [
+      {
+       "columns": [
+        [
+         "Plain English",
+         "Another"
+        ]
+       ],
+       "direction": "ltr"
+      }
+     ]
+    },
+    "directions": [
+     [
+      0,
+      0,
+      0,
+      true
+     ],
+     [
+      0,
+      0,
+      1,
+      false
+     ]
+    ]
+   }
+  ],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t xml:space=\"preserve\">Plain English</w:t></w:r></w:p><w:p><w:r><w:t xml:space=\"preserve\">Another</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ },
+ {
+  "name": "an empty document",
+  "pages": [],
+  "documentXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+  "entries": [
+   "[Content_Types].xml",
+   "_rels/.rels",
+   "word/document.xml",
+   "word/_rels/document.xml.rels",
+   "word/styles.xml"
+  ]
+ }
+]
