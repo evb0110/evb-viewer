@@ -1,7 +1,7 @@
 //! What EVB Assistant and external MCP clients may read and do in one tab
 //! view (M23). Kept apart from the viewport's own code: these only read its
 //! state or call its existing commands.
-use super::{Status, Viewer};
+use super::{PilotEdit, Status, Viewer};
 use gpui::{App, Context};
 use std::path::PathBuf;
 
@@ -43,7 +43,10 @@ impl Viewer {
             saving: shared.is_some_and(|s| s.saving),
             current_page: document.map(|_| self.page as u64),
             page_count: document.map(|_| self.pages().len() as u64),
-            page_labels: document.map(|d| d.labels.clone()),
+            page_labels: document.map(|d| {
+                let dirty = d.edits.as_ref().is_some_and(PilotEdit::labels_dirty);
+                d.labels.clone().with_dirty(dirty)
+            }),
             instance: shared.map(|s| s.key),
             revision: document.map(|d| format!("{}#{generation}", d.revision)),
             read: document

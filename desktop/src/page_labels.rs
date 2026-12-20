@@ -46,6 +46,8 @@ pub struct CatalogRange {
 pub struct PageLabels {
     // Snapshots cross the MCP bridge without copying every range on the UI thread.
     segments: std::sync::Arc<[Segment]>,
+    /// The labels differ from the saved file's (M18).
+    dirty: bool,
 }
 
 fn roman(mut number: u64, upper: bool) -> String {
@@ -362,7 +364,27 @@ impl PageLabels {
             } else {
                 segments.into()
             },
+            dirty: false,
         }
+    }
+
+    /// The labels of `ranges` (one-based start pages, as the document's history holds them).
+    pub fn from_ranges(ranges: &[crate::history::metadata::LabelRange], total: usize) -> Self {
+        let ranges: Vec<CatalogRange> = ranges
+            .iter()
+            .map(|range| CatalogRange {
+                page_index: u64::from(range.start_page.saturating_sub(1)),
+                style: range.style.clone(),
+                prefix: Some(range.prefix.clone()),
+                start: Some(range.start_number),
+            })
+            .collect();
+        Self::new(&ranges, total)
+    }
+
+    /// These labels, marked as differing from the saved file's or not.
+    pub fn with_dirty(self, dirty: bool) -> Self {
+        Self { dirty, ..self }
     }
 
     /// The labels differ from the ordinals.

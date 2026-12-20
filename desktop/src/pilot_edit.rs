@@ -38,6 +38,7 @@ pub(crate) mod geometry;
 pub(crate) mod kinds;
 mod ocr;
 pub use ocr::Adopted;
+mod metadata;
 mod pages;
 pub use pages::{Margins, PageOp, Paged, PagesDone, extract_name};
 #[cfg(test)]
@@ -156,6 +157,8 @@ pub struct PilotEdit {
     paging: bool,
     /// The page map of the change that made `bytes` current, when a page operation or its Undo made it.
     moved: Option<(u64, Arc<crate::history::pages::PageMap>)>,
+    /// The title a bookmark without one is written with, in the reader's language (M18).
+    untitled: Arc<str>,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -179,6 +182,8 @@ pub struct SaveTicket {
     pending: PendingSave,
     deletes: Vec<Removal>,
     written: Vec<Entity>,
+    /// The metadata parts the working bytes lack (M18).
+    metadata: serde_json::Map<String, Value>,
     pages: Arc<[PageBox]>,
 }
 
@@ -336,6 +341,7 @@ impl PilotEdit {
             bytes: 0,
             paging: false,
             moved: None,
+            untitled: Arc::from("Untitled Bookmark"),
         }
     }
 
@@ -389,6 +395,7 @@ impl PilotEdit {
             };
             edits.generation = recovered.generation;
             edits.history.recover(recovered.entities);
+            edits.history.recover_metadata(recovered.metadata);
             notes = recovered.notes;
         }
         *edits.document.directory.lock().unwrap() = Some(directory);
@@ -1095,6 +1102,10 @@ impl PilotEdit {
                 pdf_ref: entity.identity.pdf_ref,
             })
             .collect();
+        let metadata = self
+            .history
+            .metadata()
+            .pending(pages.len() as u32, &self.untitled);
         Ok(SaveTicket {
             source: self.source.clone(),
             revision: revision.to_owned(),
@@ -1103,6 +1114,7 @@ impl PilotEdit {
             pending,
             deletes,
             written,
+            metadata,
             pages,
         })
     }
@@ -1178,13 +1190,21 @@ impl SaveTicket {
             pending,
             deletes,
             written,
+            metadata,
             pages,
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
         let (outcome, result) =
             match ensure_directory(&mut slot, document.store.as_ref(), &source, &revision) {
-                Ok(document) => publish(document, save_as.as_deref(), &deletes, &written, &pages),
+                Ok(document) => publish(
+                    document,
+                    save_as.as_deref(),
+                    &deletes,
+                    &written,
+                    &metadata,
+                    &pages,
+                ),
                 Err(error) => (Outcome::Unwritten, Err(error)),
             };
         SaveDone {
@@ -1200,6 +1220,7 @@ fn publish(
     save_as: Option<&Path>,
     deletes: &[Removal],
     written: &[Entity],
+    metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
 ) -> (Outcome, Result<Saved, Error>) {
     let state = document.state();
@@ -1216,11 +1237,11 @@ fn publish(
         }
     };
     // After a refused publication the working revision already holds every edit: publish it as it is.
-    let output = if deletes.is_empty() && written.is_empty() {
+    let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         drop(lease);
         None
     } else {
-        match write(&input, deletes, written, pages, lease) {
+        match write(&input, deletes, written, metadata, pages, lease) {
             Ok(output) => Some(output),
             Err(error) => return (Outcome::Unwritten, Err(error)),
         }
@@ -1304,11 +1325,16 @@ fn write(
     input: &Path,
     deletes: &[Removal],
     written: &[Entity],
+    metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
     lease: Option<store::lease::ReadLease>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let targets = resolve_targets(input, deletes)?;
-    let payload = kinds::payload(written, &targets, pages)?;
+    let mut payload = kinds::payload(written, &targets, pages)?;
+    // Labels, bookmarks and the opening page go in the same request (M18).
+    if let Value::Object(payload) = &mut payload {
+        payload.extend(metadata.clone());
+    }
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "saveMutations", "payload": payload
     }});

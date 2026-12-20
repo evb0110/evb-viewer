@@ -57,6 +57,8 @@ pub(super) struct Rail {
     dropping: Option<u32>,
     /// The press that ended a drag also ends in a click: that click does nothing.
     dragged: bool,
+    /// Where the rail shows, window logical: the lanes clip a thumbnail to it.
+    shown: Option<Bounds<Pixels>>,
 }
 
 impl Rail {
@@ -68,6 +70,12 @@ impl Rail {
     /// Keys the rail painted this frame, for the frame's residency pass.
     pub(super) fn take_painted(&mut self) -> Vec<TileKey> {
         std::mem::take(&mut self.painted)
+    }
+
+    /// The rail's own window logical bounds, for the lanes.
+    pub(super) fn logged_bounds(&self) -> Option<[f32; 4]> {
+        let b = self.shown?;
+        Some([b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from))
     }
 
     /// Page and window logical bounds of each thumbnail, for the lanes.
@@ -105,6 +113,7 @@ impl Viewer {
     /// Lays out the rail in `bounds` and decides which thumbnails it wants.
     /// Returns whether the visible thumbnails changed since the last layout.
     fn prepare_rail(&mut self, bounds: Bounds<Pixels>, scale_factor: f32) -> bool {
+        self.rail.shown = Some(bounds);
         let sf = f64::from(scale_factor);
         let inner = f64::from(f32::from(bounds.size.width) - 2.0 * MARGIN).max(1.0);
         let tops: Vec<(f64, f64, f64)> = {

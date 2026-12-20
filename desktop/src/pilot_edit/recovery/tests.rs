@@ -354,6 +354,50 @@ fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
             "/pageOperations",
             json!([{"kind": "rotate", "pageIndex": 0}]),
         ),
+        // M18: the record's metadata, each part under its own key and in its schema.
+        (
+            "/metadata",
+            json!({"openingPage": {"revision": 4, "dirty": true, "items": null}}),
+        ),
+        (
+            "/metadata",
+            json!({"openingPage": {"revision": 4, "dirty": true}}),
+        ),
+        (
+            "/metadata",
+            json!({"bookmarks": {"revision": 4, "dirty": true, "ranges": []}}),
+        ),
+        (
+            "/metadata",
+            json!({"pageLabels": {"revision": 4, "dirty": true, "items": []}}),
+        ),
+        ("/metadata", bookmarks_with("pageYRatio", json!(2))),
+        (
+            "/metadata",
+            bookmarks_with("originalAction", json!({"dict": [["S", "GoTo"]]})),
+        ),
+        (
+            "/metadata",
+            bookmarks_with("originalAction", deep_action(70)),
+        ),
+        (
+            "/metadata",
+            bookmarks_with(
+                "originalDestination",
+                json!({"kind": "XYZ", "sourceTarget": 0, "coordinates": [1]}),
+            ),
+        ),
+        (
+            "/metadata",
+            bookmarks_with(
+                "originalDestination",
+                json!({"kind": "Fit", "sourceTarget": {"num": 0, "gen": 0}, "coordinates": []}),
+            ),
+        ),
+        (
+            "/metadata",
+            bookmarks_with("originalNamedDest", json!({"name": "x", "hex": [1]})),
+        ),
     ] {
         let mut record = electron_m17();
         record["annotationRecovery"]["workingCopyRef"] = Value::Null;
@@ -497,4 +541,144 @@ pub(crate) fn tiny_png() -> Vec<u8> {
         )
         .unwrap();
     bytes
+}
+
+/// M18: the record's `metadata`, in `workspaceMetadataRecoverySchema`'s shape, as the predecessor's
+/// `captureRecovery` writes it beside the annotation drafts.
+fn electron_metadata() -> Value {
+    json!({
+        "bookmarks": {"revision": 4, "dirty": true, "items": [
+            {"title": "Chapter", "pageIndex": 2, "namedDest": null, "bold": false, "italic": false,
+             "color": null, "items": []}]},
+        "pageLabels": {"revision": 4, "dirty": true, "ranges": [
+            {"startPage": 1, "style": "r", "prefix": "", "startNumber": 1},
+            {"startPage": 3, "style": "D", "prefix": "", "startNumber": 1}]},
+        "openingPage": {"revision": 4, "dirty": true, "page": 3},
+    })
+}
+
+#[test]
+fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
+    use crate::history::metadata::{LabelRange, Metadata, Opening};
+    let mut record = electron();
+    record["metadata"] = electron_metadata();
+    let recovered = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(
+        recovered.metadata.opening,
+        Some(Opening(Some(2))),
+        "page 3, zero-based 2"
+    );
+    assert_eq!(
+        recovered.metadata.bookmarks.as_ref().unwrap()[0]["title"],
+        "Chapter"
+    );
+    assert_eq!(
+        recovered.metadata.labels.as_ref().unwrap()[0],
+        LabelRange {
+            start_page: 1,
+            style: Some("r".into()),
+            prefix: String::new(),
+            start_number: 1
+        }
+    );
+    // A metadata-only record has no annotation entities and is still taken.
+    let mut only = electron();
+    only["metadata"] = electron_metadata();
+    only["annotationRecovery"]["payload"]["entities"] = json!([]);
+    only["annotationRecovery"]["payload"]["changedFields"] = json!({});
+    only["annotationRecovery"]["payload"]["drafts"] = json!([]);
+    assert!(decode(&only, &directory(), &manifest(), "tab", |_| Some(page(0))).is_ok());
+    // Recovered parts go over the read of the bytes, unsaved; the encoder keeps them.
+    let mut edits = PilotEdit::new("book.pdf".into(), None);
+    edits.history.recover_metadata(recovered.metadata.clone());
+    edits.import_metadata(Metadata {
+        labels: Some(crate::history::metadata::normalize(&[], 4)),
+        bookmarks: Some(Vec::new()),
+        opening: Some(Opening(None)),
+    });
+    assert!(edits.dirty() && edits.labels_dirty());
+    let output = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    assert_eq!(output["metadata"]["openingPage"]["page"], 3);
+    assert_eq!(output["metadata"]["bookmarks"]["items"][0]["pageIndex"], 2);
+    assert_eq!(
+        output["metadata"]["pageLabels"]["ranges"][1]["startPage"],
+        3
+    );
+    let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+}
+
+#[test]
+fn a_metadata_part_out_of_its_schema_refuses_the_whole_record() {
+    for (pointer, value) in [
+        ("/metadata/pageLabels/ranges/0/style", json!("X")),
+        ("/metadata/pageLabels/ranges/0/startPage", json!(0)),
+        ("/metadata/openingPage/dirty", json!(false)),
+        ("/metadata/openingPage/page", json!(0)),
+        ("/metadata/bookmarks/items/0/title", json!(7)),
+        ("/metadata/outline", json!([])),
+    ] {
+        let mut record = electron();
+        record["metadata"] = electron_metadata();
+        match record.pointer_mut(pointer) {
+            Some(slot) => *slot = value,
+            None => record["metadata"]["outline"] = value,
+        }
+        assert!(
+            decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).is_err(),
+            "{pointer}"
+        );
+    }
+}
+
+/// A metadata record whose one bookmark carries `key: value`.
+fn bookmarks_with(key: &str, value: Value) -> Value {
+    let mut entry = json!({"title": "Chapter", "pageIndex": 0, "namedDest": null, "bold": false,
+        "italic": false, "color": null, "items": []});
+    entry[key] = value;
+    json!({"bookmarks": {"revision": 4, "dirty": true, "items": [entry]}})
+}
+
+/// An action nested `depth` arrays deep, past the predecessor's ceiling of 64.
+fn deep_action(depth: usize) -> Value {
+    let mut value = json!(null);
+    for _ in 0..depth {
+        value = json!([value]);
+    }
+    json!({"dict": [["Next", value]]})
+}
+
+#[test]
+fn valid_source_fields_stay_and_unknown_keys_go() {
+    let mut record = electron();
+    let mut metadata = bookmarks_with(
+        "originalAction",
+        json!({"dict": [["S", {"name": "URI"}], ["URI", {"literal": [104, 105]}], ["N", 2],
+            ["R", {"real": 0.5}]]}),
+    );
+    let entry = &mut metadata["bookmarks"]["items"][0];
+    entry["originalDestination"] = json!({"kind": "XYZ", "sourceTarget": {"num": 12, "gen": 0}, "coordinates": [null, 700, 0]});
+    entry["originalNamedDest"] = json!({"hex": [65, 66]});
+    entry["pageYRatio"] = json!(0.25);
+    entry["pageIndex"] = json!(2.0);
+    entry["stray"] = json!("dropped");
+    metadata["openingPage"] = json!({"revision": 4, "dirty": true, "page": null});
+    record["metadata"] = metadata;
+    let recovered = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    let kept = &recovered.metadata.bookmarks.unwrap()[0];
+    assert_eq!(
+        kept["originalAction"]["dict"][1][1]["literal"],
+        json!([104, 105])
+    );
+    assert_eq!(kept["originalDestination"]["sourceTarget"]["num"], 12);
+    assert_eq!(kept["originalNamedDest"]["hex"], json!([65, 66]));
+    assert!(
+        kept.get("stray").is_none(),
+        "an unknown key is not imported"
+    );
+    assert_eq!(
+        recovered.metadata.opening,
+        Some(crate::history::metadata::Opening(None)),
+        "page: null is the default page"
+    );
 }
