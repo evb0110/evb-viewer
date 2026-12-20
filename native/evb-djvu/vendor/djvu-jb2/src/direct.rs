@@ -143,6 +143,28 @@ pub(super) const fn pack_ctx_state(state: u8) -> u32 {
 /// Initial packed entry for ZP context state 0.
 pub(super) const INIT_CTX_ENTRY: u32 = pack_ctx_state(0);
 
+/// Precomputed packed next-context table on LPS transitions (`(PROB[s'] << 8) | s'`).
+const LPS_PACKED: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = pack_ctx_state(djvu_zp::tables::LPS_NEXT[i]);
+        i += 1;
+    }
+    table
+};
+
+/// Precomputed packed next-context table on MPS transitions (`(PROB[s'] << 8) | s'`).
+const MPS_PACKED: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = pack_ctx_state(djvu_zp::tables::MPS_NEXT[i]);
+        i += 1;
+    }
+    table
+};
+
 /// Reusable 1-byte-per-pixel scratch rows for direct and refinement symbol
 /// decoding, grown on demand and never shrunk within a stream.
 ///
@@ -277,21 +299,18 @@ pub(super) fn zp_refill(zp: &mut ZpDecoder<'_>) {
 }
 
 /// Outlined cold path for ZP decoding when `z > fence` on a packed `(PROB<<8)|state`
-/// context slot. Keeping this out-of-line shrinks the hot pixel loops to ~10
-/// instructions and frees 5 registers (`c`, `bit_buf`, `bit_count`, `data`, `pos`)
-/// on the fast path.
+/// context slot. Returns `(bit as u64) | ((a_out as u64) << 16) | ((fence_out as u64) << 32)`
+/// in a single 64-bit register (`x0`/`rax`), avoiding stack `sret` spills.
 #[cold]
 #[inline(never)]
 pub(super) fn decode_slow_packed(
     zp: &mut ZpDecoder<'_>,
-    a: &mut u32,
-    fence: &mut u32,
+    a_val: u32,
     slot: &mut u32,
     z: u32,
-) -> bool {
-    use djvu_zp::tables::{LPS_NEXT, MPS_NEXT, THRESHOLD};
+) -> u64 {
+    use djvu_zp::tables::THRESHOLD;
 
-    let a_val = *a;
     let state = (*slot & 0xff) as usize;
     let mps_bit = state & 1;
     let boundary = 0x6000u32 + ((a_val + z) >> 2);
@@ -300,29 +319,29 @@ pub(super) fn decode_slow_packed(
         let complement = 0x10000u32 - z_clamped;
         let a_new = (a_val + complement) & 0xffff;
         let c_new = (zp.c + complement) & 0xffff;
-        *slot = pack_ctx_state(LPS_NEXT[state]);
+        *slot = LPS_PACKED[state];
         let shift = (a_new as u16).leading_ones();
         zp.bit_count -= shift as i32;
-        *a = (a_new << shift) & 0xffff;
+        let a_out = (a_new << shift) & 0xffff;
         let mask = (1u32 << (shift & 31)).wrapping_sub(1);
         zp.c = ((c_new << shift) | (zp.bit_buf >> (zp.bit_count as u32 & 31)) & mask) & 0xffff;
         if zp.bit_count < 16 {
             zp_refill(zp);
         }
-        *fence = zp.c.min(0x7fff);
-        (1 - mps_bit) != 0
+        let bit = (1 - mps_bit) as u64;
+        bit | ((a_out as u64) << 16) | ((zp.c.min(0x7fff) as u64) << 32)
     } else {
         if a_val >= THRESHOLD[state] as u32 {
-            *slot = pack_ctx_state(MPS_NEXT[state]);
+            *slot = MPS_PACKED[state];
         }
         zp.bit_count -= 1;
-        *a = (z_clamped << 1) & 0xffff;
+        let a_out = (z_clamped << 1) & 0xffff;
         zp.c = ((zp.c << 1) | (zp.bit_buf >> (zp.bit_count as u32 & 31)) & 1) & 0xffff;
         if zp.bit_count < 16 {
             zp_refill(zp);
         }
-        *fence = zp.c.min(0x7fff);
-        mps_bit != 0
+        let bit = mps_bit as u64;
+        bit | ((a_out as u64) << 16) | ((zp.c.min(0x7fff) as u64) << 32)
     }
 }
 
@@ -368,9 +387,16 @@ pub(super) fn decode_bitmap_direct(
     let mut fence: u32 = zp.fence;
 
     for row in (0..h).rev() {
-        let mut r2 = ((s_prev2[2] as u32) << 1) | (s_prev2[3] as u32);
-        let mut r1 = ((s_prev1[2] as u32) << 2) | ((s_prev1[3] as u32) << 1) | (s_prev1[4] as u32);
-        let mut r0: u32 = 0;
+        let mut r2 = ((s_prev2[2] as usize) << 1) | (s_prev2[3] as usize);
+        let mut r1 =
+            ((s_prev1[2] as usize) << 2) | ((s_prev1[3] as usize) << 1) | (s_prev1[4] as usize);
+        // Split the 2-bit current-row history into `r0_hi` (bit[x-2] << 1, known a
+        // full iteration early) and `prev_bit` (bit[x-1]). Because `base` below has
+        // zero dependency on `prev_bit`, loading both `ctx[base]` and `ctx[base | 1]`
+        // (adjacent u32s in the same cache line) hides the 4-cycle L1d load off the
+        // loop-carried critical path and replaces it with a 1-cycle select.
+        let mut r0_hi: usize = 0;
+        let mut prev_bit = false;
 
         let curr_s = &mut s_curr[2..2 + w];
         let rp2_s = &s_prev2[4..4 + w];
@@ -378,11 +404,8 @@ pub(super) fn decode_bitmap_direct(
 
         let mut x = 0usize;
         while x < w {
-            // Bit-exact multi-pixel run skip for all-white (idx == 0) neighborhoods:
-            // when MPS is white and the next 4 or 8 lookahead pixels in prev2/prev1
-            // are all 0 and `a + k * p0 <= fence`, every pixel in the run takes the
-            // fast path without mutating ctx[0] or renormalizing.
-            if (r2 | r1 | r0) == 0 {
+            let base = ((r2 << 7) | (r1 << 2) | r0_hi) & 1022;
+            if base == 0 && !prev_bit {
                 let e0 = ctx[0];
                 if (e0 & 1) == 0 {
                     let p0 = e0 >> 8;
@@ -412,8 +435,7 @@ pub(super) fn decode_bitmap_direct(
                         break;
                     }
                 }
-            } else if r2 == 0b111 && r1 == 0b11111 && r0 == 0b11 {
-                // Bit-exact 4-pixel run skip for solid-black (idx == 1023) interiors.
+            } else if base == 1022 && prev_bit {
                 let e1 = ctx[1023];
                 if (e1 & 1) != 0 {
                     let step4 = (e1 >> 8) << 2;
@@ -433,19 +455,24 @@ pub(super) fn decode_bitmap_direct(
                 }
             }
 
-            let idx = (((r2 << 7) | (r1 << 2) | r0) & 1023) as usize;
-            let entry = ctx[idx];
+            let pair = (ctx[base] as u64) | ((ctx[base | 1] as u64) << 32);
+            let entry = (pair >> ((prev_bit as u32) << 5)) as u32;
             let z = a + (entry >> 8);
             let bit = if z <= fence {
                 a = z;
                 (entry & 1) != 0
             } else {
-                decode_slow_packed(zp, &mut a, &mut fence, &mut ctx[idx], z)
+                let cidx = base | (prev_bit as usize);
+                let packed = decode_slow_packed(zp, a, &mut ctx[cidx], z);
+                a = ((packed >> 16) & 0xffff) as u32;
+                fence = (packed >> 32) as u32;
+                (packed & 1) != 0
             };
             curr_s[x] = bit as u8;
-            r2 = ((r2 << 1) & 0b111) | (rp2_s[x] as u32);
-            r1 = ((r1 << 1) & 0b11111) | (rp1_s[x] as u32);
-            r0 = ((r0 << 1) & 0b11) | (bit as u32);
+            r2 = ((r2 << 1) & 0b111) | (rp2_s[x] as usize);
+            r1 = ((r1 << 1) & 0b11111) | (rp1_s[x] as usize);
+            r0_hi = (prev_bit as usize) << 1;
+            prev_bit = bit;
             x += 1;
         }
 

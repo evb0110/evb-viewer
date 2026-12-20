@@ -66,6 +66,10 @@ pub(crate) const fn zigzag_col(i: usize) -> u8 {
 ///
 /// Enables row-major scatter (sequential writes to the plane) at the cost of
 /// gathering block coefficients in zigzag order (2 KB block fits in L1).
+#[cfg(any(
+    feature = "iw44-probe",
+    all(feature = "std", any(test, not(target_arch = "aarch64")))
+))]
 pub(super) static ZIGZAG_INV: [u16; 1024] = {
     let mut table = [0u16; 1024];
     let mut i = 0usize;
@@ -78,44 +82,14 @@ pub(super) static ZIGZAG_INV: [u16; 1024] = {
     table
 };
 
-/// Compact inverse zigzag for sub=2 (16×16 sub-block, 256 entries).
-/// `ZIGZAG_INV_SUB2[row * 16 + col]` = index `i` in 0..256 such that
-/// `zigzag_row(i) >> 1 == row && zigzag_col(i) >> 1 == col`.
-pub(super) static ZIGZAG_INV_SUB2: [u8; 256] = {
-    let mut table = [0u8; 256];
+/// Forward zigzag packed coordinates: `(row << 5) | col` for coefficient index
+/// `i` in `0..1024`. Shifting each 5-bit coordinate right by `log2(sub)` gives the
+/// compact sub-block position directly for `sub ∈ {1, 2, 4, 8}`.
+pub(super) static ZIGZAG_COORD: [u16; 1024] = {
+    let mut table = [0u16; 1024];
     let mut i = 0usize;
-    while i < 256 {
-        let r = (zigzag_row(i) >> 1) as usize;
-        let c = (zigzag_col(i) >> 1) as usize;
-        table[r * 16 + c] = i as u8;
-        i += 1;
-    }
-    table
-};
-
-/// Compact inverse zigzag for sub=4 (8×8 sub-block, 64 entries).
-/// `ZIGZAG_INV_SUB4[row * 8 + col]` = index `i` in 0..64.
-pub(super) static ZIGZAG_INV_SUB4: [u8; 64] = {
-    let mut table = [0u8; 64];
-    let mut i = 0usize;
-    while i < 64 {
-        let r = (zigzag_row(i) >> 2) as usize;
-        let c = (zigzag_col(i) >> 2) as usize;
-        table[r * 8 + c] = i as u8;
-        i += 1;
-    }
-    table
-};
-
-/// Compact inverse zigzag for sub=8 (4×4 sub-block, 16 entries).
-/// `ZIGZAG_INV_SUB8[row * 4 + col]` = index `i` in 0..16.
-pub(super) static ZIGZAG_INV_SUB8: [u8; 16] = {
-    let mut table = [0u8; 16];
-    let mut i = 0usize;
-    while i < 16 {
-        let r = (zigzag_row(i) >> 3) as usize;
-        let c = (zigzag_col(i) >> 3) as usize;
-        table[r * 4 + c] = i as u8;
+    while i < 1024 {
+        table[i] = ((zigzag_row(i) as u16) << 5) | (zigzag_col(i) as u16);
         i += 1;
     }
     table

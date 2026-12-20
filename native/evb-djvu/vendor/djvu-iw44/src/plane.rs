@@ -24,11 +24,13 @@ pub(super) struct PlaneDecoder {
     pub(super) quant_hi: [u32; 10],
     /// Current band index (0..10, wraps around).
     pub(super) curband: usize,
-    // ZP context bytes — persistent across slices and chunks.
-    pub(super) ctx_decode_bucket: [u8; 1],
-    pub(super) ctx_decode_coef: [u8; 80],
-    pub(super) ctx_activate_coef: [u8; 16],
-    pub(super) ctx_increase_coef: [u8; 1],
+    // Packed ZP contexts `(PROB[state] << 8) | state` — persistent across slices
+    // and chunks. Packing turns the hot-path `ctx[i] -> PROB[state]` dependent
+    // load chain into a single load.
+    pub(super) ctx_decode_bucket: [u32; 1],
+    pub(super) ctx_decode_coef: [u32; 80],
+    pub(super) ctx_activate_coef: [u32; 16],
+    pub(super) ctx_increase_coef: [u32; 1],
     // Per-block temporary decode state (re-used each block, not persisted).
     pub(super) coeffstate: [[u8; 16]; 16],
     pub(super) bucketstate: [u8; 16],
@@ -511,65 +513,60 @@ impl CoefBlock {
         let s = self.hi.get_mut(off..off + 16)?;
         Some(<&mut [i16; 16]>::try_from(s).expect("16-wide bucket slice"))
     }
-
-    /// Copy this block's coefficients `0..n` into `out`, zero-filling the rest.
-    ///
-    /// `reconstruct` scatters coefficients by zigzag index in a tight loop, so
-    /// it materialises the prefix it needs once per block rather than paying
-    /// [`coef`](Self::coef)'s bounds test per coefficient.
-    #[inline]
-    pub(super) fn materialize(&self, out: &mut [i16]) {
-        let n = out.len();
-        let lo = n.min(16);
-        out[..lo].copy_from_slice(&self.lo[..lo]);
-        if n > 16 {
-            let hi = self.hi.len().min(n - 16);
-            out[16..16 + hi].copy_from_slice(&self.hi[..hi]);
-            out[16 + hi..].fill(0);
-        }
-    }
 }
 
-/// Stack-local copy of [`ZpDecoder`] state kept in registers across an entire
-/// IW44 slice (all blocks and all 4 decode passes), written back once at slice end.
-struct ZpLocal<'a> {
-    a: u32,
+/// Pack a ZP context state and its probability into `(PROB[state] << 8) | state`.
+#[inline(always)]
+const fn pack_zp_ctx(state: u8) -> u32 {
+    ((djvu_zp::tables::PROB[state as usize] as u32) << 8) | (state as u32)
+}
+
+const INIT_ZP_CTX: u32 = pack_zp_ctx(0);
+
+const LPS_PACKED: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = pack_zp_ctx(djvu_zp::tables::LPS_NEXT[i]);
+        i += 1;
+    }
+    table
+};
+
+const MPS_PACKED: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = pack_zp_ctx(djvu_zp::tables::MPS_NEXT[i]);
+        i += 1;
+    }
+    table
+};
+
+/// Pack `(bit, a, fence)` into a single `u64` so out-of-line slow-path returns
+/// stay in register `x0`/`rax` with zero stack `sret` spills.
+#[inline(always)]
+fn pack_zp_ret(bit: bool, a: u32, fence: u32) -> u64 {
+    (bit as u64) | ((a as u64) << 16) | ((fence as u64) << 32)
+}
+
+/// Cold fields of [`ZpDecoder`] split out of [`ZpLocal`] so `a` and `fence`
+/// never have their address taken and stay in registers across out-of-line slow
+/// path calls.
+struct ZpSlow<'a> {
     c: u32,
-    fence: u32,
     bit_buf: u32,
     bit_count: i32,
     data: &'a [u8],
     pos: usize,
 }
 
-impl<'a> ZpLocal<'a> {
-    #[inline(always)]
-    fn from_decoder(zp: &ZpDecoder<'a>) -> Self {
-        Self {
-            a: zp.a,
-            c: zp.c,
-            fence: zp.fence,
-            bit_buf: zp.bit_buf,
-            bit_count: zp.bit_count,
-            data: zp.data,
-            pos: zp.pos,
-        }
-    }
-
-    #[inline(always)]
-    fn flush(self, zp: &mut ZpDecoder<'a>) {
-        zp.a = self.a;
-        zp.c = self.c;
-        zp.fence = self.fence;
-        zp.bit_buf = self.bit_buf;
-        zp.bit_count = self.bit_count;
-        zp.pos = self.pos;
-    }
-
+impl<'a> ZpSlow<'a> {
     /// Refill `bit_buf` until `bit_count > 24`. Always called when `bit_count < 16`,
     /// so at least 2 bytes are always needed; reads 2 bytes at once in the common
     /// in-bounds case and preserves exact byte-wise `0xFF` EOF overshoot semantics.
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     fn refill(&mut self) {
         if let Some(chunk) = self.data.get(self.pos..).and_then(|s| s.first_chunk::<2>()) {
             self.bit_buf = (self.bit_buf << 16) | (u16::from_be_bytes(*chunk) as u32);
@@ -589,83 +586,134 @@ impl<'a> ZpLocal<'a> {
     }
 
     #[inline(always)]
-    fn renorm(&mut self) {
-        let shift = (self.a as u16).leading_ones();
+    fn renorm(&mut self, a: u32) -> (u32, u32) {
+        let shift = (a as u16).leading_ones();
         self.bit_count -= shift as i32;
-        self.a = (self.a << shift) & 0xffff;
+        let a_new = (a << shift) & 0xffff;
         let mask = (1u32 << (shift & 31)).wrapping_sub(1);
         self.c =
             ((self.c << shift) | ((self.bit_buf >> (self.bit_count as u32 & 31)) & mask)) & 0xffff;
         if self.bit_count < 16 {
             self.refill();
         }
-        self.fence = self.c.min(0x7fff);
+        (a_new, self.c.min(0x7fff))
     }
 
-    #[inline(always)]
-    fn decode_bit(&mut self, ctx: &mut u8) -> bool {
-        use djvu_zp::tables::{LPS_NEXT, MPS_NEXT, PROB, THRESHOLD};
+    #[cold]
+    #[inline(never)]
+    fn decode_bit_slow(&mut self, a: u32, ctx: &mut u32, entry: u32, z: u32) -> u64 {
+        use djvu_zp::tables::THRESHOLD;
 
-        let state = *ctx as usize;
+        let state = (entry & 0xff) as usize;
         let mps_bit = state & 1;
-        let z = self.a + PROB[state] as u32;
-        if z <= self.fence {
-            self.a = z;
-            return mps_bit != 0;
-        }
-        let boundary = 0x6000u32 + ((self.a + z) >> 2);
+        let boundary = 0x6000u32 + ((a + z) >> 2);
         let z_clamped = z.min(boundary);
         if z_clamped > self.c {
             let complement = 0x10000u32 - z_clamped;
-            self.a = (self.a + complement) & 0xffff;
+            let a_pre = (a + complement) & 0xffff;
             self.c = (self.c + complement) & 0xffff;
-            *ctx = LPS_NEXT[state];
-            self.renorm();
-            (1 - mps_bit) != 0
+            *ctx = LPS_PACKED[state];
+            let (a_new, fence_new) = self.renorm(a_pre);
+            pack_zp_ret((1 - mps_bit) != 0, a_new, fence_new)
         } else {
-            if self.a >= THRESHOLD[state] as u32 {
-                *ctx = MPS_NEXT[state];
+            if a >= THRESHOLD[state] as u32 {
+                *ctx = MPS_PACKED[state];
             }
             self.bit_count -= 1;
-            self.a = (z_clamped << 1) & 0xffff;
+            let a_new = (z_clamped << 1) & 0xffff;
             self.c =
                 ((self.c << 1) | ((self.bit_buf >> (self.bit_count as u32 & 31)) & 1)) & 0xffff;
             if self.bit_count < 16 {
                 self.refill();
             }
-            self.fence = self.c.min(0x7fff);
-            mps_bit != 0
+            pack_zp_ret(mps_bit != 0, a_new, self.c.min(0x7fff))
         }
     }
 
     #[inline(always)]
-    fn decode_passthrough_iw44(&mut self) -> bool {
-        let z = (0x8000u32 + (3u32 * self.a) / 8) as u16;
+    fn decode_passthrough_iw44(&mut self, a: u32) -> (bool, u32, u32) {
+        let z = (0x8000u32 + (3u32 * a) / 8) as u16;
         if z as u32 > self.c {
             let complement = 0x10000u32 - z as u32;
-            self.a = (self.a + complement) & 0xffff;
+            let a_pre = (a + complement) & 0xffff;
             self.c = (self.c + complement) & 0xffff;
-            self.renorm();
-            true
+            let (a_new, fence_new) = self.renorm(a_pre);
+            (true, a_new, fence_new)
         } else {
             self.bit_count -= 1;
-            self.a = (z as u32 * 2) & 0xffff;
+            let a_new = (z as u32 * 2) & 0xffff;
             self.c =
                 ((self.c << 1) | ((self.bit_buf >> (self.bit_count as u32 & 31)) & 1)) & 0xffff;
             if self.bit_count < 16 {
                 self.refill();
             }
-            self.fence = self.c.min(0x7fff);
-            false
+            (false, a_new, self.c.min(0x7fff))
         }
     }
 }
 
-/// Scatter a block whose `hi` tail is empty (only bucket 0 / `lo[0..16]` can be non-zero).
+/// Stack-local copy of [`ZpDecoder`] state kept in registers across an entire
+/// IW44 slice (all blocks and all 4 decode passes), written back once at slice end.
+struct ZpLocal<'a> {
+    a: u32,
+    fence: u32,
+    slow: ZpSlow<'a>,
+}
+
+impl<'a> ZpLocal<'a> {
+    #[inline(always)]
+    fn from_decoder(zp: &ZpDecoder<'a>) -> Self {
+        Self {
+            a: zp.a,
+            fence: zp.fence,
+            slow: ZpSlow {
+                c: zp.c,
+                bit_buf: zp.bit_buf,
+                bit_count: zp.bit_count,
+                data: zp.data,
+                pos: zp.pos,
+            },
+        }
+    }
+
+    #[inline(always)]
+    fn flush(self, zp: &mut ZpDecoder<'a>) {
+        zp.a = self.a;
+        zp.fence = self.fence;
+        zp.c = self.slow.c;
+        zp.bit_buf = self.slow.bit_buf;
+        zp.bit_count = self.slow.bit_count;
+        zp.pos = self.slow.pos;
+    }
+
+    #[inline(always)]
+    fn decode_bit(&mut self, ctx: &mut u32) -> bool {
+        let entry = *ctx;
+        let z = self.a + (entry >> 8);
+        if z <= self.fence {
+            self.a = z;
+            return (entry & 1) != 0;
+        }
+        let packed = self.slow.decode_bit_slow(self.a, ctx, entry, z);
+        self.a = ((packed >> 16) & 0xffff) as u32;
+        self.fence = (packed >> 32) as u32;
+        (packed & 1) != 0
+    }
+
+    #[inline(always)]
+    fn decode_passthrough_iw44(&mut self) -> bool {
+        let (bit, a, fence) = self.slow.decode_passthrough_iw44(self.a);
+        self.a = a;
+        self.fence = fence;
+        bit
+    }
+}
+
+/// Scatter bucket 0 (`lo[0..16]`) into an already-zeroed plane.
 ///
-/// Fills the `side × side` block with zeros and places the 16 bucket-0 coefficients
-/// at `(r * step, c * step)` where `step = side / 4` (8 for sub=1, 4 for sub=2, 2 for sub=4).
-#[inline]
+/// Places the 16 bucket-0 coefficients at `(r * step, c * step)` where
+/// `step = side / 4` (8 for sub=1, 4 for sub=2, 2 for sub=4, 1 for sub=8).
+#[inline(always)]
 fn scatter_block_lo_only(
     data: &mut [i16],
     stride: usize,
@@ -674,10 +722,6 @@ fn scatter_block_lo_only(
     side: usize,
     lo: &[i16; 16],
 ) {
-    for row in 0..side {
-        let dst_base = (row_base + row) * stride + col_base;
-        data[dst_base..dst_base + side].fill(0);
-    }
     if *lo == [0i16; 16] {
         return;
     }
@@ -706,6 +750,40 @@ fn scatter_block_lo_only(
     data[r3 + s3] = lo[15];
 }
 
+/// Scatter `block.lo` and the non-zero coefficients of `block.hi` (up to
+/// `side * side` zigzag indices) directly into an already-zeroed plane.
+#[inline]
+fn scatter_block_sparse(
+    data: &mut [i16],
+    stride: usize,
+    row_base: usize,
+    col_base: usize,
+    side: usize,
+    sub_shift: u32,
+    block: &CoefBlock,
+) {
+    scatter_block_lo_only(data, stride, row_base, col_base, side, &block.lo);
+    let max_hi = (side * side).saturating_sub(16);
+    let hi_len = block.hi.len().min(max_hi);
+    if hi_len == 0 {
+        return;
+    }
+    let mut base_idx = 16usize;
+    for chunk in block.hi[..hi_len].chunks_exact(16) {
+        if chunk != [0i16; 16] {
+            let coords = &ZIGZAG_COORD[base_idx..base_idx + 16];
+            for (&v, &coord) in chunk.iter().zip(coords) {
+                if v != 0 {
+                    let r = ((coord >> 5) as usize) >> sub_shift;
+                    let c = ((coord & 31) as usize) >> sub_shift;
+                    data[(row_base + r) * stride + col_base + c] = v;
+                }
+            }
+        }
+        base_idx += 16;
+    }
+}
+
 impl PlaneDecoder {
     /// Heap bytes held by this plane's coefficient array: the block index plus
     /// the buckets that were actually written (see [`CoefBlock`]).
@@ -727,10 +805,10 @@ impl PlaneDecoder {
             quant_lo: QUANT_LO_INIT,
             quant_hi: QUANT_HI_INIT,
             curband: 0,
-            ctx_decode_bucket: [0; 1],
-            ctx_decode_coef: [0; 80],
-            ctx_activate_coef: [0; 16],
-            ctx_increase_coef: [0; 1],
+            ctx_decode_bucket: [INIT_ZP_CTX; 1],
+            ctx_decode_coef: [INIT_ZP_CTX; 80],
+            ctx_activate_coef: [INIT_ZP_CTX; 16],
+            ctx_increase_coef: [INIT_ZP_CTX; 1],
             coeffstate: [[0; 16]; 16],
             bucketstate: [0; 16],
             bbstate: 0,
@@ -1033,25 +1111,17 @@ impl PlaneDecoder {
         block_idx: usize,
     ) {
         let curband = self.curband;
-        let (from, to) = BAND_BUCKETS[curband];
-        let mut step = self.quant_hi[curband];
-        for (boff, i) in (from..=to).enumerate() {
-            if (self.bucketstate[boff] & ACTIVE) == 0 {
-                continue;
+        if curband == 0 {
+            if (self.bucketstate[0] & ACTIVE) == 0 {
+                return;
             }
-            let bucket = match self.blocks[block_idx].bucket_mut_if_present(i) {
-                Some(b) => b,
-                None => continue,
-            };
-            let flags = &self.coeffstate[boff];
+            let bucket = &mut self.blocks[block_idx].lo;
+            let flags = &self.coeffstate[0];
             for (j, slot) in bucket.iter_mut().enumerate() {
                 if (flags[j] & ACTIVE) != 0 {
-                    if curband == 0 {
-                        step = self.quant_lo[j];
-                    }
+                    let s = self.quant_lo[j] as i32;
                     let coef = *slot;
                     let mut abs_coef = coef.unsigned_abs() as i32;
-                    let s = step as i32;
                     let des = if abs_coef <= 3 * s {
                         let d = zp.decode_bit(&mut self.ctx_increase_coef[0]);
                         abs_coef += s >> 2;
@@ -1064,6 +1134,42 @@ impl PlaneDecoder {
                     } else {
                         abs_coef += -s + (s >> 1);
                     }
+                    *slot = if coef < 0 {
+                        -abs_coef as i16
+                    } else {
+                        abs_coef as i16
+                    };
+                }
+            }
+            return;
+        }
+        let (from, to) = BAND_BUCKETS[curband];
+        let s = self.quant_hi[curband] as i32;
+        let three_s = 3 * s;
+        let q_step = s >> 2;
+        let half_s = s >> 1;
+        let neg_half = -s + half_s;
+        for (boff, i) in (from..=to).enumerate() {
+            if (self.bucketstate[boff] & ACTIVE) == 0 {
+                continue;
+            }
+            let bucket = match self.blocks[block_idx].bucket_mut_if_present(i) {
+                Some(b) => b,
+                None => continue,
+            };
+            let flags = &self.coeffstate[boff];
+            for (j, slot) in bucket.iter_mut().enumerate() {
+                if (flags[j] & ACTIVE) != 0 {
+                    let coef = *slot;
+                    let mut abs_coef = coef.unsigned_abs() as i32;
+                    let des = if abs_coef <= three_s {
+                        let d = zp.decode_bit(&mut self.ctx_increase_coef[0]);
+                        abs_coef += q_step;
+                        d
+                    } else {
+                        zp.decode_passthrough_iw44()
+                    };
+                    abs_coef += if des { half_s } else { neg_half };
                     *slot = if coef < 0 {
                         -abs_coef as i16
                     } else {
@@ -1124,60 +1230,26 @@ impl PlaneDecoder {
             let compact_w = self.width.div_ceil(sub);
             let compact_h = self.height.div_ceil(sub);
 
-            // Safety: zigzag_row(i)/sub × zigzag_col(i)/sub for i in 0..sub_block²
-            // is a bijection over [0..sub_block) × [0..sub_block) (bits 8/9 of i are
-            // 0 → both zigzag values are even; dividing by sub tiles all sub_block²
-            // positions per block → every element is written before the wavelet reads).
-            #[allow(unsafe_code)]
             let mut plane = FlatPlane {
-                data: unsafe { uninit_i16_vec(compact_stride * compact_rows) },
+                data: vec![0i16; compact_stride * compact_rows],
                 stride: compact_stride,
             };
 
-            // Row-major scatter via compact inverse zigzag tables: write
-            // sub_block consecutive i16 per row before advancing, maximising
-            // write-combine efficiency (one cache line per row for sub=2).
-            // Safety invariants for get_unchecked below:
-            //   inv: inv_base+col = row*sub_block+col, row,col ∈ 0..sub_block → < sub_block²
-            //        = compact_inv.len(); block[i]: compact_inv values < sub_block² ≤ 256
-            //        < 1024 = block.len(); plane[dst_base+col]: sequential within
-            //        (base_row+row)*compact_stride+base_col+[0,sub_block) — all in bounds.
-            let compact_inv: &[u8] = match sub {
-                2 => &ZIGZAG_INV_SUB2,
-                4 => &ZIGZAG_INV_SUB4,
-                _ => &ZIGZAG_INV_SUB8, // sub=8
-            };
-            // The compact tables only ever name zigzag indices < sub_block², so
-            // each block is materialised into that prefix once (see
-            // `CoefBlock::materialize`) and the scatter below stays a tight
-            // read of a contiguous array.
-            let mut prefix = [0i16; 256];
+            let sub_shift = sub.trailing_zeros();
             for r in 0..block_rows {
                 for c in 0..self.block_cols {
                     let block = &self.blocks[r * self.block_cols + c];
                     let base_row = r * sub_block;
                     let base_col = c * sub_block;
-                    if sub_block >= 8 && block.hi.is_empty() {
-                        scatter_block_lo_only(
-                            &mut plane.data,
-                            compact_stride,
-                            base_row,
-                            base_col,
-                            sub_block,
-                            &block.lo,
-                        );
-                        continue;
-                    }
-                    block.materialize(&mut prefix[..sub_block * sub_block]);
-                    for row in 0..sub_block {
-                        let dst_base = (base_row + row) * compact_stride + base_col;
-                        let inv_base = row * sub_block;
-                        let dst_row = &mut plane.data[dst_base..dst_base + sub_block];
-                        let inv_row = &compact_inv[inv_base..inv_base + sub_block];
-                        for (dst, &idx) in dst_row.iter_mut().zip(inv_row.iter()) {
-                            *dst = prefix[idx as usize];
-                        }
-                    }
+                    scatter_block_sparse(
+                        &mut plane.data,
+                        compact_stride,
+                        base_row,
+                        base_col,
+                        sub_block,
+                        sub_shift,
+                        block,
+                    );
                 }
             }
 
@@ -1194,46 +1266,25 @@ impl PlaneDecoder {
         let full_width = self.width.div_ceil(32) * 32;
         let full_height = self.height.div_ceil(32) * 32;
         let block_rows = self.height.div_ceil(32);
-        // Safety: ZIGZAG_ROW/COL for i in 0..1024 is a bijection over [0..32)×[0..32)
-        // (odd-indexed bits → row, even-indexed bits → col, non-overlapping). The
-        // scatter below writes every element before the wavelet reads any of them.
-        #[allow(unsafe_code)]
         let mut plane = FlatPlane {
-            data: unsafe { uninit_i16_vec(full_width * full_height) },
+            data: vec![0i16; full_width * full_height],
             stride: full_width,
         };
 
-        // Row-major scatter via ZIGZAG_INV: write 32 consecutive i16 per row
-        // (= 1 cache line) before advancing, maximising write-combine efficiency.
-        // Sparse blocks (`hi.is_empty()`) skip materialising and gathering all
-        // 1024 entries and write only the 16 bucket-0 positions after zero-fill.
-        let mut full = [0i16; 1024];
         for r in 0..block_rows {
             for c in 0..self.block_cols {
                 let block = &self.blocks[r * self.block_cols + c];
                 let row_base = r << 5;
                 let col_base = c << 5;
-                if block.hi.is_empty() {
-                    scatter_block_lo_only(
-                        &mut plane.data,
-                        full_width,
-                        row_base,
-                        col_base,
-                        32,
-                        &block.lo,
-                    );
-                    continue;
-                }
-                block.materialize(&mut full);
-                for row in 0..32usize {
-                    let dst_base = (row_base + row) * full_width + col_base;
-                    let inv_base = row * 32;
-                    let dst_row = &mut plane.data[dst_base..dst_base + 32];
-                    let inv_row = &ZIGZAG_INV[inv_base..inv_base + 32];
-                    for (dst, &idx) in dst_row.iter_mut().zip(inv_row.iter()) {
-                        *dst = full[(idx as usize) & 1023];
-                    }
-                }
+                scatter_block_sparse(
+                    &mut plane.data,
+                    full_width,
+                    row_base,
+                    col_base,
+                    32,
+                    0,
+                    block,
+                );
             }
         }
 
@@ -1281,73 +1332,26 @@ impl PlaneDecoder {
         let stride = (last_col - first_col) * side;
         let band_rows = (last_block - first_block) * side;
 
-        // Safety: as in `reconstruct` — the scatter below writes every element
-        // before the wavelet reads any of them.
-        #[allow(unsafe_code)]
         let mut plane = FlatPlane {
-            data: unsafe { uninit_i16_vec(stride * band_rows) },
+            data: vec![0i16; stride * band_rows],
             stride,
         };
 
-        if sub == 1 {
-            let mut full = [0i16; 1024];
-            for r in first_block..last_block {
-                for c in first_col..last_col {
-                    let block = &self.blocks[r * self.block_cols + c];
-                    let row_base = (r - first_block) * 32;
-                    let col_base = (c - first_col) * 32;
-                    if block.hi.is_empty() {
-                        scatter_block_lo_only(
-                            &mut plane.data,
-                            stride,
-                            row_base,
-                            col_base,
-                            32,
-                            &block.lo,
-                        );
-                        continue;
-                    }
-                    block.materialize(&mut full);
-                    for row in 0..32usize {
-                        let dst_base = (row_base + row) * stride + col_base;
-                        let inv_base = row * 32;
-                        let dst_row = &mut plane.data[dst_base..dst_base + 32];
-                        let inv_row = &ZIGZAG_INV[inv_base..inv_base + 32];
-                        for (dst, &idx) in dst_row.iter_mut().zip(inv_row.iter()) {
-                            *dst = full[(idx as usize) & 1023];
-                        }
-                    }
-                }
-            }
-        } else {
-            let mut prefix = [0i16; 256];
-            for r in first_block..last_block {
-                for c in first_col..last_col {
-                    let block = &self.blocks[r * self.block_cols + c];
-                    let row_base = (r - first_block) * 16;
-                    let col_base = (c - first_col) * 16;
-                    if block.hi.is_empty() {
-                        scatter_block_lo_only(
-                            &mut plane.data,
-                            stride,
-                            row_base,
-                            col_base,
-                            16,
-                            &block.lo,
-                        );
-                        continue;
-                    }
-                    block.materialize(&mut prefix);
-                    for row in 0..16usize {
-                        let dst_base = (row_base + row) * stride + col_base;
-                        let inv_base = row * 16;
-                        let dst_row = &mut plane.data[dst_base..dst_base + 16];
-                        let inv_row = &ZIGZAG_INV_SUB2[inv_base..inv_base + 16];
-                        for (dst, &idx) in dst_row.iter_mut().zip(inv_row.iter()) {
-                            *dst = prefix[idx as usize];
-                        }
-                    }
-                }
+        let sub_shift = sub.trailing_zeros();
+        for r in first_block..last_block {
+            for c in first_col..last_col {
+                let block = &self.blocks[r * self.block_cols + c];
+                let row_base = (r - first_block) * side;
+                let col_base = (c - first_col) * side;
+                scatter_block_sparse(
+                    &mut plane.data,
+                    stride,
+                    row_base,
+                    col_base,
+                    side,
+                    sub_shift,
+                    block,
+                );
             }
         }
 
@@ -1541,24 +1545,6 @@ pub(super) fn band_keep_blocks(
 pub(super) const BAND_HALO_BLOCKS: usize = 8;
 
 // ---- Flat plane helper -------------------------------------------------------
-
-/// Allocate `n` uninitialized `i16` elements.
-///
-/// Uses `Vec<MaybeUninit<i16>>` (the clippy-blessed pattern) and reinterprets
-/// as `Vec<i16>`.
-///
-/// # Safety
-/// Caller must write every element before reading it.
-#[allow(unsafe_code)]
-pub(super) unsafe fn uninit_i16_vec(n: usize) -> Vec<i16> {
-    use core::mem::MaybeUninit;
-    let mut v: Vec<MaybeUninit<i16>> = Vec::with_capacity(n);
-    // Safety: MaybeUninit<i16> requires no initialization; len will equal capacity.
-    unsafe { v.set_len(n) };
-    let mut md = core::mem::ManuallyDrop::new(v);
-    // Safety: MaybeUninit<i16> and i16 have identical layout; capacity unchanged.
-    unsafe { Vec::from_raw_parts(md.as_mut_ptr().cast::<i16>(), md.len(), md.capacity()) }
-}
 
 pub(super) struct FlatPlane {
     pub(super) data: Vec<i16>,
