@@ -669,3 +669,76 @@ fn a_cohort_cut_keeps_its_verified_leaf_edges_through_page_planning() {
         "the right leaf keeps the printed rule: {right_leaf_left} {split:?}"
     );
 }
+
+#[test]
+fn blank_spread_half_with_owned_punch_holes_and_bottom_bar_resolves_to_bw() {
+    // Reproduces a 1-bit B&W spread whose left half is blank apart from
+    // comb-binding punch holes and a padded bottom scanner bar, while the right
+    // half contains normal printed text. Once owned edge/punch artifacts are
+    // whitened before blank detection, the left half must resolve to blank/BW
+    // instead of falling back to grayscale (`uncertain-tonal`).
+    let (width, height) = (1754usize, 1248usize);
+    let mut gray = GrayImage::new(width, height, 255);
+    // 14 periodic comb-binding punch holes on OuterLeft.
+    for idx in 0..14 {
+        let y0 = 10 + idx * 84;
+        for y in y0..y0 + 47 {
+            for x in 18..37 {
+                gray.set(x, y, 0);
+            }
+        }
+    }
+    // Padded bottom scanner platen bar + right-edge hairline.
+    for y in 1234..1240 {
+        for x in 0..1748 {
+            gray.set(x, y, 0);
+        }
+    }
+    for y in 600..1240 {
+        gray.set(1747, y, 0);
+    }
+    // Printed text lines on the right half only.
+    for row in 0..20 {
+        let y0 = 100 + row * 48;
+        for col in 0..26 {
+            let x0 = 1020 + col * 24;
+            for y in y0..y0 + 12 {
+                for x in x0..x0 + 10 {
+                    gray.set(x, y, 0);
+                }
+            }
+        }
+    }
+    let options = CleanupOptions {
+        dpi: 150.0,
+        layout: crate::LayoutMode::TwoPage,
+        crop_content: true,
+        ..CleanupOptions::default()
+    };
+    let prepared = run(Input {
+        source: &gray,
+        color_source: None,
+        options: &options,
+        prepare_quality_raster: true,
+        render_policy: PageRenderPolicy::COMPLETE,
+        document_prior: None,
+        calibration_config: CalibrationConfig::default(),
+        trusted_mrc_background: None,
+        timings: &mut PageStageTimings::default(),
+    })
+    .expect("spread with blank punched left half should analyze cleanly");
+
+    assert_eq!(
+        prepared.split.classification,
+        LayoutClassification::TwoPageSpread
+    );
+    assert_eq!(
+        prepared
+            .output_mode_recommendation
+            .as_ref()
+            .map(|recommendation| recommendation.mode),
+        Some(crate::OutputMode::Bw),
+        "blank punched 1-bit spread must resolve to B&W, got {:?}",
+        prepared.output_mode_recommendation
+    );
+}
