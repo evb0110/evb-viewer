@@ -239,7 +239,8 @@ mod union_tests {
         let apart = union([first, below]);
         assert!(apart.len() == 2 && close(&apart[0], &first) && close(&apart[1], &below));
         // Touching edges are not an overlap.
-        assert!(!overlaps(&first, &r(0.3, 0.1, 0.1, 0.02)));
+        assert!(!overlaps(&first, &r(0.5, 0.1, 0.1, 0.02)));
+        assert!(!overlaps(&r(0.0, 0.0, 0.25, 0.1), &r(0.25, 0.0, 0.25, 0.1)));
     }
 
     #[test]

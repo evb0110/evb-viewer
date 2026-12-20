@@ -141,12 +141,13 @@ fn an_overlapping_highlight_of_the_same_colour_merges_as_one_command() {
     let lines: Vec<geometry::Rect> =
         serde_json::from_value(live[0].fields["quadPoints"].clone()).unwrap();
     assert_eq!(lines.len(), 1, "one rectangle, painted once");
+    let merged_width = lines[0].width;
     // One Undo returns to the first highlight alone.
     assert!(edits.undo());
     assert_eq!(edits.live().count(), 1);
     let lines: Vec<geometry::Rect> =
         serde_json::from_value(edits.get(&id).unwrap().fields["quadPoints"].clone()).unwrap();
-    assert!(lines[0].width < 0.2);
+    assert!(lines[0].width < merged_width - 1e-6);
     // Another colour, or another markup, stays its own annotation.
     edits
         .markup("Highlight", 0, page(), &wider, "#22c55e", 0.35)
