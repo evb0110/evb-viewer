@@ -372,7 +372,9 @@ impl Viewer {
         };
         let (id, revision) = (doc.id, doc.revision.clone());
         let save_as = target.is_some();
-        let ticket = shared.update(cx, |shared, cx| shared.begin_save(target.as_deref(), &revision, cx));
+        let ticket = shared.update(cx, |shared, cx| {
+            shared.begin_save(target.as_deref(), &revision, cx)
+        });
         let ticket = match ticket {
             None => {
                 self.editor.feedback("Saving");

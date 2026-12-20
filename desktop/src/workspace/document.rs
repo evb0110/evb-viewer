@@ -70,7 +70,11 @@ impl SharedDocument {
     /// Whether `grant` names this document: the same file, or its destination after a Save As or a
     /// recovery that reads a working revision.
     pub fn shows(&self, grant: &Grant) -> bool {
-        if self.grant.as_ref().is_some_and(|own| own.same_document(grant)) {
+        if self
+            .grant
+            .as_ref()
+            .is_some_and(|own| own.same_document(grant))
+        {
             return true;
         }
         let destination = self.destination();
@@ -134,7 +138,9 @@ impl SharedDocument {
         if let Some(edits) = &self.edits {
             self.working = None;
             if let Err(error) = edits.retire(discarded) {
-                eprintln!("evb-viewer-next: cannot remove a closed document's recovery data: {error}");
+                eprintln!(
+                    "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
+                );
             }
         }
         session::forget(self.key, cx);
@@ -240,7 +246,8 @@ impl SharedDocument {
                 kept.file_name().unwrap_or_default().to_string_lossy()
             ),
             crate::pilot_edit::Saved::Unacknowledged => {
-                "Saved. Recording the save failed; it is checked again on the next start.".to_owned()
+                "Saved. Recording the save failed; it is checked again on the next start."
+                    .to_owned()
             }
         })
     }

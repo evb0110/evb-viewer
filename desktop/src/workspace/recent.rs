@@ -241,7 +241,10 @@ mod tests {
         }
         assert_eq!(recent.entries().len(), LIMIT);
         assert_eq!(recent.entries()[0].file_name, "book 11.pdf");
-        assert!(!recent.remember(&files[0], view(3)).unwrap(), "not in the list");
+        assert!(
+            !recent.remember(&files[0], view(3)).unwrap(),
+            "not in the list"
+        );
         assert!(recent.remember(&files[5], view(17)).unwrap());
         assert!(!recent.remember(&files[5], view(17)).unwrap());
         recent.opened(&files[5]).unwrap();

@@ -139,7 +139,9 @@ impl Stored {
         }
         let mut directories = BTreeMap::new();
         for (tab, entry) in value["tabs"].as_object().unwrap() {
-            let Some(directory) = entry["directory"].as_str().filter(|d| manifest::is_store_id(d))
+            let Some(directory) = entry["directory"]
+                .as_str()
+                .filter(|d| manifest::is_store_id(d))
             else {
                 return Err("a checkpoint tab names no document directory".into());
             };
@@ -193,7 +195,10 @@ impl Checkpoints {
         if !manifest::is_store_id(window) {
             return Err(fsio::invalid(format!("invalid window id: {window}")));
         }
-        Ok(self.root.join(WORKSPACES_DIR).join(format!("{window}{SUFFIX}")))
+        Ok(self
+            .root
+            .join(WORKSPACES_DIR)
+            .join(format!("{window}{SUFFIX}")))
     }
 
     pub fn write(&self, window: &str, stored: &Stored) -> io::Result<()> {
@@ -299,11 +304,7 @@ impl Claim {
 }
 
 /// Plans the windows to restore. `unsaved` tells whether a directory holds unsaved work.
-pub fn plan(
-    found: Vec<Found>,
-    unsaved: &dyn Fn(&str) -> bool,
-    unshown: Vec<Recovered>,
-) -> Claim {
+pub fn plan(found: Vec<Found>, unsaved: &dyn Fn(&str) -> bool, unshown: Vec<Recovered>) -> Claim {
     let mut claim = Claim::default();
     let mut windows = Vec::new();
     for (owner, read) in found {
@@ -476,15 +477,23 @@ mod tests {
         let stored = window(5, &[("tab-a", Some("doc-1"), None)]);
         let bytes = stored.encode();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["tabs"]["tab-a"], json!({"directory":"doc-1","view":null}));
+        assert_eq!(
+            value["tabs"]["tab-a"],
+            json!({"directory":"doc-1","view":null})
+        );
         let tab = &value["layout"]["checkpoint"]["tabs"][0];
         assert_eq!(tab["workingCopyRef"], Value::Null);
         assert_eq!(tab["zoomMode"], Value::Null);
         assert_eq!(tab["isDjvu"], false);
         assert!(tab.get("isDirty").is_none());
         assert_eq!(Stored::decode(&bytes).unwrap().unwrap(), stored);
-        assert!(Stored::decode(b"{\"version\":1,\"tabs\":{\"t\":{\"directory\":\"../x\"}}}").is_err());
-        assert_eq!(Stored::decode(br#"{"version":1,"tabs":{},"layout":null}"#), Ok(None));
+        assert!(
+            Stored::decode(b"{\"version\":1,\"tabs\":{\"t\":{\"directory\":\"../x\"}}}").is_err()
+        );
+        assert_eq!(
+            Stored::decode(br#"{"version":1,"tabs":{},"layout":null}"#),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -506,7 +515,11 @@ mod tests {
             .flat_map(|w| w.workspace.tabs.iter().map(|t| t.tab_id.as_str()))
             .collect();
         assert_eq!(tabs, ["tab-m", "tab-s"]);
-        assert_eq!(claim.windows.len(), 1, "the destination held only the uncommitted copy");
+        assert_eq!(
+            claim.windows.len(),
+            1,
+            "the destination held only the uncommitted copy"
+        );
         assert_eq!(claim.taken, ["w-source", "w-dest"]);
         // Crash after the source dropped it, before the destination cleared the mark.
         let committed = window(1, &[("tab-s", None, None)]);
@@ -548,7 +561,9 @@ mod tests {
         let clean = &claim.windows[0].workspace;
         assert!(!clean.tabs[0].has_document());
         assert_eq!(
-            clean.not_reopened.as_deref().unwrap()[0].file_name.as_deref(),
+            clean.not_reopened.as_deref().unwrap()[0]
+                .file_name
+                .as_deref(),
             Some("tab-clean.pdf")
         );
         assert!(!clean.restoring);

@@ -273,11 +273,7 @@ impl WorkspaceWindow {
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
             if let Some(name) = &seed.lost {
-                workspace.notice(
-                    "errors.workspace.workingCopyLostDescription",
-                    name,
-                    cx,
-                );
+                workspace.notice("errors.workspace.workingCopyLostDescription", name, cx);
             }
             let id = workspace.add(seed, restored, window, cx);
             if restored && has_document {
@@ -319,7 +315,13 @@ impl WorkspaceWindow {
     }
 
     /// Adds a tab. `placed`: the model already names it (a restored graph).
-    fn add(&mut self, seed: Seed, placed: bool, window: &mut Window, cx: &mut Context<Self>) -> String {
+    fn add(
+        &mut self,
+        seed: Seed,
+        placed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
         let Seed { mut tab, pane, .. } = seed;
         let id = tab.tab_id.get_or_insert_with(|| new_id("tab")).clone();
         let options = self.options.clone();
@@ -330,7 +332,9 @@ impl WorkspaceWindow {
                 workspace.on_tab_event(&id, event, window, cx)
             }
         });
-        let changes = cx.observe(&viewer, |workspace, _, cx| workspace.schedule_checkpoint(cx));
+        let changes = cx.observe(&viewer, |workspace, _, cx| {
+            workspace.schedule_checkpoint(cx)
+        });
         self.subscriptions.insert(id.clone(), vec![events, changes]);
         self.tabs.insert(id.clone(), viewer);
         if !placed || self.model.pane_of(&id).is_none() {
@@ -443,7 +447,13 @@ impl WorkspaceWindow {
         self.activate(&id, window, cx);
     }
 
-    fn on_tab_event(&mut self, tab: &str, event: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_tab_event(
+        &mut self,
+        tab: &str,
+        event: &TabEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             TabEvent::CloseRequested => self.close_tab(tab, window, cx),
             TabEvent::Discarded { whole_window } => {
@@ -510,7 +520,13 @@ impl WorkspaceWindow {
         }
     }
 
-    fn split(&mut self, direction: Direction, linked: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn split(
+        &mut self,
+        direction: Direction,
+        linked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let seed = if linked {
             let Some(seed) = self
                 .active_viewer()
@@ -556,7 +572,9 @@ impl WorkspaceWindow {
             .read(cx)
             .shared()
             .is_some_and(|shared| shared.read(cx).views() > 1);
-        if viewer.update(cx, |viewer, cx| viewer.may_close(false, survives, window, cx)) {
+        if viewer.update(cx, |viewer, cx| {
+            viewer.may_close(false, survives, window, cx)
+        }) {
             self.remove_tab(tab, window, cx);
         }
     }
@@ -603,7 +621,9 @@ impl WorkspaceWindow {
                 let shared = shared.read(cx);
                 shared.views() > here.get(&shared.key).copied().unwrap_or(0)
             });
-            if !viewer.update(cx, |viewer, cx| viewer.may_close(true, survives, window, cx)) {
+            if !viewer.update(cx, |viewer, cx| {
+                viewer.may_close(true, survives, window, cx)
+            }) {
                 self.model.activate(&tab);
                 cx.notify();
                 return false;
@@ -620,7 +640,13 @@ impl WorkspaceWindow {
     }
 
     /// Moves `tab` to another window (`windowTabTransfer.ts`).
-    pub fn transfer(&mut self, tab: &str, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn transfer(
+        &mut self,
+        tab: &str,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(viewer) = self.viewer(tab).cloned() else {
             return;
         };
@@ -636,7 +662,10 @@ impl WorkspaceWindow {
         };
         self.outgoing.insert(tab.to_owned());
         self.sync_context(cx);
-        session::log(json!({"event": "transfer-requested", "tab": tab, "from": self.id}), cx);
+        session::log(
+            json!({"event": "transfer-requested", "tab": tab, "from": self.id}),
+            cx,
+        );
         let seed = Seed {
             tab: snapshot,
             pane: None,
@@ -668,7 +697,9 @@ impl WorkspaceWindow {
                     task.await.ok()
                 }
                 Target::Window(handle) => handle
-                    .update(cx, |workspace, window, cx| workspace.receive(seed, source, window, cx))
+                    .update(cx, |workspace, window, cx| {
+                        workspace.receive(seed, source, window, cx)
+                    })
                     .ok()
                     .map(|()| handle),
             };
@@ -727,7 +758,10 @@ impl WorkspaceWindow {
             },
         );
         self.sync_context(cx);
-        session::log(json!({"event": "transfer-received", "tab": id, "window": self.id, "from": from}), cx);
+        session::log(
+            json!({"event": "transfer-received", "tab": id, "window": self.id, "from": from}),
+            cx,
+        );
         self.checkpoint_due = true;
         self.write_tagged(Some("transfer-destination-written"), cx);
         // A tab whose view is already open (a blank one) answers at once.
@@ -740,13 +774,22 @@ impl WorkspaceWindow {
     }
 
     /// The destination's view opened, or failed: the source decides.
-    fn arrived(&mut self, tab: &str, incoming: Incoming, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn arrived(
+        &mut self,
+        tab: &str,
+        incoming: Incoming,
+        ok: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let me = window.window_handle().downcast::<WorkspaceWindow>();
         let tab = tab.to_owned();
         let source = incoming.source;
         cx.defer(move |cx| {
             let committed = source
-                .update(cx, |workspace, window, cx| workspace.decide(&tab, ok, window, cx))
+                .update(cx, |workspace, window, cx| {
+                    workspace.decide(&tab, ok, window, cx)
+                })
                 .unwrap_or(false);
             if let Some(me) = me {
                 let _ = me.update(cx, |workspace, window, cx| {
@@ -812,7 +855,12 @@ impl WorkspaceWindow {
     }
 
     /// Moves every tab here into `target`, in layout order; this window closes after the last.
-    fn merge_into(&mut self, target: WindowHandle<WorkspaceWindow>, window: &mut Window, cx: &mut Context<Self>) {
+    fn merge_into(
+        &mut self,
+        target: WindowHandle<WorkspaceWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tabs = self.model.tabs();
         let Some(first) = tabs.first().cloned() else {
             return;
@@ -833,7 +881,9 @@ impl WorkspaceWindow {
         // The rest follow once each move settles.
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
                 let state = this.update_in(cx, |workspace, window, cx| {
                     if !workspace.outgoing.is_empty() {
                         return Some(false);
@@ -877,8 +927,10 @@ impl WorkspaceWindow {
         let mut directories = BTreeMap::new();
         let mut first_view: HashMap<u64, String> = HashMap::new();
         let mut tabs = Vec::new();
-        let mut notes: HashMap<u64, (Entity<SharedDocument>, Option<crate::pilot_edit::NoteDraft>)> =
-            HashMap::new();
+        let mut notes: HashMap<
+            u64,
+            (Entity<SharedDocument>, Option<crate::pilot_edit::NoteDraft>),
+        > = HashMap::new();
         for pane in &self.model.panes {
             for tab in &pane.tabs {
                 let Some(viewer) = self.tabs.get(tab) else {
@@ -968,8 +1020,11 @@ impl WorkspaceWindow {
         }
         self.last_written = Some(bytes);
         if session::logging(cx) {
-            session::log(json!({"event": "checkpoint", "window": self.id, "tag": tag,
-                "checkpoint": serde_json::from_slice::<serde_json::Value>(&stored.encode()).unwrap_or_default()}), cx);
+            session::log(
+                json!({"event": "checkpoint", "window": self.id, "tag": tag,
+                "checkpoint": serde_json::from_slice::<serde_json::Value>(&stored.encode()).unwrap_or_default()}),
+                cx,
+            );
         }
         session::checkpoint(&self.id, stored, tag, cx);
     }
@@ -1038,7 +1093,10 @@ impl WorkspaceWindow {
                     .text_size(px(13. * scale))
                     .cursor_pointer()
                     .when(shown, |tab| tab.bg(theme.chrome).text_color(theme.text))
-                    .when(!shown, |tab| tab.text_color(theme.muted).hover(move |s| s.bg(theme.selected)))
+                    .when(!shown, |tab| {
+                        tab.text_color(theme.muted)
+                            .hover(move |s| s.bg(theme.selected))
+                    })
                     .when(moving, |tab| tab.opacity(0.6))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
@@ -1049,8 +1107,15 @@ impl WorkspaceWindow {
                     .on_drop(cx.listener(move |workspace, dragged: &DraggedTab, _, cx| {
                         workspace.reorder(&dragged.tab, &drop_target, cx)
                     }))
-                    .child(div().min_w_0().truncate().child(format!("\u{2068}{title}\u{2069}")))
-                    .when(unsaved, |tab| tab.child(div().text_color(theme.warning).child("●")))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("\u{2068}{title}\u{2069}")),
+                    )
+                    .when(unsaved, |tab| {
+                        tab.child(div().text_color(theme.warning).child("●"))
+                    })
                     .child(
                         div()
                             .id(gpui::SharedString::from(format!("close-{close_id}")))
@@ -1159,7 +1224,9 @@ impl WorkspaceWindow {
                 let bounds = canvas(
                     move |bounds, _, cx| {
                         entity.update(cx, |workspace, _| {
-                            workspace.split_bounds.insert(split.clone(), (orientation, bounds));
+                            workspace
+                                .split_bounds
+                                .insert(split.clone(), (orientation, bounds));
                         })
                     },
                     |_, _, _, _| {},
@@ -1181,7 +1248,13 @@ impl WorkspaceWindow {
                 let divider = div()
                     .id(gpui::SharedString::from(format!("divider-{id}")))
                     .role(Role::Splitter)
-                    .aria_label(cx.global::<Settings>().active.strings.text("menu.resizeEditorPanes").to_owned())
+                    .aria_label(
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("menu.resizeEditorPanes")
+                            .to_owned(),
+                    )
                     .flex_none()
                     .bg(theme.border)
                     .when(horizontal, |d| d.w(px(4.)).h_full().cursor_col_resize())
@@ -1262,21 +1335,25 @@ impl Render for WorkspaceWindow {
             .text_color(theme.text)
             .on_action(cx.listener(|w, _: &NewTab, window, cx| w.run(Action::NewTab, window, cx)))
             .on_action(cx.listener(|w, _: &NextTab, window, cx| w.run(Action::NextTab, window, cx)))
-            .on_action(cx.listener(|w, _: &PreviousTab, window, cx| {
-                w.run(Action::PreviousTab, window, cx)
-            }))
+            .on_action(
+                cx.listener(|w, _: &PreviousTab, window, cx| {
+                    w.run(Action::PreviousTab, window, cx)
+                }),
+            )
             .on_action(cx.listener(|w, _: &NewPaneRight, window, cx| {
                 w.run(Action::NewPaneRight, window, cx)
             }))
-            .on_action(cx.listener(|w, _: &NewPaneDown, window, cx| {
-                w.run(Action::NewPaneDown, window, cx)
-            }))
-            .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
-                w.run(Action::SplitRight, window, cx)
-            }))
-            .on_action(cx.listener(|w, _: &SplitDown, window, cx| {
-                w.run(Action::SplitDown, window, cx)
-            }))
+            .on_action(
+                cx.listener(|w, _: &NewPaneDown, window, cx| {
+                    w.run(Action::NewPaneDown, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|w, _: &SplitRight, window, cx| w.run(Action::SplitRight, window, cx)),
+            )
+            .on_action(
+                cx.listener(|w, _: &SplitDown, window, cx| w.run(Action::SplitDown, window, cx)),
+            )
             .on_action(cx.listener(|w, _: &MoveTabToNewWindow, window, cx| {
                 w.run(Action::MoveTabToNewWindow, window, cx)
             }))
@@ -1327,6 +1404,11 @@ impl Render for WorkspaceWindow {
                 }),
             )
             .children(notices)
-            .child(div().flex_1().min_h_0().child(self.node_element(&layout, window, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.node_element(&layout, window, cx)),
+            )
     }
 }

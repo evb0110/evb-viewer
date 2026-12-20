@@ -158,7 +158,10 @@ pub struct PilotEdit {
 pub struct PreparedNote {
     entity: Entity,
     appearance: Arc<Appearance>,
-    #[cfg_attr(not(test), allow(dead_code, reason = "the preview PDF the process tests inspect"))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the preview PDF the process tests inspect")
+    )]
     bytes: Vec<u8>,
 }
 
@@ -244,7 +247,8 @@ impl PilotEdit {
             .and_then(|payload| serde_json::from_value(payload["entities"].clone()).ok())
             .unwrap_or_default();
         edits.history.recover(entities);
-        let note = payload.and_then(|payload| serde_json::from_value(payload["noteDraft"].clone()).ok());
+        let note =
+            payload.and_then(|payload| serde_json::from_value(payload["noteDraft"].clone()).ok());
         (edits, note)
     }
 
@@ -260,7 +264,8 @@ impl PilotEdit {
             if let Some(page) = page(note.page_index)
                 && let Ok((appearance, _)) = preview(&note, page)
             {
-                self.appearances.insert(note.identity.id.clone(), appearance);
+                self.appearances
+                    .insert(note.identity.id.clone(), appearance);
             }
         }
     }
@@ -286,10 +291,14 @@ impl PilotEdit {
 
     /// Whether a plain Save must ask for a new name: a protected signed original, or no destination.
     pub fn needs_save_as(&self) -> bool {
-        self.document.lock().unwrap().as_ref().is_some_and(|document| {
-            let state = document.state();
-            state.destination.is_none() || state.protected_original.is_some()
-        })
+        self.document
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|document| {
+                let state = document.state();
+                state.destination.is_none() || state.protected_original.is_some()
+            })
     }
 
     pub fn generation(&self) -> u64 {
@@ -580,7 +589,9 @@ impl PilotEdit {
     /// for the next start to settle).
     pub fn retire(&self, discarded: bool) -> Result<(), Error> {
         let mut slot = self.document.lock().unwrap();
-        if slot.as_ref().is_some_and(|document| discarded || !document.state().dirty)
+        if slot
+            .as_ref()
+            .is_some_and(|document| discarded || !document.state().dirty)
             && let Some(document) = slot.take()
         {
             document.remove().map_err(store_error)?;
@@ -589,7 +600,11 @@ impl PilotEdit {
     }
 
     /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read.
-    pub fn begin_save(&mut self, save_as: Option<&Path>, revision: &str) -> Result<SaveTicket, Error> {
+    pub fn begin_save(
+        &mut self,
+        save_as: Option<&Path>,
+        revision: &str,
+    ) -> Result<SaveTicket, Error> {
         if !self.dirty() {
             return Err(Error::new(
                 "unchanged",

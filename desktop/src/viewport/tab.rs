@@ -21,8 +21,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement,
-    MouseButton, ParentElement, Role, Styled, Subscription, Window, div, prelude::*, px,
+    IntoElement, MouseButton, ParentElement, Role, Styled, Subscription, Window, div, prelude::*,
+    px,
 };
 use serde_json::json;
 use std::{path::PathBuf, time::Instant};
@@ -78,7 +78,10 @@ impl ViewState {
         Self {
             page: tab.current_page.unwrap_or(1).max(1) as usize,
             zoom: zoom_of(tab.zoom_mode.as_deref(), tab.zoom).unwrap_or(Zoom::FitWidth),
-            rotation: tab.view_rotation.filter(|r| r % 90 == 0 && *r < 360).unwrap_or(0),
+            rotation: tab
+                .view_rotation
+                .filter(|r| r % 90 == 0 && *r < 360)
+                .unwrap_or(0),
             continuous: tab.continuous_scroll.unwrap_or(true),
             anchor: tab.anchor,
             history: History::default(),
@@ -272,7 +275,11 @@ impl Viewer {
             .unwrap_or_else(|| Anchor::page_start(self.page));
         // A single-page layout holds one page: name it by its number in the document.
         Anchor {
-            page: if self.continuous { anchor.page } else { self.page },
+            page: if self.continuous {
+                anchor.page
+            } else {
+                self.page
+            },
             ..anchor
         }
     }
@@ -289,7 +296,11 @@ impl Viewer {
             } else {
                 History::default()
             },
-            sidebar: self.tab.sidebar.as_ref().map(|s| (s.open, s.text.clone(), s.selected)),
+            sidebar: self
+                .tab
+                .sidebar
+                .as_ref()
+                .map(|s| (s.open, s.text.clone(), s.selected)),
         }
     }
 
@@ -335,7 +346,8 @@ impl Viewer {
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));
-        let source = shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
+        let source =
+            shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
         TabState {
             tab_id: tab.to_owned(),
             pane_id: Some(pane.to_owned()),
@@ -379,7 +391,8 @@ impl Viewer {
                 shared.attach();
             });
             self.tab.generation = shared.read(cx).generation;
-            self.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+            self.tab._observe =
+                Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
             self.tab.shared = Some(shared);
             self.tab.attached = true;
             if self.tab.pending_view.is_none()
@@ -621,8 +634,10 @@ impl Viewer {
         self.scroll = geometry.scroll_for_anchor(&anchor, None);
         self.geometry = Some(geometry);
         self.rested = false;
-        self.record(json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.page_y_fraction}));
+        self.record(
+            json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
+            "pageY": target.page_y_fraction}),
+        );
         cx.notify();
     }
 

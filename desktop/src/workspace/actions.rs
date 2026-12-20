@@ -68,7 +68,10 @@ pub fn items(cx: &App, label: impl Fn(&'static str) -> String) -> Items {
         open_recent.push(MenuItem::action(label("menu.noRecentFiles"), ClearRecent).disabled(true));
     } else {
         open_recent.push(MenuItem::separator());
-        open_recent.push(MenuItem::action(label("menu.clearRecentFiles"), ClearRecent));
+        open_recent.push(MenuItem::action(
+            label("menu.clearRecentFiles"),
+            ClearRecent,
+        ));
     }
     let front = cx.active_window().map(|window| window.window_id());
     let others: Vec<(u64, String)> = session::workspaces(cx)
@@ -84,7 +87,9 @@ pub fn items(cx: &App, label: impl Fn(&'static str) -> String) -> Items {
         .collect();
     let targets = |merge: bool| -> Vec<MenuItem> {
         if others.is_empty() {
-            return vec![MenuItem::action(label("menu.noOtherWindows"), ClearRecent).disabled(true)];
+            return vec![
+                MenuItem::action(label("menu.noOtherWindows"), ClearRecent).disabled(true),
+            ];
         }
         others
             .iter()

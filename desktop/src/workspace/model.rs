@@ -53,7 +53,11 @@ impl Model {
 
     /// A restored graph. Panes the layout does not name and tabs in no pane are dropped, as
     /// `normalizeEditorPanesState` does; `None` when nothing usable is left.
-    pub fn restore(layout: Option<Node>, panes: Vec<Pane>, active_pane: Option<&str>) -> Option<Self> {
+    pub fn restore(
+        layout: Option<Node>,
+        panes: Vec<Pane>,
+        active_pane: Option<&str>,
+    ) -> Option<Self> {
         let mut panes: Vec<Pane> = panes
             .into_iter()
             .take(MAX_PANES)
@@ -64,7 +68,11 @@ impl Model {
                     seen.push(tab.clone());
                     fresh
                 });
-                if pane.active.as_ref().is_none_or(|tab| !pane.tabs.contains(tab)) {
+                if pane
+                    .active
+                    .as_ref()
+                    .is_none_or(|tab| !pane.tabs.contains(tab))
+                {
                     pane.active = pane.tabs.first().cloned();
                 }
                 pane
@@ -75,7 +83,11 @@ impl Model {
         for pane in &mut panes {
             pane.tabs.retain(|tab| !claimed.contains(tab));
             claimed.extend(pane.tabs.iter().cloned());
-            if pane.active.as_ref().is_none_or(|tab| !pane.tabs.contains(tab)) {
+            if pane
+                .active
+                .as_ref()
+                .is_none_or(|tab| !pane.tabs.contains(tab))
+            {
                 pane.active = pane.tabs.first().cloned();
             }
         }
@@ -243,10 +255,10 @@ impl Model {
             return None;
         }
         let pane = new_id("pane");
-        self.layout = self
-            .layout
-            .clone()
-            .split(&self.active_pane, &pane, direction, &new_id("split"));
+        self.layout =
+            self.layout
+                .clone()
+                .split(&self.active_pane, &pane, direction, &new_id("split"));
         self.panes.push(Pane {
             id: pane.clone(),
             tabs: Vec::new(),

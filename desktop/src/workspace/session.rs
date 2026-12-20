@@ -68,20 +68,28 @@ impl Writer {
             .spawn(move || {
                 for job in receiver {
                     let tag = match job {
-                        Job::Write { window, stored, tag } => {
+                        Job::Write {
+                            window,
+                            stored,
+                            tag,
+                        } => {
                             let closed = shut.lock().unwrap();
                             if closed.contains(&window) {
                                 continue;
                             }
                             if let Err(error) = store.write(&window, &stored) {
-                                eprintln!("evb-viewer-next: cannot write a workspace checkpoint: {error}");
+                                eprintln!(
+                                    "evb-viewer-next: cannot write a workspace checkpoint: {error}"
+                                );
                             }
                             tag
                         }
                         Job::Remove { window, tag } => {
                             let _closed = shut.lock().unwrap();
                             if let Err(error) = store.remove(&window) {
-                                eprintln!("evb-viewer-next: cannot remove a workspace checkpoint: {error}");
+                                eprintln!(
+                                    "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
+                                );
                             }
                             Some(tag)
                         }
@@ -156,7 +164,10 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
     dead_code,
     reason = "the release track's updater registers here for its install admission"
 )]
-pub fn on_session_inspected(callback: impl FnOnce(SessionInspected, &mut App) + 'static, cx: &mut App) {
+pub fn on_session_inspected(
+    callback: impl FnOnce(SessionInspected, &mut App) + 'static,
+    cx: &mut App,
+) {
     let session = cx.global_mut::<Session>();
     match session.inspected {
         Some(inspected) => cx.defer(move |cx| callback(inspected, cx)),
@@ -169,7 +180,10 @@ fn inspected(documents: usize, cx: &mut App) {
     let session = cx.global_mut::<Session>();
     session.inspected = Some(inspected);
     let waiting = std::mem::take(&mut session.waiting);
-    log(json!({"event": "session-inspected", "documents": documents}), cx);
+    log(
+        json!({"event": "session-inspected", "documents": documents}),
+        cx,
+    );
     for callback in waiting {
         callback(inspected, cx);
     }
@@ -279,7 +293,10 @@ pub fn front(cx: &App) -> Option<WindowHandle<WorkspaceWindow>> {
         .and_then(|w| w.downcast::<WorkspaceWindow>())
         .or_else(|| {
             let front = cx.global::<Session>().front?;
-            windows.iter().copied().find(|w| w.window_id() == front.window_id())
+            windows
+                .iter()
+                .copied()
+                .find(|w| w.window_id() == front.window_id())
         })
         .or_else(|| windows.last().copied())
 }
@@ -318,7 +335,11 @@ pub fn clear_recent(cx: &mut App) {
 
 /// Where the reader left `path`, with `rememberDocumentView` on.
 pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {
-    if !cx.global::<crate::shell::settings::Settings>().active.remember_view {
+    if !cx
+        .global::<crate::shell::settings::Settings>()
+        .active
+        .remember_view
+    {
         return None;
     }
     cx.global::<Session>().recent.lock().unwrap().view(path)
@@ -327,7 +348,10 @@ pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {
 pub fn remember_view(path: &Path, view: ReadingView, cx: &App) {
     let session = cx.global::<Session>();
     if session.profile.is_none()
-        || !cx.global::<crate::shell::settings::Settings>().active.remember_view
+        || !cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .remember_view
     {
         return;
     }
@@ -346,7 +370,9 @@ pub fn present(opened: Opened, cx: &mut App) {
     if let Some(shared) = document::find(opened.grant(), cx) {
         for handle in workspaces(cx) {
             let shown = handle
-                .update(cx, |workspace, window, cx| workspace.reveal(&shared, window, cx))
+                .update(cx, |workspace, window, cx| {
+                    workspace.reveal(&shared, window, cx)
+                })
                 .unwrap_or(false);
             if shown {
                 return;
@@ -431,7 +457,11 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
         .flat_map(|stored| stored.directories.values().cloned())
         .collect();
     let unshown = checkpoints.unshown(&named);
-    let claim = checkpoint::plan(found, &|dir| checkpoint::holds_unsaved_work(&root, dir), unshown);
+    let claim = checkpoint::plan(
+        found,
+        &|dir| checkpoint::holds_unsaved_work(&root, dir),
+        unshown,
+    );
     let store = Store::open(&root).map_err(|e| std::io::Error::other(e.to_string()))?;
     let mut recovered = BTreeMap::new();
     for stored in &claim.windows {
@@ -458,7 +488,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .or_else(|| tab.source_ref.clone().map(PathBuf::from))
                         .ok_or("no destination")?;
                     let (mut edits, note) = PilotEdit::recover(source.clone(), document);
-                    let view = edits.working().map_or(source.clone(), |lease| lease.path.clone());
+                    let view = edits
+                        .working()
+                        .map_or(source.clone(), |lease| lease.path.clone());
                     let sizes = crate::engine::read_page_sizes(&view).ok();
                     edits.regenerate_previews(|index| {
                         let page = sizes.as_ref()?.pages.get(index as usize)?;
@@ -507,7 +539,12 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
             }
             Err(error) => {
                 eprintln!("evb-viewer-next: the previous session cannot be read: {error}");
-                cx.update(|cx| log(json!({"event": "claim-failed", "error": error.to_string()}), cx));
+                cx.update(|cx| {
+                    log(
+                        json!({"event": "claim-failed", "error": error.to_string()}),
+                        cx,
+                    )
+                });
             }
         }
     } else {
@@ -517,7 +554,10 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
         Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, cx)),
         Some(Err(error)) if restored > 0 => {
             cx.update(|cx| {
-                log(json!({"event": "open-failed", "error": error.to_string()}), cx);
+                log(
+                    json!({"event": "open-failed", "error": error.to_string()}),
+                    cx,
+                );
                 show_error("errors.file.open", None, cx)
             });
         }
@@ -554,7 +594,10 @@ fn restore_windows(
                 shared.insert(directory, document);
             }
             Err(error) => {
-                log(json!({"event": "working-copy-lost", "directory": directory, "error": error}), cx);
+                log(
+                    json!({"event": "working-copy-lost", "directory": directory, "error": error}),
+                    cx,
+                );
                 lost.insert(directory);
             }
         }
@@ -562,8 +605,11 @@ fn restore_windows(
     let count = claim.windows.len();
     for stored in claim.windows {
         let seeds = window::seeds(&stored, &shared, &lost);
-        log(json!({"event": "restore-window", "tabs": seeds.len(),
-            "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}), cx);
+        log(
+            json!({"event": "restore-window", "tabs": seeds.len(),
+            "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),
+            cx,
+        );
         // The window's own checkpoint, marked restoring, is durable before the claimed ones go.
         let id = super::model::new_id("window");
         let mut marked = stored.clone();

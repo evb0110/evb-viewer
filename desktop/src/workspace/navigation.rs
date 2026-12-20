@@ -216,7 +216,10 @@ mod tests {
         assert!(history.can(Some(1), Step::Back, 11, 80));
         assert!(!history.can(Some(2), Step::Back, 11, 80));
         assert!(history.step(2, Step::Back, at(11), 80).is_none());
-        assert!(!history.can(Some(1), Step::Back, 11, 80), "a new document starts empty");
+        assert!(
+            !history.can(Some(1), Step::Back, 11, 80),
+            "a new document starts empty"
+        );
         // Clamped into a shorter document.
         let mut short = History::default();
         short.initial(3, at(70));

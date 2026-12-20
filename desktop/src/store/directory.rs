@@ -80,9 +80,7 @@ pub enum Change<'a> {
         dead_code,
         reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
     )]
-    Extend {
-        ocr_applied: bool,
-    },
+    Extend { ocr_applied: bool },
 }
 
 pub struct Mutation<'a> {

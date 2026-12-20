@@ -204,10 +204,7 @@ mod tests {
         let collapsed = tree.clone().remove("b").unwrap();
         assert_eq!(collapsed.panes(), ["a", "c"]);
         assert!(matches!(&collapsed, Node::Split { id, .. } if id == "s1"));
-        assert_eq!(
-            tree.clone().prune(&["c".into()]).unwrap(),
-            Node::leaf("c")
-        );
+        assert_eq!(tree.clone().prune(&["c".into()]).unwrap(), Node::leaf("c"));
         assert!(Node::leaf("a").remove("a").is_none());
         let mut tree = tree;
         tree.set_ratio("s2", 0.01);
@@ -225,7 +222,12 @@ mod tests {
         assert!(!repeated.valid());
         let mut deep = Node::leaf("p0");
         for i in 1..=17 {
-            deep = deep.split(&format!("p{}", i - 1), &format!("p{i}"), Direction::Down, &format!("s{i}"));
+            deep = deep.split(
+                &format!("p{}", i - 1),
+                &format!("p{i}"),
+                Direction::Down,
+                &format!("s{i}"),
+            );
         }
         assert!(!deep.valid());
         assert_eq!(Node::shown_ratio(f64::NAN), 0.5);

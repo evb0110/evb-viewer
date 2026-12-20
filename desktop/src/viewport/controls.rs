@@ -162,7 +162,9 @@ impl Viewer {
         };
         let dirty = document.edits.as_ref().is_some_and(PilotEdit::dirty)
             && !survives
-            && !self.shared().is_some_and(|shared| shared.read(cx).discarded);
+            && !self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).discarded);
         if !self.editor.composing() && !dirty {
             return true;
         }
