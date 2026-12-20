@@ -3,6 +3,7 @@
 //! `pdfPageLabelFormatting.ts` do. A document without labels, or with only
 //! the implicit decimal 1, 2, 3, takes ordinals alone.
 use serde::Deserialize;
+use unicode_segmentation::UnicodeSegmentation;
 
 const DISPLAY_CHARS: usize = 64;
 
@@ -106,14 +107,25 @@ fn parse_letters(text: &str) -> Option<u64> {
     Some((text.len() as u64 - 1) * 26 + u64::from(lower as u8 - b'a') + 1)
 }
 
+/// `shorten`: at most `limit` graphemes, then an ellipsis.
+fn shorten(text: &str, limit: usize) -> String {
+    let graphemes: Vec<&str> = text.graphemes(true).collect();
+    if graphemes.len() > limit {
+        format!("{}…", graphemes[..limit].concat())
+    } else {
+        text.to_owned()
+    }
+}
+
 impl Segment {
-    fn label(&self, page: usize) -> String {
+    /// `getLabelParts`: the prefix and the numbering as text repeated a
+    /// number of times, so a label of millions of letters is never built.
+    fn parts(&self, page: usize) -> Vec<(String, u64)> {
         let number = (self.start_number + (page - self.start_page) as u64).max(1);
-        let numbering = match self.style {
-            None => String::new(),
-            Some(Style::Decimal) => number.to_string(),
-            Some(Style::UpperRoman) => roman(number, true),
-            Some(Style::LowerRoman) => roman(number, false),
+        let mut parts = vec![(self.prefix.clone(), 1)];
+        match self.style {
+            None => {}
+            Some(Style::Decimal) => parts.push((number.to_string(), 1)),
             Some(style @ (Style::UpperLetters | Style::LowerLetters)) => {
                 let base = if style == Style::UpperLetters {
                     b'A'
@@ -121,12 +133,81 @@ impl Segment {
                     b'a'
                 };
                 let letter = char::from(base + ((number - 1) % 26) as u8);
-                // A label millions of letters long is never built.
-                let repeat = ((number - 1) / 26 + 1).min(DISPLAY_CHARS as u64 + 1);
-                letter.to_string().repeat(repeat as usize)
+                parts.push((letter.to_string(), (number - 1) / 26 + 1));
+            }
+            Some(style @ (Style::UpperRoman | Style::LowerRoman)) => {
+                let upper = style == Style::UpperRoman;
+                parts.push((if upper { "M" } else { "m" }.to_owned(), number / 1000));
+                let rest = number % 1000;
+                if rest > 0 {
+                    parts.push((roman(rest, upper), 1));
+                }
+            }
+        }
+        parts.retain(|(text, repeat)| !text.is_empty() && *repeat > 0);
+        parts
+    }
+
+    /// `pageLabelMatchesText`: the label equals `text`, ignoring case when
+    /// `folded`, compared without building a label longer than the text.
+    fn matches(&self, page: usize, text: &str, folded: bool) -> bool {
+        let fold = |text: &str| {
+            if folded {
+                text.to_lowercase()
+            } else {
+                text.to_owned()
             }
         };
-        format!("{}{numbering}", self.prefix)
+        let text = fold(text);
+        let parts: Vec<(String, u64)> = self
+            .parts(page)
+            .into_iter()
+            .map(|(part, repeat)| (fold(&part), repeat))
+            .collect();
+        let length: u64 = parts
+            .iter()
+            .map(|(part, repeat)| part.chars().count() as u64 * repeat)
+            .sum();
+        if length != text.chars().count() as u64 {
+            return false;
+        }
+        let label: String = parts
+            .iter()
+            .map(|(part, repeat)| part.repeat(*repeat as usize))
+            .collect();
+        label == text
+    }
+
+    /// `formatPageLabelForDisplay`: short numbering suffixes stay whole so
+    /// long prefixes still name distinct pages; everything stops at 64
+    /// graphemes and an ellipsis.
+    fn display(&self, page: usize) -> String {
+        if self.style.is_none() {
+            return shorten(&self.prefix, DISPLAY_CHARS);
+        }
+        let parts = self.parts(page);
+        let numbering = &parts[usize::from(!self.prefix.is_empty())..];
+        let length: u64 = numbering
+            .iter()
+            .map(|(part, repeat)| part.chars().count() as u64 * repeat)
+            .sum();
+        if length <= DISPLAY_CHARS as u64 / 2 {
+            let suffix: String = numbering
+                .iter()
+                .map(|(part, repeat)| part.repeat(*repeat as usize))
+                .collect();
+            return shorten(&self.prefix, DISPLAY_CHARS - length as usize) + &suffix;
+        }
+        // Only the head is needed, even when the formula means millions of letters.
+        let cap = DISPLAY_CHARS as u64 + 1;
+        let head: String = std::iter::once(shorten(&self.prefix, DISPLAY_CHARS + 1))
+            .chain(
+                numbering
+                    .iter()
+                    .map(|(part, repeat)| part.repeat((*repeat).min(cap) as usize)),
+            )
+            .collect();
+        shorten(&head, DISPLAY_CHARS)
     }
 
     fn parse(&self, suffix: &str) -> Option<u64> {
@@ -137,6 +218,75 @@ impl Segment {
             Style::UpperRoman | Style::LowerRoman => parse_roman(suffix),
             Style::UpperLetters | Style::LowerLetters => parse_letters(suffix),
         }
+    }
+
+    fn last_number(&self) -> u64 {
+        self.start_number + (self.end_page - self.start_page) as u64
+    }
+
+    /// The page `number` names in this segment, if it is one of its pages.
+    fn page_of(&self, number: u64) -> Option<usize> {
+        let page = (self.start_page as u64 + number).checked_sub(self.start_number)? as usize;
+        (self.start_page..=self.end_page)
+            .contains(&page)
+            .then_some(page)
+    }
+
+    /// `findPageByPresentedLabel`'s candidates: pages whose shown label may
+    /// be the shortened `input`, at most a few thousand per segment.
+    fn presented_candidates(&self, input: &str, folded: bool) -> Vec<usize> {
+        let mut pages = Vec::new();
+        let Some(style) = self.style else {
+            pages.extend([self.start_page, self.start_page + 1]);
+            return pages;
+        };
+        let suffix = input.rsplit_once('…').map_or(input, |(_, after)| after);
+        let suffix = if folded {
+            suffix.to_lowercase()
+        } else {
+            suffix.to_owned()
+        };
+        if let Some(number) = self.parse(&suffix) {
+            pages.extend(self.page_of(number));
+        }
+        if !input.ends_with('…') {
+            return pages;
+        }
+        let last = self.last_number();
+        match style {
+            Style::UpperLetters | Style::LowerLetters => {
+                // Once the repeated letters fill the head, every later cycle looks the same.
+                for residue in 0..26_u64 {
+                    let aligned =
+                        self.start_number + (residue + 26 - (self.start_number - 1) % 26) % 26;
+                    let first = (26 * 32 + residue + 1).max(aligned);
+                    let mut number = first;
+                    while number <= (first + 65 * 26).min(last) {
+                        pages.extend(self.page_of(number));
+                        number += 26;
+                    }
+                }
+            }
+            Style::UpperRoman | Style::LowerRoman => {
+                // Each remainder repeats every thousand; the head settles within 65 thousands.
+                for first in self.start_number..=last.min(self.start_number + 999) {
+                    let remainder = first % 1000;
+                    let suffix_length = if remainder == 0 {
+                        0
+                    } else {
+                        roman(remainder, true).len() as u64
+                    };
+                    let thousands = (first / 1000).max(33_u64.saturating_sub(suffix_length));
+                    let mut step = thousands;
+                    while step <= (thousands + 65).min((last - remainder) / 1000) {
+                        pages.extend(self.page_of(step * 1000 + remainder));
+                        step += 1;
+                    }
+                }
+            }
+            Style::Decimal => {}
+        }
+        pages
     }
 }
 
@@ -222,18 +372,39 @@ impl PageLabels {
             .filter(|segment| page <= segment.end_page)
     }
 
-    /// The printed label of `page`, shortened for display.
+    /// The printed label of `page` as the page indicator shows it
+    /// (`getVisiblePageLabel`).
     pub fn label(&self, page: usize) -> Option<String> {
-        let label = self.segment(page)?.label(page);
+        let label = self.segment(page)?.display(page);
         let label = label.trim();
-        if label.is_empty() {
-            return None;
+        (!label.is_empty()).then(|| label.to_owned())
+    }
+
+    /// A shortened label names a page only when exactly one page shows it.
+    fn find_presented(&self, input: &str, folded: bool) -> Option<usize> {
+        let fold = |text: &str| {
+            if folded {
+                text.to_lowercase()
+            } else {
+                text.to_owned()
+            }
+        };
+        let candidate = fold(input);
+        let mut found = None;
+        for segment in &self.segments {
+            for page in segment.presented_candidates(input, folded) {
+                if !(segment.start_page..=segment.end_page).contains(&page)
+                    || fold(&segment.display(page)) != candidate
+                {
+                    continue;
+                }
+                if found.is_some_and(|other| other != page) {
+                    return None;
+                }
+                found = Some(page);
+            }
         }
-        Some(if label.chars().count() > DISPLAY_CHARS {
-            format!("{}…", label.chars().take(DISPLAY_CHARS).collect::<String>())
-        } else {
-            label.to_owned()
-        })
+        found
     }
 
     fn find_in_segments(&self, input: &str, folded: bool) -> Option<usize> {
@@ -269,7 +440,7 @@ impl PageLabels {
                 continue;
             };
             if (segment.start_page..=segment.end_page).contains(&page)
-                && fold(&segment.label(page)) == candidate
+                && segment.matches(page, input, folded)
             {
                 return Some(page);
             }
@@ -277,9 +448,9 @@ impl PageLabels {
         None
     }
 
-    /// The page an input names: an exact printed label, then the same
-    /// ignoring case, then an ordinal within 1..=total
-    /// (`findPageByPageLabelInput`).
+    /// The page an input names, in `findPageByPageLabelInput`'s order: an
+    /// exact printed label, the same ignoring case, a shortened label as the
+    /// indicator shows it (exact, then ignoring case), then an ordinal.
     pub fn find(&self, input: &str, total: usize) -> Option<usize> {
         let input = input.trim();
         if input.is_empty() {
@@ -287,6 +458,12 @@ impl PageLabels {
         }
         self.find_in_segments(input, false)
             .or_else(|| self.find_in_segments(input, true))
+            .or_else(|| {
+                input.contains('…').then(|| {
+                    self.find_presented(input, false)
+                        .or_else(|| self.find_presented(input, true))
+                })?
+            })
             .or_else(|| {
                 input
                     .bytes()
@@ -309,6 +486,54 @@ mod tests {
             prefix: (!prefix.is_empty()).then(|| prefix.to_owned()),
             start: Some(start),
         }
+    }
+
+    /// Labels shown and inputs resolved as `pdfPageLabels.ts` records them,
+    /// long prefixes, shortened labels, numbering past the display head and
+    /// ambiguous shortenings included (`tests/fixtures/page-labels.json`).
+    #[test]
+    fn shown_labels_and_typed_inputs_reproduce_the_typescript_goldens() {
+        let goldens: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/page-labels.json")).unwrap();
+        let mut checked = 0;
+        let mut shortened = 0;
+        for case in goldens["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let total = case["total"].as_u64().unwrap() as usize;
+            let ranges: Vec<CatalogRange> = case["ranges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|range| CatalogRange {
+                    page_index: range["startPage"].as_u64().unwrap() - 1,
+                    style: range["style"].as_str().map(str::to_owned),
+                    prefix: range["prefix"].as_str().map(str::to_owned),
+                    start: range["startNumber"].as_u64(),
+                })
+                .collect();
+            let labels = PageLabels::new(&ranges, total);
+            for (index, shown) in case["shown"].as_array().unwrap().iter().enumerate() {
+                assert_eq!(
+                    labels.label(index + 1).as_deref(),
+                    shown.as_str(),
+                    "{name} page {}",
+                    index + 1
+                );
+                checked += 1;
+            }
+            for lookup in case["lookups"].as_array().unwrap() {
+                let input = lookup["input"].as_str().unwrap();
+                assert_eq!(
+                    labels.find(input, total),
+                    lookup["page"].as_u64().map(|page| page as usize),
+                    "{name} input {input:?}"
+                );
+                shortened += usize::from(input.contains('…') && !lookup["page"].is_null());
+                checked += 1;
+            }
+        }
+        assert!(checked > 1_500, "only {checked} answers checked");
+        assert!(shortened > 100, "only {shortened} shortened labels resolved");
     }
 
     #[test]
