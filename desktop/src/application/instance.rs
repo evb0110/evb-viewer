@@ -30,7 +30,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Instance {
     predecessor: Option<predecessor::Claim>,
-    _lock: File,
+    lock: File,
     stopping: Arc<AtomicBool>,
     directory: PathBuf,
     ready: PathBuf,
@@ -154,7 +154,7 @@ impl Instance {
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
             predecessor: None,
-            _lock: lock,
+            lock,
             directory,
             ready,
             stopping: stopping.clone(),
@@ -190,6 +190,9 @@ impl Drop for Instance {
         let _ = UnixStream::connect(&endpoint);
         let _ = fs::remove_file(endpoint);
         let _ = fs::remove_dir(&self.directory);
+        // A fork in another thread can keep the file open until exec. Release
+        // the profile here, after removing the old endpoint, even in that case.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -220,6 +223,9 @@ mod tests {
         assert_eq!(paths, input);
         assert!(rx.try_recv().is_err());
         drop(rx);
+        // A concurrent fork holds this same open file description until exec.
+        #[cfg(unix)]
+        let _inherited = first.lock.try_clone().unwrap();
         drop(first);
         let (tx, _) = mpsc::channel(1);
         assert!(Instance::claim(&profile, &[], tx).unwrap().is_some());
