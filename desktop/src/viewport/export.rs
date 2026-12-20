@@ -14,7 +14,9 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
 };
-use gpui::{AnyElement, ClickEvent, Context, Role, SharedString, Task, div, prelude::*};
+use gpui::{
+    AnyElement, ClickEvent, Context, MouseButton, Role, SharedString, Task, div, prelude::*,
+};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -238,6 +240,7 @@ impl Viewer {
                         .cursor_pointer()
                         .text_color(theme.primary)
                         .child(action)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
                             if running {
                                 viewer.cancel_docx(cx);
