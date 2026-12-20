@@ -10,7 +10,6 @@ fn main() {
         "../packages/i18n-core",
         "../packages/contracts/readerCommands.ts",
         "../packages/contracts/ocrLanguages.ts",
-        "../app/modules/ocr-panel/runtime/ocrPopupLanguagePicker.ts",
     ] {
         println!("cargo:rerun-if-changed={input}");
     }

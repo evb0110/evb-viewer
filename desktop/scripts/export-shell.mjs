@@ -86,8 +86,21 @@ impl Command {
 // The OCR registry (M20): languages, pinned models and their digests, from the
 // one table every client reads. Names sort per locale as the picker sorts them.
 const ocr = await import('../../packages/contracts/ocrLanguages.ts');
-const { OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES, OCR_LANGUAGE_NAME_KEYS } =
-    await import('../../app/modules/ocr-panel/runtime/ocrPopupLanguagePicker.ts');
+// The picker's name keys (`OCR_LANGUAGE_NAME_KEYS`): each code's own, the early-print
+// models their language's. The English catalog holds the canonical English names.
+const OCR_NAME_OF_MODEL = { ita_old: 'ita', lat_dictionary: 'lat' };
+const OCR_LANGUAGE_NAME_KEYS = Object.fromEntries(
+    ocr.OCR_MODEL_CODES.map((code) => {
+        const key = `ocr.languagePicker.names.${OCR_NAME_OF_MODEL[code] ?? code}`;
+        if (typeof getNestedTranslationLeaf(LOCALE_MESSAGES.en, key) !== 'string') {
+            throw new Error(`Missing OCR language name ${key}`);
+        }
+        return [code, key];
+    }),
+);
+const OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES = Object.fromEntries(
+    ocr.OCR_MODEL_CODES.map((code) => [code, getNestedTranslationLeaf(LOCALE_MESSAGES.en, OCR_LANGUAGE_NAME_KEYS[code])]),
+);
 const shortCode = (code) => {
     try {
         const short = Intl.getCanonicalLocales(code)[0]?.split('-')[0];
