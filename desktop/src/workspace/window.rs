@@ -313,17 +313,19 @@ impl WorkspaceWindow {
                 workspace.focus_active(window, cx);
             }),
         };
-        let mut placed = BTreeSet::new();
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
             if let Some(name) = &seed.lost {
                 workspace.notice("errors.workspace.workingCopyLostDescription", name, cx);
+                // Lost work with no file to show as last saved (#1609): only the notice comes back.
+                if !has_document {
+                    continue;
+                }
             }
             let id = workspace.add(seed, restored, window, cx);
             if restored && has_document {
                 workspace.restoring.insert(id.clone());
             }
-            placed.insert(id);
         }
         // A restored pane whose tabs could not come back keeps a blank tab of its own.
         for pane in workspace.model.panes.clone() {
