@@ -1,0 +1,389 @@
+//! Lifecycle checks with real child processes. The engine is a stand-in
+//! that speaks the `evb-engine run` protocol, so the checks can make it
+//! slow, crash it or flood progress. It spawns no process of its own and
+//! records its own process ID, so a check sees whether that process is gone.
+//! Unix only: on Windows the engine runs under the Job Object launcher.
+#![cfg(unix)]
+
+use super::*;
+use serde_json::json;
+use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+
+const FAKE_ENGINE: &str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+request = json.loads(sys.stdin.readline())
+scratch = request["scratch"]
+options = request["job"]["options"]
+if "pidFile" in options:
+    with open(options["pidFile"], "w") as f:
+        f.write(str(os.getpid()))
+steps = options.get("steps", 1)
+done = sum(1 for name in os.listdir(scratch) if name.startswith("done-"))
+def emit(event):
+    sys.stdout.write(json.dumps(event) + "\n")
+    sys.stdout.flush()
+for step in range(done, steps):
+    if step == options.get("crashOnce") and not os.path.exists(os.path.join(scratch, "crashed")):
+        open(os.path.join(scratch, "crashed"), "w").close()
+        os._exit(3)
+    time.sleep(options.get("delayMs", 0) / 1000)
+    if options.get("checkpoint", True):
+        open(os.path.join(scratch, "done-%d" % step), "w").close()
+    emit({"type": "progress", "completed": step + 1, "total": steps})
+output = None
+if options.get("output"):
+    os.makedirs(os.path.join(scratch, "job"), exist_ok=True)
+    with open(os.path.join(scratch, "job", "output"), "w") as f:
+        f.write("pages %d" % steps)
+    output = "job/output"
+emit({"type": "result", "result": {"output": output, "kind": "fake", "report": {"resumedFrom": done}}})
+"#;
+
+struct Fixture {
+    root: PathBuf,
+    engine: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let base = env::temp_dir().join(format!("evb-jobs-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let engine = base.join("fake-engine");
+        fs::write(&engine, FAKE_ENGINE).unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        Self {
+            root: base.join("jobs"),
+            engine,
+        }
+    }
+
+    fn supervisor(&self, max_running: usize) -> Supervisor {
+        Supervisor::new(Config {
+            engine: self.engine.clone(),
+            root: self.root.clone(),
+            max_running,
+        })
+    }
+
+    fn pid_file(&self, name: &str) -> PathBuf {
+        self.root.parent().unwrap().join(format!("{name}.pid"))
+    }
+
+    /// Job scratch and checkpoint slots left under the root.
+    fn leftovers(&self) -> Vec<PathBuf> {
+        let mut left = Vec::new();
+        for dir in [
+            self.root.clone(),
+            self.root.join(checkpoint::CHECKPOINTS_DIR),
+        ] {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                left.extend(
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| !path.ends_with(checkpoint::CHECKPOINTS_DIR)),
+                );
+            }
+        }
+        left
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.root.parent().unwrap());
+    }
+}
+
+fn spec(owner: OwnerId, options: Value, resumable: bool) -> Spec {
+    Spec {
+        owner,
+        job: json!({ "kind": "fake", "options": options }),
+        inputs: Vec::new(),
+        resumable,
+    }
+}
+
+fn next(updates: &mpsc::Receiver<Update>) -> Update {
+    updates
+        .recv_timeout(Duration::from_secs(20))
+        .expect("an update")
+}
+
+/// Waits for the job's ending, skipping progress.
+fn ending(updates: &mpsc::Receiver<Update>) -> Update {
+    loop {
+        let update = next(updates);
+        if !matches!(
+            update.report,
+            Report::Progress { .. } | Report::Started { .. }
+        ) {
+            return update;
+        }
+    }
+}
+
+fn read_pid(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "the engine never started");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether a process with this ID exists, zombies included.
+fn alive(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[test]
+fn a_job_reports_progress_and_hands_over_its_output() {
+    let fixture = Fixture::new("complete");
+    let supervisor = fixture.supervisor(2);
+    let (sender, updates) = mpsc::channel();
+    let id = supervisor
+        .submit(spec(1, json!({"steps": 3, "output": true}), false), sender)
+        .unwrap();
+    assert!(matches!(
+        next(&updates).report,
+        Report::Started { resumed: false, .. }
+    ));
+    for step in 1..=3 {
+        let update = next(&updates);
+        assert_eq!(update.job, id);
+        assert!(
+            matches!(update.report, Report::Progress { completed, total: 3 } if completed == step)
+        );
+    }
+    let Report::Completed { output, report } = next(&updates).report else {
+        panic!("completed")
+    };
+    let output = output.expect("an output");
+    assert_eq!(fs::read_to_string(&output.path).unwrap(), "pages 3");
+    assert_eq!(report["resumedFrom"], 0);
+    // Only the output's own scratch is left, and it goes with the output.
+    assert_eq!(fixture.leftovers().len(), 1);
+    drop(output);
+    assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+    assert_eq!(supervisor.running(), 0);
+}
+
+#[test]
+fn a_cancelled_job_leaves_no_child_and_no_scratch() {
+    for resumable in [false, true] {
+        let fixture = Fixture::new(&format!("cancel-{resumable}"));
+        let supervisor = fixture.supervisor(2);
+        let pid_file = fixture.pid_file("engine");
+        let (sender, updates) = mpsc::channel();
+        let options = json!({"steps": 10_000, "delayMs": 5, "pidFile": pid_file});
+        let id = supervisor
+            .submit(spec(1, options, resumable), sender)
+            .unwrap();
+        let pid = read_pid(&pid_file);
+        // The process the attempt owns is the engine itself.
+        assert!(matches!(next(&updates).report, Report::Started { engine, .. } if engine == pid));
+        assert!(matches!(next(&updates).report, Report::Progress { .. }));
+        assert!(alive(pid));
+
+        assert!(supervisor.cancel(id));
+        let update = ending(&updates);
+        assert!(matches!(update.report, Report::Cancelled));
+        // Cancelled is the last report, and it means the engine is reaped
+        // and its scratch or checkpoint gone.
+        assert!(updates.recv_timeout(Duration::from_millis(200)).is_err());
+        assert!(!alive(pid), "engine {pid} survived the cancel");
+        assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+        assert!(
+            !supervisor.cancel(id),
+            "an ended job is not cancelled again"
+        );
+    }
+}
+
+#[test]
+fn reports_of_a_cancelled_attempt_are_dropped() {
+    let fixture = Fixture::new("stale");
+    let supervisor = fixture.supervisor(1);
+    let (sender, updates) = mpsc::channel();
+    // A flood of progress.
+    let id = supervisor
+        .submit(
+            spec(1, json!({"steps": 2_000_000, "checkpoint": false}), true),
+            sender,
+        )
+        .unwrap();
+    assert!(matches!(next(&updates).report, Report::Started { .. }));
+    let first = next(&updates);
+    assert!(matches!(first.report, Report::Progress { .. }));
+    // Hold the supervisor while progress piles up behind it, as a busy
+    // process would, and stop the job before letting go: everything the
+    // attempt reported meanwhile now arrives after its stop.
+    {
+        let mut state = supervisor.shared.lock();
+        thread::sleep(Duration::from_millis(50));
+        assert!(supervisor.shared.stop(&mut state, id, false));
+    }
+    let cancelled = ending(&updates);
+    assert!(matches!(cancelled.report, Report::Cancelled));
+    assert_eq!(cancelled.attempt, first.attempt);
+    assert!(
+        supervisor.stale_reports() > 0,
+        "the flood was cut at the stop"
+    );
+
+    // A new attempt reports only as itself; nothing of the old one follows.
+    let attempt = supervisor.retry(id).unwrap();
+    assert_ne!(attempt, first.attempt);
+    let started = next(&updates);
+    assert_eq!(started.attempt, attempt);
+    // The cancel discarded the checkpoint, so this attempt starts fresh.
+    assert!(matches!(
+        started.report,
+        Report::Started { resumed: false, .. }
+    ));
+    supervisor.cancel(id);
+    loop {
+        let update = next(&updates);
+        assert_eq!(update.attempt, attempt);
+        if matches!(update.report, Report::Cancelled) {
+            break;
+        }
+    }
+    assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+}
+
+#[test]
+fn a_crashed_engine_keeps_its_checkpoint_and_a_retry_resumes() {
+    let fixture = Fixture::new("crash");
+    let supervisor = fixture.supervisor(1);
+    let (sender, updates) = mpsc::channel();
+    let options = json!({"steps": 4, "crashOnce": 2, "output": true});
+    let id = supervisor.submit(spec(1, options, true), sender).unwrap();
+    let Report::Failed { error, retryable } = ending(&updates).report else {
+        panic!("failed")
+    };
+    assert_eq!(error.code, "exited");
+    assert!(retryable);
+    // The slot is kept; no other scratch is.
+    assert_eq!(fixture.leftovers().len(), 1);
+
+    supervisor.retry(id).unwrap();
+    assert!(matches!(
+        next(&updates).report,
+        Report::Started { resumed: true, .. }
+    ));
+    let Report::Completed { output, report } = ending(&updates).report else {
+        panic!("completed")
+    };
+    assert_eq!(report["resumedFrom"], 2);
+    drop(output);
+    assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+    assert!(supervisor.forget(id));
+}
+
+#[test]
+fn one_limit_holds_across_windows() {
+    let fixture = Fixture::new("limit");
+    let supervisor = fixture.supervisor(2);
+    let (sender, updates) = mpsc::channel();
+    let slow = || json!({"steps": 10_000, "delayMs": 5});
+    let mut ids = Vec::new();
+    for owner in [1, 2, 1, 2] {
+        ids.push(
+            supervisor
+                .submit(spec(owner, slow(), false), sender.clone())
+                .unwrap(),
+        );
+    }
+    let mut started = Vec::new();
+    while started.len() < 2 {
+        let update = next(&updates);
+        if matches!(update.report, Report::Started { .. }) {
+            started.push(update.job);
+        }
+    }
+    started.sort();
+    assert_eq!(started, ids[..2]);
+    assert_eq!(supervisor.running(), 2);
+
+    // Closing window 1 cancels its running and its queued job, which frees
+    // a slot for window 2's queued job.
+    supervisor.cancel_owner(1);
+    let mut cancelled = Vec::new();
+    let mut later = Vec::new();
+    while cancelled.len() < 2 || later.is_empty() {
+        let update = next(&updates);
+        match update.report {
+            Report::Cancelled => cancelled.push(update.job),
+            Report::Started { .. } => later.push(update.job),
+            _ => {}
+        }
+        assert!(supervisor.running() <= 2);
+    }
+    cancelled.sort();
+    assert_eq!(cancelled, [ids[0], ids[2]]);
+    assert_eq!(later, [ids[3]]);
+
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
+    assert_eq!(supervisor.running(), 0);
+    let refused = supervisor
+        .submit(spec(1, slow(), false), sender.clone())
+        .unwrap_err();
+    assert_eq!(refused.code, "shutting-down");
+    // A held quit makes the application usable again.
+    supervisor.reopen();
+    let id = supervisor.submit(spec(1, slow(), false), sender).unwrap();
+    supervisor.cancel(id);
+    loop {
+        let update = ending(&updates);
+        if update.job == id && matches!(update.report, Report::Cancelled) {
+            break;
+        }
+    }
+    assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+}
+
+#[test]
+fn shutdown_keeps_a_checkpoint_for_the_next_session() {
+    let fixture = Fixture::new("next-session");
+    let pid_file = fixture.pid_file("engine");
+    let options = json!({"steps": 10_000, "delayMs": 5, "pidFile": pid_file});
+    {
+        let supervisor = fixture.supervisor(1);
+        let (sender, updates) = mpsc::channel();
+        supervisor
+            .submit(spec(1, options.clone(), true), sender)
+            .unwrap();
+        assert!(matches!(
+            next(&updates).report,
+            Report::Started { resumed: false, .. }
+        ));
+        assert!(matches!(next(&updates).report, Report::Progress { .. }));
+        let pid = read_pid(&pid_file);
+        assert!(supervisor.stop_all(true, Instant::now() + Duration::from_secs(20)));
+        assert!(matches!(ending(&updates).report, Report::Cancelled));
+        assert!(!alive(pid));
+    }
+    // The next session's sweep keeps the young slot, and the job resumes.
+    let supervisor = fixture.supervisor(1);
+    assert_eq!(supervisor.sweep(), (0, 0));
+    let (sender, updates) = mpsc::channel();
+    let id = supervisor.submit(spec(1, options, true), sender).unwrap();
+    assert!(matches!(
+        next(&updates).report,
+        Report::Started { resumed: true, .. }
+    ));
+    supervisor.cancel(id);
+    assert!(matches!(ending(&updates).report, Report::Cancelled));
+    assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
+}

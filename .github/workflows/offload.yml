@@ -1,0 +1,1032 @@
+name: Offload Check
+
+# On-demand, strictly EVB Viewer SDLC build/test lanes for topic branches when
+# local fleet compute is saturated or a target toolchain (such as win-arm64 or
+# linux-arm64) is unavailable locally.
+#
+# Guardrails:
+# - Never runs on main, tags, or forks so main's 10 GB Actions cache pool cannot
+#   be written or evicted by ad-hoc runs (every cache step here is read-only).
+# - Dispatches one targeted lane at a time (typically 1 job instead of full CI).
+# - Keep microbenchmarks, GPU/X11 visual probes, hidden real-app proofs, clean
+#   Win10 smoke, and private fixtures on the local fleet.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: EVB Viewer SDLC lane to run
+        required: true
+        type: choice
+        options:
+          - rust-native
+          - desktop-build
+          - windows-check
+          - android-build
+          - e2e-targeted
+          - macos-headless
+      target:
+        description: Target platform (default picks the lane's primary runner)
+        required: false
+        default: default
+        type: choice
+        options:
+          - default
+          - linux-x64
+          - linux-arm64
+          - macos-arm64
+          - win-x64
+          - win-arm64
+      suite:
+        description: Sub-suite selector (required for e2e-targeted; optional for macos-headless)
+        required: false
+        default: default
+        type: choice
+        options:
+          - default
+          - electron-e2e
+          - browser-integration
+          - scan-cleanup-export
+          - scan-cleanup-native
+          - macos-print-dialog
+          - macos-hidden-bundle
+      filter:
+        description: Optional validated workspace crate (rust-native), registered spec/lane (e2e-targeted), or registered Windows test file (windows-check)
+        required: false
+        default: ''
+        type: string
+      run_emulator:
+        description: With android-build, also run the AOSP API 35 KVM emulator smoke
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: offload-${{ github.ref_name }}-${{ inputs.lane }}-${{ inputs.target }}-${{ inputs.suite }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '26.13.0'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  EVB_E2E_PRESERVE_ARTIFACTS: '0'
+
+jobs:
+  reject_invalid_ref:
+    name: Reject invalid offload target ref
+    if: ${{ github.repository != 'evb0110/evb-viewer' || github.ref_type != 'branch' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - name: Fail fast on main, tag, or non-canonical repository
+        env:
+          REPO_NAME: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          echo "offload.yml only runs on pushed topic branches of evb0110/evb-viewer (never main, tags, or forks) so main's 10 GB cache pool stays untouched." >&2
+          echo "Observed repository=$REPO_NAME ref_type=$REF_TYPE ref=$REF_NAME" >&2
+          exit 1
+
+  rust_native:
+    name: Offload Rust Native (${{ inputs.target == 'linux-arm64' && 'linux-arm64' || 'linux-x64' }})
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'rust-native' }}
+    runs-on: ${{ inputs.target == 'linux-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    steps:
+      - name: Validate rust-native inputs
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_TARGET" in
+            default|linux-x64|linux-arm64) ;;
+            *) echo "rust-native supports target default, linux-x64, or linux-arm64 (got: $INPUT_TARGET)" >&2; exit 2 ;;
+          esac
+          if [ "$INPUT_SUITE" != "default" ]; then
+            echo "rust-native does not accept suite=$INPUT_SUITE (leave suite=default)" >&2
+            exit 2
+          fi
+          if [ -n "$INPUT_FILTER" ] && ! [[ "$INPUT_FILTER" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+            echo "rust-native filter must be a single Cargo package name (got: $INPUT_FILTER)" >&2
+            exit 2
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Validate requested crate against native workspace
+        env:
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          if [ -z "$INPUT_FILTER" ]; then
+            exit 0
+          fi
+          if ! cargo metadata --manifest-path native/Cargo.toml --no-deps --format-version 1 \
+            | jq -e --arg pkg "$INPUT_FILTER" '.packages | map(.name) | index($pkg) != null' >/dev/null; then
+            echo "Unknown native workspace crate: $INPUT_FILTER" >&2
+            exit 2
+          fi
+
+      - name: Setup PDF oracle tools (x64)
+        if: ${{ runner.arch == 'X64' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          setup-node: 'false'
+          install-dependencies: 'false'
+          ubuntu-package-group: pdf
+
+      - name: Identify qpdf cache key (arm64)
+        if: ${{ runner.arch == 'ARM64' }}
+        id: qpdf_cache_key
+        run: |
+          os_codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | tr -dc 'A-Za-z0-9._-' || true)
+          printf 'ubuntu_release=%s\n' "${os_codename:-ubuntu-24.04}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiled qpdf binary (arm64, read-only)
+        if: ${{ runner.arch == 'ARM64' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/evb-qpdf
+          key: qpdf-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.qpdf_cache_key.outputs.ubuntu_release }}-6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda-release-static
+
+      - name: Install PDF test tools (arm64)
+        if: ${{ runner.arch == 'ARM64' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          qpdf_cache="$HOME/.cache/evb-qpdf"
+          if [ -x "$qpdf_cache/qpdf" ] && [ -f "$qpdf_cache/qpdf.sha256" ] \
+            && (cd "$qpdf_cache" && sha256sum -c qpdf.sha256) \
+            && "$qpdf_cache/qpdf" --version >/dev/null; then
+            scripts/ci/apt-install.sh poppler-utils
+            echo "QPDF_PATH=$qpdf_cache/qpdf" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          scripts/ci/apt-install.sh poppler-utils libjpeg-dev zlib1g-dev
+          curl -fsSL -o "$RUNNER_TEMP/qpdf.tar.gz" https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2.tar.gz
+          echo '6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda  '"$RUNNER_TEMP/qpdf.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/qpdf.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/qpdf-12.3.2" -B "$RUNNER_TEMP/qpdf-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          cmake --build "$RUNNER_TEMP/qpdf-build" --target qpdf --parallel "$(nproc)"
+          mkdir -p "$qpdf_cache"
+          cp "$RUNNER_TEMP/qpdf-build/qpdf/qpdf" "$qpdf_cache/qpdf"
+          (cd "$qpdf_cache" && sha256sum qpdf > qpdf.sha256)
+          echo "QPDF_PATH=$qpdf_cache/qpdf" >> "$GITHUB_ENV"
+
+      - name: Install Rust lint components
+        run: |
+          rustup component add rustfmt clippy
+          if [ "$RUNNER_ARCH" = "X64" ]; then
+            rustup target add wasm32-unknown-unknown
+          fi
+
+      - name: Restore Rust dependency cache (read-only)
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: ${{ runner.arch == 'ARM64' && 'arm64-other' || 'other' }}
+          save-if: 'false'
+
+      - name: Restore cargo-nextest archive (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargo-nextest-0.9.152-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu.tar.gz
+          key: cargo-nextest-0.9.152-${{ runner.arch == 'ARM64' && 'aarch64' || 'x86_64' }}-unknown-linux-gnu
+
+      - name: Install cargo-nextest
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_ARCH" = "ARM64" ]; then
+            triple="aarch64-unknown-linux-gnu"
+            expected_sha="ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07"
+          else
+            triple="x86_64-unknown-linux-gnu"
+            expected_sha="d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"
+          fi
+          archive="$RUNNER_TEMP/cargo-nextest-0.9.152-${triple}.tar.gz"
+          if [ ! -f "$archive" ]; then
+            curl --fail --silent --show-error --location --output "$archive" \
+              "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-${triple}.tar.gz"
+          fi
+          echo "${expected_sha}  ${archive}" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cargo-nextest-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/cargo-nextest-bin" cargo-nextest
+          echo "$RUNNER_TEMP/cargo-nextest-bin" >> "$GITHUB_PATH"
+
+      - name: Rust formatting and clippy
+        env:
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          cargo fmt --manifest-path native/Cargo.toml --all --check
+          pkg_args=()
+          if [ -n "$INPUT_FILTER" ]; then
+            pkg_args=(-p "$INPUT_FILTER")
+          else
+            pkg_args=(--workspace)
+          fi
+          cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
+
+          if [ "$RUNNER_ARCH" = "X64" ] && [ "$INPUT_FILTER" != "evb-windows-job-launcher" ]; then
+            wasm_pkg_args=()
+            wasm_features=()
+            if [ -n "$INPUT_FILTER" ]; then
+              wasm_pkg_args=(-p "$INPUT_FILTER")
+              case "$INPUT_FILTER" in
+                scan-primitives) wasm_features+=(scan-primitives/wasm-simd-oracle) ;;
+                evb-ml) wasm_features+=(evb-ml/wasm-simd-oracle) ;;
+              esac
+            else
+              wasm_pkg_args=(--workspace --exclude evb-windows-job-launcher)
+              wasm_features=(scan-primitives/wasm-simd-oracle evb-ml/wasm-simd-oracle)
+            fi
+            wasm_feature_args=()
+            if ((${#wasm_features[@]} > 0)); then
+              wasm_feature_args=(--features "$(IFS=,; printf '%s' "${wasm_features[*]}")")
+            fi
+            RUSTFLAGS='--cfg getrandom_backend="custom" -C target-feature=+simd128' \
+              cargo clippy --manifest-path native/Cargo.toml --locked --target wasm32-unknown-unknown \
+                "${wasm_pkg_args[@]}" --lib "${wasm_feature_args[@]}" -- -D warnings
+          fi
+
+      - name: Rust tests
+        env:
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_FILTER" ]; then
+            if [ "$INPUT_FILTER" = "evb-scan-cleanup" ]; then
+              RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
+            else
+              cargo nextest run --manifest-path native/Cargo.toml --locked -p "$INPUT_FILTER"
+            fi
+          else
+            cargo nextest run --manifest-path native/Cargo.toml --locked --workspace --exclude evb-scan-cleanup
+            RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
+          fi
+
+  desktop_build:
+    name: Offload Desktop Native (${{ inputs.target == 'default' && 'linux-x64' || inputs.target }})
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'desktop-build' }}
+    runs-on: >-
+      ${{
+        inputs.target == 'linux-arm64' && 'ubuntu-22.04-arm' ||
+        inputs.target == 'macos-arm64' && 'macos-15' ||
+        inputs.target == 'win-x64' && 'windows-2022' ||
+        inputs.target == 'win-arm64' && 'windows-11-arm' ||
+        'ubuntu-22.04'
+      }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      TARGET: >-
+        ${{
+          inputs.target == 'linux-arm64' && 'aarch64-unknown-linux-gnu' ||
+          inputs.target == 'macos-arm64' && 'aarch64-apple-darwin' ||
+          inputs.target == 'win-x64' && 'x86_64-pc-windows-msvc' ||
+          inputs.target == 'win-arm64' && 'aarch64-pc-windows-msvc' ||
+          'x86_64-unknown-linux-gnu'
+        }}
+    steps:
+      - name: Validate desktop-build inputs
+        working-directory: .
+        env:
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_SUITE" != "default" ]; then
+            echo "desktop-build does not accept suite=$INPUT_SUITE" >&2
+            exit 2
+          fi
+          if [ -n "$INPUT_FILTER" ]; then
+            echo "desktop-build does not accept filter=$INPUT_FILTER" >&2
+            exit 2
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            desktop
+            public/fonts/annotation
+
+      - name: Install Linux build libraries
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install the desktop toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add llvm-tools
+          rustup target add "$TARGET"
+
+      - name: Restore Rust dependency cache (read-only)
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: desktop -> target
+          shared-key: desktop-native-${{ env.TARGET }}
+          save-if: 'false'
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --target "$TARGET"
+
+      - name: Release build
+        run: cargo build --locked --release --target "$TARGET"
+
+      - name: Build report
+        run: node scripts/build-report.mjs --target "$TARGET"
+
+      - name: Locate built desktop executable
+        id: binary
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            rel="desktop/target/$TARGET/release/evb-viewer-next.exe"
+          else
+            rel="desktop/target/$TARGET/release/evb-viewer-next"
+          fi
+          echo "path=$rel" >> "$GITHUB_OUTPUT"
+
+      - name: Upload built desktop executable
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: offload-desktop-${{ env.TARGET }}
+          path: ${{ steps.binary.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
+
+  windows_wasm:
+    name: Offload Windows WASM Transfer
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'windows-check' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    outputs:
+      attempt: ${{ steps.pack.outputs.attempt }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Validate windows-check inputs
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_TARGET" in
+            default|win-x64) ;;
+            win-arm64)
+              echo "windows-check runs on windows-latest (win-x64); use lane=desktop-build target=win-arm64 for Windows ARM64 desktop builds." >&2
+              exit 2
+              ;;
+            *)
+              echo "windows-check supports target default or win-x64 (got: $INPUT_TARGET)" >&2
+              exit 2
+              ;;
+          esac
+          if [ "$INPUT_SUITE" != "default" ]; then
+            echo "windows-check does not accept suite=$INPUT_SUITE" >&2
+            exit 2
+          fi
+          if [ -n "$INPUT_FILTER" ] && ! [[ "$INPUT_FILTER" =~ ^tests/(unit|integration/native)/[A-Za-z0-9._/-]+\.test\.ts$ ]]; then
+            echo "windows-check filter must be a test path under tests/unit/ or tests/integration/native/ ending in .test.ts (got: $INPUT_FILTER)" >&2
+            exit 2
+          fi
+          if [[ "$INPUT_FILTER" == *".."* ]]; then
+            echo "windows-check filter must not contain '..'" >&2
+            exit 2
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Verify requested test file exists
+        env:
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_FILTER" ] && [ ! -f "$INPUT_FILTER" ]; then
+            echo "Test file does not exist: $INPUT_FILTER" >&2
+            exit 2
+          fi
+
+      - name: Restore or build browser WASM (Linux warm cache)
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          install-dependencies: 'false'
+          wasm: 'true'
+
+      - name: Seal browser WASM transfer
+        id: pack
+        run: |
+          node scripts/run-wasm-transfer.mjs pack browser browser-wasm.tar
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum browser-wasm.tar | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Share browser WASM transfer
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: offload-windows-browser-wasm
+          retention-days: 1
+          path: browser-wasm.tar
+          if-no-files-found: error
+
+  windows_check:
+    name: Offload Windows Check (win-x64)
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'windows-check' }}
+    needs: windows_wasm
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          electron: 'true'
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Download browser WASM builds
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: offload-windows-browser-wasm
+
+      - name: Verify and restore browser WASM
+        shell: bash
+        env:
+          EVB_WASM_PRODUCER_RUN_ID: ${{ github.run_id }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.windows_wasm.outputs.attempt }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.windows_wasm.outputs.sha256 }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+
+      - name: Restore Windows native tools (read-only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+
+      - name: Build Windows native tools
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+        run: node scripts/build-native-tool.mjs --all
+
+      - name: Test Windows job launcher and native support crates
+        run: >-
+          cargo test --manifest-path native/Cargo.toml --package evb-windows-job-launcher
+          --package evb-native-support --locked
+
+      - name: Build the native raster fixture codec
+        run: pnpm run build:fixture-codec
+
+      - name: Run Windows acceptance tests
+        shell: bash
+        env:
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_FILTER" ]; then
+            case "$INPUT_FILTER" in
+              tests/integration/native/*)
+                pnpm exec vitest run --project native-integration "$INPUT_FILTER"
+                ;;
+              tests/unit/electron/*)
+                pnpm exec vitest run --project unit-electron "$INPUT_FILTER"
+                ;;
+              tests/unit/scripts/*)
+                pnpm exec vitest run --project unit-scripts "$INPUT_FILTER"
+                ;;
+              tests/unit/app/*)
+                pnpm exec vitest run --project unit-app "$INPUT_FILTER"
+                ;;
+              *)
+                pnpm exec vitest run --project unit-core "$INPUT_FILTER"
+                ;;
+            esac
+          else
+            pnpm exec vitest run --project unit-electron --project unit-core \
+              tests/unit/electron/atomicReplace.test.ts \
+              tests/unit/electron/atomicReplaceRealFilesystem.test.ts \
+              tests/unit/electron/documentStore.test.ts \
+              tests/unit/electron/pageOpsInsert.test.ts \
+              tests/unit/electron/pageOpsRecovery.test.ts \
+              tests/unit/electron/utils/nativeChildProcess.test.ts \
+              tests/unit/packages/appTempNamespace.test.ts \
+              tests/unit/packages/documentStore.test.ts
+            pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
+          fi
+
+  android_build:
+    name: Offload Android Build${{ inputs.run_emulator && ' + Emulator Smoke' || '' }}
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'android-build' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Validate android-build inputs
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_TARGET" in
+            default|linux-x64) ;;
+            *) echo "android-build runs on ubuntu-24.04 (use target=default or linux-x64; got: $INPUT_TARGET)" >&2; exit 2 ;;
+          esac
+          if [ "$INPUT_SUITE" != "default" ] || [ -n "$INPUT_FILTER" ]; then
+            echo "android-build does not accept suite or filter inputs" >&2
+            exit 2
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
+          wasm: 'true'
+
+      - name: Setup Android NDK and cargo-ndk
+        uses: ./.github/actions/setup-android
+        with:
+          emulator: 'false'
+
+      - name: Build the shared Android web bundle
+        run: node scripts/build-android-web.mjs
+
+      - name: Restore Gradle cache (read-only)
+        id: gradle_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/wrapper
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-9
+          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/app/build.gradle', 'android/settings.gradle', 'android/gradle.properties') }}
+          restore-keys: |
+            gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Run Android unit tests and assemble APKs
+        env:
+          GRADLE_CACHE_HIT: ${{ steps.gradle_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          gradle_args=(-p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease)
+          if [ "$GRADLE_CACHE_HIT" = 'true' ]; then
+            ./android/gradlew --offline "${gradle_args[@]}" || ./android/gradlew "${gradle_args[@]}"
+          else
+            ./android/gradlew "${gradle_args[@]}"
+          fi
+
+      - name: Validate APK contents and v2/v3 signing
+        run: |
+          set -euo pipefail
+          dir=android/app/build/outputs/apk
+          CI_KEYSTORE="$(mktemp -d)"
+          trap 'rm -rf "$CI_KEYSTORE"' EXIT
+          keytool -genkeypair -alias evb-ci -keyalg RSA -keysize 2048 -validity 1 \
+            -dname CN=EVB-CI -keystore "$CI_KEYSTORE/test.p12" -storetype PKCS12 \
+            -storepass android -keypass android -noprompt
+          apksigner sign --ks "$CI_KEYSTORE/test.p12" --ks-key-alias evb-ci --ks-pass pass:android \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
+            --out "$CI_KEYSTORE/ci-signed.apk" "$dir/release/app-release-unsigned.apk"
+          receipt="$(apksigner verify --min-sdk-version 24 --verbose "$CI_KEYSTORE/ci-signed.apk")"
+          grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$receipt"
+          grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$receipt"
+          node scripts/android/assertAndroidBundle.mjs "$CI_KEYSTORE/ci-signed.apk"
+          node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk" --debug
+
+      - name: Upload built Android APKs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: offload-android-apks
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+      # setup-android with emulator:true skips NDK/cargo-ndk, so install the
+      # emulator image only after the NDK build above succeeds.
+      - name: Setup Android AOSP emulator
+        if: ${{ inputs.run_emulator }}
+        uses: ./.github/actions/setup-android
+        with:
+          emulator: 'true'
+
+      - name: Run AOSP emulator smoke
+        if: ${{ inputs.run_emulator }}
+        run: |
+          set -euo pipefail
+          sudo chmod a+rw /dev/kvm
+          bash scripts/android/run-emulator-smoke.sh \
+            android/app/build/outputs/apk/debug/app-debug.apk \
+            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+      - name: Upload Android emulator logs on failure
+        if: ${{ failure() && inputs.run_emulator }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: offload-android-emulator-logs-${{ github.run_attempt }}
+          path: |
+            .tmp/android-e2e/*.log
+            .tmp/android-e2e/*.txt
+          if-no-files-found: ignore
+          retention-days: 1
+
+  e2e_targeted:
+    name: Offload Targeted E2E (${{ inputs.suite }})
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'e2e-targeted' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    env:
+      OPENCV_IPP: disabled
+      EVB_E2E_MAX_WORKERS: '3'
+    steps:
+      - name: Validate e2e-targeted inputs
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_TARGET" in
+            default|linux-x64) ;;
+            *) echo "e2e-targeted supports target default or linux-x64 (got: $INPUT_TARGET)" >&2; exit 2 ;;
+          esac
+          case "$INPUT_SUITE" in
+            electron-e2e|browser-integration)
+              if [ -z "$INPUT_FILTER" ]; then
+                echo "e2e-targeted with suite=$INPUT_SUITE requires filter (a registered lane or spec path)" >&2
+                exit 2
+              fi
+              if ! [[ "$INPUT_FILTER" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$INPUT_FILTER" == -* ]] || [[ "$INPUT_FILTER" == *".."* ]]; then
+                echo "Invalid filter for suite=$INPUT_SUITE: $INPUT_FILTER" >&2
+                exit 2
+              fi
+              ;;
+            scan-cleanup-export|scan-cleanup-native)
+              if [ -n "$INPUT_FILTER" ]; then
+                echo "suite=$INPUT_SUITE does not accept filter=$INPUT_FILTER" >&2
+                exit 2
+              fi
+              ;;
+            *)
+              echo "e2e-targeted requires suite in {electron-e2e, browser-integration, scan-cleanup-export, scan-cleanup-native} (got: $INPUT_SUITE)" >&2
+              exit 2
+              ;;
+          esac
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve registered target plan
+        id: plan
+        env:
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_SUITE" = "scan-cleanup-native" ]; then
+            {
+              echo "needs_node=false"
+              echo "needs_strict_build=false"
+              echo "needs_chromium=false"
+              echo "needs_electron=false"
+              echo "needs_tessdata=false"
+              echo "apt_group="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$INPUT_SUITE" = "scan-cleanup-export" ]; then
+            {
+              echo "needs_node=true"
+              echo "needs_strict_build=true"
+              echo "needs_chromium=false"
+              echo "needs_electron=false"
+              echo "needs_tessdata=false"
+              echo "apt_group=pdf"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node --input-type=module -e '
+            import { existsSync } from "node:fs";
+            import { listEsbuildOnlyBrowserSpecs, listNuxtAppBrowserSpecs } from "./scripts/lib/browser-integration-shards.mjs";
+            import { listElectronE2ELanes } from "./scripts/electron-e2e-lanes.mjs";
+
+            const suite = process.env.INPUT_SUITE ?? "";
+            const filter = process.env.INPUT_FILTER ?? "";
+            const emit = (entries) => {
+              for (const [k, v] of Object.entries(entries)) {
+                console.log(k + "=" + v);
+              }
+            };
+
+            if (suite === "browser-integration") {
+              const esbuildSpecs = new Set(listEsbuildOnlyBrowserSpecs());
+              const nuxtSpecs = new Set(listNuxtAppBrowserSpecs());
+              if (esbuildSpecs.has(filter)) {
+                emit({
+                  needs_node: "true",
+                  needs_strict_build: "false",
+                  needs_chromium: "true",
+                  needs_electron: "false",
+                  needs_tessdata: "false",
+                  apt_group: "chromium-pdf",
+                  browser_mode: "esbuild",
+                });
+                process.exit(0);
+              }
+              if (nuxtSpecs.has(filter)) {
+                emit({
+                  needs_node: "true",
+                  needs_strict_build: "true",
+                  needs_chromium: "true",
+                  needs_electron: "false",
+                  needs_tessdata: "true",
+                  apt_group: "chromium-djvu-print",
+                  browser_mode: "nuxt",
+                });
+                process.exit(0);
+              }
+              console.error("Unknown browser-integration spec: " + filter);
+              process.exit(2);
+            }
+
+            if (suite === "electron-e2e") {
+              const lanes = new Set(listElectronE2ELanes());
+              if (lanes.has(filter)) {
+                emit({
+                  needs_node: "true",
+                  needs_strict_build: "true",
+                  needs_chromium: "false",
+                  needs_electron: "true",
+                  needs_tessdata: "true",
+                  apt_group: "pdf-ffmpeg",
+                  electron_project: filter,
+                  electron_spec: "",
+                });
+                process.exit(0);
+              }
+              const match = /^tests\/e2e\/electron\/([a-z0-9-]+)\/[^/]+\.e2e\.test\.ts$/u.exec(filter);
+              if (match && existsSync(filter)) {
+                const lane = "e2e-" + match[1];
+                if (lanes.has(lane)) {
+                  emit({
+                    needs_node: "true",
+                    needs_strict_build: "true",
+                    needs_chromium: "false",
+                    needs_electron: "true",
+                    needs_tessdata: "true",
+                    apt_group: "pdf-ffmpeg",
+                    electron_project: lane,
+                    electron_spec: filter,
+                  });
+                  process.exit(0);
+                }
+              }
+              console.error("Unknown headless Electron E2E lane or spec: " + filter + " (lanes: " + [...lanes].join(", ") + ")");
+              process.exit(2);
+            }
+            process.exit(2);
+          ' >> "$GITHUB_OUTPUT"
+
+      - name: Restore scan-cleanup catastrophe Rust cache (read-only)
+        if: ${{ inputs.suite == 'scan-cleanup-native' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: native -> target
+          shared-key: scan-cleanup-catastrophe
+          save-if: 'false'
+
+      - name: Run scan-cleanup native catastrophe oracle
+        if: ${{ inputs.suite == 'scan-cleanup-native' }}
+        run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
+
+      - name: Setup CI environment
+        if: ${{ steps.plan.outputs.needs_node == 'true' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: ${{ steps.plan.outputs.apt_group }}
+          chromium: ${{ steps.plan.outputs.needs_chromium }}
+          electron: ${{ steps.plan.outputs.needs_electron }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: ${{ steps.plan.outputs.needs_tessdata }}
+          wasm: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Restore staged Electron native binaries (read-only)
+        if: ${{ steps.plan.outputs.needs_strict_build == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: electron-native-v2-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+
+      - name: Strict build
+        if: ${{ steps.plan.outputs.needs_strict_build == 'true' }}
+        env:
+          EVB_BUILD_ARTIFACTS_PREPARED: '1'
+        run: pnpm run build:strict
+
+      - name: Build the native raster fixture codec
+        if: ${{ steps.plan.outputs.needs_node == 'true' }}
+        run: pnpm run build:fixture-codec
+
+      - name: Restore scan-cleanup Python wheel cache (read-only)
+        if: ${{ inputs.suite == 'scan-cleanup-export' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-scan-cleanup-oracles-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/python-requirements.txt') }}
+
+      - name: Install scan-cleanup Python dependencies
+        if: ${{ inputs.suite == 'scan-cleanup-export' }}
+        run: python3 -m pip install --disable-pip-version-check -r scripts/python-requirements.txt
+
+      - name: Run scan-cleanup export oracles
+        if: ${{ inputs.suite == 'scan-cleanup-export' }}
+        run: scripts/ci/scan-cleanup-oracles.sh export "$RUNNER_TEMP/scan-cleanup-oracles"
+
+      - name: Run targeted browser integration spec
+        if: ${{ inputs.suite == 'browser-integration' }}
+        env:
+          EVB_REQUIRE_PASS_PER_FILE: '1'
+          EVB_BROWSER_INTEGRATION_USE_PREBUILT: ${{ steps.plan.outputs.needs_strict_build == 'true' && '1' || '0' }}
+          BROWSER_MODE: ${{ steps.plan.outputs.browser_mode }}
+          TARGET_SPEC: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          node scripts/run-browser-integration.mjs --mode="$BROWSER_MODE" --maxWorkers=1 "$TARGET_SPEC"
+
+      - name: Run targeted Electron E2E lane or spec
+        if: ${{ inputs.suite == 'electron-e2e' }}
+        env:
+          EVB_REQUIRE_PASS_PER_FILE: '1'
+          ELECTRON_PROJECT: ${{ steps.plan.outputs.electron_project }}
+          ELECTRON_SPEC: ${{ steps.plan.outputs.electron_spec }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ELECTRON_SPEC" ]; then
+            exec bash scripts/test-electron-e2e-headless.sh --no-build "$ELECTRON_PROJECT" "$ELECTRON_SPEC" --reporter verbose
+          else
+            exec bash scripts/test-electron-e2e-headless.sh --no-build "$ELECTRON_PROJECT" --reporter verbose \
+              --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
+          fi
+
+      - name: Upload Electron E2E failure diagnostics
+        if: ${{ failure() && inputs.suite == 'electron-e2e' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: offload-electron-e2e-diagnostics-${{ github.run_attempt }}
+          path: |
+            .devkit/sessions/e2e-*/session.log
+            .devkit/sessions/e2e-*/electron-logs/app.ndjson
+            .devkit/sessions/e2e-*/session.json
+            .devkit/sessions/e2e-*/session-starting.json
+            .devkit/sessions/e2e-*/screenshots/**
+            .devkit/test/electron-e2e-artifacts/**
+            .devkit/scratch/dev-server-logs/e2e-*/**
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 1
+
+  macos_headless:
+    name: Offload macOS Headless (${{ inputs.suite }})
+    if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'macos-headless' }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Validate macos-headless inputs
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_FILTER: ${{ inputs.filter }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_TARGET" in
+            default|macos-arm64) ;;
+            *) echo "macos-headless runs on macos-15 (use target=default or macos-arm64; got: $INPUT_TARGET)" >&2; exit 2 ;;
+          esac
+          case "$INPUT_SUITE" in
+            default|macos-print-dialog|macos-hidden-bundle) ;;
+            *) echo "macos-headless supports suite in {default, macos-print-dialog, macos-hidden-bundle} (got: $INPUT_SUITE)" >&2; exit 2 ;;
+          esac
+          if [ -n "$INPUT_FILTER" ]; then
+            echo "macos-headless uses allowlisted suites only and does not accept filter=$INPUT_FILTER" >&2
+            exit 2
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Run allowlisted macOS headless checks
+        env:
+          INPUT_SUITE: ${{ inputs.suite }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_SUITE" in
+            macos-print-dialog)
+              pnpm exec vitest run --project unit-scripts tests/unit/scripts/macosPdfPrintDialogCli.test.ts
+              ;;
+            macos-hidden-bundle)
+              pnpm exec vitest run --project unit-scripts \
+                tests/unit/scripts/macOSHiddenAppBundle.test.ts \
+                tests/unit/scripts/macNightlySigningPolicy.test.ts
+              ;;
+            default)
+              pnpm exec vitest run --project unit-scripts \
+                tests/unit/scripts/macosPdfPrintDialogCli.test.ts \
+                tests/unit/scripts/macOSHiddenAppBundle.test.ts \
+                tests/unit/scripts/macNightlySigningPolicy.test.ts
+              ;;
+          esac

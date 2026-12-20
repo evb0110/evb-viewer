@@ -1,0 +1,569 @@
+//! Manifest version 1 of `packages/document-store/manifest.ts`, the only commit point of a document
+//! directory. Decoding accepts exactly what `isManifest` accepts. Fields this version does not know are
+//! kept and written back, as the TypeScript store's object spreads keep them.
+
+use super::witness;
+use serde_json::{Map, Value};
+
+pub const DOCUMENTS_DIR: &str = "documents";
+pub const MANIFEST_NAME: &str = "manifest.json";
+
+pub fn is_store_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+pub fn is_ext(ext: &str) -> bool {
+    (1..=16).contains(&ext.len()) && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// `r<digits>.<ext>`.
+pub fn is_revision_file(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('r') else {
+        return false;
+    };
+    let Some((digits, ext)) = rest.split_once('.') else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) && is_ext(ext)
+}
+
+/// `drafts-<[A-Za-z0-9-]{1,64}>.json`.
+pub fn is_drafts_file(name: &str) -> bool {
+    name.strip_prefix("drafts-")
+        .and_then(|rest| rest.strip_suffix(".json"))
+        .is_some_and(|middle| {
+            (1..=64).contains(&middle.len())
+                && middle
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+pub fn mint_text_identity() -> String {
+    format!("ti1:{}", super::fsio::random_hex(16))
+}
+
+/// `parseTextIdentity`: the value when it is a current-version text identity.
+pub fn parse_text_identity(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    let body = value.strip_prefix("ti1:")?;
+    ((8..=128).contains(&body.len())
+        && body
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'))
+    .then(|| value.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foreign {
+    Staged,
+    Committed,
+}
+
+/// The bytes `[0, length)` of `file`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revision {
+    pub id: u64,
+    pub file: String,
+    pub length: u64,
+    pub witness: Option<String>,
+    pub foreign: Option<Foreign>,
+    pub open_only: bool,
+    pub text_identity: Option<String>,
+    pub ocr_applied: bool,
+    pub extra: Map<String, Value>,
+}
+
+impl Revision {
+    pub fn new(id: u64, file: String, length: u64) -> Self {
+        Self {
+            id,
+            file,
+            length,
+            witness: None,
+            foreign: None,
+            open_only: false,
+            text_identity: None,
+            ocr_applied: false,
+            extra: Map::new(),
+        }
+    }
+}
+
+/// History entry: a revision with a file, or revision 1 kept as the destination's witness alone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HistoryRevision {
+    File(Revision),
+    Destination {
+        witness: String,
+        text_identity: Option<String>,
+        extra: Map<String, Value>,
+    },
+}
+
+impl HistoryRevision {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::File(revision) => revision.id,
+            Self::Destination { .. } => 1,
+        }
+    }
+
+    pub fn witness(&self) -> Option<&str> {
+        match self {
+            Self::File(revision) => revision.witness.as_deref(),
+            Self::Destination { witness, .. } => Some(witness),
+        }
+    }
+
+    pub fn text_identity(&self) -> Option<&str> {
+        match self {
+            Self::File(revision) => revision.text_identity.as_deref(),
+            Self::Destination { text_identity, .. } => text_identity.as_deref(),
+        }
+    }
+
+    pub fn as_file(&self) -> Option<&Revision> {
+        match self {
+            Self::File(revision) => Some(revision),
+            Self::Destination { .. } => None,
+        }
+    }
+}
+
+/// A publish whose outcome is unknown (`IPendingPublish`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PendingPublish {
+    pub destination: String,
+    pub witness: Option<String>,
+    pub temp: Option<String>,
+    pub baseline: Option<String>,
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Manifest {
+    pub ext: String,
+    pub name: Option<String>,
+    pub next: u64,
+    pub current: Option<Revision>,
+    pub history: Vec<HistoryRevision>,
+    pub destination: Option<String>,
+    pub baseline: Option<String>,
+    pub destination_text_identity: Option<String>,
+    pub pending_publish: Option<PendingPublish>,
+    pub unsettled: Option<Vec<PendingPublish>>,
+    pub drafts: Option<String>,
+    pub extra: Map<String, Value>,
+}
+
+impl Manifest {
+    pub fn new(ext: String, name: Option<String>) -> Self {
+        Self {
+            ext,
+            name,
+            next: 2,
+            current: None,
+            history: Vec::new(),
+            destination: None,
+            baseline: None,
+            destination_text_identity: None,
+            pending_publish: None,
+            unsettled: None,
+            drafts: None,
+            extra: Map::new(),
+        }
+    }
+
+    /// `isDirty`: drafts exist, a publish is unresolved, or the current bytes are not known to be the baseline.
+    pub fn is_dirty(&self) -> bool {
+        self.drafts.is_some()
+            || self.pending_publish.is_some()
+            || self.unsettled.is_some()
+            || self.current.as_ref().is_some_and(|current| {
+                !witness::same(current.witness.as_deref(), self.baseline.as_deref())
+            })
+    }
+
+    fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {
+        revision.id == 1
+            && revision.foreign.is_none()
+            && revision.witness.is_some()
+            && witness::same(revision.witness.as_deref(), self.baseline.as_deref())
+    }
+
+    /// `hasNoUserEdits`.
+    pub fn has_no_user_edits(&self) -> bool {
+        self.drafts.is_none()
+            && self.pending_publish.is_none()
+            && self.unsettled.is_none()
+            && self
+                .current
+                .as_ref()
+                .is_none_or(|current| current.open_only || self.is_unchanged_baseline_copy(current))
+            && self.history.iter().all(|revision| match revision {
+                HistoryRevision::File(revision) => {
+                    revision.open_only || self.is_unchanged_baseline_copy(revision)
+                }
+                HistoryRevision::Destination { .. } => true,
+            })
+    }
+
+    /// `namedFiles`: every file of the directory the manifest names.
+    pub fn named_files(&self) -> std::collections::BTreeSet<String> {
+        self.current
+            .iter()
+            .chain(self.history.iter().filter_map(HistoryRevision::as_file))
+            .map(|revision| revision.file.clone())
+            .chain(self.drafts.clone())
+            .collect()
+    }
+
+    /// `currentTextIdentity`.
+    pub fn current_text_identity(&self) -> Option<String> {
+        parse_text_identity(match &self.current {
+            Some(current) => current.text_identity.as_deref(),
+            None => self.destination_text_identity.as_deref(),
+        })
+    }
+}
+
+// ---- Decoding, exactly as `isManifest` accepts.
+
+type Decoded<T> = Result<T, String>;
+
+fn object<'a>(value: &'a Value, what: &str) -> Decoded<&'a Map<String, Value>> {
+    value
+        .as_object()
+        .ok_or_else(|| format!("{what} is not an object"))
+}
+
+fn opt_str(record: &Map<String, Value>, key: &str) -> Decoded<Option<String>> {
+    match record.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("{key} is not a string")),
+    }
+}
+
+/// `isCount`: a safe non-negative integer.
+fn count(value: Option<&Value>) -> Option<u64> {
+    let number = value?;
+    if let Some(number) = number.as_u64() {
+        return (number <= 9_007_199_254_740_991).then_some(number);
+    }
+    let number = number.as_f64()?;
+    (number >= 0.0 && number.fract() == 0.0 && number <= 9_007_199_254_740_991.0)
+        .then_some(number as u64)
+}
+
+fn optional_true(record: &Map<String, Value>, key: &str) -> Decoded<bool> {
+    match record.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(true)) => Ok(true),
+        Some(_) => Err(format!("{key} is neither absent nor true")),
+    }
+}
+
+fn rest(record: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
+    record
+        .iter()
+        .filter(|(key, _)| !known.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+const REVISION_KEYS: &[&str] = &[
+    "id",
+    "file",
+    "length",
+    "witness",
+    "foreign",
+    "openOnly",
+    "textIdentity",
+    "ocrApplied",
+];
+
+fn revision(value: &Value) -> Decoded<Revision> {
+    let record = object(value, "a revision")?;
+    let file = opt_str(record, "file")?.filter(|file| is_revision_file(file));
+    let (Some(id), Some(file), Some(length)) =
+        (count(record.get("id")), file, count(record.get("length")))
+    else {
+        return Err("a revision lacks id, a revision file name or length".into());
+    };
+    let foreign = match record.get("foreign") {
+        None => None,
+        Some(Value::String(text)) if text == "staged" => Some(Foreign::Staged),
+        Some(Value::String(text)) if text == "committed" => Some(Foreign::Committed),
+        Some(_) => return Err("foreign is neither staged nor committed".into()),
+    };
+    Ok(Revision {
+        id,
+        file,
+        length,
+        witness: opt_str(record, "witness")?,
+        foreign,
+        open_only: optional_true(record, "openOnly")?,
+        text_identity: opt_str(record, "textIdentity")?,
+        ocr_applied: optional_true(record, "ocrApplied")?,
+        extra: rest(record, REVISION_KEYS),
+    })
+}
+
+fn history_revision(value: &Value) -> Decoded<HistoryRevision> {
+    let record = object(value, "a history revision")?;
+    if record.contains_key("file") {
+        return revision(value).map(HistoryRevision::File);
+    }
+    let witness = opt_str(record, "witness")?;
+    let is_one = record.get("id").and_then(Value::as_f64) == Some(1.0);
+    match witness {
+        Some(witness) if is_one => Ok(HistoryRevision::Destination {
+            witness,
+            text_identity: opt_str(record, "textIdentity")?,
+            extra: rest(record, &["id", "witness", "textIdentity"]),
+        }),
+        _ => Err("a destination revision is not revision 1 with a witness".into()),
+    }
+}
+
+fn pending(value: &Value) -> Decoded<PendingPublish> {
+    let record = object(value, "a publish record")?;
+    Ok(PendingPublish {
+        destination: opt_str(record, "destination")?
+            .ok_or("a publish record has no destination")?,
+        witness: opt_str(record, "witness")?,
+        temp: opt_str(record, "temp")?,
+        baseline: opt_str(record, "baseline")?,
+        extra: rest(record, &["destination", "witness", "temp", "baseline"]),
+    })
+}
+
+const MANIFEST_KEYS: &[&str] = &[
+    "version",
+    "ext",
+    "name",
+    "next",
+    "current",
+    "history",
+    "destination",
+    "baseline",
+    "destinationTextIdentity",
+    "pendingPublish",
+    "unsettled",
+    "drafts",
+];
+
+pub fn decode(value: &Value) -> Decoded<Manifest> {
+    let record = object(value, "the manifest")?;
+    if record.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return Err("the manifest is not version 1".into());
+    }
+    let ext = opt_str(record, "ext")?
+        .filter(|ext| is_ext(ext))
+        .ok_or("no valid ext")?;
+    let next = count(record.get("next")).ok_or("next is not a count")?;
+    let history = record
+        .get("history")
+        .and_then(Value::as_array)
+        .ok_or("history is not an array")?
+        .iter()
+        .map(history_revision)
+        .collect::<Decoded<_>>()?;
+    let current = record.get("current").map(revision).transpose()?;
+    let drafts = opt_str(record, "drafts")?;
+    if drafts
+        .as_deref()
+        .is_some_and(|drafts| !is_drafts_file(drafts))
+    {
+        return Err("drafts is not a drafts file name".into());
+    }
+    let unsettled = match record.get("unsettled") {
+        None => None,
+        Some(Value::Array(records)) => {
+            Some(records.iter().map(pending).collect::<Decoded<Vec<_>>>()?)
+        }
+        Some(_) => return Err("unsettled is not an array".into()),
+    };
+    Ok(Manifest {
+        ext,
+        name: opt_str(record, "name")?,
+        next,
+        current,
+        history,
+        destination: opt_str(record, "destination")?,
+        baseline: opt_str(record, "baseline")?,
+        destination_text_identity: opt_str(record, "destinationTextIdentity")?,
+        pending_publish: record.get("pendingPublish").map(pending).transpose()?,
+        unsettled,
+        drafts,
+        extra: rest(record, MANIFEST_KEYS),
+    })
+}
+
+pub fn decode_bytes(bytes: &[u8]) -> Decoded<Manifest> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("not JSON: {error}"))?;
+    decode(&value)
+}
+
+// ---- Encoding: the same JSON names, absent fields left out as `JSON.stringify` leaves out `undefined`.
+
+fn put(record: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
+    if let Some(value) = value {
+        record.insert(key.into(), value.into());
+    }
+}
+
+fn encode_revision(revision: &Revision) -> Value {
+    let mut record = revision.extra.clone();
+    record.insert("id".into(), revision.id.into());
+    record.insert("file".into(), revision.file.clone().into());
+    record.insert("length".into(), revision.length.into());
+    put(&mut record, "witness", revision.witness.clone());
+    put(
+        &mut record,
+        "foreign",
+        revision.foreign.map(|foreign| match foreign {
+            Foreign::Staged => "staged",
+            Foreign::Committed => "committed",
+        }),
+    );
+    put(&mut record, "openOnly", revision.open_only.then_some(true));
+    put(&mut record, "textIdentity", revision.text_identity.clone());
+    put(
+        &mut record,
+        "ocrApplied",
+        revision.ocr_applied.then_some(true),
+    );
+    Value::Object(record)
+}
+
+fn encode_history(revision: &HistoryRevision) -> Value {
+    match revision {
+        HistoryRevision::File(revision) => encode_revision(revision),
+        HistoryRevision::Destination {
+            witness,
+            text_identity,
+            extra,
+        } => {
+            let mut record = extra.clone();
+            record.insert("id".into(), 1.into());
+            record.insert("witness".into(), witness.clone().into());
+            put(&mut record, "textIdentity", text_identity.clone());
+            Value::Object(record)
+        }
+    }
+}
+
+fn encode_pending(record: &PendingPublish) -> Value {
+    let mut out = record.extra.clone();
+    out.insert("destination".into(), record.destination.clone().into());
+    put(&mut out, "witness", record.witness.clone());
+    put(&mut out, "temp", record.temp.clone());
+    put(&mut out, "baseline", record.baseline.clone());
+    Value::Object(out)
+}
+
+pub fn encode(manifest: &Manifest) -> Value {
+    let mut record = manifest.extra.clone();
+    record.insert("version".into(), 1.into());
+    record.insert("ext".into(), manifest.ext.clone().into());
+    put(&mut record, "name", manifest.name.clone());
+    record.insert("next".into(), manifest.next.into());
+    put(
+        &mut record,
+        "current",
+        manifest.current.as_ref().map(encode_revision),
+    );
+    record.insert(
+        "history".into(),
+        Value::Array(manifest.history.iter().map(encode_history).collect()),
+    );
+    put(&mut record, "destination", manifest.destination.clone());
+    put(&mut record, "baseline", manifest.baseline.clone());
+    put(
+        &mut record,
+        "destinationTextIdentity",
+        manifest.destination_text_identity.clone(),
+    );
+    put(
+        &mut record,
+        "pendingPublish",
+        manifest.pending_publish.as_ref().map(encode_pending),
+    );
+    put(
+        &mut record,
+        "unsettled",
+        manifest
+            .unsettled
+            .as_ref()
+            .map(|records| Value::Array(records.iter().map(encode_pending).collect())),
+    );
+    put(&mut record, "drafts", manifest.drafts.clone());
+    Value::Object(record)
+}
+
+pub fn encode_bytes(manifest: &Manifest) -> Vec<u8> {
+    serde_json::to_vec(&encode(manifest)).expect("a manifest always serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn round_trips_a_typescript_manifest_and_keeps_unknown_fields() {
+        let written = json!({
+            "version": 1, "ext": "pdf", "name": "Book.pdf", "next": 4,
+            "current": {"id": 3, "file": "r2.pdf", "length": 1200, "textIdentity": "ti1:abcdefgh", "ocrApplied": true, "later": [1]},
+            "history": [
+                {"id": 1, "witness": "file-v2:10:1:2:3", "textIdentity": "ti1:zzzzzzzz"},
+                {"id": 2, "file": "r2.pdf", "length": 1000, "witness": "content-v2:1000:ab", "foreign": "committed"}
+            ],
+            "destination": "/tmp/Book.pdf", "baseline": "file-v2:10:1:2:3",
+            "pendingPublish": {"destination": "/tmp/Book.pdf", "temp": "/tmp/.0123456789abcdef.tmp"},
+            "unsettled": [{"destination": "/tmp/Old.pdf", "witness": "file-v2:1:1:1:1", "baseline": "file-v2:0:0:0:0"}],
+            "drafts": "drafts-1234-abcd.json",
+            "futureField": {"kept": true}
+        });
+        let manifest = decode(&written).unwrap();
+        assert_eq!(manifest.current.as_ref().unwrap().length, 1200);
+        assert!(manifest.is_dirty());
+        assert_eq!(encode(&manifest), written);
+    }
+
+    #[test]
+    fn refuses_what_is_manifest_refuses() {
+        let base = || json!({"version": 1, "ext": "pdf", "next": 2, "history": []});
+        assert!(decode(&base()).is_ok());
+        for (key, value) in [
+            ("version", json!(2)),
+            ("ext", json!("p.f")),
+            ("next", json!(-1)),
+            ("next", json!(1.5)),
+            ("history", json!({})),
+            ("drafts", json!("drafts-.json")),
+            (
+                "current",
+                json!({"id": 1, "file": "../r1.pdf", "length": 1}),
+            ),
+            (
+                "current",
+                json!({"id": 1, "file": "r1.pdf", "length": 1, "openOnly": false}),
+            ),
+            ("current", json!(null)),
+            ("pendingPublish", json!({"witness": "x"})),
+            ("unsettled", json!({})),
+        ] {
+            let mut bad = base();
+            bad[key] = value;
+            assert!(decode(&bad).is_err(), "{key} = {}", bad[key]);
+        }
+    }
+}

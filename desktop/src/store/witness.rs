@@ -1,0 +1,358 @@
+//! Witnesses, as `packages/document-store/contentWitness.ts` and `documentPublication.ts` write them.
+//!
+//! A witness is a space-separated list of facts. The `content-v2:SIZE:HEX` fact names bytes: a SHA-256
+//! chain over 64 KiB blocks, each block hashed after the previous digest. The `file-v2:SIZE:MTIME_NS:DEV:INO`
+//! fact names one version of a file by the metadata Node's `stat` reports, so the old app and this one
+//! compare the same strings.
+
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+
+pub const BLOCK_BYTES: usize = 64 * 1024;
+const READ_BYTES: usize = 64 * BLOCK_BYTES;
+
+/// `createContentHasher`: the witness of bytes fed in order, in chunks of any size.
+pub struct ContentHasher {
+    digest: Option<[u8; 32]>,
+    carry: Vec<u8>,
+    size: u64,
+}
+
+impl Default for ContentHasher {
+    fn default() -> Self {
+        Self {
+            digest: None,
+            carry: Vec::with_capacity(BLOCK_BYTES),
+            size: 0,
+        }
+    }
+}
+
+impl ContentHasher {
+    pub fn update(&mut self, mut bytes: &[u8]) {
+        self.size += bytes.len() as u64;
+        if !self.carry.is_empty() {
+            let take = (BLOCK_BYTES - self.carry.len()).min(bytes.len());
+            self.carry.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.carry.len() < BLOCK_BYTES {
+                return;
+            }
+            let block = std::mem::take(&mut self.carry);
+            self.chain(&block);
+            self.carry = block;
+            self.carry.clear();
+        }
+        let whole = bytes.len() / BLOCK_BYTES * BLOCK_BYTES;
+        for block in bytes[..whole].chunks(BLOCK_BYTES) {
+            self.chain(block);
+        }
+        self.carry.extend_from_slice(&bytes[whole..]);
+    }
+
+    fn chain(&mut self, block: &[u8]) {
+        let mut hash = Sha256::new();
+        if let Some(previous) = &self.digest {
+            hash.update(previous);
+        }
+        hash.update(block);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&hash.finalize());
+        self.digest = Some(out);
+    }
+
+    pub fn finish(mut self) -> String {
+        if !self.carry.is_empty() {
+            let block = std::mem::take(&mut self.carry);
+            self.chain(&block);
+        }
+        let hex = self.digest.as_ref().map(|digest| hex(digest));
+        format!("content-v2:{}:{}", self.size, hex.unwrap_or_default())
+    }
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
+pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = ContentHasher::default();
+    let mut buffer = vec![0; READ_BYTES];
+    let mut left = length;
+    while left > 0 {
+        let want = READ_BYTES.min(usize::try_from(left).unwrap_or(READ_BYTES));
+        let read = file.read(&mut buffer[..want])?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("content ended at {} of {length} bytes", length - left),
+            ));
+        }
+        hasher.update(&buffer[..read]);
+        left -= read as u64;
+    }
+    Ok(hasher.finish())
+}
+
+pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
+    content_of_file(&mut File::open(path)?, length)
+}
+
+/// What Node's bigint `stat` reports of a file, as far as the store compares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub size: u64,
+    pub mtime_ns: i128,
+    pub dev: u64,
+    pub ino: u64,
+    pub nlink: u64,
+    /// Recorded in replacement journals; recovery never compares it (`allowBackupMetadataChange`).
+    pub ctime_ns: i128,
+}
+
+impl Stat {
+    /// `metadataFact`: size, modification time in nanoseconds, device and file id.
+    pub fn fact(&self) -> String {
+        format!(
+            "file-v2:{}:{}:{}:{}",
+            self.size, self.mtime_ns, self.dev, self.ino
+        )
+    }
+}
+
+#[cfg(unix)]
+pub fn stat(file: &File) -> io::Result<Stat> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    let ns = |sec: i64, nsec: i64| i128::from(sec) * 1_000_000_000 + i128::from(nsec);
+    Ok(Stat {
+        size: meta.size(),
+        mtime_ns: ns(meta.mtime(), meta.mtime_nsec()),
+        dev: meta.dev(),
+        ino: meta.ino(),
+        nlink: meta.nlink(),
+        ctime_ns: ns(meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+/// On Windows Node reports the volume serial number as the device and the file index as the id.
+#[cfg(windows)]
+pub fn stat(file: &File) -> io::Result<Stat> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is a valid value of this plain C struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle stays open for the call and `info` is a valid, writable out pointer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let join = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
+    let written = join(
+        info.ftLastWriteTime.dwHighDateTime,
+        info.ftLastWriteTime.dwLowDateTime,
+    );
+    let mtime_ns = (i128::from(written) - 116_444_736_000_000_000) * 100;
+    Ok(Stat {
+        size: join(info.nFileSizeHigh, info.nFileSizeLow),
+        mtime_ns,
+        dev: u64::from(info.dwVolumeSerialNumber),
+        ino: join(info.nFileIndexHigh, info.nFileIndexLow),
+        nlink: u64::from(info.nNumberOfLinks),
+        ctime_ns: mtime_ns,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn stat(_file: &File) -> io::Result<Stat> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no file identity on this platform",
+    ))
+}
+
+pub fn metadata_fact(file: &File) -> io::Result<String> {
+    stat(file).map(|stat| stat.fact())
+}
+
+/// Opens `path` for reading metadata only, so a reader that denies writers on Windows still answers.
+pub fn open_for_metadata(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+    }
+}
+
+/// The `stat` of what `path` names, following links as Node's `stat` does; `None` when nothing is there.
+pub fn path_stat(path: &Path) -> io::Result<Option<Stat>> {
+    match open_for_metadata(path) {
+        Ok(file) => stat(&file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The metadata fact of the file at `path`; `None` when nothing is there.
+pub fn path_fact(path: &Path) -> io::Result<Option<String>> {
+    Ok(path_stat(path)?.map(|stat| stat.fact()))
+}
+
+/// `fileWitness`: the metadata fact and, with `content`, the content witness too (one full read).
+pub fn file_witness(path: &Path, content: bool) -> io::Result<Option<String>> {
+    let Some(fact) = path_fact(path)? else {
+        return Ok(None);
+    };
+    if !content {
+        return Ok(Some(fact));
+    }
+    let length = std::fs::metadata(path)?.len();
+    Ok(Some(format!("{fact} {}", content_of_path(path, length)?)))
+}
+
+/// The `content-v2:` fact of a witness, if it carries one.
+pub fn content_fact(witness: &str) -> Option<&str> {
+    witness
+        .split(' ')
+        .find(|fact| fact.starts_with("content-v2:"))
+}
+
+/// `sameWitness`: by content when both carry it, otherwise by their other facts.
+pub fn same(left: Option<&str>, right: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    if let (Some(left), Some(right)) = (content_fact(left), content_fact(right)) {
+        return left == right;
+    }
+    let other = |witness: &str| {
+        witness
+            .split(' ')
+            .filter(|fact| !fact.starts_with("content-v2:"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let left = other(left);
+    !left.is_empty() && left == other(right)
+}
+
+/// `renumbered`: two `file-v2` facts that differ in the file id alone, as a rename on FAT32 under Windows does.
+pub fn renumbered(left: Option<&str>, right: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    let without_id = |fact: &str| fact.rsplit_once(':').map(|(head, _)| head.to_string());
+    left != right
+        && left.starts_with("file-v2:")
+        && without_id(left).is_some()
+        && without_id(left) == without_id(right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deterministic bytes: what `old-reader-check.mjs --witness-goldens` feeds the TypeScript hasher.
+    pub(crate) fn pattern(length: usize) -> Vec<u8> {
+        let mut state = 0x2545_f491u32;
+        (0..length)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    /// Goldens recorded from `contentWitness.ts` over `pattern(length)` (W3), by
+    /// `desktop/scripts/old-reader-check.mjs --witness-goldens desktop/src/store/goldens`.
+    const GOLDENS: &[(usize, &str)] = &[
+        (0, "content-v2:0:"),
+        (1, include_str!("goldens/witness-1.txt")),
+        (65_536, include_str!("goldens/witness-65536.txt")),
+        (65_537, include_str!("goldens/witness-65537.txt")),
+        (4_194_311, include_str!("goldens/witness-4194311.txt")),
+    ];
+
+    #[test]
+    fn matches_the_typescript_witness_in_any_chunking() {
+        for (length, expected) in GOLDENS {
+            let bytes = pattern(*length);
+            let mut whole = ContentHasher::default();
+            whole.update(&bytes);
+            assert_eq!(whole.finish(), expected.trim(), "length {length}");
+            let mut pieces = ContentHasher::default();
+            for chunk in bytes.chunks(7_919) {
+                pieces.update(chunk);
+            }
+            assert_eq!(
+                pieces.finish(),
+                expected.trim(),
+                "length {length} in pieces"
+            );
+        }
+    }
+
+    #[test]
+    fn compares_by_content_then_by_metadata() {
+        let content = "content-v2:3:abc";
+        assert!(same(
+            Some(content),
+            Some("file-v2:3:1:2:3 content-v2:3:abc")
+        ));
+        assert!(!same(Some(content), Some("content-v2:3:abd")));
+        assert!(same(Some("file-v2:3:1:2:3"), Some("file-v2:3:1:2:3")));
+        assert!(!same(Some("file-v2:3:1:2:3"), Some(content)));
+        assert!(!same(None, Some(content)));
+        assert!(renumbered(Some("file-v2:3:1:2:3"), Some("file-v2:3:1:2:4")));
+        assert!(!renumbered(
+            Some("file-v2:3:1:2:3"),
+            Some("file-v2:3:1:9:3")
+        ));
+    }
+
+    /// The metadata fact equals the one Node's `fs.statSync(path, { bigint: true })` reports, where Node runs.
+    #[test]
+    fn metadata_fact_matches_node() {
+        let dir = crate::store::testing::scratch("fact");
+        let path = dir.join("fact.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        let script = "const s=require('fs').statSync(process.argv[1],{bigint:true});\
+                      process.stdout.write(`file-v2:${s.size}:${s.mtimeNs}:${s.dev}:${s.ino}`)";
+        let Ok(output) = std::process::Command::new("node")
+            .args(["-e", script])
+            .arg(&path)
+            .output()
+        else {
+            eprintln!("node is not installed: the fact is checked against Node elsewhere");
+            return;
+        };
+        assert!(output.status.success());
+        assert_eq!(
+            path_fact(&path).unwrap().unwrap(),
+            String::from_utf8(output.stdout).unwrap()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
