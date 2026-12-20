@@ -13,6 +13,8 @@
 //! runs the G09 open, jump, close cycles the same way.
 mod controls;
 mod editor;
+mod tab;
+pub use tab::{TabEvent, TabSeed, ViewState, WorkspaceContext};
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -75,7 +77,7 @@ pub struct Options {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Zoom {
+pub(crate) enum Zoom {
     FitWidth,
     FitHeight,
     Manual(f64),
@@ -102,8 +104,6 @@ struct Document {
     edits: Option<PilotEdit>,
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     _pump: Task<()>,
-    /// Keeps the store's working revision readable while the view shows it.
-    working: Option<crate::store::lease::ReadLease>,
 }
 
 impl Document {
@@ -179,6 +179,10 @@ pub struct Opened {
 }
 
 impl Opened {
+    pub fn grant(&self) -> &Grant {
+        &self.grant
+    }
+
     pub fn open(path: PathBuf, edits: Option<PathBuf>) -> Result<Self, Error> {
         let grant = Grant::acquire(path.clone())?;
         // Pin the session to the length and modification time at open.
@@ -334,6 +338,8 @@ pub struct Viewer {
     buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The last frame gave bytes back: refused tiles may fit now.
     released: bool,
+    /// This reader as a tab of its window (M14).
+    tab: tab::Tab,
 }
 
 impl Viewer {
@@ -349,11 +355,6 @@ impl Viewer {
             .and_then(|path| File::create(path).ok());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            weak.update(cx, |viewer, cx| viewer.may_close(true, window, cx))
-                .unwrap_or(true)
-        });
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
             editor: editor::Editor::default(),
@@ -385,6 +386,7 @@ impl Viewer {
             stepping: false,
             buttons: Vec::new(),
             released: false,
+            tab: tab::Tab::default(),
         };
         viewer.defaults(cx);
         viewer.record(
@@ -395,8 +397,6 @@ impl Viewer {
         if let Some(result) = initial {
             viewer.next_document += 1;
             viewer.opened(viewer.next_document, result, cx);
-        } else if let Some(file) = viewer.options.file.clone() {
-            viewer.open(file, cx);
         }
         if viewer.log.is_some() {
             // Lanes only: a step that never comes to rest is logged with the
@@ -491,6 +491,7 @@ impl Viewer {
             Err(error) => {
                 self.record(json!({"event": "open-failed", "error": error.to_string()}));
                 self.status = Status::Failed(error.to_string());
+                self.open_failed(cx);
                 cx.notify();
                 return;
             }
@@ -529,13 +530,13 @@ impl Viewer {
             edits,
             changed_pages: Default::default(),
             _pump: pump,
-            working: None,
         });
         self.status = Status::Open;
         self.page = 1;
         self.geometry = None;
         self.rested = false;
         self.last_input = Instant::now();
+        self.attach(cx);
         cx.notify();
     }
 
@@ -715,8 +716,15 @@ impl Viewer {
         self.record(line);
     }
 
+    /// Closes the document and lets the view's share of it go.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.editor = editor::Editor::default();
+        self.detach(cx);
+        self.close_session(cx);
+    }
+
+    /// Closes the view's engine session and tiles; the shared document stays (a reopen after Save).
+    fn close_session(&mut self, cx: &mut Context<Self>) {
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
                 self.next_document += 1;
@@ -1049,6 +1057,16 @@ impl Viewer {
             self.viewport = viewport;
             self.scale_factor = scale_factor;
             self.jump(self.page);
+            // A restored, moved or linked view starts at its semantic anchor.
+            if let Some(anchor) = self.tab.anchor.take() {
+                let geometry = self.layout(viewport, scale_factor);
+                let anchor = layout::Anchor {
+                    page: self.geometry_page(anchor.page.clamp(1, self.pages().len().max(1))),
+                    ..anchor
+                };
+                self.scroll = geometry.scroll_for_anchor(&anchor, None);
+                self.geometry = Some(geometry);
+            }
         } else if viewport != self.viewport || scale_factor != self.scale_factor {
             let centre = self.centre();
             self.relayout_around(centre, |viewer| {
@@ -1066,6 +1084,7 @@ impl Viewer {
         }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
+        self.navigation_tick(cx);
         if let Some(document) = &mut self.document
             && matches!(document.source, Source::Pdf(_))
         {
@@ -1569,6 +1588,7 @@ impl Render for Viewer {
         let pages = settings.strings.text("sidebar.pages").to_owned();
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
+        let sidebar = self.sidebar_element(cx);
         let modal = self.overlay(window, cx);
         // GPUI invokes the document's accessibility callback after the
         // canvas has prepainted, so it sees exactly this frame's placements.
@@ -1621,7 +1641,8 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
             .flex_1()
-            .w_full()
+            .min_w_0()
+            .h_full()
             .overflow_hidden()
             .bg(theme.canvas)
             .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| viewer.on_wheel(event, cx)))
@@ -1745,9 +1766,26 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
+            .on_action(cx.listener(|viewer, _: &crate::workspace::actions::NavigateBack, window, cx| {
+                viewer.platform(Action::Reader(Command::NavigateBack), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &crate::workspace::actions::NavigateForward, window, cx| {
+                viewer.platform(Action::Reader(Command::NavigateForward), window, cx)
+            }))
+            .on_action(cx.listener(|viewer, _: &crate::workspace::actions::ToggleSidebar, window, cx| {
+                viewer.platform(Action::Reader(Command::ToggleSidebar), window, cx)
+            }))
             .child(toolbar)
             .children(status)
-            .child(area)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .children(sidebar)
+                    .child(area),
+            )
             .children(modal)
     }
 }

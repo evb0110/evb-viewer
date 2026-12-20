@@ -1,9 +1,10 @@
-//! The reader owns one document, one active draft and one pending user action.
-//! Only the real engine decides if a FreeText appearance can be saved.
-use super::{Document, Error, Opened, PageBox, PilotEdit, TOOLBAR, Viewer};
+//! The reader owns one active draft and one pending user action; its document's edits belong to the
+//! shared document every linked view shows (M14). Only the real engine decides if a FreeText appearance
+//! can be saved.
+use super::{Document, Error, PageBox, PilotEdit, TOOLBAR, Viewer};
 use crate::{
     field::Field,
-    pilot_edit::Saved,
+    pilot_edit::NoteDraft,
     shell::{
         catalog::Command,
         commands::{Action, Focus},
@@ -61,6 +62,26 @@ impl Editor {
     pub(super) fn busy(&self) -> bool {
         self.busy
     }
+
+    /// The note being written, for a crash checkpoint or a tab move.
+    pub(super) fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
+        let draft = self.draft.as_ref()?;
+        Some(NoteDraft {
+            page: draft.number,
+            rect: draft.rect,
+            text: draft.field.read(cx).text().to_owned(),
+        })
+    }
+
+    /// Brings back a note being written, with its text.
+    pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut gpui::App) {
+        self.tools = true;
+        self.draft = Some(Draft {
+            field: cx.new(|cx| Field::note_with(&note.text, cx)),
+            number: note.page,
+            rect: note.rect,
+        });
+    }
 }
 
 fn note_rect(page: PageBox, [x, y]: [f64; 2]) -> [f64; 4] {
@@ -84,6 +105,16 @@ impl Viewer {
         Some((document, document.edits.clone()?))
     }
 
+    /// The edits after a change in this view: the shared document takes them, and every view shows them.
+    fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+        if let Some(document) = &mut self.document {
+            document.set_edits(edits.clone());
+        }
+        if let Some(shared) = self.shared().cloned() {
+            shared.update(cx, |shared, cx| shared.set_edits(edits, cx));
+        }
+    }
+
     pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
@@ -103,9 +134,8 @@ impl Viewer {
         };
         match result {
             Ok(()) => {
-                let doc = self.document.as_mut().unwrap();
-                doc.set_edits(edits);
-                doc.text.clear();
+                self.commit_edits(edits, cx);
+                self.document.as_mut().unwrap().text.clear();
                 self.editor.feedback("Highlight added");
                 self.record(json!({"event":"highlight"}));
             }
@@ -123,7 +153,7 @@ impl Viewer {
         };
         let changed = if redo { edits.redo() } else { edits.undo() };
         if changed {
-            self.document.as_mut().unwrap().set_edits(edits);
+            self.commit_edits(edits, cx);
             self.editor
                 .feedback(if redo { "Edit restored" } else { "Edit undone" });
             self.record(json!({"event": if redo { "redo" } else { "undo" }}));
@@ -208,7 +238,7 @@ impl Viewer {
         let Some(draft) = &self.editor.draft else {
             return;
         };
-        let Some((doc, mut edits)) = self.edit_snapshot() else {
+        let Some(doc) = self.document.as_ref().filter(|doc| doc.edits.is_some()) else {
             return;
         };
         let (id, number, rect) = (doc.id, draft.number, draft.rect);
@@ -224,9 +254,7 @@ impl Viewer {
         self.editor.busy = true;
         self.editor.feedback("Checking note…");
         let worker = cx.background_executor().spawn(async move {
-            edits
-                .free_text(number as u32 - 1, page, rect, 14., &text)
-                .map(|_| edits)
+            PilotEdit::prepare_note(number as u32 - 1, page, rect, 14., &text)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = worker.await;
@@ -235,10 +263,15 @@ impl Viewer {
                     return;
                 };
                 viewer.editor.busy = false;
+                // The note joins the history the document holds now, which a linked view may have changed.
+                let result = result.and_then(|note| {
+                    let mut edits = doc.edits.clone().expect("an editable document");
+                    edits.accept_note(note).map(|()| edits)
+                });
                 field.update(cx, |field, cx| field.finish_commit(result.is_ok(), cx));
                 match result {
                     Ok(edits) => {
-                        doc.set_edits(edits);
+                        viewer.commit_edits(edits, cx);
                         viewer.editor.draft = None;
                         viewer.editor.feedback("Note added");
                         window.focus(&viewer.focus, cx);
@@ -319,12 +352,14 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Saves on a worker, then reopens the destination with the same edit session.
+    /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
+    /// against the history as it is when it ends. Every view of the document then reopens the bytes that
+    /// hold the edits, at the place it shows.
     fn publish(&mut self, target: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         if self.editor.blocked() {
             return;
         }
-        let Some((doc, mut edits)) = self.edit_snapshot() else {
+        let Some((doc, edits)) = self.edit_snapshot() else {
             return;
         };
         if !edits.dirty() {
@@ -332,80 +367,42 @@ impl Viewer {
             cx.notify();
             return;
         }
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
         let (id, revision) = (doc.id, doc.revision.clone());
+        let save_as = target.is_some();
+        let ticket = shared.update(cx, |shared, cx| shared.begin_save(target.as_deref(), &revision, cx));
+        let ticket = match ticket {
+            None => {
+                self.editor.feedback("Saving");
+                cx.notify();
+                return;
+            }
+            Some(Err(error)) => {
+                self.editor.feedback(error.message);
+                cx.notify();
+                return;
+            }
+            Some(Ok(ticket)) => ticket,
+        };
         self.editor.busy = true;
         self.editor.feedback("Saving");
-        let save_as = target.is_some();
-        // The session comes back either way: a refused publication can still have settled the edits
-        // into the working revision (S2a), and the next Save must start from there.
-        let work = cx.background_executor().spawn(async move {
-            let result = edits.save(target.as_deref(), &revision).and_then(|saved| {
-                let opened = Opened::open(edits.source(), None).map_err(|error| {
-                    Error::new(
-                        "reopen",
-                        format!("The file was saved but could not reopen. Your edits are still open. {error}"),
-                    )
-                })?;
-                Ok((opened, saved))
-            });
-            // A refusal after the working commit: show the working revision, which holds the edits.
-            let working = result.is_err().then(|| edits.working()).flatten().and_then(|lease| {
-                Opened::open(lease.path.clone(), None)
-                    .ok()
-                    .map(|opened| (opened, lease))
-            });
-            (edits, result, working)
-        });
+        let work = cx.background_executor().spawn(async move { ticket.run() });
         cx.spawn(async move |this, cx| {
-            let (edits, result, working) = work.await;
+            let done = work.await;
+            let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
             let _ = this.update(cx, |viewer, cx| {
+                viewer.editor.busy = false;
                 if !viewer.document.as_ref().is_some_and(|doc| doc.id == id) {
                     return;
                 }
-                viewer.editor.busy = false;
-                let result = match result {
-                    Ok(done) => Ok((edits, done)),
-                    Err(error) => {
-                        if let Some((opened, lease)) = working {
-                            let page = viewer.page;
-                            viewer.close(cx);
-                            viewer.next_document += 1;
-                            viewer.opened(viewer.next_document, Ok(opened), cx);
-                            viewer.page = page;
-                            if let Some(doc) = &mut viewer.document {
-                                doc.working = Some(lease);
-                                // The view reads the store's bytes; the document keeps its own name.
-                                if let Some(name) = edits.source().file_name() {
-                                    doc.name = name.to_string_lossy().into_owned();
-                                }
-                            }
-                        }
-                        if let Some(doc) = &mut viewer.document {
-                            doc.set_edits(edits);
-                        }
-                        Err(error)
-                    }
-                };
+                let page = viewer.page;
                 match result {
-                    Ok((edits, (opened, saved))) => {
-                        let page = viewer.page;
-                        viewer.close(cx);
-                        viewer.next_document += 1;
-                        viewer.opened(viewer.next_document, Ok(opened), cx);
-                        if let Some(doc) = &mut viewer.document {
-                            doc.set_edits(edits);
-                            viewer.page = page;
-                        }
-                        viewer.editor.feedback(match &saved {
-                            Saved::Done => "Saved".to_owned(),
-                            Saved::KeptOriginal(kept) => format!(
-                                "Saved. Another program changed the file meanwhile; its version was kept as {}",
-                                kept.file_name().unwrap_or_default().to_string_lossy()
-                            ),
-                            Saved::Unacknowledged => "Saved. Recording the save failed; it is checked again on the next start.".to_owned(),
-                        });
+                    Ok(message) => {
                         viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,
-                            "kept": matches!(saved, Saved::KeptOriginal(_))}));
+                            "kept": message.contains("was kept")}));
+                        viewer.editor.feedback(message);
                     }
                     Err(error) if error.code == "save-as" && !save_as => {
                         viewer.record(json!({"event":"save-refused","code":error.code}));

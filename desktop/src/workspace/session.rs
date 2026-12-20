@@ -1,0 +1,584 @@
+//! The one owner of the session across windows: the open documents, the checkpoint writer, recent
+//! files, the start-up claim and restore, activation routing, and quit.
+//!
+//! Hooks for the release track's updater (section 13): `on_session_inspected` runs once the start-up
+//! claim has decided what the session holds, with the number of documents it brought back. The clean
+//! quit needs no hook of its own: `quit` closes every window only after its unsaved work is settled,
+//! and the last window's close quits the application, which runs GPUI's `on_app_quit` handlers.
+use super::{
+    checkpoint::{self, Checkpoints, Claim, Stored},
+    document::{self, SharedDocument},
+    recent::{ReadingView, Recent},
+    window::{self, Seed, WorkspaceWindow},
+};
+use crate::{
+    engine::Error,
+    pilot_edit::PilotEdit,
+    store::{Store, directory::DocumentDirectory},
+    viewport::{Opened, Options},
+};
+use futures::channel::oneshot;
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, WindowHandle};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs::File,
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Instant,
+};
+
+/// What the start-up claim found, for the updater's install admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionInspected {
+    pub documents: usize,
+}
+
+type Inspected = Box<dyn FnOnce(SessionInspected, &mut App)>;
+
+enum Job {
+    Write {
+        window: String,
+        stored: Box<Stored>,
+        tag: Option<&'static str>,
+    },
+    Remove {
+        window: String,
+        tag: &'static str,
+    },
+}
+
+/// Checkpoint files are written in order on one thread. A window that closed is never written again:
+/// its removal and the writer exclude each other.
+struct Writer {
+    sender: mpsc::Sender<Job>,
+    closed: Arc<Mutex<HashSet<String>>>,
+    checkpoints: Checkpoints,
+}
+
+impl Writer {
+    fn start(checkpoints: Checkpoints) -> Self {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let closed = Arc::new(Mutex::new(HashSet::new()));
+        let fault = std::env::var("EVB_NEXT_FAULT").ok();
+        let (store, shut) = (checkpoints.clone(), closed.clone());
+        let _ = thread::Builder::new()
+            .name("evb-checkpoints".into())
+            .spawn(move || {
+                for job in receiver {
+                    let tag = match job {
+                        Job::Write { window, stored, tag } => {
+                            let closed = shut.lock().unwrap();
+                            if closed.contains(&window) {
+                                continue;
+                            }
+                            if let Err(error) = store.write(&window, &stored) {
+                                eprintln!("evb-viewer-next: cannot write a workspace checkpoint: {error}");
+                            }
+                            tag
+                        }
+                        Job::Remove { window, tag } => {
+                            let _closed = shut.lock().unwrap();
+                            if let Err(error) = store.remove(&window) {
+                                eprintln!("evb-viewer-next: cannot remove a workspace checkpoint: {error}");
+                            }
+                            Some(tag)
+                        }
+                    };
+                    // Crash drills (BGK only): end the process the moment this write is durable.
+                    if let Some(tag) = tag
+                        && fault.as_deref() == Some(tag)
+                    {
+                        eprintln!("evb-viewer-next: fault {tag}");
+                        std::process::abort();
+                    }
+                }
+            });
+        Self {
+            sender,
+            closed,
+            checkpoints,
+        }
+    }
+}
+
+pub struct Session {
+    writer: Option<Writer>,
+    profile: Option<PathBuf>,
+    documents: Vec<WeakEntity<SharedDocument>>,
+    next_key: u64,
+    recent: Arc<Mutex<Recent>>,
+    inspected: Option<SessionInspected>,
+    waiting: Vec<Inspected>,
+    log: Option<Arc<Mutex<File>>>,
+    started: Instant,
+    quitting: bool,
+    /// The window most recently in front: where activations open.
+    front: Option<AnyWindowHandle>,
+    pub options: Options,
+    pub size: (f32, f32),
+}
+
+impl Global for Session {}
+
+/// Installs the session. `profile` is `None` for diagnostic runs: nothing is checkpointed or recorded.
+pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx: &mut App) {
+    let writer = profile
+        .as_ref()
+        .and_then(|_| crate::store::native_root().ok())
+        .filter(|root| Store::open(root).is_ok())
+        .map(|root| Writer::start(Checkpoints::new(&root)));
+    let log = std::env::var_os("EVB_NEXT_WORKSPACE_LOG")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| File::create(path).ok())
+        .map(|file| Arc::new(Mutex::new(file)));
+    cx.set_global(Session {
+        writer,
+        recent: Arc::new(Mutex::new(Recent::load(profile.as_deref()))),
+        profile,
+        documents: Vec::new(),
+        next_key: 0,
+        inspected: None,
+        waiting: Vec::new(),
+        log,
+        started: Instant::now(),
+        quitting: false,
+        front: None,
+        options,
+        size,
+    });
+    super::actions::install(cx);
+}
+
+/// Calls `callback` once the start-up claim has inspected the session; at once when it already has.
+#[allow(
+    dead_code,
+    reason = "the release track's updater registers here for its install admission"
+)]
+pub fn on_session_inspected(callback: impl FnOnce(SessionInspected, &mut App) + 'static, cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    match session.inspected {
+        Some(inspected) => cx.defer(move |cx| callback(inspected, cx)),
+        None => session.waiting.push(Box::new(callback)),
+    }
+}
+
+fn inspected(documents: usize, cx: &mut App) {
+    let inspected = SessionInspected { documents };
+    let session = cx.global_mut::<Session>();
+    session.inspected = Some(inspected);
+    let waiting = std::mem::take(&mut session.waiting);
+    log(json!({"event": "session-inspected", "documents": documents}), cx);
+    for callback in waiting {
+        callback(inspected, cx);
+    }
+}
+
+pub fn log(mut line: Value, cx: &App) {
+    let session = cx.global::<Session>();
+    if let Some(file) = &session.log {
+        line["t"] = json!((session.started.elapsed().as_secs_f64() * 1e5).round() / 100.0);
+        let _ = writeln!(file.lock().unwrap(), "{line}");
+    }
+}
+
+pub fn logging(cx: &App) -> bool {
+    cx.global::<Session>().log.is_some()
+}
+
+pub fn next_key(cx: &mut App) -> u64 {
+    let session = cx.global_mut::<Session>();
+    session.next_key += 1;
+    session.next_key
+}
+
+pub fn persists(cx: &App) -> bool {
+    cx.global::<Session>().writer.is_some()
+}
+
+pub fn register(document: &Entity<SharedDocument>, cx: &mut App) {
+    let weak = document.downgrade();
+    cx.global_mut::<Session>().documents.push(weak);
+}
+
+pub fn forget(key: u64, cx: &mut App) {
+    let keep: Vec<_> = cx
+        .global::<Session>()
+        .documents
+        .iter()
+        .filter(|weak| weak.upgrade().is_some_and(|d| d.read(cx).key != key))
+        .cloned()
+        .collect();
+    cx.global_mut::<Session>().documents = keep;
+}
+
+pub fn documents(cx: &App) -> impl Iterator<Item = Entity<SharedDocument>> + use<> {
+    cx.global::<Session>()
+        .documents
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// Queues `stored` as `window`'s checkpoint. `tag` names a crash drill point.
+pub fn checkpoint(window: &str, stored: Stored, tag: Option<&'static str>, cx: &App) {
+    if let Some(writer) = &cx.global::<Session>().writer {
+        let _ = writer.sender.send(Job::Write {
+            window: window.to_owned(),
+            stored: Box::new(stored),
+            tag,
+        });
+    }
+}
+
+/// A window closed for good: its checkpoint goes now, and no queued write brings it back
+/// (`discardWorkspaceCheckpoint`).
+pub fn retire_checkpoint(window: &str, cx: &App) {
+    if let Some(writer) = &cx.global::<Session>().writer {
+        let mut closed = writer.closed.lock().unwrap();
+        closed.insert(window.to_owned());
+        if let Err(error) = writer.checkpoints.remove(window) {
+            eprintln!("evb-viewer-next: cannot remove a closed window's checkpoint: {error}");
+        }
+    }
+}
+
+/// As `retire_checkpoint`, in order after the writes already queued: the source of a move whose last tab
+/// left. `tag` names a crash drill point.
+pub fn retire_checkpoint_tagged(window: &str, tag: &'static str, cx: &App) {
+    if let Some(writer) = &cx.global::<Session>().writer {
+        writer.closed.lock().unwrap().insert(window.to_owned());
+        let _ = writer.sender.send(Job::Remove {
+            window: window.to_owned(),
+            tag,
+        });
+    }
+}
+
+pub fn is_quitting(cx: &App) -> bool {
+    cx.global::<Session>().quitting
+}
+
+pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
+    cx.global_mut::<Session>().front = Some(window);
+}
+
+pub fn workspaces(cx: &App) -> Vec<WindowHandle<WorkspaceWindow>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<WorkspaceWindow>())
+        .collect()
+}
+
+/// The window activations open into: the active one, else the last in front, else any.
+pub fn front(cx: &App) -> Option<WindowHandle<WorkspaceWindow>> {
+    let windows = workspaces(cx);
+    cx.active_window()
+        .and_then(|w| w.downcast::<WorkspaceWindow>())
+        .or_else(|| {
+            let front = cx.global::<Session>().front?;
+            windows.iter().copied().find(|w| w.window_id() == front.window_id())
+        })
+        .or_else(|| windows.last().copied())
+}
+
+/// The recent-file list, newest first.
+pub fn recent_files(cx: &App) -> Vec<(String, PathBuf)> {
+    let recent = cx.global::<Session>().recent.lock().unwrap();
+    recent
+        .entries()
+        .iter()
+        .map(|entry| (entry.file_name.clone(), PathBuf::from(&entry.original_path)))
+        .collect()
+}
+
+/// A document opened: it moves to the front of Recent. Diagnostic runs record nothing.
+pub fn opened_file(path: &Path, cx: &mut App) {
+    let session = cx.global::<Session>();
+    if session.profile.is_none() {
+        return;
+    }
+    let recent = session.recent.clone();
+    let path = path.to_owned();
+    cx.background_executor()
+        .spawn(async move {
+            let _ = recent.lock().unwrap().opened(&path);
+        })
+        .detach();
+    cx.defer(crate::shell::menus);
+}
+
+pub fn clear_recent(cx: &mut App) {
+    let recent = cx.global::<Session>().recent.clone();
+    let _ = recent.lock().unwrap().clear();
+    crate::shell::menus(cx);
+}
+
+/// Where the reader left `path`, with `rememberDocumentView` on.
+pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {
+    if !cx.global::<crate::shell::settings::Settings>().active.remember_view {
+        return None;
+    }
+    cx.global::<Session>().recent.lock().unwrap().view(path)
+}
+
+pub fn remember_view(path: &Path, view: ReadingView, cx: &App) {
+    let session = cx.global::<Session>();
+    if session.profile.is_none()
+        || !cx.global::<crate::shell::settings::Settings>().active.remember_view
+    {
+        return;
+    }
+    let recent = session.recent.clone();
+    let path = path.to_owned();
+    cx.background_executor()
+        .spawn(async move {
+            let _ = recent.lock().unwrap().remember(&path, view);
+        })
+        .detach();
+}
+
+/// Routes an opened document: a view that shows it already comes to the front (a duplicate focuses its
+/// document), otherwise it opens in a tab of the window in front.
+pub fn present(opened: Opened, cx: &mut App) {
+    if let Some(shared) = document::find(opened.grant(), cx) {
+        for handle in workspaces(cx) {
+            let shown = handle
+                .update(cx, |workspace, window, cx| workspace.reveal(&shared, window, cx))
+                .unwrap_or(false);
+            if shown {
+                return;
+            }
+        }
+    }
+    match front(cx) {
+        Some(handle) => {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.open_document(opened, window, cx);
+                window.activate_window();
+            });
+        }
+        None => {
+            let options = cx.global::<Session>().options.clone();
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+        }
+    }
+}
+
+/// Shows an open error in the window in front.
+pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| workspace.open_error(key, path, cx));
+    }
+}
+
+/// Closes every window once its unsaved work is settled, then the application quits with the last one.
+/// A window that asks first stops the quit until the reader answers; Cancel ends it.
+pub fn quit(cx: &mut App) {
+    cx.global_mut::<Session>().quitting = true;
+    continue_quit(cx);
+}
+
+pub fn continue_quit(cx: &mut App) {
+    if !is_quitting(cx) {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let closed = handle
+            .update(cx, |workspace, window, cx| {
+                if workspace.try_close(window, cx) {
+                    window.remove_window();
+                    true
+                } else {
+                    window.activate_window();
+                    false
+                }
+            })
+            .unwrap_or(true);
+        if !closed {
+            return;
+        }
+    }
+    if cx.windows().is_empty() {
+        cx.quit();
+    }
+}
+
+pub fn cancel_quit(cx: &mut App) {
+    cx.global_mut::<Session>().quitting = false;
+}
+
+/// A document directory reopened at start-up, its recovery run.
+struct Recovered {
+    edits: PilotEdit,
+    note: Option<crate::pilot_edit::NoteDraft>,
+    source: PathBuf,
+}
+
+struct Restore {
+    claim: Claim,
+    recovered: BTreeMap<String, Result<Recovered, String>>,
+}
+
+fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
+    let root = checkpoints.store_root().to_owned();
+    let found = checkpoints.read_all()?;
+    let named: BTreeSet<String> = found
+        .iter()
+        .filter_map(|(_, read)| read.as_ref().ok()?.as_ref())
+        .flat_map(|stored| stored.directories.values().cloned())
+        .collect();
+    let unshown = checkpoints.unshown(&named);
+    let claim = checkpoint::plan(found, &|dir| checkpoint::holds_unsaved_work(&root, dir), unshown);
+    let store = Store::open(&root).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut recovered = BTreeMap::new();
+    for stored in &claim.windows {
+        for tab in &stored.workspace.tabs {
+            let Some(directory) = stored.directories.get(&tab.tab_id) else {
+                continue;
+            };
+            if recovered.contains_key(directory)
+                || !checkpoint::holds_unsaved_work(&root, directory)
+            {
+                continue;
+            }
+            let reopened = DocumentDirectory::open(&store, directory)
+                .map_err(|error| error.to_string())
+                .and_then(|document| {
+                    let state = document.state();
+                    if state.damaged {
+                        return Err("the working copy is missing or cut short".into());
+                    }
+                    let source = state
+                        .destination
+                        .clone()
+                        .map(PathBuf::from)
+                        .or_else(|| tab.source_ref.clone().map(PathBuf::from))
+                        .ok_or("no destination")?;
+                    let (mut edits, note) = PilotEdit::recover(source.clone(), document);
+                    let view = edits.working().map_or(source.clone(), |lease| lease.path.clone());
+                    let sizes = crate::engine::read_page_sizes(&view).ok();
+                    edits.regenerate_previews(|index| {
+                        let page = sizes.as_ref()?.pages.get(index as usize)?;
+                        Some(crate::layout::PageBox {
+                            view_box: [
+                                page.x_points,
+                                page.y_points,
+                                page.x_points + page.width_points,
+                                page.y_points + page.height_points,
+                            ],
+                            rotation: crate::layout::quarter(page.rotation),
+                            user_unit: page.user_unit,
+                        })
+                    });
+                    Ok(Recovered {
+                        edits,
+                        note,
+                        source,
+                    })
+                });
+            recovered.insert(directory.clone(), reopened);
+        }
+    }
+    Ok(Restore { claim, recovered })
+}
+
+/// Opens the start-up windows: the claimed session, then the first activation into the window in
+/// front. Without a profile (diagnostic runs) only `initial` opens.
+pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx: &mut AsyncApp) {
+    let checkpoints = cx.update(|cx| {
+        cx.global::<Session>()
+            .writer
+            .as_ref()
+            .map(|writer| writer.checkpoints.clone())
+    });
+    let mut restored = 0;
+    if let Some(checkpoints) = checkpoints {
+        let task = cx
+            .background_executor()
+            .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
+        match task.await {
+            Ok((restore, checkpoints)) => {
+                let documents = restore.claim.documents();
+                restored = cx.update(|cx| restore_windows(restore, &checkpoints, &options, cx));
+                cx.update(|cx| inspected(documents, cx));
+            }
+            Err(error) => {
+                eprintln!("evb-viewer-next: the previous session cannot be read: {error}");
+                cx.update(|cx| log(json!({"event": "claim-failed", "error": error.to_string()}), cx));
+            }
+        }
+    } else {
+        cx.update(|cx| inspected(0, cx));
+    }
+    match initial {
+        Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, cx)),
+        Some(Err(error)) if restored > 0 => {
+            cx.update(|cx| {
+                log(json!({"event": "open-failed", "error": error.to_string()}), cx);
+                show_error("errors.file.open", None, cx)
+            });
+        }
+        initial if restored == 0 => {
+            let (ready, done) = oneshot::channel();
+            cx.update(|cx| {
+                window::open(
+                    options,
+                    vec![initial.map_or_else(Seed::blank, Seed::opened)],
+                    Some(ready),
+                    cx,
+                )
+            });
+            let _ = done.await;
+        }
+        _ => {}
+    }
+}
+
+fn restore_windows(
+    restore: Restore,
+    checkpoints: &Checkpoints,
+    options: &Options,
+    cx: &mut App,
+) -> usize {
+    let Restore { claim, recovered } = restore;
+    let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
+    let mut lost = BTreeSet::new();
+    for (directory, result) in recovered {
+        match result {
+            Ok(recovered) => {
+                let document =
+                    document::recovered(recovered.source, recovered.edits, recovered.note, cx);
+                shared.insert(directory, document);
+            }
+            Err(error) => {
+                log(json!({"event": "working-copy-lost", "directory": directory, "error": error}), cx);
+                lost.insert(directory);
+            }
+        }
+    }
+    let count = claim.windows.len();
+    for stored in claim.windows {
+        let seeds = window::seeds(&stored, &shared, &lost);
+        log(json!({"event": "restore-window", "tabs": seeds.len(),
+            "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}), cx);
+        // The window's own checkpoint, marked restoring, is durable before the claimed ones go.
+        let id = super::model::new_id("window");
+        let mut marked = stored.clone();
+        marked.workspace.restoring = true;
+        if let Err(error) = checkpoints.write(&id, &marked) {
+            eprintln!("evb-viewer-next: cannot write a restored window's checkpoint: {error}");
+        }
+        window::open_restored(options.clone(), id, stored, seeds, cx);
+    }
+    for owner in claim.taken {
+        if let Err(error) = checkpoints.remove(&owner) {
+            eprintln!("evb-viewer-next: cannot remove a claimed checkpoint: {error}");
+        }
+    }
+    count
+}

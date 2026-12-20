@@ -18,6 +18,8 @@ actions!(
         CancelNote,
         CommitPage,
         CancelPage,
+        CommitSearch,
+        CancelSearch,
         Backspace,
         Delete,
         Left,
@@ -97,6 +99,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("enter", Newline, context),
         KeyBinding::new("enter", CommitPage, Some("PageNumber")),
         KeyBinding::new("escape", CancelPage, Some("PageNumber")),
+        KeyBinding::new("enter", CommitSearch, Some("SearchQuery")),
+        KeyBinding::new("escape", CancelSearch, Some("SearchQuery")),
         KeyBinding::new(secondary!("a"), SelectAll, context),
         KeyBinding::new(secondary!("c"), Copy, context),
         KeyBinding::new(secondary!("x"), Cut, context),
@@ -137,6 +141,8 @@ struct Snapshot {
 enum Mode {
     Probe,
     Page,
+    /// A single-line query: the sidebar's search (M14).
+    Search,
     Draft,
     Pending,
 }
@@ -187,6 +193,23 @@ impl Field {
 
     pub fn note(cx: &mut Context<Self>) -> Self {
         Self::new(cx.focus_handle().tab_stop(true), Mode::Draft, 360.0)
+    }
+
+    /// A note draft that comes back with its text after a crash or a tab move.
+    pub fn note_with(text: &str, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::note(cx);
+        field.text = text.to_owned();
+        field.head = field.text.len();
+        field.anchor = field.head;
+        field
+    }
+
+    pub fn search(text: &str, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Search, 180.0);
+        field.text = text.to_owned();
+        field.head = field.text.len();
+        field.anchor = field.head;
+        field
     }
 
     pub(crate) fn probe(cx: &mut Context<Self>) -> Self {
@@ -941,10 +964,11 @@ impl Render for Field {
         let (id, label, context) = match self.mode {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
             Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
+            Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
             Mode::Draft => ("note-field", "FreeText note", "TextField Note"),
             Mode::Pending => ("note-field", "FreeText note", "PendingNote"),
         };
-        let label = if self.mode == Mode::Page {
+        let label = if matches!(self.mode, Mode::Page | Mode::Search) {
             cx.global::<crate::shell::settings::Settings>()
                 .active
                 .strings
@@ -954,7 +978,7 @@ impl Render for Field {
         };
         div()
             .id(id)
-            .role(if self.mode == Mode::Page {
+            .role(if matches!(self.mode, Mode::Page | Mode::Search) {
                 Role::TextInput
             } else {
                 Role::MultilineTextInput
@@ -1296,7 +1320,7 @@ impl Element for FieldElement {
         let width = self.field.read(cx).width;
         let mut style = Style::default();
         style.size.width = px(width).into();
-        let lines = if self.field.read(cx).mode == Mode::Page {
+        let lines = if matches!(self.field.read(cx).mode, Mode::Page | Mode::Search) {
             1
         } else {
             VISIBLE_LINES

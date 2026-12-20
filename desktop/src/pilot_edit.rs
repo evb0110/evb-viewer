@@ -1,23 +1,26 @@
 //! M08's two creation commands on M13's semantic history. Keep this session when reopening a saved copy.
-//! The field owns its draft until FreeText admission succeeds. FreeText and save run on a worker with
-//! exclusive access to the session, never on the UI thread. Save publishes through the document store.
+//! The field owns its draft until FreeText admission succeeds. The engine work of FreeText and Save runs on
+//! a worker, never on the UI thread; what joins the history is decided on the UI thread against the history
+//! the document holds then, so an edit in a linked view during a Save stays unsaved (M14, row 3 of section
+//! 3.6). Save publishes through the document store, and unsaved edits are kept there as drafts for a crash.
 use crate::{
     engine::{self, Error, Scratch},
     history::{
         annotations::{Binding, Entity, Identity as EntityIdentity, Kind},
-        document::{DocumentHistory, Settled},
+        document::{DocumentHistory, PendingSave, Settled},
         plan::Operation,
     },
     layout::PageBox,
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, Init, Mutation, Name, SaveOptions, SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
+            SaveResult, Source,
         },
     },
 };
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -134,52 +137,70 @@ pub enum Saved {
     Unacknowledged,
 }
 
+/// One document's store directory, created at the first Save or the first unsaved edit, whichever comes
+/// first. Every copy of a document's edits shares this slot, so a Save and a drafts write never create two.
+type Slot = Arc<Mutex<Option<DocumentDirectory>>>;
+
 #[derive(Clone)]
 pub struct PilotEdit {
-    /// The file as opened, until the first Save gives the document its store directory.
+    /// The file as opened, until the document has a store directory with a destination.
     source: PathBuf,
     /// One directory per document, behind a lock: every call on it takes `&mut`.
-    document: Option<Arc<Mutex<DocumentDirectory>>>,
+    document: Slot,
     history: DocumentHistory,
     /// Display previews of FreeText notes by annotation id; the saved note is generated from its text.
     appearances: HashMap<String, Arc<Appearance>>,
+    /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
+    generation: u64,
 }
 
-impl PilotEdit {
-    pub fn new(source: PathBuf) -> Self {
-        Self {
-            source,
-            document: None,
-            history: DocumentHistory::default(),
-            appearances: HashMap::new(),
-        }
-    }
+/// A FreeText note checked by the engine off the UI thread, before it joins the history.
+pub struct PreparedNote {
+    entity: Entity,
+    appearance: Arc<Appearance>,
+    #[cfg_attr(not(test), allow(dead_code, reason = "the preview PDF the process tests inspect"))]
+    bytes: Vec<u8>,
+}
 
-    /// Where the document's bytes are published: the store's destination once it has one.
-    pub fn source(&self) -> PathBuf {
-        self.document
-            .as_ref()
-            .and_then(|document| document.lock().unwrap().state().destination)
-            .map_or_else(|| self.source.clone(), PathBuf::from)
-    }
+/// A Save frozen on the UI thread (S1); `run` does the writing on a worker. Edits made meanwhile, in this
+/// view or a linked one, get later revisions and stay unsaved when `finish_save` settles it.
+pub struct SaveTicket {
+    source: PathBuf,
+    revision: String,
+    document: Slot,
+    save_as: Option<PathBuf>,
+    pending: PendingSave,
+    deletes: Vec<Identity>,
+    written: Vec<Entity>,
+}
 
-    /// The working revision, leased for a view, while it holds edits its destination lacks: after a
-    /// refused publication. The view then shows what the next Save would publish.
-    pub fn working(&self) -> Option<store::lease::ReadLease> {
-        let document = self.document.as_ref()?.lock().unwrap();
-        let state = document.state();
-        (state.dirty && state.current.is_some())
-            .then(|| document.lease_current())
-            .flatten()
-    }
+enum Outcome {
+    Published(Vec<Binding>),
+    Working(Vec<Binding>),
+    Unwritten,
+}
 
-    /// The first Save creates the document's directory from the file as opened, after checking that the
-    /// file still has the revision the view read.
-    fn directory(&mut self, revision: &str) -> Result<Arc<Mutex<DocumentDirectory>>, Error> {
-        if let Some(document) = &self.document {
-            return Ok(document.clone());
-        }
-        if engine::file_revision(&self.source)? != revision {
+pub struct SaveDone {
+    pending: PendingSave,
+    outcome: Outcome,
+    result: Result<Saved, Error>,
+}
+
+/// A note being written that has not been added yet, kept with the drafts for a crash (P11).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoteDraft {
+    pub page: usize,
+    pub rect: [f64; 4],
+    pub text: String,
+}
+
+fn ensure_directory<'a>(
+    slot: &'a mut Option<DocumentDirectory>,
+    source: &Path,
+    revision: &str,
+) -> Result<&'a mut DocumentDirectory, Error> {
+    if slot.is_none() {
+        if engine::file_revision(source)? != revision {
             return Err(Error::new(
                 "revision",
                 "The source changed. Your edits are still open.",
@@ -187,21 +208,103 @@ impl PilotEdit {
         }
         let root = store::native_root()?;
         let store = Store::open(&root).map_err(store_error)?;
-        let name = self
-            .source
+        let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".into());
-        let document = DocumentDirectory::create(
-            &store,
-            Name::File(&name),
-            None,
-            Init::Destination(&self.source),
-        )
-        .map_err(store_error)?;
-        let document = Arc::new(Mutex::new(document));
-        self.document = Some(document.clone());
-        Ok(document)
+        *slot = Some(
+            DocumentDirectory::create(&store, Name::File(&name), None, Init::Destination(source))
+                .map_err(store_error)?,
+        );
+    }
+    Ok(slot.as_mut().unwrap())
+}
+
+impl PilotEdit {
+    pub fn new(source: PathBuf) -> Self {
+        Self {
+            source,
+            document: Arc::new(Mutex::new(None)),
+            history: DocumentHistory::default(),
+            appearances: HashMap::new(),
+            generation: 0,
+        }
+    }
+
+    /// A document reopened from its store directory after a crash: recovery has run, and its drafts come
+    /// back into the history once (no double replay). The note being written, if any, is returned.
+    pub fn recover(source: PathBuf, directory: DocumentDirectory) -> (Self, Option<NoteDraft>) {
+        let drafts = directory.state().drafts;
+        let mut edits = Self::new(source);
+        *edits.document.lock().unwrap() = Some(directory);
+        let payload = drafts
+            .as_ref()
+            .map(|drafts| &drafts["annotationRecovery"]["payload"]);
+        let entities: Vec<Entity> = payload
+            .and_then(|payload| serde_json::from_value(payload["entities"].clone()).ok())
+            .unwrap_or_default();
+        edits.history.recover(entities);
+        let note = payload.and_then(|payload| serde_json::from_value(payload["noteDraft"].clone()).ok());
+        (edits, note)
+    }
+
+    /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
+    pub fn regenerate_previews(&mut self, page: impl Fn(u32) -> Option<PageBox>) {
+        let notes: Vec<Entity> = self
+            .pending()
+            .filter(|entity| entity.kind == Kind::TextBox)
+            .filter(|entity| !self.appearances.contains_key(&entity.identity.id))
+            .cloned()
+            .collect();
+        for note in notes {
+            if let Some(page) = page(note.page_index)
+                && let Ok((appearance, _)) = preview(&note, page)
+            {
+                self.appearances.insert(note.identity.id.clone(), appearance);
+            }
+        }
+    }
+
+    /// Where the document's bytes are published: the store's destination once it has one.
+    pub fn source(&self) -> PathBuf {
+        self.document
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|document| document.state().destination)
+            .map_or_else(|| self.source.clone(), PathBuf::from)
+    }
+
+    /// The document's store directory, once it has one.
+    pub fn directory_id(&self) -> Option<String> {
+        self.document
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|document| document.id().to_owned())
+    }
+
+    /// Whether a plain Save must ask for a new name: a protected signed original, or no destination.
+    pub fn needs_save_as(&self) -> bool {
+        self.document.lock().unwrap().as_ref().is_some_and(|document| {
+            let state = document.state();
+            state.destination.is_none() || state.protected_original.is_some()
+        })
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The working revision, leased for a view, while it holds edits its destination lacks: after a
+    /// refused publication. The view then shows what the next Save would publish.
+    pub fn working(&self) -> Option<store::lease::ReadLease> {
+        let document = self.document.lock().unwrap();
+        let document = document.as_ref()?;
+        let state = document.state();
+        (state.dirty && state.current.is_some())
+            .then(|| document.lease_current())
+            .flatten()
     }
 
     /// Zero-based page. Quads are in PDF user space, TL TR BL BR.
@@ -217,16 +320,15 @@ impl PilotEdit {
         self.push(entity(Kind::TextMarkup, page_index, fields))
     }
 
-    /// A committed field value, never preedit. Borrow the draft so a refusal
-    /// cannot consume it. Rect is [left, bottom, right, top] in PDF user space.
-    pub fn free_text(
-        &mut self,
+    /// Checks a committed field value, never preedit, against the engine's font shaper; runs the engine,
+    /// so call it on a worker. Rect is [left, bottom, right, top] in PDF user space.
+    pub fn prepare_note(
         page_index: u32,
         page: PageBox,
         rect: [f64; 4],
         font_size: f64,
         draft: &str,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<PreparedNote, Error> {
         if draft.trim().is_empty() {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
@@ -235,34 +337,36 @@ impl PilotEdit {
             page_index,
             json!({ "text": draft, "rect": rect, "fontSize": font_size }),
         );
-        self.admit(&note)?;
-        // Ask the same portable font shaper that will write the annotation.
-        // Its one-page preview PDF can also be used in a display edit slice.
-        let job = json!({"kind": "pdf-operation", "options": {
-            "operation": "textBoxAppearance", "payload": {
-                "page": {"view": page.view_box, "rotation": page.rotation, "userUnit": page.user_unit},
-                "textBoxes": [{"textBox": mutation(&note)}]
-            }
-        }});
-        let scratch = Scratch::create()?;
-        let preview = engine::run(&[], &scratch, job).map_err(|mut error| {
-            error.message.push_str(". The FreeText draft was kept.");
-            error
-        })?;
-        let preview = preview
-            .output
-            .ok_or_else(|| Error::new("protocol", "Missing FreeText preview"))?;
-        let bytes = std::fs::read(preview)?;
-        let document = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let digest = Sha256::digest(document.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        self.appearances.insert(
-            note.identity.id.clone(),
-            Arc::new(Appearance { digest, document }),
-        );
-        self.push(note)?;
+        let (appearance, bytes) = preview(&note, page)?;
+        Ok(PreparedNote {
+            entity: note,
+            appearance,
+            bytes,
+        })
+    }
+
+    /// Adds a checked note to the history the document holds now.
+    pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
+        self.admit(&note.entity)?;
+        self.appearances
+            .insert(note.entity.identity.id.clone(), note.appearance);
+        self.push(note.entity)
+    }
+
+    /// `prepare_note` then `accept_note`, for one owner of the history.
+    #[cfg(test)]
+    pub fn free_text(
+        &mut self,
+        page_index: u32,
+        page: PageBox,
+        rect: [f64; 4],
+        font_size: f64,
+        draft: &str,
+    ) -> Result<Vec<u8>, Error> {
+        self.admit_kind(Kind::TextBox)?;
+        let note = Self::prepare_note(page_index, page, rect, font_size, draft)?;
+        let bytes = note.bytes.clone();
+        self.accept_note(note)?;
         Ok(bytes)
     }
 
@@ -274,7 +378,11 @@ impl PilotEdit {
     }
 
     fn admit(&self, entity: &Entity) -> Result<(), Error> {
-        if self.live().any(|live| live.kind == entity.kind) {
+        self.admit_kind(entity.kind)
+    }
+
+    fn admit_kind(&self, kind: Kind) -> Result<(), Error> {
+        if self.live().any(|live| live.kind == kind) {
             return Err(Error::new(
                 "pilot-limit",
                 "The pilot supports one highlight and one FreeText note",
@@ -287,7 +395,9 @@ impl PilotEdit {
         self.admit(&entity)?;
         self.history
             .create(entity)
-            .map_err(|error| Error::new("history", error))
+            .map_err(|error| Error::new("history", error))?;
+        self.generation += 1;
+        Ok(())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -299,11 +409,15 @@ impl PilotEdit {
     }
 
     pub fn undo(&mut self) -> bool {
-        self.history.undo()
+        let changed = self.history.undo();
+        self.generation += u64::from(changed);
+        changed
     }
 
     pub fn redo(&mut self) -> bool {
-        self.history.redo()
+        let changed = self.history.redo();
+        self.generation += u64::from(changed);
+        changed
     }
 
     pub fn dirty(&self) -> bool {
@@ -418,190 +532,347 @@ impl PilotEdit {
         })
     }
 
-    /// Save As `destination` through the store. The engine writes the frozen edits onto the document's
-    /// current bytes; the store commits them as the working revision (S2a) and publishes. Edits made
-    /// after the frontier, and edits a refused publication left in the working revision, stay unsaved.
-    pub fn save(&mut self, save_as: Option<&Path>, revision: &str) -> Result<Saved, Error> {
+    /// What a crash checkpoint keeps of this document: the annotations that differ from the saved file,
+    /// and the note being written. `None` when nothing is unsaved.
+    pub fn drafts(&self, note: Option<&NoteDraft>) -> Option<Value> {
+        let entities: Vec<&Entity> = self
+            .history
+            .annotations()
+            .list()
+            .filter(|entity| entity.is_dirty() || entity.deleted)
+            .collect();
+        if !self.dirty() && note.is_none() {
+            return None;
+        }
+        Some(json!({"annotationRecovery": {
+            "artifactId": format!("native-{}", self.generation),
+            "documentInstanceId": self.directory_id().unwrap_or_default(),
+            "workingCopyRef": null,
+            "workingByteRevision": "native",
+            "annotationMutationGeneration": self.generation,
+            "payload": {"native": 1, "entities": entities, "noteDraft": note},
+        }}))
+    }
+
+    /// Stores `drafts` in the document's directory, creating it for the first unsaved edit; `None` clears
+    /// them. Opening a file leaves nothing in the profile; editing it does, as in the old app.
+    pub fn store_drafts(&self, revision: &str, drafts: Option<Value>) -> Result<(), Error> {
+        let mut slot = self.document.lock().unwrap();
+        if slot.is_none() && drafts.is_none() {
+            return Ok(());
+        }
+        let document = ensure_directory(&mut slot, &self.source, revision)?;
+        if document.state().drafts.is_none() && drafts.is_none() {
+            return Ok(());
+        }
+        let expected = document.state().current.map(|current| current.id);
+        match document
+            .set_drafts(expected, drafts, DraftGuard::default())
+            .map_err(store_error)?
+        {
+            DraftResult::Stored(_) => Ok(()),
+            DraftResult::Stale { .. } => Err(Error::new("drafts", "the document changed")),
+        }
+    }
+
+    /// Removes the document's directory when its last view closes: always after the reader discarded the
+    /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
+    /// for the next start to settle).
+    pub fn retire(&self, discarded: bool) -> Result<(), Error> {
+        let mut slot = self.document.lock().unwrap();
+        if slot.as_ref().is_some_and(|document| discarded || !document.state().dirty)
+            && let Some(document) = slot.take()
+        {
+            document.remove().map_err(store_error)?;
+        }
+        Ok(())
+    }
+
+    /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read.
+    pub fn begin_save(&mut self, save_as: Option<&Path>, revision: &str) -> Result<SaveTicket, Error> {
         if !self.dirty() {
             return Err(Error::new(
                 "unchanged",
                 "There are no pending edits to save",
             ));
         }
-        let document = self.directory(revision)?;
-        let mut document = document.lock().unwrap();
-        let state = document.state();
-        let expected = state.current.as_ref().map(|current| current.id);
-        let token = format!("{}:{}", expected.unwrap_or(0), state.byte_revision);
-        let lease = document.lease_current();
-        let input = match (&lease, &state.destination) {
-            (Some(lease), _) => lease.path.clone(),
-            (None, Some(destination)) => PathBuf::from(destination),
-            (None, None) => return Err(Error::new("save", "The document has no bytes to edit")),
+        let token = match self.document.lock().unwrap().as_ref() {
+            Some(document) => {
+                let state = document.state();
+                format!(
+                    "{}:{}",
+                    state.current.map_or(0, |current| current.id),
+                    state.byte_revision
+                )
+            }
+            None => "0:0".to_owned(),
         };
-        let save = self.history.begin_save(Some(token));
+        let pending = self.history.begin_save(Some(token));
         let annotations = self.history.annotations();
-        let identity = |id: &str| {
-            let entity = annotations.get(id)?;
-            Some(Identity {
-                name: id.to_owned(),
-                page_index: entity.page_index,
-            })
-        };
         let mut deletes = Vec::new();
         let mut written = Vec::new();
-        for step in &save.plan.steps {
-            let Some(id) = identity(&step.annotation_id) else {
+        for step in &pending.plan.steps {
+            let Some(entity) = annotations.get(&step.annotation_id) else {
                 continue;
             };
             match step.operation {
-                Operation::DeleteAnnotation => deletes.push(id),
-                Operation::WriteTextMarkup | Operation::WriteFreeTextContents => written.push(id),
+                Operation::DeleteAnnotation => deletes.push(Identity {
+                    name: step.annotation_id.clone(),
+                    page_index: entity.page_index,
+                }),
+                Operation::WriteTextMarkup | Operation::WriteFreeTextContents => {
+                    written.push(entity.clone())
+                }
                 _ => {}
             }
         }
-        // After a refused publication the working revision already holds every edit: publish it as it is.
-        let output = if deletes.is_empty() && written.is_empty() {
-            drop(lease);
-            None
-        } else {
-            Some(self.write(&input, &deletes, &written, lease)?)
-        };
-        let (scratch, output, bindings) = match output {
-            Some((scratch, output, bindings)) => (Some(scratch), Some(output), bindings),
-            None => (None, None, Vec::new()),
-        };
-        let outcome = document.save(SaveOptions {
-            expected,
-            byte_revision: Some(state.byte_revision),
-            commit: output.as_deref().map(|output| {
-                Mutation::new(Change::Rewrite {
-                    source: Source::Path(output),
-                    imported: false,
-                    open_only: false,
-                    destination: None,
-                })
-            }),
-            save_as,
-        });
-        drop(scratch);
-        // S2a: once the working revision holds the edits, a failed publication leaves them there.
-        let committed = document.state().current.map(|current| current.id) != expected;
-        let unsaved = if committed {
-            Settled::Working(&bindings)
-        } else {
-            Settled::Unwritten
-        };
-        let (settled, result) = match outcome {
-            Ok(SaveResult::Saved {
-                kept_original,
-                acknowledgment_error,
-                ..
-            }) => (
-                Settled::Published(&bindings),
-                Ok(match (kept_original, acknowledgment_error) {
-                    (Some(kept), _) => Saved::KeptOriginal(kept),
-                    (None, Some(_)) => Saved::Unacknowledged,
-                    (None, None) => Saved::Done,
-                }),
-            ),
-            Ok(SaveResult::Conflict { kept_original, .. }) => (
-                unsaved,
-                Err(Error::new(
-                    "conflict",
-                    match kept_original {
-                        Some(kept) => format!(
-                            "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
-                            kept.file_name().unwrap_or_default().to_string_lossy()
-                        ),
-                        None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
-                    },
-                )),
-            ),
-            Ok(SaveResult::Stale { .. }) => (
-                unsaved,
-                Err(Error::new(
-                    "revision",
-                    "The document changed. Your edits are still open.",
-                )),
-            ),
-            Ok(SaveResult::NeedsSaveAs) => (
-                unsaved,
-                Err(Error::new(
-                    "save-as",
-                    "Choose a new file name to save a copy.",
-                )),
-            ),
-            Err(StoreError::Publication(failure))
-                if failure.external_write_committed == Some(true) =>
-            {
-                (Settled::Published(&bindings), Ok(Saved::Unacknowledged))
-            }
-            Err(error) => (unsaved, Err(store_error(error))),
+        Ok(SaveTicket {
+            source: self.source.clone(),
+            revision: revision.to_owned(),
+            document: self.document.clone(),
+            save_as: save_as.map(Path::to_owned),
+            pending,
+            deletes,
+            written,
+        })
+    }
+
+    /// S5: records what the store did, on the history the document holds now.
+    pub fn finish_save(&mut self, done: SaveDone) -> Result<Saved, Error> {
+        let settled = match &done.outcome {
+            Outcome::Published(bindings) => Settled::Published(bindings),
+            Outcome::Working(bindings) => Settled::Working(bindings),
+            Outcome::Unwritten => Settled::Unwritten,
         };
         self.history
-            .settle(save, settled)
+            .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
-        result
+        self.generation += 1;
+        done.result
+    }
+
+    /// Save As `destination` through the store, as one owner: `begin_save`, `run`, `finish_save`.
+    #[cfg(test)]
+    pub fn save(&mut self, save_as: Option<&Path>, revision: &str) -> Result<Saved, Error> {
+        let ticket = self.begin_save(save_as, revision)?;
+        let done = ticket.run();
+        self.finish_save(done)
     }
 }
 
-impl PilotEdit {
-    /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
-    fn write(
-        &self,
-        input: &Path,
-        deletes: &[Identity],
-        written: &[Identity],
-        lease: Option<store::lease::ReadLease>,
-    ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
-        let annotations = self.history.annotations();
-        let mut payload = json!({});
-        if !deletes.is_empty() {
-            let targets = resolve_targets(input, &deletes.iter().collect::<Vec<_>>())?;
-            payload["deletes"] = json!(
-                targets
-                    .iter()
-                    .map(|t| json!({
-                        "pageIndex": t.page_index, "objectNumber": t.object_number,
-                        "generationNumber": t.generation_number,
-                    }))
-                    .collect::<Vec<_>>()
+/// The FreeText preview the engine shapes for `note`: the same portable shaper that will write it. Its
+/// one-page PDF also serves as a display edit slice.
+fn preview(note: &Entity, page: PageBox) -> Result<(Arc<Appearance>, Vec<u8>), Error> {
+    let job = json!({"kind": "pdf-operation", "options": {
+        "operation": "textBoxAppearance", "payload": {
+            "page": {"view": page.view_box, "rotation": page.rotation, "userUnit": page.user_unit},
+            "textBoxes": [{"textBox": mutation(note)}]
+        }
+    }});
+    let scratch = Scratch::create()?;
+    let preview = engine::run(&[], &scratch, job).map_err(|mut error| {
+        error.message.push_str(". The FreeText draft was kept.");
+        error
+    })?;
+    let preview = preview
+        .output
+        .ok_or_else(|| Error::new("protocol", "Missing FreeText preview"))?;
+    let bytes = std::fs::read(preview)?;
+    let document = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let digest = Sha256::digest(document.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((Arc::new(Appearance { digest, document }), bytes))
+}
+
+impl SaveTicket {
+    /// The engine writes the frozen edits onto the document's current bytes; the store commits them as
+    /// the working revision (S2a) and publishes. Runs on a worker, holding the document's directory.
+    pub fn run(self) -> SaveDone {
+        let Self {
+            source,
+            revision,
+            document,
+            save_as,
+            pending,
+            deletes,
+            written,
+        } = self;
+        let mut slot = document.lock().unwrap();
+        let (outcome, result) = match ensure_directory(&mut slot, &source, &revision) {
+            Ok(document) => publish(document, save_as.as_deref(), &deletes, &written),
+            Err(error) => (Outcome::Unwritten, Err(error)),
+        };
+        SaveDone {
+            pending,
+            outcome,
+            result,
+        }
+    }
+}
+
+fn publish(
+    document: &mut DocumentDirectory,
+    save_as: Option<&Path>,
+    deletes: &[Identity],
+    written: &[Entity],
+) -> (Outcome, Result<Saved, Error>) {
+    let state = document.state();
+    let expected = state.current.as_ref().map(|current| current.id);
+    let lease = document.lease_current();
+    let input = match (&lease, &state.destination) {
+        (Some(lease), _) => lease.path.clone(),
+        (None, Some(destination)) => PathBuf::from(destination),
+        (None, None) => {
+            return (
+                Outcome::Unwritten,
+                Err(Error::new("save", "The document has no bytes to edit")),
             );
         }
-        for id in written {
-            let entity = annotations.get(&id.name).unwrap();
-            match entity.kind {
-                Kind::TextMarkup => payload["markup"] = json!({"hints": [mutation(entity)]}),
-                _ => payload["textBoxes"] = json!([mutation(entity)]),
-            }
-        }
-        let job = json!({"kind": "pdf-operation", "options": {
-            "operation": "saveMutations", "payload": payload
-        }});
-        let scratch = Scratch::create()?;
-        let result = engine::run(&[input], &scratch, job)?;
+    };
+    // After a refused publication the working revision already holds every edit: publish it as it is.
+    let output = if deletes.is_empty() && written.is_empty() {
         drop(lease);
-        let output = result
-            .output
-            .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
-        let bytes = File::open(&output)?.metadata()?.len();
-        if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
-            return Err(Error::new("protocol", "Incomplete PDF save result"));
+        None
+    } else {
+        match write(&input, deletes, written, lease) {
+            Ok(output) => Some(output),
+            Err(error) => return (Outcome::Unwritten, Err(error)),
         }
-        // Bind against the new bytes before publication. An unresolved
-        // annotation must not advance the save frontier or lose the draft.
-        let targets = resolve_targets(&output, &written.iter().collect::<Vec<_>>())?;
-        let bindings: Vec<Binding> = written
-            .iter()
-            .zip(targets)
-            .map(|(id, target)| Binding {
-                annotation_id: id.name.clone(),
-                pdf_ref: format!("{} {} R", target.object_number, target.generation_number),
+    };
+    let (scratch, output, bindings) = match output {
+        Some((scratch, output, bindings)) => (Some(scratch), Some(output), bindings),
+        None => (None, None, Vec::new()),
+    };
+    let saved = document.save(SaveOptions {
+        expected,
+        byte_revision: Some(state.byte_revision),
+        commit: output.as_deref().map(|output| {
+            Mutation::new(Change::Rewrite {
+                source: Source::Path(output),
+                imported: false,
+                open_only: false,
+                destination: None,
             })
-            .collect();
-        Ok((scratch, output, bindings))
+        }),
+        save_as,
+    });
+    drop(scratch);
+    // S2a: once the working revision holds the edits, a failed publication leaves them there.
+    let committed = document.state().current.map(|current| current.id) != expected;
+    let unsaved = |bindings: Vec<Binding>| {
+        if committed {
+            Outcome::Working(bindings)
+        } else {
+            Outcome::Unwritten
+        }
+    };
+    match saved {
+        Ok(SaveResult::Saved {
+            kept_original,
+            acknowledgment_error,
+            ..
+        }) => (
+            Outcome::Published(bindings),
+            Ok(match (kept_original, acknowledgment_error) {
+                (Some(kept), _) => Saved::KeptOriginal(kept),
+                (None, Some(_)) => Saved::Unacknowledged,
+                (None, None) => Saved::Done,
+            }),
+        ),
+        Ok(SaveResult::Conflict { kept_original, .. }) => (
+            unsaved(bindings),
+            Err(Error::new(
+                "conflict",
+                match kept_original {
+                    Some(kept) => format!(
+                        "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
+                        kept.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
+                },
+            )),
+        ),
+        Ok(SaveResult::Stale { .. }) => (
+            unsaved(bindings),
+            Err(Error::new(
+                "revision",
+                "The document changed. Your edits are still open.",
+            )),
+        ),
+        Ok(SaveResult::NeedsSaveAs) => (
+            unsaved(bindings),
+            Err(Error::new(
+                "save-as",
+                "Choose a new file name to save a copy.",
+            )),
+        ),
+        Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true) => {
+            (Outcome::Published(bindings), Ok(Saved::Unacknowledged))
+        }
+        Err(error) => (unsaved(bindings), Err(store_error(error))),
     }
+}
+
+/// The engine writes the frozen edits onto `input`; the result lives in the returned scratch.
+fn write(
+    input: &Path,
+    deletes: &[Identity],
+    written: &[Entity],
+    lease: Option<store::lease::ReadLease>,
+) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
+    let mut payload = json!({});
+    if !deletes.is_empty() {
+        let targets = resolve_targets(input, &deletes.iter().collect::<Vec<_>>())?;
+        payload["deletes"] = json!(
+            targets
+                .iter()
+                .map(|t| json!({
+                    "pageIndex": t.page_index, "objectNumber": t.object_number,
+                    "generationNumber": t.generation_number,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    for entity in written {
+        match entity.kind {
+            Kind::TextMarkup => payload["markup"] = json!({"hints": [mutation(entity)]}),
+            _ => payload["textBoxes"] = json!([mutation(entity)]),
+        }
+    }
+    let job = json!({"kind": "pdf-operation", "options": {
+        "operation": "saveMutations", "payload": payload
+    }});
+    let scratch = Scratch::create()?;
+    let result = engine::run(&[input], &scratch, job)?;
+    drop(lease);
+    let output = result
+        .output
+        .ok_or_else(|| Error::new("save", "No edited PDF was produced"))?;
+    let bytes = File::open(&output)?.metadata()?.len();
+    if bytes == 0 || result.report["bytes"] != bytes || result.report["appended"] != true {
+        return Err(Error::new("protocol", "Incomplete PDF save result"));
+    }
+    // Bind against the new bytes before publication. An unresolved
+    // annotation must not advance the save frontier or lose the draft.
+    let identities: Vec<Identity> = written
+        .iter()
+        .map(|entity| Identity {
+            name: entity.identity.id.clone(),
+            page_index: entity.page_index,
+        })
+        .collect();
+    let targets = resolve_targets(&output, &identities.iter().collect::<Vec<_>>())?;
+    let bindings: Vec<Binding> = identities
+        .iter()
+        .zip(targets)
+        .map(|(id, target)| Binding {
+            annotation_id: id.name.clone(),
+            pdf_ref: format!("{} {} R", target.object_number, target.generation_number),
+        })
+        .collect();
+    Ok((scratch, output, bindings))
 }
 
 fn store_error(error: StoreError) -> Error {

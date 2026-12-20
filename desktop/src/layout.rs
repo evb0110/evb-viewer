@@ -9,7 +9,7 @@
 //! Only single-page rows exist (facing mode is M15). The browser's physical
 //! scroll segments are not ported: scroll offsets are `f64` here, so the
 //! viewport origin of a very long document stays exact without them (W1).
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The frame around and between pages, in layout units at scale 1.
 pub const GUTTER: f64 = 20.0;
@@ -211,7 +211,7 @@ pub struct Scroll {
     pub top: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Affinity {
     Start,
@@ -219,7 +219,7 @@ pub enum Affinity {
 }
 
 /// A point on a page held at a point of the viewport.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub page: usize,

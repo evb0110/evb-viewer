@@ -32,6 +32,10 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// `captureProtectedSignedOriginalIdentity`.
+#[allow(
+    dead_code,
+    reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+)]
 pub fn capture(path: &Path) -> Protected {
     let id = identity(path);
     Protected {
@@ -96,6 +100,10 @@ pub fn read(root: &Path, id: &str) -> Option<Protected> {
     })
 }
 
+#[allow(
+    dead_code,
+    reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
+)]
 pub fn write(root: &Path, id: &str, protected: &Protected) -> std::io::Result<()> {
     let Some(path) = record_path(root, id) else {
         return Ok(());

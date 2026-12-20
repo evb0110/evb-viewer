@@ -1,0 +1,1332 @@
+//! One window: its panes, their tab strips and the tab views (section 7.1).
+//!
+//! A tab view is a `Viewer`. This window owns which tab each pane shows, which pane is in front, the
+//! close handshake for every tab, the window's crash checkpoint, and both ends of a tab transfer:
+//! - the destination restores the tab from the source's snapshot (same tab id, same shared document,
+//!   its view, history and note draft) and checkpoints it marked with its source;
+//! - once the destination's view has opened, the source drops its tab and checkpoints, then the
+//!   destination clears the mark. A destination that fails or does not answer in 12 s rolls back: the
+//!   source keeps its tab, its document and its edits, and says so.
+//!
+//! A window whose only tab moved away closes (`shouldCloseSourceWindowAfterTransfer`).
+use super::{
+    actions::*,
+    checkpoint::{NotReopened, PaneState, Stored, Workspace},
+    document::SharedDocument,
+    layout::{Direction, Node, Orientation},
+    model::{Model, Pane, Removed, new_id},
+    session,
+};
+use crate::{
+    engine::Error,
+    shell::{self, commands::Action, settings::Settings, theme::Theme},
+    viewport::{Opened, Options, TabEvent, TabSeed, ViewState, Viewer, WorkspaceContext},
+};
+use futures::channel::oneshot;
+use gpui::{
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, Styled, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, prelude::*,
+    px, relative, size,
+};
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    time::Duration,
+};
+
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(12);
+const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
+const TAB_STRIP: f32 = 32.0;
+
+/// How a tab starts: a seed for its view, and the pane it goes in.
+pub struct Seed {
+    pub tab: TabSeed,
+    pub pane: Option<String>,
+    /// Restored with a note that it could not reopen the unsaved changes.
+    lost: Option<String>,
+    from: Option<String>,
+}
+
+impl Seed {
+    pub fn blank() -> Self {
+        Self::of(TabSeed::default())
+    }
+
+    pub fn opened(opened: Result<Opened, Error>) -> Self {
+        Self::of(TabSeed {
+            initial: Some(opened),
+            ..TabSeed::default()
+        })
+    }
+
+    pub fn of(tab: TabSeed) -> Self {
+        Self {
+            tab,
+            pane: None,
+            lost: None,
+            from: None,
+        }
+    }
+}
+
+/// The seeds of a claimed checkpoint's tabs, in its order.
+pub fn seeds(
+    stored: &Stored,
+    shared: &BTreeMap<String, Entity<SharedDocument>>,
+    lost: &BTreeSet<String>,
+) -> Vec<Seed> {
+    stored
+        .workspace
+        .tabs
+        .iter()
+        .map(|tab| {
+            let directory = stored.directories.get(&tab.tab_id);
+            let document = directory.and_then(|d| shared.get(d)).cloned();
+            let view = tab.has_document().then(|| ViewState::from_checkpoint(tab));
+            let path = tab.source_ref.clone().map(PathBuf::from);
+            Seed {
+                tab: TabSeed {
+                    tab_id: Some(tab.tab_id.clone()),
+                    path: if document.is_some() { None } else { path },
+                    shared: document,
+                    view,
+                    ..TabSeed::default()
+                },
+                pane: tab.pane_id.clone(),
+                lost: directory
+                    .filter(|d| lost.contains(*d))
+                    .map(|_| tab.file_name.clone().unwrap_or_default()),
+                from: None,
+            }
+        })
+        .collect()
+}
+
+struct Incoming {
+    source: WindowHandle<WorkspaceWindow>,
+    from: String,
+}
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    NewWindow,
+    Window(WindowHandle<WorkspaceWindow>),
+}
+
+#[derive(Clone)]
+struct DraggedTab {
+    tab: String,
+    title: String,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        div()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .bg(theme.overlay)
+            .border_1()
+            .border_color(theme.border)
+            .child(self.title.clone())
+    }
+}
+
+pub struct WorkspaceWindow {
+    /// The checkpoint owner id.
+    pub id: String,
+    model: Model,
+    tabs: HashMap<String, Entity<Viewer>>,
+    subscriptions: HashMap<String, Vec<Subscription>>,
+    options: Options,
+    checkpoint_due: bool,
+    checkpoint_scheduled: bool,
+    last_written: Option<Vec<u8>>,
+    /// Tabs of a restored checkpoint still opening; the checkpoint stays marked until they have.
+    restoring: BTreeSet<String>,
+    incoming: HashMap<String, Incoming>,
+    outgoing: BTreeSet<String>,
+    notices: Vec<String>,
+    split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
+    dragging: Option<String>,
+    ready: Option<oneshot::Sender<()>>,
+    _activation: Option<Subscription>,
+}
+
+fn window_options(cx: &App) -> WindowOptions {
+    let (width, height) = cx.global::<session::Session>().size;
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(width), px(height)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(440.), px(280.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(crate::version::product_name().into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Opens a window with `seeds` as its tabs. `ready` fires once the window exists.
+pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()>>, cx: &mut App) {
+    let task = cx.open_window(window_options(cx), |window, cx| {
+        cx.new(|cx| WorkspaceWindow::new(options, Model::new(), seeds, ready, None, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        if let Err(error) = task.await {
+            eprintln!("evb-viewer-next: cannot open a window: {error}");
+            cx.update(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                } else {
+                    session::show_error("errors.file.open", None, cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Opens a claimed window under `id`, whose checkpoint the claim already wrote marked restoring.
+pub fn open_restored(options: Options, id: String, stored: Stored, seeds: Vec<Seed>, cx: &mut App) {
+    let workspace = &stored.workspace;
+    let panes = workspace
+        .panes
+        .iter()
+        .map(|pane| Pane {
+            id: pane.pane_id.clone(),
+            tabs: pane.tab_ids.clone(),
+            active: pane.active_tab_id.clone(),
+        })
+        .collect();
+    let model = Model::restore(
+        workspace.layout.clone(),
+        panes,
+        workspace.active_pane_id.as_deref(),
+    )
+    .unwrap_or_else(Model::new);
+    let notices = workspace.not_reopened.clone().unwrap_or_default();
+    let task = cx.open_window(window_options(cx), |window, cx| {
+        cx.new(|cx| {
+            let mut workspace =
+                WorkspaceWindow::new(options, model, seeds, None, Some(id), window, cx);
+            workspace.not_reopened(notices, cx);
+            workspace.write_checkpoint_now(cx);
+            workspace
+        })
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = task.await {
+            eprintln!("evb-viewer-next: cannot open a restored window: {error}");
+        }
+    })
+    .detach();
+}
+
+impl WorkspaceWindow {
+    fn new(
+        options: Options,
+        model: Model,
+        seeds: Vec<Seed>,
+        ready: Option<oneshot::Sender<()>>,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
+                .unwrap_or(true)
+        });
+        let activation = cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                session::set_front(window.window_handle(), cx);
+                shell::menus(cx);
+            }
+        });
+        let restored = !model.tabs().is_empty();
+        let mut workspace = Self {
+            id: id.unwrap_or_else(|| new_id("window")),
+            model,
+            tabs: HashMap::new(),
+            subscriptions: HashMap::new(),
+            options,
+            checkpoint_due: false,
+            checkpoint_scheduled: false,
+            last_written: None,
+            restoring: BTreeSet::new(),
+            incoming: HashMap::new(),
+            outgoing: BTreeSet::new(),
+            notices: Vec::new(),
+            split_bounds: HashMap::new(),
+            dragging: None,
+            ready,
+            _activation: Some(activation),
+        };
+        let mut placed = BTreeSet::new();
+        for seed in seeds {
+            let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
+            if let Some(name) = &seed.lost {
+                workspace.notice(
+                    "errors.workspace.workingCopyLostDescription",
+                    name,
+                    cx,
+                );
+            }
+            let id = workspace.add(seed, restored, window, cx);
+            if restored && has_document {
+                workspace.restoring.insert(id.clone());
+            }
+            placed.insert(id);
+        }
+        // A restored pane whose tabs could not come back keeps a blank tab of its own.
+        for pane in workspace.model.panes.clone() {
+            for tab in &pane.tabs {
+                if !workspace.tabs.contains_key(tab) {
+                    workspace.model.remove(tab);
+                }
+            }
+        }
+        for pane in workspace.model.panes.clone() {
+            if pane.tabs.is_empty() {
+                workspace.add(
+                    Seed {
+                        pane: Some(pane.id.clone()),
+                        ..Seed::blank()
+                    },
+                    false,
+                    window,
+                    cx,
+                );
+            }
+        }
+        if workspace.model.tabs().is_empty() {
+            workspace.add(Seed::blank(), false, window, cx);
+        }
+        workspace.focus_active(window, cx);
+        session::set_front(window.window_handle(), cx);
+        if let Some(ready) = workspace.ready.take() {
+            let _ = ready.send(());
+        }
+        cx.defer(shell::menus);
+        workspace
+    }
+
+    /// Adds a tab. `placed`: the model already names it (a restored graph).
+    fn add(&mut self, seed: Seed, placed: bool, window: &mut Window, cx: &mut Context<Self>) -> String {
+        let Seed { mut tab, pane, .. } = seed;
+        let id = tab.tab_id.get_or_insert_with(|| new_id("tab")).clone();
+        let options = self.options.clone();
+        let viewer = cx.new(|cx| Viewer::tab(options, tab, window, cx));
+        let events = cx.subscribe_in(&viewer, window, {
+            let id = id.clone();
+            move |workspace, _, event: &TabEvent, window, cx| {
+                workspace.on_tab_event(&id, event, window, cx)
+            }
+        });
+        let changes = cx.observe(&viewer, |workspace, _, cx| workspace.schedule_checkpoint(cx));
+        self.subscriptions.insert(id.clone(), vec![events, changes]);
+        self.tabs.insert(id.clone(), viewer);
+        if !placed || self.model.pane_of(&id).is_none() {
+            self.model.insert(id.clone(), pane.as_deref(), true);
+        }
+        self.sync_context(cx);
+        self.schedule_checkpoint(cx);
+        id
+    }
+
+    fn viewer(&self, tab: &str) -> Option<&Entity<Viewer>> {
+        self.tabs.get(tab)
+    }
+
+    fn active_viewer(&self) -> Option<&Entity<Viewer>> {
+        self.viewer(self.model.active_tab()?)
+    }
+
+    fn focus_active(&self, window: &mut Window, cx: &mut App) {
+        if let Some(viewer) = self.active_viewer() {
+            let focus = viewer.read(cx).focus_handle();
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.model.activate(tab);
+        self.focus_active(window, cx);
+        self.sync_context(cx);
+        self.schedule_checkpoint(cx);
+        cx.notify();
+    }
+
+    /// What the tab views need to know of the window for their command states.
+    fn sync_context(&self, cx: &mut Context<Self>) {
+        let windows = session::workspaces(cx).len();
+        let context = WorkspaceContext {
+            tabs: self.tabs.len(),
+            other_windows: windows.saturating_sub(1),
+            can_split: self.model.can_split(),
+            moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
+        };
+        for viewer in self.tabs.values() {
+            viewer.update(cx, |viewer, _| viewer.set_context(context));
+        }
+    }
+
+    fn notice(&mut self, key: &'static str, file: &str, cx: &mut Context<Self>) {
+        let text = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text(key)
+            .replace("{fileName}", file);
+        self.notices.push(text);
+        cx.notify();
+    }
+
+    fn not_reopened(&mut self, documents: Vec<NotReopened>, cx: &mut Context<Self>) {
+        for document in documents {
+            let name = document
+                .file_name
+                .or(document.source_ref)
+                .unwrap_or_default();
+            self.notice("errors.workspace.documentNotReopenedDescription", &name, cx);
+        }
+    }
+
+    pub fn open_error(&mut self, key: &'static str, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
+        }
+    }
+
+    /// Brings the tab that shows `shared` to the front; `false` when no tab here shows it.
+    pub fn reveal(
+        &mut self,
+        shared: &Entity<SharedDocument>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let active = self.model.active_tab().cloned();
+        let shows = |tab: &String| {
+            self.tabs[tab]
+                .read(cx)
+                .shared()
+                .is_some_and(|own| own == shared)
+        };
+        let tab = active
+            .filter(shows)
+            .or_else(|| self.model.tabs().into_iter().find(shows));
+        let Some(tab) = tab else {
+            return false;
+        };
+        self.activate(&tab, window, cx);
+        window.activate_window();
+        true
+    }
+
+    /// An activation: the tab in front takes it when it is empty, otherwise a new tab does.
+    pub fn open_document(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.active_viewer().cloned()
+            && viewer.read(cx).vacant()
+        {
+            viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
+            self.focus_active(window, cx);
+            return;
+        }
+        let id = self.add(Seed::opened(Ok(opened)), false, window, cx);
+        self.activate(&id, window, cx);
+    }
+
+    fn on_tab_event(&mut self, tab: &str, event: &TabEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            TabEvent::CloseRequested => self.close_tab(tab, window, cx),
+            TabEvent::Discarded { whole_window } => {
+                if *whole_window {
+                    if self.try_close(window, cx) {
+                        window.remove_window();
+                        session::continue_quit(cx);
+                    }
+                } else {
+                    self.remove_tab(tab, window, cx);
+                }
+            }
+            TabEvent::Cancelled => session::cancel_quit(cx),
+            TabEvent::Ready { ok } => {
+                let ok = *ok;
+                if self.restoring.remove(tab) && self.restoring.is_empty() {
+                    session::log(json!({"event": "restored", "window": self.id}), cx);
+                    self.checkpoint_due = true;
+                    self.write_checkpoint_now(cx);
+                }
+                if let Some(incoming) = self.incoming.remove(tab) {
+                    self.arrived(tab, incoming, ok, window, cx);
+                }
+            }
+            TabEvent::Workspace(action) => self.run(*action, window, cx),
+        }
+    }
+
+    fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::NewTab => {
+                let id = self.add(Seed::blank(), false, window, cx);
+                self.activate(&id, window, cx);
+            }
+            Action::NextTab | Action::PreviousTab => {
+                let delta = if action == Action::NextTab { 1 } else { -1 };
+                if let Some(tab) = self.model.cycle(delta) {
+                    self.activate(&tab, window, cx);
+                }
+            }
+            Action::NewPaneRight | Action::NewPaneDown | Action::SplitRight | Action::SplitDown => {
+                let direction = match action {
+                    Action::NewPaneRight | Action::SplitRight => Direction::Right,
+                    _ => Direction::Down,
+                };
+                let linked = matches!(action, Action::SplitRight | Action::SplitDown);
+                self.split(direction, linked, window, cx);
+            }
+            Action::MoveTabToNewWindow => {
+                if let Some(tab) = self.model.active_tab().cloned() {
+                    self.transfer(&tab, Target::NewWindow, window, cx);
+                }
+            }
+            Action::MergeWindows => {
+                if let Some(target) = session::workspaces(cx)
+                    .into_iter()
+                    .find(|w| w.window_id() != window.window_handle().window_id())
+                {
+                    self.merge_into(target, window, cx);
+                }
+            }
+            Action::Quit => session::quit(cx),
+            _ => {}
+        }
+    }
+
+    fn split(&mut self, direction: Direction, linked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = if linked {
+            let Some(seed) = self
+                .active_viewer()
+                .and_then(|viewer| viewer.read(cx).linked_seed(cx))
+            else {
+                return;
+            };
+            seed
+        } else {
+            TabSeed::default()
+        };
+        let Some(pane) = self.model.split(direction) else {
+            return;
+        };
+        let id = self.add(
+            Seed {
+                pane: Some(pane),
+                ..Seed::of(seed)
+            },
+            false,
+            window,
+            cx,
+        );
+        self.activate(&id, window, cx);
+        session::log(json!({"event": "split", "linked": linked, "tab": id}), cx);
+    }
+
+    fn close_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = self.viewer(tab).cloned() else {
+            return;
+        };
+        if self.outgoing.contains(tab) || self.incoming.contains_key(tab) {
+            return;
+        }
+        // The only tab, empty: Close closes the window, as before tabs.
+        if self.tabs.len() == 1 && viewer.read(cx).vacant() {
+            if self.try_close(window, cx) {
+                window.remove_window();
+            }
+            return;
+        }
+        let survives = viewer
+            .read(cx)
+            .shared()
+            .is_some_and(|shared| shared.read(cx).views() > 1);
+        if viewer.update(cx, |viewer, cx| viewer.may_close(false, survives, window, cx)) {
+            self.remove_tab(tab, window, cx);
+        }
+    }
+
+    /// Takes a tab out; its view closes and lets its document go.
+    fn remove_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = self.tabs.remove(tab) else {
+            return;
+        };
+        self.subscriptions.remove(tab);
+        viewer.update(cx, |viewer, cx| viewer.release(cx));
+        if let Some(Removed::NeedsPlaceholder(pane)) = self.model.remove(tab) {
+            self.add(
+                Seed {
+                    pane: Some(pane),
+                    ..Seed::blank()
+                },
+                false,
+                window,
+                cx,
+            );
+        }
+        self.focus_active(window, cx);
+        self.sync_context(cx);
+        self.schedule_checkpoint(cx);
+        cx.notify();
+    }
+
+    /// The window close handshake: every document whose last view is here and holds unsaved work
+    /// asks first, one at a time. `true` when the window may close; it has then let go of its tabs.
+    pub fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.outgoing.is_empty() || !self.incoming.is_empty() {
+            return false;
+        }
+        let mut here: HashMap<u64, usize> = HashMap::new();
+        for viewer in self.tabs.values() {
+            if let Some(shared) = viewer.read(cx).shared() {
+                *here.entry(shared.read(cx).key).or_default() += 1;
+            }
+        }
+        for tab in self.model.tabs() {
+            let viewer = self.tabs[&tab].clone();
+            let survives = viewer.read(cx).shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                shared.views() > here.get(&shared.key).copied().unwrap_or(0)
+            });
+            if !viewer.update(cx, |viewer, cx| viewer.may_close(true, survives, window, cx)) {
+                self.model.activate(&tab);
+                cx.notify();
+                return false;
+            }
+        }
+        for (_, viewer) in self.tabs.drain() {
+            viewer.update(cx, |viewer, cx| viewer.release(cx));
+        }
+        self.subscriptions.clear();
+        session::retire_checkpoint(&self.id, cx);
+        session::log(json!({"event": "window-closed", "window": self.id}), cx);
+        cx.defer(shell::menus);
+        true
+    }
+
+    /// Moves `tab` to another window (`windowTabTransfer.ts`).
+    pub fn transfer(&mut self, tab: &str, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = self.viewer(tab).cloned() else {
+            return;
+        };
+        if self.outgoing.contains(tab) || self.incoming.contains_key(tab) {
+            return;
+        }
+        let Some(snapshot) = viewer.read(cx).snapshot(cx) else {
+            self.notice("tabs.transferErrors.rolledBack", "", cx);
+            return;
+        };
+        let Some(source) = window.window_handle().downcast::<WorkspaceWindow>() else {
+            return;
+        };
+        self.outgoing.insert(tab.to_owned());
+        self.sync_context(cx);
+        session::log(json!({"event": "transfer-requested", "tab": tab, "from": self.id}), cx);
+        let seed = Seed {
+            tab: snapshot,
+            pane: None,
+            lost: None,
+            from: Some(self.id.clone()),
+        };
+        let tab = tab.to_owned();
+        cx.spawn(async move |_, cx| {
+            let destination = match target {
+                Target::NewWindow => {
+                    let task = cx.update(|cx| {
+                        let options = cx.global::<session::Session>().options.clone();
+                        cx.open_window(window_options(cx), move |window, cx| {
+                            cx.new(|cx| {
+                                let mut workspace = WorkspaceWindow::new(
+                                    options,
+                                    Model::new(),
+                                    Vec::new(),
+                                    None,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                                workspace.receive(seed, source, window, cx);
+                                workspace
+                            })
+                        })
+                    });
+                    task.await.ok()
+                }
+                Target::Window(handle) => handle
+                    .update(cx, |workspace, window, cx| workspace.receive(seed, source, window, cx))
+                    .ok()
+                    .map(|()| handle),
+            };
+            let Some(destination) = destination else {
+                let _ = source.update(cx, |workspace, window, cx| {
+                    workspace.decide(&tab, false, window, cx)
+                });
+                return;
+            };
+            // A destination that never answers rolls the move back.
+            cx.background_executor().timer(TRANSFER_TIMEOUT).await;
+            let pending = source
+                .read_with(cx, |workspace, _| workspace.outgoing.contains(&tab))
+                .unwrap_or(false);
+            if pending {
+                let _ = destination.update(cx, |workspace, window, cx| {
+                    workspace.abandon_incoming(&tab, window, cx)
+                });
+                let _ = source.update(cx, |workspace, window, cx| {
+                    workspace.decide(&tab, false, window, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The destination's half: a provisional tab, checkpointed with the window it comes from.
+    fn receive(
+        &mut self,
+        mut seed: Seed,
+        source: WindowHandle<WorkspaceWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = seed.from.take().unwrap_or_default();
+        // A new window starts with a blank tab; the arriving one replaces it.
+        let alone = if self.tabs.len() == 1 {
+            self.model.tabs()
+        } else {
+            Vec::new()
+        };
+        let blank: Vec<String> = alone
+            .into_iter()
+            .filter(|tab| self.tabs[tab].read(cx).vacant())
+            .collect();
+        let id = self.add(seed, false, window, cx);
+        for tab in blank {
+            self.remove_tab(&tab, window, cx);
+        }
+        self.activate(&id, window, cx);
+        self.incoming.insert(
+            id.clone(),
+            Incoming {
+                source,
+                from: from.clone(),
+            },
+        );
+        self.sync_context(cx);
+        session::log(json!({"event": "transfer-received", "tab": id, "window": self.id, "from": from}), cx);
+        self.checkpoint_due = true;
+        self.write_tagged(Some("transfer-destination-written"), cx);
+        // A tab whose view is already open (a blank one) answers at once.
+        if self.tabs[&id].read(cx).settled() {
+            let ok = self.tabs[&id].read(cx).opened_ok();
+            if let Some(incoming) = self.incoming.remove(&id) {
+                self.arrived(&id, incoming, ok, window, cx);
+            }
+        }
+    }
+
+    /// The destination's view opened, or failed: the source decides.
+    fn arrived(&mut self, tab: &str, incoming: Incoming, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let me = window.window_handle().downcast::<WorkspaceWindow>();
+        let tab = tab.to_owned();
+        let source = incoming.source;
+        cx.defer(move |cx| {
+            let committed = source
+                .update(cx, |workspace, window, cx| workspace.decide(&tab, ok, window, cx))
+                .unwrap_or(false);
+            if let Some(me) = me {
+                let _ = me.update(cx, |workspace, window, cx| {
+                    if committed {
+                        workspace.checkpoint_due = true;
+                        workspace.write_tagged(Some("transfer-committed"), cx);
+                        session::log(json!({"event": "transfer-committed", "tab": tab}), cx);
+                    } else {
+                        workspace.abandon_incoming(&tab, window, cx);
+                    }
+                });
+            }
+        });
+    }
+
+    /// The source's decision: commit drops the tab here; otherwise it stays, with a notice.
+    fn decide(&mut self, tab: &str, ok: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.outgoing.remove(tab) {
+            return false;
+        }
+        self.sync_context(cx);
+        if !ok {
+            session::log(json!({"event": "transfer-rolled-back", "tab": tab}), cx);
+            self.notice("tabs.transferErrors.rolledBack", "", cx);
+            return false;
+        }
+        let last = self.tabs.len() <= 1;
+        if let Some(viewer) = self.tabs.remove(tab) {
+            self.subscriptions.remove(tab);
+            viewer.update(cx, |viewer, cx| viewer.release(cx));
+            self.model.remove(tab);
+        }
+        if last {
+            session::retire_checkpoint_tagged(&self.id, "transfer-source-written", cx);
+            window.remove_window();
+        } else {
+            if self.model.tabs().is_empty() {
+                self.add(Seed::blank(), false, window, cx);
+            }
+            self.checkpoint_due = true;
+            self.write_tagged(Some("transfer-source-written"), cx);
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    fn abandon_incoming(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.incoming.remove(tab);
+        if let Some(viewer) = self.tabs.remove(tab) {
+            self.subscriptions.remove(tab);
+            viewer.update(cx, |viewer, cx| viewer.release(cx));
+            self.model.remove(tab);
+        }
+        if self.tabs.is_empty() {
+            session::retire_checkpoint(&self.id, cx);
+            window.remove_window();
+            return;
+        }
+        self.sync_context(cx);
+        self.schedule_checkpoint(cx);
+        cx.notify();
+    }
+
+    /// Moves every tab here into `target`, in layout order; this window closes after the last.
+    fn merge_into(&mut self, target: WindowHandle<WorkspaceWindow>, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.model.tabs();
+        let Some(first) = tabs.first().cloned() else {
+            return;
+        };
+        let vacant: Vec<String> = tabs
+            .iter()
+            .filter(|tab| self.tabs[*tab].read(cx).vacant())
+            .cloned()
+            .collect();
+        // Blank tabs do not travel.
+        if vacant.len() < tabs.len() {
+            for tab in &vacant {
+                self.remove_tab(tab, window, cx);
+            }
+        }
+        let next = self.model.tabs().first().cloned().unwrap_or(first);
+        self.transfer(&next, Target::Window(target), window, cx);
+        // The rest follow once each move settles.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let state = this.update_in(cx, |workspace, window, cx| {
+                    if !workspace.outgoing.is_empty() {
+                        return Some(false);
+                    }
+                    let tab = workspace.model.tabs().first().cloned()?;
+                    workspace.transfer(&tab, Target::Window(target), window, cx);
+                    Some(true)
+                });
+                match state {
+                    Ok(Some(_)) => continue,
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn schedule_checkpoint(&mut self, cx: &mut Context<Self>) {
+        self.checkpoint_due = true;
+        if self.checkpoint_scheduled {
+            return;
+        }
+        self.checkpoint_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CHECKPOINT_DELAY).await;
+            let _ = this.update(cx, |workspace, cx| {
+                workspace.checkpoint_scheduled = false;
+                workspace.write_tagged(None, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn write_checkpoint_now(&mut self, cx: &mut Context<Self>) {
+        self.checkpoint_due = true;
+        self.write_tagged(None, cx);
+    }
+
+    /// The window graph as a checkpoint: tabs in layout order, each naming its document's directory.
+    fn capture(&self, cx: &mut Context<Self>) -> Stored {
+        let mut directories = BTreeMap::new();
+        let mut first_view: HashMap<u64, String> = HashMap::new();
+        let mut tabs = Vec::new();
+        let mut notes: HashMap<u64, (Entity<SharedDocument>, Option<crate::pilot_edit::NoteDraft>)> =
+            HashMap::new();
+        for pane in &self.model.panes {
+            for tab in &pane.tabs {
+                let Some(viewer) = self.tabs.get(tab) else {
+                    continue;
+                };
+                // The note being written goes with its document's drafts.
+                let note = viewer.read(cx).note_draft(cx);
+                if let Some(shared) = viewer.read(cx).owner().cloned() {
+                    let key = shared.read(cx).key;
+                    let entry = notes.entry(key).or_insert((shared, None));
+                    if entry.1.is_none() {
+                        entry.1 = note;
+                    }
+                }
+                let mut state = viewer.read(cx).checkpoint_tab(tab, &pane.id, cx);
+                if let Some(shared) = viewer.read(cx).owner() {
+                    let shared = shared.read(cx);
+                    if let Some(directory) = shared.directory() {
+                        directories.insert(tab.clone(), directory);
+                    }
+                    match first_view.get(&shared.key) {
+                        Some(first) => state.linked_to_tab_id = Some(first.clone()),
+                        None => {
+                            first_view.insert(shared.key, tab.clone());
+                        }
+                    }
+                }
+                if let Some(incoming) = self.incoming.get(tab) {
+                    state.transfer_from = Some(incoming.from.clone());
+                }
+                tabs.push(state);
+            }
+        }
+        for (shared, note) in notes.into_values() {
+            if note.is_some() || shared.read(cx).note().is_some() {
+                shared.update(cx, |shared, cx| shared.set_note(note, cx));
+            }
+        }
+        Stored {
+            directories,
+            workspace: Workspace {
+                version: 1,
+                captured_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64,
+                active_pane_id: Some(self.model.active_pane.clone()),
+                active_tab_id: self.model.active_tab().cloned(),
+                layout: Some(self.model.layout.clone()),
+                panes: self
+                    .model
+                    .panes
+                    .iter()
+                    .map(|pane| PaneState {
+                        pane_id: pane.id.clone(),
+                        tab_ids: pane.tabs.clone(),
+                        active_tab_id: pane.active.clone(),
+                    })
+                    .collect(),
+                tabs,
+                not_reopened: None,
+                restoring: !self.restoring.is_empty(),
+            },
+        }
+    }
+
+    fn write_tagged(&mut self, tag: Option<&'static str>, cx: &mut Context<Self>) {
+        if !self.checkpoint_due || !session::persists(cx) {
+            return;
+        }
+        self.checkpoint_due = false;
+        let stored = self.capture(cx);
+        // While a note is being written, its text keeps reaching the drafts.
+        if self
+            .tabs
+            .values()
+            .any(|viewer| viewer.read(cx).note_draft(cx).is_some())
+        {
+            self.schedule_checkpoint(cx);
+        }
+        // Unchanged apart from its time: nothing to write.
+        let mut key = stored.clone();
+        key.workspace.captured_at = 0;
+        let bytes = key.encode();
+        if tag.is_none() && self.last_written.as_deref() == Some(&bytes) {
+            return;
+        }
+        self.last_written = Some(bytes);
+        if session::logging(cx) {
+            session::log(json!({"event": "checkpoint", "window": self.id, "tag": tag,
+                "checkpoint": serde_json::from_slice::<serde_json::Value>(&stored.encode()).unwrap_or_default()}), cx);
+        }
+        session::checkpoint(&self.id, stored, tag, cx);
+    }
+
+    fn pane_element(&self, pane: &Pane, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let active_pane = pane.id == self.model.active_pane;
+        let settings = cx.global::<Settings>();
+        let theme = Theme::new(settings.active.dark);
+        let strings = settings.active.strings.clone();
+        let scale = settings.active.scale();
+        let mut strip = div()
+            .id(gpui::SharedString::from(format!("tabs-{}", pane.id)))
+            .role(Role::TabList)
+            .aria_label(strings.text("tabs.tabListLabel").to_owned())
+            .flex()
+            .flex_none()
+            .items_end()
+            .gap_1()
+            .px_1()
+            .h(px((TAB_STRIP * scale).round()))
+            .overflow_x_scroll()
+            .bg(theme.canvas)
+            .border_b_1()
+            .border_color(theme.border);
+        for tab in &pane.tabs {
+            let Some(viewer) = self.tabs.get(tab) else {
+                continue;
+            };
+            let shown = pane.active.as_deref() == Some(tab.as_str());
+            let reader = viewer.read(cx);
+            let mut title = reader.title(cx);
+            if title.is_empty() {
+                title = strings.text("tabs.newTab").to_owned();
+            }
+            let moving = self.outgoing.contains(tab);
+            let unsaved = reader.unsaved(cx);
+            let label = if moving {
+                format!("{title} · {}", strings.text("tabs.moving"))
+            } else {
+                title.clone()
+            };
+            let id = tab.clone();
+            let close_id = tab.clone();
+            let drop_target = tab.clone();
+            let dragged = DraggedTab {
+                tab: tab.clone(),
+                title: title.clone(),
+            };
+            strip = strip.child(
+                div()
+                    .id(gpui::SharedString::from(format!("tab-{tab}")))
+                    .role(Role::Tab)
+                    .aria_label(if unsaved {
+                        format!("{label}, {}", strings.text("tabs.unsavedChanges"))
+                    } else {
+                        label.clone()
+                    })
+                    .aria_selected(shown)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(220. * scale))
+                    .h(px(((TAB_STRIP - 4.) * scale).round()))
+                    .px_2()
+                    .rounded_t_md()
+                    .text_size(px(13. * scale))
+                    .cursor_pointer()
+                    .when(shown, |tab| tab.bg(theme.chrome).text_color(theme.text))
+                    .when(!shown, |tab| tab.text_color(theme.muted).hover(move |s| s.bg(theme.selected)))
+                    .when(moving, |tab| tab.opacity(0.6))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+                        workspace.activate(&id, window, cx)
+                    }))
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .on_drop(cx.listener(move |workspace, dragged: &DraggedTab, _, cx| {
+                        workspace.reorder(&dragged.tab, &drop_target, cx)
+                    }))
+                    .child(div().min_w_0().truncate().child(format!("\u{2068}{title}\u{2069}")))
+                    .when(unsaved, |tab| tab.child(div().text_color(theme.warning).child("●")))
+                    .child(
+                        div()
+                            .id(gpui::SharedString::from(format!("close-{close_id}")))
+                            .role(Role::Button)
+                            .aria_label(strings.text("tabs.closeTab").to_owned())
+                            .px_1()
+                            .rounded_sm()
+                            .hover(move |s| s.bg(theme.selected))
+                            .child("×")
+                            .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                workspace.close_tab(&close_id, window, cx)
+                            })),
+                    ),
+            );
+        }
+        let pane_id = pane.id.clone();
+        strip = strip.child(
+            div()
+                .id(gpui::SharedString::from(format!("new-tab-{}", pane.id)))
+                .role(Role::Button)
+                .aria_label(strings.text("tabs.newTab").to_owned())
+                .px_2()
+                .h(px(((TAB_STRIP - 4.) * scale).round()))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(theme.primary)
+                .hover(move |s| s.bg(theme.selected))
+                .child("+")
+                .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
+                    workspace.model.activate_pane(&pane_id);
+                    workspace.run(Action::NewTab, window, cx)
+                })),
+        );
+        let pane_id = pane.id.clone();
+        let content = pane
+            .active
+            .as_ref()
+            .and_then(|tab| self.tabs.get(tab))
+            .map(|viewer| viewer.clone().into_any_element());
+        let _ = window;
+        div()
+            .id(gpui::SharedString::from(format!("pane-{}", pane.id)))
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .border_1()
+            .border_color(if active_pane && self.model.panes.len() > 1 {
+                theme.primary
+            } else {
+                theme.border
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, _: &MouseDownEvent, _, cx| {
+                    if workspace.model.active_pane != pane_id {
+                        workspace.model.activate_pane(&pane_id);
+                        workspace.schedule_checkpoint(cx);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(strip)
+            .child(div().flex_1().min_h_0().children(content))
+            .into_any_element()
+    }
+
+    fn reorder(&mut self, moved: &str, onto: &str, cx: &mut Context<Self>) {
+        let (Some(from), Some(to)) = (self.model.pane_of(moved), self.model.pane_of(onto)) else {
+            return;
+        };
+        if from.id != to.id || moved == onto {
+            return;
+        }
+        let tabs = &from.tabs;
+        let a = tabs.iter().position(|t| t == moved).unwrap() as isize;
+        let b = tabs.iter().position(|t| t == onto).unwrap() as isize;
+        self.model.move_within(moved, b - a);
+        self.schedule_checkpoint(cx);
+        cx.notify();
+    }
+
+    fn node_element(&self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match node {
+            Node::Leaf { pane_id } => match self.model.pane(pane_id) {
+                Some(pane) => self.pane_element(&pane.clone(), window, cx),
+                None => div().into_any_element(),
+            },
+            Node::Split {
+                id,
+                orientation,
+                ratio,
+                first,
+                second,
+            } => {
+                let theme = Theme::new(cx.global::<Settings>().active.dark);
+                let share = Node::shown_ratio(*ratio);
+                let horizontal = *orientation == Orientation::Horizontal;
+                let entity = cx.entity();
+                let split = id.clone();
+                let orientation = *orientation;
+                let bounds = canvas(
+                    move |bounds, _, cx| {
+                        entity.update(cx, |workspace, _| {
+                            workspace.split_bounds.insert(split.clone(), (orientation, bounds));
+                        })
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
+                let first = div()
+                    .when(horizontal, |d| d.w(relative(share)).h_full())
+                    .when(!horizontal, |d| d.h(relative(share)).w_full())
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.node_element(first, window, cx));
+                let second = div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.node_element(second, window, cx));
+                let drag = id.clone();
+                let divider = div()
+                    .id(gpui::SharedString::from(format!("divider-{id}")))
+                    .role(Role::Splitter)
+                    .aria_label(cx.global::<Settings>().active.strings.text("menu.resizeEditorPanes").to_owned())
+                    .flex_none()
+                    .bg(theme.border)
+                    .when(horizontal, |d| d.w(px(4.)).h_full().cursor_col_resize())
+                    .when(!horizontal, |d| d.h(px(4.)).w_full().cursor_row_resize())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |workspace, _: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            workspace.dragging = Some(drag.clone());
+                            cx.notify();
+                        }),
+                    );
+                div()
+                    .relative()
+                    .flex()
+                    .when(horizontal, |d| d.flex_row())
+                    .when(!horizontal, |d| d.flex_col())
+                    .size_full()
+                    .child(bounds)
+                    .child(first)
+                    .child(divider)
+                    .child(second)
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl Render for WorkspaceWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        let layout = self.model.layout.clone();
+        let notices: Vec<AnyElement> = self
+            .notices
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                div()
+                    .id(("workspace-notice", index))
+                    .role(Role::Alert)
+                    .aria_label(text.clone())
+                    .flex()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(theme.overlay)
+                    .text_sm()
+                    .text_color(theme.warning)
+                    .child(div().flex_1().whitespace_normal().child(text.clone()))
+                    .child(
+                        div()
+                            .id(("dismiss-notice", index))
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .child(
+                                cx.global::<Settings>()
+                                    .active
+                                    .strings
+                                    .text("common.dismiss")
+                                    .to_owned(),
+                            )
+                            .on_click(cx.listener(move |workspace, _: &ClickEvent, _, cx| {
+                                if index < workspace.notices.len() {
+                                    workspace.notices.remove(index);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("workspace")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.chrome)
+            .text_color(theme.text)
+            .on_action(cx.listener(|w, _: &NewTab, window, cx| w.run(Action::NewTab, window, cx)))
+            .on_action(cx.listener(|w, _: &NextTab, window, cx| w.run(Action::NextTab, window, cx)))
+            .on_action(cx.listener(|w, _: &PreviousTab, window, cx| {
+                w.run(Action::PreviousTab, window, cx)
+            }))
+            .on_action(cx.listener(|w, _: &NewPaneRight, window, cx| {
+                w.run(Action::NewPaneRight, window, cx)
+            }))
+            .on_action(cx.listener(|w, _: &NewPaneDown, window, cx| {
+                w.run(Action::NewPaneDown, window, cx)
+            }))
+            .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
+                w.run(Action::SplitRight, window, cx)
+            }))
+            .on_action(cx.listener(|w, _: &SplitDown, window, cx| {
+                w.run(Action::SplitDown, window, cx)
+            }))
+            .on_action(cx.listener(|w, _: &MoveTabToNewWindow, window, cx| {
+                w.run(Action::MoveTabToNewWindow, window, cx)
+            }))
+            .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
+                let target = session::workspaces(cx)
+                    .into_iter()
+                    .find(|h| h.window_id().as_u64() == action.window);
+                if let (Some(target), Some(tab)) = (target, w.model.active_tab().cloned()) {
+                    w.transfer(&tab, Target::Window(target), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|w, action: &MergeWindowInto, window, cx| {
+                let target = session::workspaces(cx)
+                    .into_iter()
+                    .find(|h| h.window_id().as_u64() == action.window);
+                if let Some(target) = target {
+                    w.merge_into(target, window, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, _, cx| {
+                let Some(split) = workspace.dragging.clone() else {
+                    return;
+                };
+                if !event.dragging() {
+                    workspace.dragging = None;
+                    workspace.schedule_checkpoint(cx);
+                    return;
+                }
+                if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
+                    let ratio = match orientation {
+                        Orientation::Horizontal => {
+                            (event.position.x - bounds.origin.x) / bounds.size.width
+                        }
+                        Orientation::Vertical => {
+                            (event.position.y - bounds.origin.y) / bounds.size.height
+                        }
+                    };
+                    workspace.model.layout.set_ratio(&split, f64::from(ratio));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|workspace, _, _, cx| {
+                    if workspace.dragging.take().is_some() {
+                        workspace.schedule_checkpoint(cx);
+                    }
+                }),
+            )
+            .children(notices)
+            .child(div().flex_1().min_h_0().child(self.node_element(&layout, window, cx)))
+    }
+}
