@@ -373,6 +373,15 @@ impl ViewMode {
         (start, (start + 1).min(total))
     }
 
+    /// A page turn selects the start of the destination spread in either
+    /// direction, as in `stepBySpread`. The preceding page may be its right half.
+    pub fn turn_targets(self, page: usize, total: usize) -> (Option<usize>, Option<usize>) {
+        let (first, last) = self.row_bounds(page, total);
+        let previous = (first > 1).then(|| self.row_bounds(first - 1, total).0);
+        let next = (last < total).then(|| last + 1);
+        (previous, next)
+    }
+
     /// Every row of a `total`-page document, in order.
     pub fn rows(self, total: usize) -> Vec<(usize, usize)> {
         let mut rows = Vec::new();
@@ -1125,6 +1134,19 @@ mod tests {
             checked += check_queries(&geometry, case, case["name"].as_str().unwrap());
         }
         assert!(checked > 4_000, "only {checked} recorded answers checked");
+    }
+
+    #[test]
+    fn page_turns_target_the_first_page_of_the_neighboring_row() {
+        use ViewMode::{Facing, FacingFirstSingle, Single};
+        assert_eq!(Single.turn_targets(1, 0), (None, None));
+        assert_eq!(Single.turn_targets(7, 8), (Some(6), Some(8)));
+        assert_eq!(Facing.turn_targets(2, 8), (None, Some(3)));
+        assert_eq!(Facing.turn_targets(3, 8), (Some(1), Some(5)));
+        assert_eq!(Facing.turn_targets(7, 7), (Some(5), None));
+        assert_eq!(FacingFirstSingle.turn_targets(1, 8), (None, Some(2)));
+        assert_eq!(FacingFirstSingle.turn_targets(3, 8), (Some(1), Some(4)));
+        assert_eq!(FacingFirstSingle.turn_targets(8, 8), (Some(6), None));
     }
 
     /// A28: facing and cover-first rows, odd page counts included.

@@ -19,11 +19,75 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{
-    AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseButton, ParentElement, Role,
-    ScrollStrategy, Styled, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    AnyElement, ClickEvent, Context, FocusHandle, FontWeight, HighlightStyle, KeyDownEvent,
+    MouseButton, ParentElement, Role, ScrollStrategy, Styled, StyledText, UniformListScrollHandle,
+    Window, div, prelude::*, px, uniform_list,
 };
 use serde_json::json;
 use std::time::Instant;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Keep the match near the beginning of the visible excerpt even when the
+/// index supplies a long lead-in. Preserve graphemes and prefer whole words.
+fn preview(excerpt: &search::Excerpt) -> (String, std::ops::Range<usize>) {
+    let mut before = excerpt.before.as_str();
+    if let Some((offset, _)) = before.grapheme_indices(true).rev().nth(11)
+        && offset > 0
+    {
+        let tail = &before[offset..];
+        before = tail
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim_start())
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(tail);
+    }
+    let mut text = String::new();
+    if excerpt.prefix || before.len() < excerpt.before.len() {
+        text.push('…');
+    }
+    text.push_str(before);
+    let start = text.len();
+    text.push_str(&excerpt.matched);
+    let matched = start..text.len();
+    text.push_str(&excerpt.after);
+    if excerpt.suffix {
+        text.push('…');
+    }
+    (text.replace(['\n', '\r', '\t'], " "), matched)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{preview, search::Excerpt};
+
+    #[test]
+    fn search_preview_preserves_the_match_and_short_context() {
+        let mut excerpt = Excerpt {
+            prefix: false,
+            suffix: true,
+            before: "Hello there ".into(),
+            matched: "café\nكتاب".into(),
+            after: " here".into(),
+        };
+        let (text, matched) = preview(&excerpt);
+        assert_eq!(text, "Hello there café كتاب here…");
+        assert_eq!(&text[matched], "café كتاب");
+
+        excerpt.before = "Approval condition includes prior ".into();
+        let (text, matched) = preview(&excerpt);
+        assert_eq!(text, "…prior café كتاب here…");
+        assert_eq!(&text[matched], "café كتاب");
+
+        // Without word boundaries keep the whole last grapheme, including its mark.
+        excerpt.before = "e\u{301}".repeat(15);
+        let (text, matched) = preview(&excerpt);
+        assert_eq!(
+            &text[..matched.start],
+            format!("…{}", "e\u{301}".repeat(12))
+        );
+        assert_eq!(&text[matched], "café كتاب");
+    }
+}
 
 /// Which match of an arriving window becomes current.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -729,9 +793,10 @@ impl Viewer {
                     .aria_label(status.clone())
                     .text_sm()
                     .text_color(theme.muted)
-                    // One line, so the rows below never move as it changes;
-                    // the whole text is the status's accessible label.
-                    .truncate()
+                    .flex_none()
+                    .whitespace_normal()
+                    .line_clamp(4)
+                    .text_ellipsis()
                     .child(status),
             );
         let shown = found.is_some_and(|f| !f.results.is_empty());
@@ -752,7 +817,9 @@ impl Viewer {
             } else {
                 found.results.last().map_or(0, |hit| hit.match_index + 1)
             };
-            let row_height = px(52. * scale);
+            // One title, three lines of context and padding. Uniform height
+            // keeps scrolling and keyboard navigation independent of content.
+            let row_height = px(80. * scale);
             let list_focus = focuses.list.clone();
             let page_word = strings.text("annotations.page").to_owned();
             let match_word = strings.text("searchResults.match").to_owned();
@@ -785,6 +852,15 @@ impl Viewer {
                                 if hit.excerpt.suffix { "…" } else { "" }
                             )
                             .replace('\n', " ");
+                            let (visible, matched) = preview(&hit.excerpt);
+                            let excerpt_text = StyledText::new(visible).with_highlights([(
+                                matched,
+                                HighlightStyle {
+                                    font_weight: Some(FontWeight::BOLD),
+                                    color: Some(theme.primary),
+                                    ..Default::default()
+                                },
+                            )]);
                             let entity = entity.clone();
                             let list_focus = list_focus.clone();
                             Some(
@@ -799,14 +875,29 @@ impl Viewer {
                                     .when(current, |row| row.aria_active_descendant())
                                     .h(row_height)
                                     .px_2()
-                                    .py_1()
+                                    .py(px(5. * scale))
                                     .rounded_md()
                                     .overflow_hidden()
                                     .cursor_pointer()
                                     .when(current, |row| row.bg(theme.selected))
                                     .hover(move |row| row.bg(theme.selected))
-                                    .child(div().text_xs().text_color(theme.muted).child(title))
-                                    .child(div().text_sm().child(excerpt))
+                                    .child(
+                                        div()
+                                            .text_size(px(12. * scale))
+                                            .line_height(px(16. * scale))
+                                            .text_color(theme.muted)
+                                            .truncate()
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13. * scale))
+                                            .line_height(px(18. * scale))
+                                            .whitespace_normal()
+                                            .line_clamp(3)
+                                            .text_ellipsis()
+                                            .child(excerpt_text),
+                                    )
                                     // The list takes the keys after a click.
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         window.focus(&list_focus, cx)

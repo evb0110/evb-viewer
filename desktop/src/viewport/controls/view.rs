@@ -60,7 +60,7 @@ impl Viewer {
         let (id, key, icon) = action.descriptor();
         let label = text(cx, key);
         let shortcut = action.hint();
-        let tip = if shortcut.is_empty() {
+        let mut tip = if shortcut.is_empty() {
             label.clone()
         } else {
             format!("{label}  {shortcut}")
@@ -81,8 +81,7 @@ impl Viewer {
             .px_1()
             .text_color(theme.primary)
             .when(state.selected, |item| item.bg(theme.selected))
-            .when(!state.enabled, |item| item.opacity(0.45))
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into());
+            .when(!state.enabled, |item| item.opacity(0.45));
         if action == Action::Reader(Command::PageNavigation) {
             let count = self.pages().len();
             let page = if self.entry.is_empty() {
@@ -96,7 +95,27 @@ impl Viewer {
             } else {
                 String::new()
             };
-            button = button.child(format!("{page}{ordinal} / {count}"));
+            let value = format!("{page}{ordinal} / {count}");
+            // Size the slot for the document. Roman numerals, offsets and
+            // edits must not move the adjacent zoom controls between pages.
+            let width = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+                176.
+            } else {
+                26. + 18. * count.to_string().len() as f32
+            };
+            tip.push('\n');
+            tip.push_str(&value);
+            button = button
+                .aria_description(value.clone())
+                .w(px(width * scale))
+                .flex_shrink(1.)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .child(value),
+                );
         } else if let Some(data) = icons::svg(icon) {
             // GPUI only paints inline SVGs with a color on the SVG itself.
             button = button.child(
@@ -117,7 +136,9 @@ impl Viewer {
                     viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
                 }));
         }
-        button.into_any_element()
+        button
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), theme)).into())
+            .into_any_element()
     }
 
     pub(in crate::viewport) fn header(
@@ -125,13 +146,21 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use Action::{Edit, Menu, Reader, RotateLeft, RotateRight, ZoomOut};
+        use Action::{
+            Edit, Menu, NextPage, PreviousPage, Reader, RotateLeft, RotateRight, ZoomOut,
+        };
         use Command::*;
         let focus = self.focus_state(window, cx);
         let active = &cx.global::<super::Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let width = f32::from(window.viewport_size().width) / scale;
+        // Leave room for the full printed label before adding secondary controls.
+        let available = if self.document.as_ref().is_some_and(|d| d.labels.present()) {
+            width - 100.
+        } else {
+            width
+        };
         let mut bar = div()
             .flex()
             .flex_none()
@@ -147,7 +176,9 @@ impl Viewer {
         let actions = [
             (Reader(OpenFile), 0.),
             (Reader(Save), 550.),
+            (PreviousPage, 340.),
             (Reader(PageNavigation), 0.),
+            (NextPage, 340.),
             (ZoomOut, 460.),
             (Reader(ActualSize), 460.),
             (Reader(Zoom), 460.),
@@ -161,7 +192,7 @@ impl Viewer {
             (Edit, 520.),
         ];
         for (action, minimum) in actions {
-            if width < minimum || !action.state(focus).visible {
+            if available < minimum || !action.state(focus).visible {
                 continue;
             }
             ids.push(diagnostic_id(action));
