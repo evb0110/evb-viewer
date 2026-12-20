@@ -30,5 +30,5 @@ optional = true
 [dependencies.evb-pdf-reader]
 version = "0.1.5"
 git = "https://github.com/evb0110/evb-pdf-rs"
-rev = "c42b73d6d343803ee626f88278ea3d4ecd047ee6"
+rev = "97cc8eb1c69da506d17b6f6b772d40f65adb0667"
 optional = true
