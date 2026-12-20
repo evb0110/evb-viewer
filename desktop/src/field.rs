@@ -147,6 +147,7 @@ enum Mode {
     Search,
     Draft,
     Pending,
+    Composer,
     /// A paragraph of the text review (A25): multiline, with no note actions.
     Paragraph,
 }
@@ -197,6 +198,10 @@ impl Field {
             return None;
         }
         Some(&self.text)
+    }
+
+    pub fn composer(width: f32, cx: &mut Context<Self>) -> Self {
+        Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width)
     }
 
     pub fn note(cx: &mut Context<Self>) -> Self {
@@ -289,7 +294,7 @@ impl Field {
         }
     }
 
-    /// Empties a single-line field, such as a query, keeping its kind and focus.
+    /// Empties a field and its undo history, keeping its kind and focus.
     pub fn clear_text(&mut self, cx: &mut Context<Self>) {
         if self.text.is_empty() || self.mode == Mode::Pending {
             return;
@@ -1001,10 +1006,11 @@ impl Render for Field {
             Mode::Draft => ("note-field", "FreeText note", "TextField Note"),
             Mode::Pending => ("note-field", "FreeText note", "PendingNote"),
             Mode::Paragraph => ("paragraph-field", "", CONTEXT),
+            Mode::Composer => ("assistant-input", "assistant.documentPlaceholder", CONTEXT),
         };
         let label = if let Some(own) = &self.label {
             own.as_str()
-        } else if matches!(self.mode, Mode::Page | Mode::Search) {
+        } else if matches!(self.mode, Mode::Page | Mode::Search | Mode::Composer) {
             cx.global::<crate::shell::settings::Settings>()
                 .active
                 .strings

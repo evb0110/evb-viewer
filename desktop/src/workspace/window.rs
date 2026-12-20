@@ -1182,11 +1182,19 @@ impl WorkspaceWindow {
             }
             let moving = self.outgoing.contains_key(tab);
             let unsaved = reader.unsaved(cx);
-            let label = if moving {
+            let working = crate::assistant::runtime::working(tab, reader, cx);
+            let mut label = if moving {
                 format!("{title} · {}", strings.text("tabs.moving"))
             } else {
                 title.clone()
             };
+            if working {
+                label.push_str(&format!(
+                    ", {}: {}",
+                    strings.text("assistant.title"),
+                    strings.text("assistant.working")
+                ));
+            }
             let id = tab.clone();
             let close_id = tab.clone();
             let drop_target = tab.clone();
@@ -1234,6 +1242,9 @@ impl WorkspaceWindow {
                             .truncate()
                             .child(format!("\u{2068}{title}\u{2069}")),
                     )
+                    .when(working, |tab| {
+                        tab.child(div().text_color(theme.primary).child("…"))
+                    })
                     .when(unsaved, |tab| {
                         tab.child(div().text_color(theme.warning).child("●"))
                     })
