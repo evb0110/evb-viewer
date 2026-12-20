@@ -336,6 +336,17 @@ impl Viewer {
         }
     }
 
+    /// A view's place after the pages moved through `map` (M18): its page, its anchor and its
+    /// navigation history follow their pages; one on a removed page goes to the next surviving page.
+    fn follow(view: &mut ViewState, map: &crate::history::pages::PageMap) {
+        let place = |page: usize| map.locate(page.saturating_sub(1) as u32) as usize + 1;
+        view.page = place(view.page);
+        if let Some(anchor) = &mut view.anchor {
+            anchor.page = place(anchor.page);
+        }
+        view.history.follow(&place);
+    }
+
     fn capture_view(&self, history: bool) -> ViewState {
         ViewState {
             page: self.page,
@@ -477,9 +488,23 @@ impl Viewer {
             self.continuous = view.continuous;
             self.tab.anchor = view.anchor;
             if let Some((open, text, selected, panel)) = view.sidebar {
-                let mut sidebar = Sidebar::new(open, text, selected, cx);
-                sidebar.panel = panel;
-                self.tab.sidebar = Some(sidebar);
+                match &mut self.tab.sidebar {
+                    // A reopen keeps the sidebar and its focus handles, so the page list or the
+                    // results list keeps the keyboard (M18). Results named the old bytes; a search
+                    // a page operation moved runs again.
+                    Some(sidebar) => {
+                        sidebar.open = open;
+                        sidebar.text = text;
+                        sidebar.selected = selected;
+                        sidebar.panel = panel;
+                        sidebar.found = None;
+                    }
+                    None => {
+                        let mut sidebar = Sidebar::new(open, text, selected, cx);
+                        sidebar.panel = panel;
+                        self.tab.sidebar = Some(sidebar);
+                    }
+                }
             }
         }
         if let Some(note) = self.tab.pending_note.take() {
@@ -524,15 +549,22 @@ impl Viewer {
             self.record(json!({"event": "annotations-read", "count": edits.saved_count()}));
         }
         if generation != self.tab.generation && !self.tab.reopening {
+            // M18: the pages may have moved since the bytes this view read.
+            let moved = shared.read(cx).moves_since(self.tab.generation);
             self.tab.generation = generation;
-            self.reopen(path, cx);
+            self.reopen(path, moved, cx);
         }
         cx.notify();
     }
 
     /// The document's bytes changed (a Save, or a working revision after a refused publication): this
     /// view reopens them where it is.
-    fn reopen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn reopen(
+        &mut self,
+        path: PathBuf,
+        moved: Option<crate::history::pages::PageMap>,
+        cx: &mut Context<Self>,
+    ) {
         self.tab.reopening = true;
         let mut view = self.capture_view(true);
         // The same pages come back: hold the point at the viewport's centre, which lies on a page, so the
@@ -549,6 +581,14 @@ impl Viewer {
                 ..centre
             });
         }
+        // M18: then the view follows its pages through the operation that moved them.
+        let rerun = moved.as_ref().and_then(|map| {
+            Self::follow(&mut view, map);
+            let place = |page: usize| map.locate(page.saturating_sub(1) as u32) as usize + 1;
+            self.tab.history.follow(&place);
+            // A search answered for the old pages; it runs again on the new ones (row 4 of 3.6).
+            self.found().map(|found| found.query_text().to_owned())
+        });
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         let task = cx
@@ -558,11 +598,17 @@ impl Viewer {
             let opened = task.await;
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
+                    // The same document: its page list keeps the pages chosen (M18).
+                    let selection = std::mem::take(&mut viewer.rail.selection);
                     viewer.close_session(cx);
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
+                    viewer.rail.selection = selection;
                     viewer.record(json!({"event": "reopened", "page": viewer.page}));
+                    if let Some(query) = &rerun {
+                        viewer.run_search(query, cx);
+                    }
                 }
                 Err(error) => {
                     viewer.tab.reopening = false;

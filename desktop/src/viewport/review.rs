@@ -316,6 +316,13 @@ impl Viewer {
             Tool::Previous if self.page > 1 => self.jump(self.page - 1),
             Tool::Next if self.page < self.pages().len() => self.jump(self.page + 1),
             Tool::Direction | Tool::Reset | Tool::Undo | Tool::Redo => {
+                // A click can leave focus in a paragraph whose field we are
+                // about to replace. Keep keyboard commands on the tool row.
+                if self.review_typing(window, cx)
+                    && let Some(focus) = &self.review.focus
+                {
+                    window.focus(focus, cx);
+                }
                 self.review_edit(&page, cx, |draft| match tool {
                     Tool::Direction => {
                         if let Some(i) = active {

@@ -20,6 +20,7 @@ mod export;
 mod figures;
 mod find;
 mod health;
+mod pages;
 mod reader;
 mod review;
 mod scan;
@@ -1958,6 +1959,10 @@ impl Viewer {
                 .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
             "notice": self.editor.notice_json(),
+            // M18: the page list's selection and the open dialog.
+            "pageSelection": self.rail.selection.pages.iter().collect::<Vec<_>>(),
+            "pageCount": self.pages().len(),
+            "dialog": self.dialog_json(cx),
             "selected": self.selected_json(),
             "choices": self.controls.choices(),
             "notes": self.note_bounds.iter().map(|(id, (bounds, replies))| {
@@ -2101,10 +2106,9 @@ impl Render for Viewer {
         let status = self.notice(cx);
         let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
+        // Each rendered style group contributes its own button bounds.
+        self.style_buttons.clear();
         let style_strip = self.style_strip(cx);
-        if style_strip.is_none() {
-            self.style_buttons.clear();
-        }
         let sidebar = self.sidebar_element(cx);
         let review = self.review_element(window, cx);
         let scan = self.scan_element(window, cx);

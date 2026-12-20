@@ -105,12 +105,12 @@ pub(super) fn decode_bitmap_ref(
     let mut fence: u32 = zp.fence;
 
     for row in (0..height).rev() {
-        let mut c_r0: u32 = 0;
-        let mut c_r1 = ((s_cbm_prev1[2] as u32) << 1) | (s_cbm_prev1[3] as u32);
+        let mut prev_bit = false;
+        let mut c_r1 = ((s_cbm_prev1[2] as usize) << 1) | (s_cbm_prev1[3] as usize);
         let mut m_r1 =
-            ((s_mbm_r1[1] as u32) << 2) | ((s_mbm_r1[2] as u32) << 1) | (s_mbm_r1[3] as u32);
+            ((s_mbm_r1[1] as usize) << 2) | ((s_mbm_r1[2] as usize) << 1) | (s_mbm_r1[3] as usize);
         let mut m_r0 =
-            ((s_mbm_r0[1] as u32) << 2) | ((s_mbm_r0[2] as u32) << 1) | (s_mbm_r0[3] as u32);
+            ((s_mbm_r0[1] as usize) << 2) | ((s_mbm_r0[2] as usize) << 1) | (s_mbm_r0[3] as usize);
 
         let curr_s = &mut s_cbm_curr[2..2 + cw];
         let c1_s = &s_cbm_prev1[4..4 + cw];
@@ -120,7 +120,7 @@ pub(super) fn decode_bitmap_ref(
 
         let mut x = 0usize;
         while x < cw {
-            if (c_r1 | c_r0 | m_r1 | m_r0) == 0 {
+            if (c_r1 | m_r1 | m_r0) == 0 && !prev_bit {
                 let e0 = ctx[0];
                 if (e0 & 1) == 0 {
                     let p0 = e0 >> 8;
@@ -154,7 +154,7 @@ pub(super) fn decode_bitmap_ref(
                         break;
                     }
                 }
-            } else if c_r1 == 0b111 && c_r0 == 1 && m_r1 == 0b111 && m_r0 == 0b111 {
+            } else if c_r1 == 0b111 && prev_bit && m_r1 == 0b111 && m_r0 == 0b111 {
                 let e1 = ctx[2047];
                 if (e1 & 1) != 0 {
                     let step4 = (e1 >> 8) << 2;
@@ -176,25 +176,30 @@ pub(super) fn decode_bitmap_ref(
                 }
             }
 
-            let m_r2 = m2_s[x] as u32;
-            // idx <= 2047: c_r1<8, c_r0<2, m_r2<2, m_r1<8, m_r0<8
-            let idx =
-                (((c_r1 << 8) | (c_r0 << 7) | (m_r2 << 6) | (m_r1 << 3) | m_r0) & 2047) as usize;
-
-            let entry = ctx[idx];
+            // `base` has zero dependency on any pixel in the current row (`prev_bit`
+            // is bit 7). Loading both `ctx[base]` and `ctx[base | 128]` hides L1d
+            // load latency off the loop-carried critical path behind a 1-cycle select.
+            let m_r2 = m2_s[x] as usize;
+            let base = ((c_r1 << 8) | (m_r2 << 6) | (m_r1 << 3) | m_r0) & (2047 & !128);
+            let pair = (ctx[base] as u64) | ((ctx[base | 128] as u64) << 32);
+            let entry = (pair >> ((prev_bit as u32) << 5)) as u32;
             let z = a + (entry >> 8);
             let bit = if z <= fence {
                 a = z;
                 (entry & 1) != 0
             } else {
-                decode_slow_packed(zp, &mut a, &mut fence, &mut ctx[idx], z)
+                let cidx = base | ((prev_bit as usize) << 7);
+                let packed = decode_slow_packed(zp, a, &mut ctx[cidx], z);
+                a = ((packed >> 16) & 0xffff) as u32;
+                fence = (packed >> 32) as u32;
+                (packed & 1) != 0
             };
 
             curr_s[x] = bit as u8;
-            c_r1 = ((c_r1 << 1) & 0b111) | (c1_s[x] as u32);
-            c_r0 = bit as u32;
-            m_r1 = ((m_r1 << 1) & 0b111) | (m1_s[x] as u32);
-            m_r0 = ((m_r0 << 1) & 0b111) | (m0_s[x] as u32);
+            c_r1 = ((c_r1 << 1) & 0b111) | (c1_s[x] as usize);
+            prev_bit = bit;
+            m_r1 = ((m_r1 << 1) & 0b111) | (m1_s[x] as usize);
+            m_r0 = ((m_r0 << 1) & 0b111) | (m0_s[x] as usize);
             x += 1;
         }
 

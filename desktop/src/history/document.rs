@@ -5,23 +5,31 @@
 //! semantic edit once (A19, A27). A focused text input keeps its own local undo: the shell's command
 //! model (`shell::commands`) disables document Undo and Redo while a field is focused.
 
-use super::annotations::{AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier};
+use super::annotations::{
+    AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier, PageState,
+};
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
+use super::pages::PageMap;
 use super::plan::{self, Plan};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 /// Electron's `MAX_HISTORY_ENTRIES`: 20 file states, so at most 19 file changes can be undone.
 pub const MAX_FILE_STATES: usize = 20;
 
 /// One change of the document's bytes between two revisions its store keeps (M20; Electron
 /// `createDocumentHistory`'s file command). Undo makes `before` current again and Redo `after`; nothing
-/// is copied. Revision 1 is the destination's own bytes. M18 builds on this entry and adds the page
-/// identity delta of a page operation.
+/// is copied. Revision 1 is the destination's own bytes. A page operation's entry (M18) also carries
+/// its page-identity delta, and the annotations of its other side wait in the history (`sides`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileCheckpoint {
     pub before: u64,
     pub after: u64,
+    /// The page operation's map from `before`'s pages to `after`'s.
+    pub pages: Option<Arc<PageMap>>,
     key: u64,
 }
 
@@ -43,6 +51,8 @@ pub struct DocumentHistory {
     ledger: Ledger<Command>,
     annotations: AnnotationStore,
     next_file: u64,
+    /// For each page operation's entry, by key, the live annotations of the side not current now.
+    sides: HashMap<u64, Arc<PageState>>,
 }
 
 /// A Save in progress: what it writes, frozen when it started.
@@ -102,7 +112,9 @@ impl DocumentHistory {
             match command {
                 Command::Annotation(command) => self.annotations.release(&command.ids),
                 // The store keeps what `file_revisions` names; the caller retains them again.
-                Command::File(_) => {}
+                Command::File(checkpoint) => {
+                    self.sides.remove(&checkpoint.key);
+                }
             }
         }
     }
@@ -138,11 +150,34 @@ impl DocumentHistory {
 
     /// Records a change of the bytes from revision `before` to `after`.
     pub fn record_file(&mut self, before: u64, after: u64) {
+        self.record_checkpoint(before, after, None);
+    }
+
+    /// Records a page operation from revision `before` to `after` (M18). The edits were written into
+    /// `after`'s bytes first; `parsed` is the read of them, and becomes the live state. Undo swaps the
+    /// state before back.
+    pub fn record_pages(
+        &mut self,
+        before: u64,
+        after: u64,
+        map: PageMap,
+        parsed: Vec<Entity>,
+        read_revision: Option<String>,
+    ) -> Result<(), Error> {
+        let other = self.annotations.take_pages(parsed, read_revision)?;
+        let key = self.record_checkpoint(before, after, Some(Arc::new(map)));
+        self.sides.insert(key, Arc::new(other));
+        Ok(())
+    }
+
+    fn record_checkpoint(&mut self, before: u64, after: u64, pages: Option<Arc<PageMap>>) -> u64 {
         self.next_file += 1;
+        let key = self.next_file;
         let checkpoint = FileCheckpoint {
             before,
             after,
-            key: self.next_file,
+            pages,
+            key,
         };
         let registration = Registration {
             source: Source::File,
@@ -158,10 +193,19 @@ impl DocumentHistory {
             if files.len() <= 1 || files.len() < MAX_FILE_STATES {
                 break;
             }
-            let oldest = BTreeSet::from([files[0].entity()]);
-            let discarded = self.ledger.forget(Source::File, &oldest);
+            let oldest = files[0].clone();
+            // Older entries than a page operation's belong to the numbering before it.
+            let discarded = if oldest.pages.is_some() {
+                self.ledger.drop_through(
+                    |command| matches!(command, Command::File(file) if file.key == oldest.key),
+                )
+            } else {
+                self.ledger
+                    .forget(Source::File, &BTreeSet::from([oldest.entity()]))
+            };
             self.release(discarded);
         }
+        key
     }
 
     fn files(&self) -> impl Iterator<Item = &FileCheckpoint> {
@@ -197,15 +241,30 @@ impl DocumentHistory {
         let Some((ticket, command)) = begun else {
             return false;
         };
+        let mut page_entry = None;
         let outcome = match command {
             Command::Annotation(command) => {
                 self.annotations
                     .replay(command, direction == Direction::Undo);
                 Outcome::Done
             }
-            Command::File(checkpoint) => file(checkpoint, direction),
+            Command::File(checkpoint) => {
+                page_entry = checkpoint.pages.is_some().then_some(checkpoint.key);
+                file(checkpoint, direction)
+            }
         };
+        let done = matches!(outcome, Outcome::Done);
         let (moved, retired) = self.ledger.finish(ticket, outcome);
+        if let Some(key) = page_entry {
+            if done && let Some(side) = self.sides.get_mut(&key) {
+                self.annotations.exchange(Arc::make_mut(side));
+            }
+            // A page operation that left the timeline takes what lies beyond it in the other numbering.
+            if retired.is_some() {
+                let beyond = self.ledger.cut(direction);
+                self.release(beyond);
+            }
+        }
         self.release(retired.into_iter().collect());
         moved
     }
@@ -266,6 +325,14 @@ impl DocumentHistory {
         let entities: Vec<&Entity> = self.annotations.list().collect();
         let plan = plan::build(&dirty, &entities);
         PendingSave { frontier, plan }
+    }
+
+    /// What the working bytes lack, as a Save would write it, without freezing a frontier: a page
+    /// operation writes it into its input first (M18), and its file entry keeps the state before.
+    pub fn pending_plan(&self) -> Plan {
+        let dirty = self.annotations.dirty_entities();
+        let entities: Vec<&Entity> = self.annotations.list().collect();
+        plan::build(&dirty, &entities)
     }
 
     /// S5: records what the store did with this Save. A frontier settles once.

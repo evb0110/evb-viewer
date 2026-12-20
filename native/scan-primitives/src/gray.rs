@@ -248,8 +248,9 @@ impl GrayImage {
         // multiply-shift `((sum as u64) * recip) >> 55` is exact with zero divisions.
         const RECIP_SHIFT: u32 = 55;
         const MAX_U32_AREA: u64 = 11_000_000;
+        const MAX_FAST_DIV_AREA: u64 = 1u64 << 28;
         const MAX_U32_HEIGHT: usize = 16_000_000;
-        let mut output = Self::new(out_width, out_height, 255);
+        let mut output = Self::new(out_width, out_height, 0);
         if self.height <= MAX_U32_HEIGHT && area <= MAX_U32_AREA {
             let recip = (1u64 << RECIP_SHIFT).div_ceil(area);
             output
@@ -273,6 +274,32 @@ impl GrayImage {
                         }
                     },
                 );
+        } else if self.height <= MAX_U32_HEIGHT && (2..MAX_FAST_DIV_AREA).contains(&area) {
+            // Up to 268M pixels (e.g. 400-600 DPI scans): column sums still fit in u32 so
+            // SIMD `accumulate_rows_u32` applies, while horizontal sums stay in u64 and
+            // divide exactly via `ceil(2^64 / area)` (single `umulh`/`mul`).
+            let recip64 = (1u128 << 64).div_ceil(u128::from(area)) as u64;
+            output
+                .data_mut()
+                .par_chunks_mut(out_width)
+                .enumerate()
+                .for_each_init(
+                    || vec![0u32; self.width],
+                    |columns, (oy, output_row)| {
+                        columns.fill(0);
+                        accumulate_rows_u32(columns, y_taps.get(oy), |y| self.row(y));
+                        for (ox, target) in output_row.iter_mut().enumerate() {
+                            let (first, weights) = x_taps.get(ox);
+                            let mut sum = 0u64;
+                            for (offset, &weight) in weights.iter().enumerate() {
+                                sum = sum.wrapping_add(
+                                    weight.wrapping_mul(u64::from(columns[first + offset])),
+                                );
+                            }
+                            *target = ((u128::from(sum) * u128::from(recip64)) >> 64) as u8;
+                        }
+                    },
+                );
         } else {
             output
                 .data_mut()
@@ -293,7 +320,7 @@ impl GrayImage {
     }
 
     fn downscale_exact_2x2(&self, out_width: usize, out_height: usize) -> Self {
-        let mut output = Self::new(out_width, out_height, 255);
+        let mut output = Self::new(out_width, out_height, 0);
         output
             .data_mut()
             .par_chunks_mut(out_width)
@@ -329,24 +356,35 @@ impl GrayImage {
         } else {
             Cow::Borrowed(self)
         };
-        let x_map = axis_samples(intermediate.width, out_width);
+        let x_map: Vec<(usize, usize, f64, f64)> = axis_samples(intermediate.width, out_width)
+            .into_iter()
+            .map(|(x0, x1, wx)| (x0, x1, 1.0 - wx, wx))
+            .collect();
         let y_map = axis_samples(intermediate.height, out_height);
-        let mut output = Self::new(out_width, out_height, 255);
+        let mut output = Self::new(out_width, out_height, 0);
         output
             .data_mut()
             .par_chunks_mut(out_width)
             .enumerate()
             .for_each(|(oy, row)| {
                 let (y0, y1, wy) = y_map[oy];
+                let wy0 = 1.0 - wy;
                 let top = intermediate.row(y0);
                 let bottom = intermediate.row(y1);
-                for (target, &(x0, x1, wx)) in row.iter_mut().zip(&x_map) {
-                    let top_value = f64::from(top[x0]) * (1.0 - wx) + f64::from(top[x1]) * wx;
-                    let bottom_value =
-                        f64::from(bottom[x0]) * (1.0 - wx) + f64::from(bottom[x1]) * wx;
-                    *target = (top_value * (1.0 - wy) + bottom_value * wy)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
+                for (target, &(x0, x1, wx0, wx)) in row.iter_mut().zip(&x_map) {
+                    let tl = top[x0];
+                    let tr = top[x1];
+                    let bl = bottom[x0];
+                    let br = bottom[x1];
+                    if ((tl ^ tr) | (tl ^ bl) | (tl ^ br)) == 0 {
+                        *target = tl;
+                    } else {
+                        let top_value = f64::from(tl) * wx0 + f64::from(tr) * wx;
+                        let bottom_value = f64::from(bl) * wx0 + f64::from(br) * wx;
+                        *target = (top_value * wy0 + bottom_value * wy)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                    }
                 }
             });
         output
@@ -529,7 +567,7 @@ unsafe fn downscale_2x2_row_avx2(r0: &[u8], r1: &[u8], out: &mut [u8]) -> usize 
 
 /// Adds each covered row, scaled by its vertical weight, into `u32` `columns`.
 #[inline]
-fn accumulate_rows_u32<'a>(
+pub(crate) fn accumulate_rows_u32<'a>(
     columns: &mut [u32],
     (first, weights): (usize, &[u64]),
     row: impl Fn(usize) -> &'a [u8],
@@ -851,6 +889,37 @@ mod tests {
                 }
             }
             assert_eq!(image.histogram(), expected, "{width}x{height}+{stride_pad}");
+        }
+    }
+
+    #[test]
+    fn large_area_downscale_matches_exact_u64_division() {
+        // 4001 * 3000 = 12_003_000 > MAX_U32_AREA (11_000_000), exercising the
+        // `u32` column accumulation + `u64` 64-bit reciprocal multiply-shift path.
+        let (w, h) = (4_001usize, 3_000usize);
+        let (ow, oh) = (11usize, 7usize);
+        let mut data = vec![0u8; w * h];
+        for y in 0..h {
+            let base = (y.wrapping_mul(37)) as u8;
+            let row = &mut data[y * w..(y + 1) * w];
+            for (x, px) in row.iter_mut().enumerate() {
+                *px = base.wrapping_add((x.wrapping_mul(13)) as u8);
+            }
+        }
+        let img = GrayImage::from_vec(w, h, w, data).unwrap();
+        let got = img.downscale_to_dimensions(ow, oh);
+
+        let x_taps = AreaTaps::new(w, ow);
+        let y_taps = AreaTaps::new(h, oh);
+        let area = w as u64 * h as u64;
+        let mut columns = vec![0u64; w];
+        for oy in 0..oh {
+            columns.fill(0);
+            accumulate_rows(&mut columns, y_taps.get(oy), |y| img.row(y));
+            for ox in 0..ow {
+                let expected = (weighted_sum(&columns, x_taps.get(ox), 1, 0) / area) as u8;
+                assert_eq!(got.get(ox, oy), expected, "mismatch at ({ox}, {oy})");
+            }
         }
     }
 }
