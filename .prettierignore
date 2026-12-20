@@ -36,6 +36,7 @@ app/assets/css/vendor/
 # Fixtures and captured manifests
 tests/fixtures/
 scripts/fixtures/
+desktop/tests/fixtures/
 
 # Generated artifacts (kept drift-free for `pnpm run generate:build-artifacts`)
 **/generated/**

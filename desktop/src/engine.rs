@@ -16,14 +16,21 @@ use std::{
 
 /// A reply line longer than this is a protocol fault, not a document.
 const MAX_REPLY_BYTES: u64 = 64 << 20;
+/// How long a `run` engine may take to exit after its result.
+pub const RUN_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageSize {
     pub page_number: u32,
+    /// Origin of the crop box in PDF user space.
+    pub x_points: f64,
+    pub y_points: f64,
+    /// Crop box size before the page's /Rotate.
     pub width_points: f64,
     pub height_points: f64,
     pub rotation: i64,
+    pub user_unit: f64,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -67,6 +74,17 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     page_sizes(run(&[pdf], &scratch, job)?.report)
 }
 
+/// The same length/mtime pair the view engine uses to fence its open handle.
+pub fn file_revision(path: &Path) -> Result<String, Error> {
+    let metadata = fs::metadata(path)?;
+    let modified = metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| Error::new("revision", error))?
+        .as_nanos();
+    Ok(format!("{}-{modified}", metadata.len()))
+}
+
 /// A finished durable job: its report, and its output file, which lives in
 /// the caller's scratch until the caller drops it.
 pub struct Outcome {
@@ -74,49 +92,125 @@ pub struct Outcome {
     pub report: Value,
 }
 
-/// Runs one durable job through `evb-engine run`.
+/// Runs one durable job through `evb-engine run` and waits for it.
 pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
-    let request = json!({ "inputs": inputs, "scratch": scratch.0, "job": job });
-    let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
-    line.push(b'\n');
-
-    let mut engine = Engine::spawn(&engine_path()?, "run")?;
-    let mut stdin = engine.child.stdin.take().expect("piped stdin");
-    stdin.write_all(&line)?;
-    drop(stdin);
-    let stdout = engine.child.stdout.take().expect("piped stdout");
-    let result = parse_reply(BufReader::new(stdout.take(MAX_REPLY_BYTES)))?;
+    let (sender, events) = mpsc::channel();
+    let process = RunProcess::spawn(&engine_path()?, inputs, &scratch.0, &job, move |event| {
+        let _ = sender.send(event);
+    })?;
+    let result = loop {
+        match events.recv() {
+            Ok(RunEvent::Progress { .. }) => continue,
+            Ok(RunEvent::Finished(result)) => break result,
+            Err(_) => break Err(Error::new("exited", "the engine ended without a reply")),
+        }
+    };
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
-    engine.finish(Duration::from_secs(5))?;
+    match &result {
+        Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
+        Err(_) => process.kill()?,
+    }
+    let result = result?;
     Ok(Outcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
 }
 
+/// What a `run` engine reports, checked at the pipe.
+#[derive(Debug)]
+pub enum RunEvent {
+    Progress {
+        completed: u32,
+        total: u32,
+    },
+    /// The last event: the job's result, its error, or a broken stream.
+    Finished(Result<JobResult, Error>),
+}
+
+/// One `evb-engine run` process for one durable job. A thread forwards its
+/// checked events until the result. Dropping it kills the engine.
+pub struct RunProcess {
+    engine: Engine,
+}
+
+impl RunProcess {
+    /// Starts `engine` on one job whose scratch is `scratch`. `events`
+    /// receives every progress event and then exactly one `Finished`.
+    pub fn spawn(
+        engine: &Path,
+        inputs: &[&Path],
+        scratch: &Path,
+        job: &Value,
+        mut events: impl FnMut(RunEvent) + Send + 'static,
+    ) -> Result<Self, Error> {
+        let request = json!({ "inputs": inputs, "scratch": scratch, "job": job });
+        let mut line =
+            serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
+        line.push(b'\n');
+        let mut engine = Engine::spawn(engine, "run")?;
+        let mut stdin = engine.child.stdin.take().expect("piped stdin");
+        let stdout = engine.child.stdout.take().expect("piped stdout");
+        stdin.write_all(&line)?;
+        drop(stdin);
+        thread::Builder::new()
+            .name("evb-run-events".into())
+            .spawn(move || {
+                let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
+                let result = parse_reply(reader, &mut |completed, total| {
+                    events(RunEvent::Progress { completed, total })
+                });
+                events(RunEvent::Finished(result));
+            })?;
+        Ok(Self { engine })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.engine.child.id()
+    }
+
+    /// Kills the engine and returns once it is gone, with its whole job on
+    /// Windows. An error means its exit is not proven.
+    pub fn kill(mut self) -> Result<(), Error> {
+        Ok(self.engine.kill()?)
+    }
+
+    /// Gives the engine `timeout` to exit after its result, then kills it.
+    pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
+        Ok(self.engine.finish(timeout)?)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum Event {
-    Progress {},
+    Progress { completed: u32, total: u32 },
     Result { result: JobResult },
     Error { code: String, message: String },
 }
 
-#[derive(Deserialize)]
-struct JobResult {
-    output: Option<String>,
-    report: Value,
+/// A job's result: its output, relative to the job's scratch, and its report.
+#[derive(Debug, Deserialize)]
+pub struct JobResult {
+    pub output: Option<String>,
+    pub report: Value,
 }
 
 /// The trust boundary for engine replies (W2): one check, here. An output
 /// is a relative path inside the job's scratch (`<job>/output`).
-fn parse_reply(reader: impl BufRead) -> Result<JobResult, Error> {
+fn parse_reply(
+    reader: impl BufRead,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<JobResult, Error> {
     for line in reader.split(b'\n') {
         let event =
             serde_json::from_slice(&line?).map_err(|error| Error::new("protocol", error))?;
         let result = match event {
-            Event::Progress {} => continue,
+            Event::Progress { completed, total } => {
+                progress(completed, total);
+                continue;
+            }
             Event::Error { code, message } => return Err(Error { code, message }),
             Event::Result { result } => result,
         };
@@ -128,7 +222,7 @@ fn parse_reply(reader: impl BufRead) -> Result<JobResult, Error> {
         }
         return Ok(result);
     }
-    Err(Error::new("protocol", "engine exited without a reply"))
+    Err(Error::new("exited", "engine exited without a reply"))
 }
 
 /// Checks a `readPageSizes` report once, where it is read.
@@ -146,10 +240,14 @@ fn page_sizes(report: Value) -> Result<PageSizes, Error> {
         .enumerate()
         .all(|(index, page)| page.page_number as usize == index + 1);
     let sized = sizes.pages.iter().all(|page| {
-        page.width_points.is_finite()
+        page.x_points.is_finite()
+            && page.y_points.is_finite()
+            && page.width_points.is_finite()
             && page.height_points.is_finite()
             && page.width_points > 0.0
             && page.height_points > 0.0
+            && page.user_unit.is_finite()
+            && page.user_unit > 0.0
     });
     if sizes.page_count as usize != sizes.pages.len() || !numbered || !sized {
         return Err(Error::new("protocol", "inconsistent page-size reply"));
@@ -157,7 +255,7 @@ fn page_sizes(report: Value) -> Result<PageSizes, Error> {
     Ok(sizes)
 }
 
-fn engine_path() -> io::Result<PathBuf> {
+pub fn engine_path() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
 
@@ -292,6 +390,10 @@ pub enum Request {
         generation: u64,
         task: Value,
     },
+    Intern {
+        digest: String,
+        document: String,
+    },
     Release,
     Close,
 }
@@ -300,6 +402,7 @@ pub enum Request {
 #[derive(Debug)]
 pub enum Reply {
     Opened,
+    Interned(String),
     /// A DjVu document opened, with its page count and upright page sizes.
     DjvuOpened(DjvuDocument),
     Tile(Tile),
@@ -386,6 +489,9 @@ enum WireReply {
     Opened {
         djvu: Option<DjvuDocument>,
     },
+    Interned {
+        digest: String,
+    },
     Tile {
         generation: u64,
         width: u32,
@@ -469,6 +575,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
         })?;
     Ok(match reply {
         WireReply::Opened { djvu: None } => Reply::Opened,
+        WireReply::Interned { digest } => Reply::Interned(digest),
         WireReply::Opened {
             djvu: Some(document),
         } => {
@@ -692,7 +799,12 @@ mod tests {
 
     #[test]
     fn reads_the_engine_page_size_reply() {
-        let sizes = page_sizes(parse_reply(NOLDEKE.as_bytes()).unwrap().report).unwrap();
+        let sizes = page_sizes(
+            parse_reply(NOLDEKE.as_bytes(), &mut |_, _| ())
+                .unwrap()
+                .report,
+        )
+        .unwrap();
         assert_eq!(sizes.page_count, 4);
         assert_eq!(sizes.pages[1].height_points, 1008.0);
     }
@@ -700,7 +812,9 @@ mod tests {
     #[test]
     fn rejects_a_reply_whose_count_disagrees_with_its_pages() {
         let reply = NOLDEKE.replace(r#""data":{"pageCount":4"#, r#""data":{"pageCount":5"#);
-        let report = parse_reply(reply.as_bytes()).unwrap().report;
+        let report = parse_reply(reply.as_bytes(), &mut |_, _| ())
+            .unwrap()
+            .report;
         assert_eq!(page_sizes(report).unwrap_err().code, "protocol");
     }
 
@@ -717,7 +831,9 @@ mod tests {
                 serde_json::to_string(name).unwrap()
             );
             assert_eq!(
-                parse_reply(reply.as_bytes()).err().map(|e| e.code),
+                parse_reply(reply.as_bytes(), &mut |_, _| ())
+                    .err()
+                    .map(|e| e.code),
                 Some("protocol".into()),
                 "{name}"
             );
@@ -725,7 +841,10 @@ mod tests {
         // Recorded shape: the engine writes each job's output to `<job>/output`.
         let reply = br#"{"type":"result","result":{"output":"9f2c/output","kind":"image-export","report":{}}}"#;
         assert_eq!(
-            parse_reply(&reply[..]).unwrap().output.as_deref(),
+            parse_reply(&reply[..], &mut |_, _| ())
+                .unwrap()
+                .output
+                .as_deref(),
             Some("9f2c/output")
         );
     }
@@ -739,6 +858,16 @@ mod tests {
             r#"{{"type":"tile","generation":3,"width":{width},"height":{height},"reused":true,"bytes":{bytes}}}"#
         );
         frame(&header, payload)
+    }
+
+    #[test]
+    fn appearance_acks_carry_only_the_digest() {
+        let bytes = frame(r#"{"type":"interned","digest":"abc","bytes":0}"#, &[]);
+        assert!(
+            matches!(read_reply(&mut bytes.as_slice()), Ok(Reply::Interned(digest)) if digest == "abc")
+        );
+        let extra = frame(r#"{"type":"interned","digest":"abc","bytes":1}"#, &[0]);
+        assert!(read_reply(&mut extra.as_slice()).is_err());
     }
 
     #[test]
@@ -880,7 +1009,7 @@ mod tests {
     #[test]
     fn reports_an_engine_error() {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
-        let error = parse_reply(&reply[..]).err().unwrap();
+        let error = parse_reply(&reply[..], &mut |_, _| ()).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
     }
 }
