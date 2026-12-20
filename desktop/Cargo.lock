@@ -1571,6 +1571,7 @@ dependencies = [
  "uds_windows",
  "unicode-bidi",
  "unicode-linebreak",
+ "unicode-properties",
  "unicode-segmentation",
  "ureq",
  "url",

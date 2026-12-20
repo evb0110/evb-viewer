@@ -2,9 +2,10 @@
 //! linked or comes back after a crash (its view), its document shared with linked views, its Back and
 //! Forward history, and its sidebar.
 //!
-//! The sidebar (A26) lists the pages with a query that narrows them. Hiding it keeps the query, the
-//! selected page and the reading position; only the page area's width changes, and the layout holds
-//! its anchor through that as through any resize. Full-text search fills the same panel with M16.
+//! The sidebar (A26) holds the search query. Without one it lists the pages as thumbnails (M15);
+//! with one it shows the search results (M16, `find.rs`). Hiding it keeps the query, the results,
+//! the selected page and the reading position; only the page area's width changes, and the layout
+//! holds its anchor through that as through any resize.
 use super::{Document, Error, Opened, PilotEdit, Status, Viewer, Zoom};
 use crate::{
     field::{self, Field},
@@ -21,9 +22,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, MouseButton, ParentElement, Role, Styled, Subscription, Window, div, prelude::*,
-    px,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Role, Styled, Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{path::PathBuf, time::Instant};
@@ -132,7 +132,22 @@ pub(super) struct Sidebar {
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
-    pub scroll: gpui::ScrollHandle,
+    /// The search the query last ran, and its results (M16).
+    pub found: Option<super::find::Found>,
+    pub focuses: super::find::Focuses,
+}
+
+impl Sidebar {
+    fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
+        Self {
+            open,
+            query: None,
+            text,
+            selected,
+            found: None,
+            focuses: super::find::Focuses::new(cx),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -437,13 +452,7 @@ impl Viewer {
             self.continuous = view.continuous;
             self.tab.anchor = view.anchor;
             if let Some((open, text, selected)) = view.sidebar {
-                self.tab.sidebar = Some(Sidebar {
-                    open,
-                    query: None,
-                    text,
-                    selected,
-                    scroll: gpui::ScrollHandle::new(),
-                });
+                self.tab.sidebar = Some(Sidebar::new(open, text, selected, cx));
             }
         }
         if let Some(note) = self.tab.pending_note.take() {
@@ -663,13 +672,10 @@ impl Viewer {
     /// Hides or shows the sidebar; its query, selection and the reading position stay.
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.page;
-        let sidebar = self.tab.sidebar.get_or_insert_with(|| Sidebar {
-            open: false,
-            query: None,
-            text: String::new(),
-            selected: page,
-            scroll: gpui::ScrollHandle::new(),
-        });
+        if self.tab.sidebar.is_none() {
+            self.tab.sidebar = Some(Sidebar::new(false, String::new(), page, cx));
+        }
+        let sidebar = self.tab.sidebar.as_mut().unwrap();
         sidebar.open = !sidebar.open;
         if sidebar.open {
             let text = sidebar.text.clone();
@@ -687,20 +693,6 @@ impl Viewer {
         cx.notify();
     }
 
-    fn sidebar_pages(&self, cx: &gpui::App) -> Vec<usize> {
-        let Some(sidebar) = &self.tab.sidebar else {
-            return Vec::new();
-        };
-        let query = sidebar
-            .query
-            .as_ref()
-            .map_or_else(|| sidebar.text.clone(), |q| q.read(cx).text().to_owned());
-        let query = query.trim();
-        (1..=self.pages().len())
-            .filter(|page| query.is_empty() || page.to_string().contains(query))
-            .collect()
-    }
-
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
         if let Some(key) = self.history_key(cx) {
             // A page chosen in the sidebar is an explicit jump: it records from any distance.
@@ -716,23 +708,51 @@ impl Viewer {
         cx.notify();
     }
 
+    /// A link's destination: an explicit jump that Back returns from (AT02).
+    pub(super) fn follow_link(&mut self, page: usize, cx: &mut Context<Self>) {
+        if let Some(key) = self.history_key(cx) {
+            let live = self.live_anchor();
+            let total = self.pages().len();
+            self.tab.history.explicit_jump(key, live, total);
+        }
+        self.jump(page);
+        cx.notify();
+    }
+
+    /// Enter in the query: run the search (M16).
     pub(super) fn commit_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pages = self.sidebar_pages(cx);
         let Some(sidebar) = &mut self.tab.sidebar else {
             return;
         };
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
-        let page = pages
-            .iter()
-            .copied()
-            .find(|page| *page == sidebar.selected)
-            .or_else(|| pages.first().copied());
-        if let Some(page) = page {
-            self.sidebar_jump(page, cx);
-        }
+        let text = sidebar.text.clone();
+        self.run_search(&text, cx);
         let _ = window;
+    }
+
+    /// Opens the sidebar on its query, selected for typing over (Ctrl+F).
+    pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+            self.toggle_sidebar(window, cx);
+        }
+        if let Some(query) = self.tab.sidebar.as_ref().and_then(|s| s.query.clone()) {
+            window.focus(&query.focus_handle(cx), cx);
+            query.update(cx, |field, cx| field.select_everything(window, cx));
+        }
+    }
+
+    /// Whether keyboard focus is on the sidebar's own controls or its query,
+    /// whose text never reaches the document's shortcuts or log.
+    pub(super) fn sidebar_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.tab.sidebar.as_ref().is_some_and(|s| {
+            s.open
+                && (s.focuses.contains_focused(window, cx)
+                    || s.query
+                        .as_ref()
+                        .is_some_and(|q| q.focus_handle(cx).contains_focused(window, cx)))
+        })
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -741,7 +761,6 @@ impl Viewer {
     }
 
     pub(super) fn sidebar_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pages = self.sidebar_pages(cx);
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
             return None;
@@ -758,48 +777,17 @@ impl Viewer {
             .query
             .get_or_insert_with(|| cx.new(|cx| Field::search(&text, cx)))
             .clone();
-        let selected = sidebar.selected;
-        let scroll = sidebar.scroll.clone();
+        let searched = sidebar
+            .found
+            .as_ref()
+            .is_some_and(|found| !found.query_text().is_empty());
         // Without a query the page list is the thumbnail rail (M15).
-        let thumbnails = if text.trim().is_empty() {
+        let body = if text.trim().is_empty() && !searched {
             self.rail_element(cx)
         } else {
             self.rail.hide();
-            None
+            self.results_element(cx)
         };
-        let current = self.page;
-        let mut list = div()
-            .id("sidebar-pages")
-            .role(Role::List)
-            .aria_label(strings.text("sidebar.pages").to_owned())
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&scroll);
-        for page in pages {
-            let label = format!("{} {page}", strings.text("annotations.page"));
-            list = list.child(
-                div()
-                    .id(("sidebar-page", page))
-                    .role(Role::ListItem)
-                    .aria_label(label.clone())
-                    .aria_selected(page == selected)
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(page == selected, |row| row.bg(theme.selected))
-                    .when(page == current, |row| row.text_color(theme.primary))
-                    .hover(move |row| row.bg(theme.selected))
-                    .child(label)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        viewer.sidebar_jump(page, cx)
-                    })),
-            );
-        }
         Some(
             div()
                 .id("sidebar")
@@ -818,6 +806,9 @@ impl Viewer {
                 .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
                     viewer.commit_search(window, cx)
                 }))
+                .on_action(cx.listener(|viewer, _: &field::PreviousSearch, _, cx| {
+                    viewer.step_match(false, cx)
+                }))
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                     viewer.cancel_search(window, cx)
                 }))
@@ -828,10 +819,7 @@ impl Viewer {
                         .child(strings.text("sidebar.search").to_owned()),
                 )
                 .child(query)
-                .child(match thumbnails {
-                    Some(rail) => rail,
-                    None => list.into_any_element(),
-                })
+                .children(body)
                 .into_any_element(),
         )
     }
