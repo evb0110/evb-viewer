@@ -1115,11 +1115,10 @@ impl Viewer {
 
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
-        let (first, last) = self.row();
-        if forward {
-            self.jump(last + 1);
-        } else {
-            self.jump(first.saturating_sub(1).max(1));
+        let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
+        if let Some(page) = if forward { next } else { previous } {
+            self.entry.clear();
+            self.jump(page);
         }
     }
 
