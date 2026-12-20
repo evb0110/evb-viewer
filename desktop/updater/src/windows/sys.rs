@@ -33,7 +33,7 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-use super::{AppExit, InstallerExit, Platform, open_image, path_is_inside};
+use super::{AppExit, InstallerExit, Platform, installation_image, open_image};
 
 pub struct WindowsPlatform;
 
@@ -260,10 +260,9 @@ impl Platform for WindowsPlatform {
                 let raw = unsafe {
                     OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID)
                 };
-                if let Some(image) = owned(raw).and_then(|process| image_path(&process).ok())
-                    && image
-                        .to_str()
-                        .is_some_and(|image| path_is_inside(image, dir))
+                if let Some(image) = owned(raw)
+                    .and_then(|process| image_path(&process).ok())
+                    .and_then(|image| installation_image(image, dir))
                 {
                     found.push(image);
                 }
