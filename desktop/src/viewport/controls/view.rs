@@ -325,10 +325,108 @@ impl Viewer {
         )
     }
 
+    /// A queued path has no tab yet. Keep the same marker over its page
+    /// until the canvas has actually painted, without resizing the viewport.
+    pub(in crate::viewport) fn opening_indicator(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pending = application::pending(cx);
+        let active = &cx.global::<Settings>().active;
+        let label = if pending > 1 {
+            active.strings.count("emptyState.itemsCount", pending)
+        } else {
+            let file = if pending == 1 {
+                application::pending_file(cx).map(|name| name.to_string_lossy())
+            } else if matches!(self.status, Status::Opening) {
+                self.options
+                    .file
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .map(|name| name.to_string_lossy())
+            } else if matches!(self.status, Status::Presenting) && self.health.problem.is_none() {
+                let document = self.document.as_ref()?;
+                if document.source.unavailable(self.page) {
+                    return None;
+                }
+                Some(document.name.as_str().into())
+            } else {
+                return None;
+            };
+            let message = text(cx, "emptyState.openingDocument");
+            match file {
+                Some(name) => format!("{message}  \u{2068}{name}\u{2069}"),
+                None => message,
+            }
+        };
+        let theme = Theme::new(active.dark);
+        let mut body = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .text_sm()
+            .text_color(theme.text)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(label.clone()),
+            );
+        if pending != 0 {
+            let cancel = text(cx, "common.cancel");
+            body = body.child(
+                div()
+                    .id("dismiss-open")
+                    .role(Role::Button)
+                    .aria_label(cancel.clone())
+                    .flex_none()
+                    .cursor_pointer()
+                    .text_color(theme.primary)
+                    .child(cancel)
+                    .on_click(|_, _, cx| application::cancel(cx)),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_3()
+                .child(
+                    div()
+                        .id("opening-document")
+                        .role(Role::Status)
+                        .aria_label(label.clone())
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.overlay)
+                        .child(body)
+                        .child(
+                            div()
+                                .id("opening-progress")
+                                .role(Role::ProgressIndicator)
+                                .aria_label(label)
+                                .h(px(3.))
+                                .bg(theme.primary),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
-        let pending = application::pending(cx);
         let problem = self.health.problem.clone();
         let failure = self.controls.error.is_some()
             || matches!(self.status, Status::Failed(_))
@@ -354,12 +452,8 @@ impl Viewer {
         } else if let Status::Failed(error) = &self.status {
             retry = self.options.file.clone();
             format!("{}  {error}", text(cx, "errors.file.open"))
-        } else if pending != 0 || matches!(self.status, Status::Opening) || self.controls.picker {
-            if pending > 1 {
-                active.strings.count("emptyState.itemsCount", pending)
-            } else {
-                text(cx, "emptyState.openingDocument")
-            }
+        } else if self.controls.picker {
+            text(cx, "emptyState.openingDocument")
         } else if let Some(problem) = &problem {
             // G08: the page could not be displayed, with why.
             format!(
@@ -437,15 +531,8 @@ impl Viewer {
                     })),
             );
         }
-        if failure || pending > 0 {
-            let dismiss = text(
-                cx,
-                if failure {
-                    "common.dismiss"
-                } else {
-                    "common.cancel"
-                },
-            );
+        if failure {
+            let dismiss = text(cx, "common.dismiss");
             row = row.child(
                 div()
                     .id("dismiss-open")
@@ -454,11 +541,7 @@ impl Viewer {
                     .cursor_pointer()
                     .child(dismiss)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        if failure {
-                            viewer.clear_error(cx);
-                        } else {
-                            application::cancel(cx);
-                        }
+                        viewer.clear_error(cx);
                     })),
             );
         }

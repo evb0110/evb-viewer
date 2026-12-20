@@ -117,6 +117,7 @@ pub(crate) enum Zoom {
 enum Status {
     Empty,
     Opening,
+    Presenting,
     Open,
     Failed(String),
 }
@@ -560,6 +561,7 @@ impl Viewer {
 
     fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.close(cx);
+        self.options.file = Some(path.clone());
         self.status = Status::Opening;
         self.next_document += 1;
         let id = self.next_document;
@@ -660,7 +662,7 @@ impl Viewer {
             .as_ref()
             .is_some_and(|doc| doc.labels.present());
         self.record(json!({"event": "page-labels", "present": present}));
-        self.status = Status::Open;
+        self.status = Status::Presenting;
         // attach() gives a transferred view, recovery or a matching recent
         // position precedence over the document's own destination.
         self.page = reader
@@ -1828,6 +1830,12 @@ impl Viewer {
         if self.planned.is_empty() {
             return;
         }
+        // A first tile can be white margin. Dismiss the marker after the
+        // visible plan has painted, at the same boundary as update readiness.
+        if matches!(self.status, Status::Presenting) {
+            self.status = Status::Open;
+            cx.notify();
+        }
         self.rested = true;
         crate::application::update::page_ready(cx);
         let sf = f64::from(self.scale_factor);
@@ -2037,6 +2045,7 @@ impl Render for Viewer {
         let hint_text = settings.strings.text("zoom.zoomToAreaHint").to_owned();
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
+        let opening = self.opening_indicator(cx);
         let text_status = self.text_status(cx);
         let style_strip = self.style_strip(cx);
         if style_strip.is_none() {
@@ -2324,6 +2333,7 @@ impl Render for Viewer {
                 .size_full(),
             )
             .children(text_status)
+            .children(opening)
             .children(style_strip);
         div()
             .id("viewer")
