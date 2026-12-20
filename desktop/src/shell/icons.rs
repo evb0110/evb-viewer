@@ -56,3 +56,20 @@ pub fn svg(name: &str) -> Option<&'static [u8]> {
         _ => return None,
     })
 }
+
+/// Sparse desktop CI has no npm install. Check the catalog's file terminator
+/// here too, before the release compares every byte with @iconify-json/ph.
+#[test]
+fn packaged_icons_keep_the_catalog_line_ending() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/phosphor");
+    for file in std::fs::read_dir(directory).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "svg") {
+            assert!(
+                std::fs::read(&path).unwrap().ends_with(b"</svg>\n"),
+                "Regenerate {} from the Phosphor catalog",
+                path.display()
+            );
+        }
+    }
+}
