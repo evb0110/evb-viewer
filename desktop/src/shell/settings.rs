@@ -23,6 +23,8 @@ pub const LABELS: &[&str] = &[
     // M23: the two separate opt-ins of section 12.1, both off by default.
     "settings.assistantPanel",
     "settings.agentMcp",
+    // Opens the External MCP setup guide (M23); not a preference.
+    "settings.agentMcpSetupGuide",
     "common.close",
 ];
 const SCALES: &[(&str, &str, f32)] = &[
@@ -95,6 +97,7 @@ impl Preferences {
             5 => return if self.remember_view { "✓" } else { "—" },
             6 => return if self.assistant { "✓" } else { "—" },
             7 => return if self.agent_mcp { "✓" } else { "—" },
+            8 => return "›",
             _ => return "",
         };
         self.strings.text(key)
@@ -278,6 +281,22 @@ impl Settings {
         store.data["nativeUpdateCohort"] = cookie.into();
         store.pending = true;
         Self::flush(cx);
+    }
+
+    /// M23: sets `agentMcpEnabled`, as the row does; used when the user
+    /// cancels a change or Codex registration fails.
+    pub fn set_agent_mcp(enabled: bool, cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if store.active.agent_mcp == enabled {
+            return;
+        }
+        store.active.agent_mcp = enabled;
+        if store.writable && store.path.is_some() {
+            store.active.patch(&mut store.data, 7);
+            store.pending = true;
+        }
+        Self::flush(cx);
+        cx.refresh_windows();
     }
 
     /// The stored object, for readers of fields this projection does not own.
