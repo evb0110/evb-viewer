@@ -755,6 +755,8 @@ impl Viewer {
                     };
                     view.receive_zones(generation, value);
                 }
+                // Matches painted from the new zones: the next rest reports them.
+                self.rested = false;
                 Ok(())
             }
             Ok(Reply::Data { generation, .. }) => {
