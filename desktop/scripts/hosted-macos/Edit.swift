@@ -40,13 +40,23 @@ extension Viewer {
   }
 
   private func pointer(_ type: CGEventType, _ point: CGPoint) async throws {
+    // postToPid does not route a mouse event through the window under the
+    // pointer. Use WindowServer hit testing on this disposable runner only.
+    let target = try await window()
+    var hit: AXUIElement?
+    var owner: pid_t = 0
     guard child.isRunning,
+      target.owningApplication?.processID == pid, target.frame.contains(point),
+      attribute(app, "AXFrontmost") as? Bool == true,
+      AXUIElementCopyElementAtPosition(
+        AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+      let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid,
       let e = CGEvent(
         mouseEventSource: nil, mouseType: type, mouseCursorPosition: point,
         mouseButton: .left)
-    else { throw Failure("pointer event") }
+    else { throw Failure("pointer outside active viewer at \(point)") }
     e.setIntegerValueField(.mouseEventClickState, value: 1)
-    e.postToPid(pid)
+    e.post(tap: .cghidEventTap)
     try await pause(80)
   }
 
@@ -75,41 +85,56 @@ extension Viewer {
     }
   }
 
-  func input() async throws {
-    let rest = try await event("rest").item
-    try await event("page-text")
+  private func pagePoint(_ x: Double, _ y: Double, in rest: Record) async throws -> CGPoint {
     guard let pages = rest["pages"] as? [Record], let first = pages.first,
       let device = first["device"] as? [Double], device.count == 4,
       let m = first["matrix"] as? [Double], m.count == 6,
+      let client = rest["clientSize"] as? [Double], client.count == 2,
+      let origin = rest["viewportOrigin"] as? [Double], origin.count == 2,
       let viewport = rest["viewport"] as? [Double], viewport.count == 2,
       let scale = rest["scaleFactor"] as? Double, scale > 0
     else {
       throw Failure("selection transform")
     }
     let frame = try await window().frame
+    let u = (device[0] + m[0] * x + m[2] * y + m[4]) / scale
+    let v = (device[1] + m[1] * x + m[3] * y + m[5]) / scale
+    let pane = CGRect(x: origin[0], y: origin[1], width: viewport[0], height: viewport[1])
+    let point = CGPoint(x: frame.minX + u, y: frame.maxY - client[1] + v)
+    try require(
+      frame.width == client[0] && frame.height >= client[1] && frame.contains(point)
+        && pane.contains(CGPoint(x: u, y: v)), "point outside painted page area")
+    print("page point \(x),\(y) -> \(point), client \(client), pane \(pane)")
+    return point
+  }
+
+  func input() async throws {
+    try await event("rest")
+    try await event("page-text")
     try prepareInput(app)
     _ = try await ready("frontmost viewer") {
       attribute(self.app, "AXFrontmost") as? Bool == true ? true : nil
     }
-    func pt(_ x: Double, _ y: Double) throws -> CGPoint {
-      let u = (device[0] + m[0] * x + m[2] * y + m[4]) / scale
-      let v = (device[1] + m[1] * x + m[3] * y + m[5]) / scale
-      let p = CGPoint(x: frame.minX + u, y: frame.maxY - viewport[1] - 40 + v)
-      try require(frame.contains(p), "page point outside viewer")
-      return p
-    }
     _ = try await capture("before")
-    try await pointer(.mouseMoved, pt(129, 650))
-    try await pointer(.leftMouseDown, pt(129, 650))
-    try await pointer(.leftMouseDragged, pt(121, 650))
-    try await pointer(.leftMouseUp, pt(121, 650))
+    guard let rest = try records().last(where: { $0["event"] as? String == "rest" })
+    else { throw Failure("missing active page") }
+    let start = try await pagePoint(129, 650, in: rest)
+    let end = try await pagePoint(121, 650, in: rest)
+    try await pointer(.mouseMoved, start)
+    try await pointer(.leftMouseDown, start)
+    try await pointer(.leftMouseDragged, end)
+    try await pointer(.leftMouseUp, end)
+    _ = try await capture("selection")
     try await copy("ܠܵ")
     try await key(kVK_ANSI_H, shift: true)
-    try await event("highlight")
+    let highlight = try await event("highlight")
+    let painted = try await event("rest", after: highlight.end)
     try await key(kVK_ANSI_N, shift: true)
-    try await pointer(.mouseMoved, pt(140, 550))
-    try await pointer(.leftMouseDown, pt(140, 550))
-    try await pointer(.leftMouseUp, pt(140, 550))
+    let placing = try await event("rest", after: painted.end)
+    let location = try await pagePoint(140, 550, in: placing.item)
+    try await pointer(.mouseMoved, location)
+    try await pointer(.leftMouseDown, location)
+    try await pointer(.leftMouseUp, location)
     try await event("note-draft")
     try await paste(unsupported)
     try await key(kVK_Return)
@@ -161,7 +186,8 @@ extension Viewer {
     let end = try await ready("Save As result") {
       try copyResult(self.records(), after: start)
     }
-    try await event("rest", after: end)
+    let reopened = try await event("reopened", after: end)
+    try await event("rest", after: reopened.end)
     let opened = try records().dropFirst(start).last { $0["event"] as? String == "opened" }
     try require(opened?["name"] as? String == url.lastPathComponent, "wrong copy reopened")
   }

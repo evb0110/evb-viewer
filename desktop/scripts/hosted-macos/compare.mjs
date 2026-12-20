@@ -59,18 +59,21 @@ async function frame(index) {
     const image = await loadImage(readFileSync(join(out, `${lane}-${index}.png`)));
     const context = createCanvas(image.width, image.height).getContext('2d');
     context.drawImage(image, 0, 0);
-    const toolbar = Math.round(40 * rest.scaleFactor);
-    const height = Math.round(rest.viewport[1] * rest.scaleFactor) + toolbar;
+    const toDevice = (v) => Math.round(v * rest.scaleFactor);
+    const [clientWidth, height] = rest.clientSize.map(toDevice);
+    const [vx, vy] = rest.viewportOrigin.map(toDevice);
+    const [vw, vh] = rest.viewport.map(toDevice);
     const title = image.height - height;
-    assert.equal(image.width, Math.round(rest.viewport[0] * rest.scaleFactor));
+    assert.equal(image.width, clientWidth);
+    assert.ok(vx >= 0 && vy >= 0 && vw > 0 && vh > 0 && vx + vw <= clientWidth && vy + vh <= height);
     assert.ok(title >= 0 && title <= 100 * rest.scaleFactor);
     const frames = [];
     for (const { page, device, matrix } of rest.pages) {
         const [x, y, w, h] = device;
-        const left = Math.max(0, x);
-        const top = Math.max(toolbar, y);
-        const width = Math.min(image.width, x + w) - left;
-        const rows = Math.min(height, y + h) - top;
+        const left = Math.max(vx, x);
+        const top = Math.max(vy, y);
+        const width = Math.min(vx + vw, x + w) - left;
+        const rows = Math.min(vy + vh, y + h) - top;
         if (width < 8 || rows < 8) {
             continue;
         }

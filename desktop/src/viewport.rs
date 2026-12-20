@@ -1382,7 +1382,12 @@ impl Viewer {
 
     /// After the canvas painted: mark painted tiles, drain retired ones,
     /// log a rest, and return the images the window may drop.
-    fn painted(&mut self, keys: Vec<TileKey>, cx: &mut Context<Self>) -> Vec<Arc<RenderImage>> {
+    fn painted(
+        &mut self,
+        keys: Vec<TileKey>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Arc<RenderImage>> {
         let mut dropped = Vec::new();
         if let Some(document) = self.document.as_mut() {
             for key in &keys {
@@ -1401,7 +1406,7 @@ impl Viewer {
             self.advance_script(cx);
         }
         self.released = !dropped.is_empty();
-        self.check_rest(cx);
+        self.check_rest(window, cx);
         dropped
     }
 
@@ -1410,7 +1415,7 @@ impl Viewer {
             "peak": [self.ledger.peak().0, self.ledger.peak().1], "empty": self.ledger.is_empty()})
     }
 
-    fn check_rest(&mut self, cx: &mut Context<Self>) {
+    fn check_rest(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.rested || self.zoom_settles.is_some() {
             return;
         }
@@ -1467,6 +1472,7 @@ impl Viewer {
                 Some(info)
             })
             .collect();
+        let client = window.viewport_size();
         let mut line = json!({
             "event": "rest",
             "document": document.id,
@@ -1476,6 +1482,7 @@ impl Viewer {
             "rotation": self.rotation,
             "continuous": self.continuous,
             "scaleFactor": self.scale_factor,
+            "clientSize": [f32::from(client.width), f32::from(client.height)],
             "viewport": [self.viewport.0, self.viewport.1],
             "viewportOrigin": [self.origin.0, self.origin.1],
             "scroll": [self.scroll.left, self.scroll.top],
@@ -1746,7 +1753,8 @@ impl Render for Viewer {
                         if entity.read(cx).pilot.is_some() {
                             entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
-                        let dropped = entity.update(cx, |viewer, cx| viewer.painted(keys, cx));
+                        let dropped =
+                            entity.update(cx, |viewer, cx| viewer.painted(keys, window, cx));
                         for image in dropped {
                             let _ = window.drop_image(image);
                         }
