@@ -4,16 +4,18 @@ use crate::text_layout::{self, Affinity, BaseDirection, Layout, Shaped};
 use gpui::{
     A11ySubtreeBuilder, App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Role, ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgb, rgba, size,
 };
-use std::{ops::Range, rc::Rc};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
-    probe_field,
+    field,
     [
+        CommitNote,
+        CancelNote,
         Backspace,
         Delete,
         Left,
@@ -38,10 +40,76 @@ actions!(
     ]
 );
 
-pub const CONTEXT: &str = "ProbeField";
-pub const FONT_SIZE: f32 = 20.0;
-pub const LINE_HEIGHT: f32 = 30.0;
-pub const VISIBLE_LINES: usize = 5;
+const CONTEXT: &str = "TextField";
+pub(crate) const FONT_SIZE: f32 = 20.0;
+pub(crate) const LINE_HEIGHT: f32 = 30.0;
+const VISIBLE_LINES: usize = 5;
+
+fn freetext_fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
+        Cow::Borrowed(include_bytes!(
+            "../../public/fonts/annotation/DejaVuSans.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../public/fonts/annotation/NotoSansHebrew-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../public/fonts/annotation/NotoSansSyriac-Regular.ttf"
+        )),
+    ]
+}
+
+/// Install once at application startup for either the reader or the toolkit probe.
+pub fn install(cx: &mut App) {
+    if let Err(error) = cx.text_system().add_fonts(freetext_fonts()) {
+        log::warn!(target: "probe", "cannot load the FreeText fonts: {error:#}");
+    }
+    let context = Some(CONTEXT);
+    // GPUI resolves "secondary" only for keymaps parsed with an OS.
+    macro_rules! secondary {
+        ($key:literal) => {
+            if cfg!(target_os = "macos") {
+                concat!("cmd-", $key)
+            } else {
+                concat!("ctrl-", $key)
+            }
+        };
+    }
+    cx.bind_keys([
+        KeyBinding::new(secondary!("enter"), CommitNote, Some("Note")),
+        KeyBinding::new("escape", CancelNote, Some("Note")),
+        KeyBinding::new("backspace", Backspace, context),
+        KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("left", Left, context),
+        KeyBinding::new("right", Right, context),
+        KeyBinding::new("up", Up, context),
+        KeyBinding::new("down", Down, context),
+        KeyBinding::new("shift-left", SelectLeft, context),
+        KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("shift-up", SelectUp, context),
+        KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("home", Home, context),
+        KeyBinding::new("end", End, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new("enter", Newline, context),
+        KeyBinding::new(secondary!("a"), SelectAll, context),
+        KeyBinding::new(secondary!("c"), Copy, context),
+        KeyBinding::new(secondary!("x"), Cut, context),
+        KeyBinding::new(secondary!("v"), Paste, context),
+        KeyBinding::new(secondary!("z"), Undo, context),
+        KeyBinding::new(secondary!("shift-z"), Redo, context),
+    ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-left", Home, context),
+        KeyBinding::new("cmd-right", End, context),
+        KeyBinding::new("cmd-shift-left", SelectHome, context),
+        KeyBinding::new("cmd-shift-right", SelectEnd, context),
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([KeyBinding::new("ctrl-y", Redo, context)]);
+}
 
 /// The FreeText faces of `native/pdf-page-ops` `text_box_font.rs`: script
 /// faces claim their own ranges, DejaVu Sans the rest, and the platform
@@ -61,7 +129,17 @@ struct Snapshot {
     head: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Probe,
+    Draft,
+    Pending,
+}
+
+/// A multiline editor. The parent handles CommitNote and CancelNote actions
+/// and owns the PDF transaction. Only the synthetic probe logs field text.
 pub struct Field {
+    mode: Mode,
     focus_handle: FocusHandle,
     text: String,
     anchor: usize,
@@ -75,21 +153,31 @@ pub struct Field {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     typing: bool,
-    pub width: f32,
-    pub direction: BaseDirection,
+    pub(crate) width: f32,
+    pub(crate) direction: BaseDirection,
     layout: Option<Rc<Layout<Piece>>>,
     /// The text the layout was made from.
     laid_out: String,
     bounds: Option<Bounds<Pixels>>,
+    first_line: usize,
     selecting: bool,
     logged: Option<String>,
     logged_layout: Option<String>,
 }
 
 impl Field {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn note(cx: &mut Context<Self>) -> Self {
+        Self::new(cx.focus_handle().tab_stop(true), Mode::Draft, 360.0)
+    }
+
+    pub(crate) fn probe(cx: &mut Context<Self>) -> Self {
+        Self::new(cx.focus_handle().tab_stop(true), Mode::Probe, 200.0)
+    }
+
+    fn new(focus_handle: FocusHandle, mode: Mode, width: f32) -> Self {
         Self {
-            focus_handle: cx.focus_handle().tab_stop(true),
+            mode,
+            focus_handle,
             text: String::new(),
             anchor: 0,
             head: 0,
@@ -100,11 +188,12 @@ impl Field {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
-            width: 200.0,
+            width,
             direction: BaseDirection::Auto,
             layout: None,
             laid_out: String::new(),
             bounds: None,
+            first_line: 0,
             selecting: false,
             logged: None,
             logged_layout: None,
@@ -115,12 +204,58 @@ impl Field {
         &self.text
     }
 
+    /// Hand one immutable draft to the worker. The engine decides whether
+    /// the PDF appearance supports its glyphs, independently of UI fallback.
+    pub fn begin_commit(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        if self.mode != Mode::Draft || self.marked.is_some() || self.text.trim().is_empty() {
+            return None;
+        }
+        self.mode = Mode::Pending;
+        cx.notify();
+        Some(self.text.clone())
+    }
+
+    /// A refusal leaves selection and local undo history intact for correction.
+    pub fn finish_commit(&mut self, accepted: bool, cx: &mut Context<Self>) {
+        if self.mode != Mode::Pending {
+            return;
+        }
+        self.mode = Mode::Draft;
+        if accepted {
+            self.clear(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Discard the transaction, including composition and both undo stacks.
+    /// A submitted draft belongs to the worker until its reply arrives.
+    pub fn clear(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.mode != Mode::Draft {
+            return false;
+        }
+        *self = Self::new(self.focus_handle.clone(), Mode::Draft, self.width);
+        cx.notify();
+        true
+    }
+
+    /// Escape applies to the innermost transaction first. Some platforms
+    /// consume it in the IME before GPUI dispatches an action.
+    fn cancel_note(&mut self, _: &CancelNote, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.composing_from.take() {
+            self.undo.pop();
+            self.restore(before, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
 
     /// Replaces the whole text as one undoable edit, as loading a sample does.
-    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.anchor = 0;
         self.head = self.text.len();
         self.typing = false;
@@ -170,7 +305,9 @@ impl Field {
         self.head = caret;
         self.affinity = Affinity::Downstream;
         self.goal_x = None;
-        log::info!(target: "probe", "field edit range={range:?} inserted={new_text:?} len={}", self.text.len());
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "field edit range={range:?} inserted={new_text:?} len={}", self.text.len());
+        }
         window.notify_text_input_changed(&self.focus_handle);
         window.invalidate_character_coordinates();
         cx.notify();
@@ -341,7 +478,9 @@ impl Field {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let range = self.selection();
         if !range.is_empty() {
-            log::info!(target: "probe", "field copy range={range:?} text={:?}", &self.text[range.clone()]);
+            if self.mode == Mode::Probe {
+                log::info!(target: "probe", "field copy range={range:?} text={:?}", &self.text[range.clone()]);
+            }
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[range].to_string()));
         }
     }
@@ -369,7 +508,9 @@ impl Field {
         if let Some(snapshot) = self.undo.pop() {
             self.redo.push(self.snapshot());
             self.typing = false;
-            log::info!(target: "probe", "field undo");
+            if self.mode == Mode::Probe {
+                log::info!(target: "probe", "field undo");
+            }
             self.restore(snapshot, window, cx);
         }
     }
@@ -378,14 +519,27 @@ impl Field {
         if let Some(snapshot) = self.redo.pop() {
             self.undo.push(self.snapshot());
             self.typing = false;
-            log::info!(target: "probe", "field redo");
+            if self.mode == Mode::Probe {
+                log::info!(target: "probe", "field redo");
+            }
             self.restore(snapshot, window, cx);
         }
     }
 
+    /// Scroll only far enough to keep the caret visible. The input method
+    /// can query new text before its first paint, so use the same calculation
+    /// for both sets of coordinates.
+    fn first_visible(&self, layout: &Layout<Piece>) -> usize {
+        let caret = layout.line_for(self.head, self.affinity);
+        self.first_line.clamp(
+            (caret + 1).saturating_sub(VISIBLE_LINES),
+            caret.min(layout.lines.len().saturating_sub(VISIBLE_LINES)),
+        )
+    }
+
     fn line_at(&self, layout: &Layout<Piece>, bounds: Bounds<Pixels>, y: Pixels) -> usize {
         let line = (f32::from(y - bounds.top()) / LINE_HEIGHT).floor();
-        (line.max(0.0) as usize).min(layout.lines.len() - 1)
+        (self.first_line + line.max(0.0) as usize).min(layout.lines.len() - 1)
     }
 
     fn hit(&self, position: Point<Pixels>) -> Option<(usize, Affinity)> {
@@ -404,7 +558,9 @@ impl Field {
         if let Some((offset, affinity)) = self.hit(event.position) {
             self.selecting = true;
             self.goal_x = None;
-            log::info!(target: "probe", "field pointer down x={:.1} y={:.1} offset={offset}", f32::from(event.position.x), f32::from(event.position.y));
+            if self.mode == Mode::Probe {
+                log::info!(target: "probe", "field pointer down x={:.1} y={:.1} offset={offset}", f32::from(event.position.x), f32::from(event.position.y));
+            }
             self.set_caret(offset, affinity, event.modifiers.shift, window, cx);
         }
     }
@@ -544,6 +700,10 @@ impl Field {
 }
 
 impl EntityInputHandler for Field {
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.mode != Mode::Pending
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -575,7 +735,9 @@ impl EntityInputHandler for Field {
         cx: &mut Context<Self>,
     ) {
         let range = self.range_from_utf16(&range_utf16);
-        log::info!(target: "probe", "ime set_selected_range utf16={range_utf16:?}");
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "ime set_selected_range utf16={range_utf16:?}");
+        }
         self.anchor = range.start;
         self.set_caret(range.end, Affinity::Downstream, true, window, cx);
     }
@@ -589,7 +751,9 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!(target: "probe", "ime unmark marked={:?}", self.marked.as_ref().map(|m| self.range_utf16(m)));
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "ime unmark marked={:?}", self.marked.as_ref().map(|m| self.range_utf16(m)));
+        }
         self.marked = None;
         self.finish_composition(window, cx);
     }
@@ -601,12 +765,17 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode == Mode::Pending {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
             .or(self.marked.clone())
             .unwrap_or(self.selection());
-        log::info!(target: "probe", "ime commit range_utf16={range_utf16:?} replaced={range:?} text={text:?} composing={}", self.marked.is_some());
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "ime commit range_utf16={range_utf16:?} replaced={range:?} text={text:?} composing={}", self.marked.is_some());
+        }
         self.marked = None;
         self.edit(range, text, window, cx);
         self.finish_composition(window, cx);
@@ -620,12 +789,17 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mode == Mode::Pending {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
             .or(self.marked.clone())
             .unwrap_or(self.selection());
-        log::info!(target: "probe", "ime mark range_utf16={range_utf16:?} replaced={range:?} text={new_text:?} selected_utf16={new_selected:?}");
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "ime mark range_utf16={range_utf16:?} replaced={range:?} text={new_text:?} selected_utf16={new_selected:?}");
+        }
         if self.composing_from.is_none() {
             self.undo.push(self.snapshot());
             self.composing_from = Some(self.snapshot());
@@ -663,12 +837,14 @@ impl EntityInputHandler for Field {
         let (line, start) = layout.caret(range.start, Affinity::Downstream);
         let (end_line, end) = layout.caret(range.end, Affinity::Upstream);
         let end = if end_line == line { end } else { start };
-        let top = bounds.top() + px(LINE_HEIGHT * line as f32);
+        let top = bounds.top() + px(line_y(line, self.first_visible(&layout)));
         let result = Bounds::from_corners(
             point(bounds.left() + px(start.min(end)), top),
             point(bounds.left() + px(start.max(end)), top + px(LINE_HEIGHT)),
         );
-        log::info!(target: "probe", "ime bounds utf16={range_utf16:?} -> x={:.1} y={:.1} w={:.1} h={:.1}", f32::from(result.left()), f32::from(result.top()), f32::from(result.size.width), f32::from(result.size.height));
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "ime bounds utf16={range_utf16:?} -> x={:.1} y={:.1} w={:.1} h={:.1}", f32::from(result.left()), f32::from(result.top()), f32::from(result.size.width), f32::from(result.size.height));
+        }
         Some(result)
     }
 
@@ -683,11 +859,12 @@ impl EntityInputHandler for Field {
             return Vec::new();
         };
         let range = self.range_from_utf16(&range_utf16);
+        let first = self.first_visible(&layout);
         layout
             .selection_rects(&range)
             .into_iter()
             .map(|(line, left, right)| {
-                let top = bounds.top() + px(LINE_HEIGHT * line as f32);
+                let top = bounds.top() + px(line_y(line, first));
                 Bounds::from_corners(
                     point(bounds.left() + px(left), top),
                     point(bounds.left() + px(right), top + px(LINE_HEIGHT)),
@@ -717,8 +894,10 @@ impl Field {
         if let Some(before) = self.composing_from.take() {
             if before.text == self.text {
                 self.undo.pop();
-                log::info!(target: "probe", "ime cancelled text_unchanged=true");
-            } else {
+                if self.mode == Mode::Probe {
+                    log::info!(target: "probe", "ime cancelled text_unchanged=true");
+                }
+            } else if self.mode == Mode::Probe {
                 log::info!(target: "probe", "ime finished inserted={}", self.text.len() as isize - before.text.len() as isize);
             }
         }
@@ -736,14 +915,20 @@ impl Focusable for Field {
 
 impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, label, context) = match self.mode {
+            Mode::Probe => ("probe-field", "Probe text", CONTEXT),
+            Mode::Draft => ("note-field", "FreeText note", "TextField Note"),
+            Mode::Pending => ("note-field", "FreeText note", "PendingNote"),
+        };
         div()
-            .id("probe-field")
+            .id(id)
             .role(Role::MultilineTextInput)
-            .aria_label("Probe text")
+            .aria_label(label)
             .aria_value(SharedString::from(self.text.clone()))
-            .key_context(CONTEXT)
+            .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
+            .on_action(cx.listener(Self::cancel_note))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -769,6 +954,8 @@ impl Render for Field {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .flex_none()
+            .overflow_hidden()
             .w(px(self.width + 2.0 * 6.0))
             .p(px(6.0))
             .border_1()
@@ -777,6 +964,7 @@ impl Render for Field {
             .child(FieldElement {
                 field: cx.entity(),
                 text: None,
+                first_line: 0,
                 scale: 1.0,
             })
     }
@@ -962,7 +1150,7 @@ fn glyph_outside(layout: &Layout<Piece>) -> (f32, String) {
 const RLM: char = '\u{200f}';
 
 /// A directional piece of a line, shaped one face at a time.
-pub struct Piece {
+struct Piece {
     parts: Vec<Part>,
 }
 
@@ -991,7 +1179,12 @@ fn piece_glyphs(line: &ShapedLine) -> Vec<(usize, f32)> {
         .collect()
 }
 
+fn line_y(line: usize, first: usize) -> f32 {
+    LINE_HEIGHT * (line as f32 - first as f32)
+}
+
 struct FieldElement {
+    first_line: usize,
     field: Entity<Field>,
     text: Option<String>,
     scale: f32,
@@ -1002,7 +1195,7 @@ impl Element for FieldElement {
     type PrepaintState = Rc<Layout<Piece>>;
 
     fn id(&self) -> Option<ElementId> {
-        Some("probe-field-text".into())
+        Some("field-text".into())
     }
 
     fn a11y_role(&self) -> Option<Role> {
@@ -1041,7 +1234,7 @@ impl Element for FieldElement {
                 accesskit::TextDirection::LeftToRight
             });
             if let Some(origin) = origin {
-                let top = origin.y0 + f64::from(LINE_HEIGHT * index as f32 * scale);
+                let top = origin.y0 + f64::from(line_y(index, self.first_line) * scale);
                 node.set_bounds(accesskit::Rect {
                     x0: origin.x0,
                     y0: top,
@@ -1083,7 +1276,9 @@ impl Element for FieldElement {
         let field = self.field.read(cx);
         self.text = Some(field.text.clone());
         self.scale = window.scale_factor();
-        Rc::new(field.layout(window))
+        let layout = field.layout(window);
+        self.first_line = field.first_visible(&layout);
+        Rc::new(layout)
     }
 
     fn paint(
@@ -1105,8 +1300,12 @@ impl Element for FieldElement {
             ElementInputHandler::new(bounds, self.field.clone()),
             cx,
         );
-        let line_top = |line: usize| bounds.top() + px(LINE_HEIGHT * line as f32);
+        let line_top = |line| bounds.top() + px(line_y(line, self.first_line));
+        let visible = self.first_line..self.first_line + VISIBLE_LINES;
         for (line, left, right) in layout.selection_rects(&selection) {
+            if !visible.contains(&line) {
+                continue;
+            }
             window.paint_quad(fill(
                 Bounds::new(
                     point(bounds.left() + px(left), line_top(line)),
@@ -1115,7 +1314,13 @@ impl Element for FieldElement {
                 rgba(0x3a7bd555),
             ));
         }
-        for (index, line) in layout.lines.iter().enumerate() {
+        for (index, line) in layout
+            .lines
+            .iter()
+            .enumerate()
+            .skip(self.first_line)
+            .take(VISIBLE_LINES)
+        {
             for run in &line.runs {
                 for part in &run.payload.parts {
                     let origin = point(bounds.left() + px(run.x + part.x), line_top(index));
@@ -1136,8 +1341,11 @@ impl Element for FieldElement {
         }
         let layout = layout.clone();
         self.field.update(cx, |field, _| {
-            field.log_layout(&layout, bounds);
-            field.log_state(&layout);
+            if field.mode == Mode::Probe {
+                field.log_layout(&layout, bounds);
+                field.log_state(&layout);
+            }
+            field.first_line = self.first_line;
             field.layout = Some(layout);
             field.laid_out = field.text.clone();
             field.bounds = Some(bounds);
@@ -1173,6 +1381,125 @@ mod tests {
         cx.update(|_, cx| field.read(cx).text().to_string())
     }
 
+    /// Exercise the same child-to-parent action dispatch used by the reader.
+    struct NoteHost {
+        field: Entity<Field>,
+        submitted: Option<String>,
+    }
+
+    impl Render for NoteHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .on_action(cx.listener(|host, _: &CommitNote, _, cx| {
+                    host.submitted = host.field.update(cx, Field::begin_commit);
+                }))
+                .on_action(cx.listener(|host, _: &CancelNote, _, cx| {
+                    host.field.update(cx, Field::clear);
+                }))
+                .child(self.field.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn note_admission_and_cancellation_are_transaction_boundaries(cx: &mut TestAppContext) {
+        cx.update(install);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let field = cx.new(Field::note);
+            window.focus(&field.focus_handle(cx), cx);
+            NoteHost {
+                field,
+                submitted: None,
+            }
+        });
+        let field = cx.update(|_, cx| host.read(cx).field.clone());
+        let submit = if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        };
+        let undo = if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        };
+        let submitted =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| host.read(cx).submitted.clone());
+        cx.simulate_keystrokes(submit);
+        assert_eq!(submitted(cx), None);
+
+        let supported = "ܫܠܳܡܳܐ 123 עולם abc";
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, supported, window, cx);
+            })
+        });
+        compose(&field, cx, &[("に", 1)]);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(text(&field, cx), supported, "cancel only the preedit");
+        compose(&field, cx, &[("に", 1), ("日本語", 3)]);
+        cx.simulate_keystrokes(submit);
+        assert_eq!(submitted(cx), None, "preedit cannot enter document history");
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "日本語", window, cx);
+            })
+        });
+        let unsupported = format!("{supported}日本語");
+        cx.simulate_keystrokes(submit);
+        assert_eq!(submitted(cx), Some(unsupported.clone()));
+        cx.simulate_keystrokes("backspace enter escape");
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                assert_eq!(field.begin_commit(cx), None);
+                assert!(!field.clear(cx));
+                field.replace_text_in_range(None, "late", window, cx);
+                field.finish_commit(false, cx);
+            })
+        });
+        assert_eq!(text(&field, cx), unsupported, "refused draft retained");
+        cx.simulate_keystrokes(undo);
+        assert_eq!(text(&field, cx), supported);
+        cx.simulate_keystrokes(submit);
+        assert_eq!(submitted(cx).as_deref(), Some(supported));
+        cx.update(|_, cx| field.update(cx, |field, cx| field.finish_commit(true, cx)));
+        cx.simulate_keystrokes(undo);
+        assert_eq!(text(&field, cx), "", "no undo across accepted edits");
+
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&field, cx), "\n");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes(undo);
+        assert_eq!(text(&field, cx), "", "Escape discards the whole draft");
+    }
+
+    #[gpui::test]
+    fn note_scroll_keeps_platform_and_pointer_coordinates_together(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note(cx));
+        let content = "1\n2\n3\n4\n5\n6";
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                window.focus(&field.focus_handle, cx);
+                field.replace_text_in_range(None, content, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                let bounds = field.bounds.expect("painted field");
+                let caret = field.bounds_for_range(11..11, bounds, window, cx).unwrap();
+                assert_eq!(caret.bottom(), bounds.bottom());
+                let top_left = bounds.origin + point(px(0.), px(1.));
+                assert_eq!(
+                    field.character_index_for_point(top_left, window, cx),
+                    Some(2)
+                );
+                field.set_selected_text_range(0..0, window, cx);
+                let caret = field.bounds_for_range(0..0, bounds, window, cx).unwrap();
+                assert_eq!(caret.top(), bounds.top());
+            })
+        });
+    }
+
     /// This platform's GPUI text system (CoreText, DirectWrite or
     /// cosmic-text) shapes the section 8.2 vectors. Every glyph must land in
     /// the cluster the layout gave it, and right-to-left text must wrap in
@@ -1190,7 +1517,7 @@ mod tests {
         let platform_text = gpui_platform::current_platform(true).text_system();
         let text_system = std::sync::Arc::new(gpui::TextSystem::new(platform_text));
         text_system
-            .add_fonts(crate::probe::freetext_fonts())
+            .add_fonts(freetext_fonts())
             .expect("the FreeText faces load");
         let text_system = WindowTextSystem::new(text_system);
         for (name, sample) in crate::probe::SAMPLES {
@@ -1218,7 +1545,7 @@ mod tests {
 
     #[gpui::test]
     fn japanese_composition_commits_once_and_cancels_once(cx: &mut TestAppContext) {
-        let (field, cx) = cx.add_window_view(|_, cx| Field::new(cx));
+        let (field, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
         cx.update(|window, cx| field.update(cx, |field, cx| field.set_text("ab", window, cx)));
         cx.update(|window, cx| {
             field.update(cx, |field, cx| {

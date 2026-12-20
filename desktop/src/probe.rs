@@ -2,17 +2,14 @@
 //! regenerated at the window's device size, a multiline text field, two
 //! buttons and a list. It logs the graphics backend and adapter at start, and
 //! one line per state change, to stderr and to LOG when given.
-mod field;
-
+use crate::field::{self, Field};
 use crate::text_layout::BaseDirection;
-use field::Field;
 use gpui::{
     App, AppContext, Bounds, Context, Corners, DevicePixels, Entity, FocusHandle, Focusable,
     KeyBinding, RenderImage, Role, SharedString, Size, TitlebarOptions, Window, WindowBounds,
     WindowOptions, actions, canvas, div, prelude::*, px, rgb, size,
 };
 use std::{
-    borrow::Cow,
     fs::File,
     io::Write,
     path::PathBuf,
@@ -123,7 +120,7 @@ struct Probe {
 
 impl Probe {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(Field::new);
+        let field = cx.new(Field::probe);
         window.focus(&field.focus_handle(cx), cx);
         cx.observe_window_bounds(window, |probe: &mut Self, window, _| {
             let bounds = window.bounds();
@@ -415,70 +412,6 @@ impl Render for Probe {
     }
 }
 
-/// The engine's FreeText faces (`native/pdf-page-ops` `text_box_font.rs`).
-pub(crate) fn freetext_fonts() -> Vec<Cow<'static, [u8]>> {
-    vec![
-        Cow::Borrowed(include_bytes!(
-            "../../public/fonts/annotation/DejaVuSans.ttf"
-        )),
-        Cow::Borrowed(include_bytes!(
-            "../../public/fonts/annotation/NotoSansHebrew-Regular.ttf"
-        )),
-        Cow::Borrowed(include_bytes!(
-            "../../public/fonts/annotation/NotoSansSyriac-Regular.ttf"
-        )),
-    ]
-}
-
-fn bind_keys(cx: &mut App) {
-    use field::*;
-    let context = Some(CONTEXT);
-    // GPUI resolves "secondary" only for keymaps parsed with an OS.
-    macro_rules! secondary {
-        ($key:literal) => {
-            if cfg!(target_os = "macos") {
-                concat!("cmd-", $key)
-            } else {
-                concat!("ctrl-", $key)
-            }
-        };
-    }
-    cx.bind_keys([
-        KeyBinding::new("tab", FocusNext, None),
-        KeyBinding::new("shift-tab", FocusPrevious, None),
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("delete", Delete, context),
-        KeyBinding::new("left", Left, context),
-        KeyBinding::new("right", Right, context),
-        KeyBinding::new("up", Up, context),
-        KeyBinding::new("down", Down, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("shift-up", SelectUp, context),
-        KeyBinding::new("shift-down", SelectDown, context),
-        KeyBinding::new("home", Home, context),
-        KeyBinding::new("end", End, context),
-        KeyBinding::new("shift-home", SelectHome, context),
-        KeyBinding::new("shift-end", SelectEnd, context),
-        KeyBinding::new("enter", Newline, context),
-        KeyBinding::new(secondary!("a"), SelectAll, context),
-        KeyBinding::new(secondary!("c"), Copy, context),
-        KeyBinding::new(secondary!("x"), Cut, context),
-        KeyBinding::new(secondary!("v"), Paste, context),
-        KeyBinding::new(secondary!("z"), Undo, context),
-        KeyBinding::new(secondary!("shift-z"), Redo, context),
-    ]);
-    #[cfg(target_os = "macos")]
-    cx.bind_keys([
-        KeyBinding::new("cmd-left", Home, context),
-        KeyBinding::new("cmd-right", End, context),
-        KeyBinding::new("cmd-shift-left", SelectHome, context),
-        KeyBinding::new("cmd-shift-right", SelectEnd, context),
-    ]);
-    #[cfg(not(target_os = "macos"))]
-    cx.bind_keys([KeyBinding::new("ctrl-y", Redo, context)]);
-}
-
 /// `origin` places the window on the display attached last; agents use it to
 /// open the window on a virtual display instead of the user's screen.
 pub fn run(log_path: Option<PathBuf>, origin: Option<(f32, f32)>) {
@@ -514,10 +447,11 @@ pub fn run(log_path: Option<PathBuf>, origin: Option<(f32, f32)>) {
         backend()
     );
     gpui_platform::application().run(move |cx: &mut App| {
-        if let Err(error) = cx.text_system().add_fonts(freetext_fonts()) {
-            log::warn!(target: "probe", "cannot load the FreeText fonts: {error:#}");
-        }
-        bind_keys(cx);
+        field::install(cx);
+        cx.bind_keys([
+            KeyBinding::new("tab", FocusNext, None),
+            KeyBinding::new("shift-tab", FocusPrevious, None),
+        ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 log::info!(target: "probe", "window closed, quitting");

@@ -17,16 +17,22 @@
 mod djvu;
 mod djvu_check;
 mod engine;
+pub mod field;
 mod job_check;
-mod layout;
-mod ledger;
 // The windows start submitting jobs with M20 to M22; `--job-check` drives
 // the supervisor until then, and its lifecycle tests run on Unix.
 #[cfg_attr(any(not(test), not(unix)), allow(dead_code))]
 mod jobs;
+mod layout;
+mod ledger;
+mod pilot_edit;
+#[cfg(test)]
+#[path = "../tests/pilot_edit/process.rs"]
+mod pilot_process;
 mod print;
 mod probe;
 mod profile_inspect;
+pub mod selection;
 mod session;
 #[allow(dead_code)]
 mod store;
@@ -143,6 +149,7 @@ fn main() {
         std::process::exit(70);
     }));
     gpui_platform::application().run(move |cx: &mut App| {
+        field::install(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
