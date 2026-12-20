@@ -771,7 +771,8 @@ impl PilotEdit {
         Ok(bytes)
     }
 
-    fn live(&self) -> impl Iterator<Item = &Entity> {
+    /// Every annotation not deleted, in history order.
+    pub fn live(&self) -> impl Iterator<Item = &Entity> {
         self.history
             .annotations()
             .list()

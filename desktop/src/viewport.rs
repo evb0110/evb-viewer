@@ -13,6 +13,7 @@
 //! runs the G09 open, jump, close cycles the same way.
 pub(crate) mod agent;
 mod annotations;
+mod comments;
 mod controls;
 mod editor;
 mod export;
@@ -396,6 +397,8 @@ pub struct Viewer {
     edit_buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The floating style controls' bounds, for the diagnostic log.
     style_buttons: Vec<(&'static str, Bounds<Pixels>)>,
+    /// The annotations panel's rows by annotation, for the diagnostic log.
+    note_bounds: std::collections::BTreeMap<String, Bounds<Pixels>>,
     /// Sidebar search controls in window logical pixels, for the lanes (M16).
     sidebar_bounds: std::collections::BTreeMap<&'static str, Bounds<Pixels>>,
     /// The last frame gave bytes back: refused tiles may fit now.
@@ -460,6 +463,7 @@ impl Viewer {
             buttons: Vec::new(),
             edit_buttons: Vec::new(),
             style_buttons: Vec::new(),
+            note_bounds: Default::default(),
             sidebar_bounds: Default::default(),
             health: Default::default(),
             released: false,
@@ -1083,6 +1087,34 @@ impl Viewer {
         let geometry = self.layout(self.viewport, self.scale_factor);
         self.scroll =
             geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None);
+        self.geometry = Some(geometry);
+        self.rested = false;
+    }
+
+    /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
+    /// the view; Back returns from it.
+    fn reveal_at(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        let count = self.pages().len();
+        if count == 0 {
+            return;
+        }
+        if let Some(key) = self.history_key(cx) {
+            let live = self.live_anchor();
+            self.tab.history.explicit_jump(key, live, count);
+        }
+        self.page = page.clamp(1, count);
+        let anchor = Anchor {
+            page: self.geometry_page(self.page),
+            page_x_fraction: 0.5,
+            page_y_fraction: fraction.clamp(0., 1.),
+            viewport_x_fraction: 0.5,
+            viewport_y_fraction: 0.3,
+            affinity: layout::Affinity::Center,
+            row_gap_fraction: None,
+            pointer_y: None,
+        };
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        self.scroll = geometry.scroll_for_anchor(&anchor, None);
         self.geometry = Some(geometry);
         self.rested = false;
     }
@@ -1904,6 +1936,11 @@ impl Viewer {
                 .collect::<serde_json::Map<String, Value>>(),
             "sinceInputMs": (self.last_input.elapsed().as_secs_f64() * 1e5).round() / 100.0,
             "notice": self.editor.notice_json(),
+            "notes": self.note_bounds.iter().map(|(id, bounds)| {
+                let rect = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
+                    .map(|value| f64::from(f32::from(value)));
+                (id.clone(), json!(rect))
+            }).collect::<serde_json::Map<String, Value>>(),
         });
         if let Some(Document {
             source: Source::Djvu(view),
