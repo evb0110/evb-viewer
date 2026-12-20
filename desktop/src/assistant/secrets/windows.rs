@@ -23,6 +23,7 @@ fn target(service: &str, account: &str) -> Vec<u16> {
 fn failure(code: u32) -> Failure {
     match code {
         ERROR_CANCELLED => Failure::Cancelled,
+        ERROR_ACCESS_DENIED => Failure::Denied,
         ERROR_NO_SUCH_LOGON_SESSION => {
             Failure::Unavailable("no logon session for Credential Manager".into())
         }
