@@ -82,6 +82,9 @@ export interface ITabsMenuBindingDeps {
     openNewPane: (direction: TPaneDirection) => Promise<void> | void;
     handleWindowTabsAction: (action: TWindowTabsAction) => Promise<void> | void;
     toggleAssistant: () => void;
+    /** The View menu's Maximize Pane: the active pane alone, or every pane again. */
+    toggleMaximizedPane: () => void;
+    togglePenTabletMode: () => void;
 }
 
 type TCleanup = () => void;
@@ -267,6 +270,12 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
         }),
         documentMenu?.onMenuToggleAssistant?.(() => {
             runMenuAction('toggle-assistant', () => deps.toggleAssistant());
+        }),
+        documentMenu?.onMenuToggleMaximizePane?.(() => {
+            runMenuAction('toggle-maximize-pane', () => deps.toggleMaximizedPane());
+        }),
+        documentMenu?.onMenuTogglePenTabletMode?.(() => {
+            runMenuAction('toggle-pen-tablet-mode', () => deps.togglePenTabletMode());
         }),
         api.updates?.onMenuCheckForUpdates?.(() => {
             runMenuAction('check-for-updates', () => deps.checkForUpdates());

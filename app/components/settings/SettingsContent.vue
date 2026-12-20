@@ -119,6 +119,17 @@
         </section>
 
         <section
+            v-show="matches.penTablet"
+            class="app-inspector-section settings-band"
+        >
+            <SettingsPenTabletPanel
+                :settings="settings"
+                @update:pen-tablet-mode="updateSettingSafely('penTabletMode', $event)"
+                @update:pen-pressure="updateSettingSafely('penPressure', $event)"
+            />
+        </section>
+
+        <section
             v-show="matches.performance"
             class="app-inspector-section settings-band"
         >
@@ -228,6 +239,7 @@ import { captureAssistantFailure, getAssistantExpectedOutcome } from '@app/modul
 import type { TAssistantFailureAction } from '@app/modules/agent-panel/public/assistantFailure';
 import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
+import SettingsPenTabletPanel from '@app/components/settings/SettingsPenTabletPanel.vue';
 import SettingsPerformancePanel from '@app/components/settings/SettingsPerformancePanel.vue';
 import SettingsPrivacyPanel from '@app/components/settings/SettingsPrivacyPanel.vue';
 import SettingsSavePanel from '@app/components/settings/SettingsSavePanel.vue';
@@ -495,6 +507,15 @@ const matches = computed(() => {
             t('settings.optimizePdfOnSaveAsDescription'),
             t('settings.suppressUnencryptedSaveNotice'),
             t('settings.suppressUnencryptedSaveNoticeDescription'),
+        ),
+        penTablet: includes(
+            t('settings.penTablet'),
+            t('annotations.penTabletMode'),
+            t('annotations.penTabletModeDescription'),
+            t('settings.penPressure'),
+            t('settings.penPressureOff'),
+            t('settings.penPressureNormal'),
+            t('settings.penPressureStrong'),
         ),
         performance: includes(
             t('settings.performance'),

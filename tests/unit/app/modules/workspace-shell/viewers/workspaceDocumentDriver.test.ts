@@ -327,6 +327,8 @@ describe('WorkspaceDocumentDriver', () => {
             annotationSettings: ref(null),
             annotationTool: ref('none'),
             authorName: ref(''),
+            penTabletMode: ref(false),
+            penPressure: ref('normal' as const),
             continuousScroll: ref(true),
             currentResultNavigationId: ref(0),
             currentSearchMatch: ref(null),

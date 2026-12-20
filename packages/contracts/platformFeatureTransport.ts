@@ -179,6 +179,8 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         onMenuNavigateBack: { event: 'menu:navigateBack' },
         onMenuNavigateForward: { event: 'menu:navigateForward' },
         onMenuToggleAssistant: { event: 'menu:toggleAssistant' },
+        onMenuToggleMaximizePane: { event: 'menu:toggleMaximizePane' },
+        onMenuTogglePenTabletMode: { event: 'menu:togglePenTabletMode' },
         onMenuFind: { event: 'menu:find' },
         onMenuUndo: { event: 'menu:undo' },
         onMenuRedo: { event: 'menu:redo' },

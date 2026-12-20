@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import EditorPanesGrid from '@app/modules/workspace-shell/components/EditorPanesGrid.vue';
 import { requirePaneId, type IEditorLayoutSplitNode } from '@contracts/editorPanes';
@@ -27,8 +27,8 @@ it.each([
             render: () =>
                 h(EditorPanesGrid, {
                     node,
-                    zenMode: false,
-                    zenActivePaneId: null,
+                    soloMode: false,
+                    soloPaneId: null,
                     onUpdateSplitRatio: (_id: string, ratio: number) => ratios.push(ratio),
                 }),
         });
@@ -63,3 +63,39 @@ it.each([
         expect(ratios[0]).toBeCloseTo(0.6);
     },
 );
+
+it('shows only the solo pane, without a sash, and lays every pane out again after', async () => {
+    const node: IEditorLayoutSplitNode = {
+        type: 'split',
+        id: 'split',
+        orientation: 'horizontal',
+        ratio: 0.5,
+        first: { type: 'leaf', paneId: requirePaneId('one') },
+        second: { type: 'leaf', paneId: requirePaneId('two') },
+    };
+    const solo = ref<string | null>('two');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const app = createApp({
+        render: () =>
+            h(EditorPanesGrid, {
+                node,
+                soloMode: solo.value !== null,
+                soloPaneId: solo.value,
+            }),
+    });
+    app.mount(host);
+    onTestFinished(() => {
+        app.unmount();
+        host.remove();
+    });
+    const slots = () => [...host.querySelectorAll<HTMLElement>('[data-editor-pane-slot]')].map((slot) => slot.dataset.editorPaneSlot);
+
+    expect(slots()).toEqual(['two']);
+    expect(host.querySelector('[role="separator"]')).toBeNull();
+
+    solo.value = null;
+    await nextTick();
+    expect(slots()).toEqual(['one', 'two']);
+    expect(host.querySelector('[role="separator"]')).not.toBeNull();
+});

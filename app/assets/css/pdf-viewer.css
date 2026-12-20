@@ -477,6 +477,28 @@
     pointer-events: none;
 }
 
+/* Pen tablet mode: the ring under a hovering pen shows the stroke the pen
+   lays down, or the eraser's reach. */
+.pdfViewer .pdf-annotation-editor-pen-cursor {
+    position: absolute;
+    box-sizing: border-box;
+    width: var(--pen-cursor-size);
+    height: var(--pen-cursor-size);
+    border: 1px solid var(--pen-cursor-color);
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--app-surface-overlay);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
+.pdfViewer .pdf-annotation-editor-pen-cursor.is-eraser {
+    border: 1px dashed var(--app-text-muted);
+}
+
+.pdfViewer .pdf-annotation-editor-shape.is-erasing {
+    opacity: 0.25;
+}
+
 .pdfViewer .pdf-annotation-editor-text-box.is-selected {
     outline-color: var(--app-toolbar-focus-ring);
 }

@@ -9,7 +9,7 @@ import type {
     TAnnotationSettingChange,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type { IZoomStateAccess, TPdfViewRotation, TPdfViewMode } from '@contracts/shared';
+import type { IZoomStateAccess, TPenPressureResponse, TPdfViewRotation, TPdfViewMode } from '@contracts/shared';
 import type { IPdfPageMatches, IPdfSearchMatch, TPdfSource } from '@app/types/pdfUi';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
@@ -42,6 +42,9 @@ export interface IPdfViewerProps {
     originalPath?: string | null | undefined;
     documentRevisionToken?: TDocumentRevisionToken | null | undefined;
     authorName?: string | null | undefined;
+    /** Pen tablet mode: the pen uses the active tool and the mouse selects. */
+    penTabletMode?: boolean | undefined;
+    penPressure?: TPenPressureResponse | undefined;
 }
 
 export interface IPdfViewerEmit {

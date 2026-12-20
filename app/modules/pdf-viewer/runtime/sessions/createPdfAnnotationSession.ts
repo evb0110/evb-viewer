@@ -1,3 +1,4 @@
+import type { TPenPressureResponse } from '@contracts/shared';
 import { isAbortError } from '@contracts/isAbortError';
 import type { ComputedRef, Ref } from 'vue';
 import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
@@ -105,6 +106,8 @@ export interface ICreatePdfAnnotationSessionOptions {
     annotationKeepActive: ComputedRef<boolean>;
     annotationSettings: ComputedRef<IAnnotationSettings | null>;
     authorName: ComputedRef<string | null | undefined>;
+    penTabletMode?: ComputedRef<boolean>;
+    penPressure?: ComputedRef<TPenPressureResponse>;
     clearPendingImagePlacement: () => void;
     emitAnnotationModified: (payload?: IAnnotationModifiedPayload) => void;
     emitAnnotationState: Parameters<typeof usePdfAppAnnotationHistory>[0]['emitAnnotationState'];
@@ -248,6 +251,8 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         isActive: options.isActive,
         activeTool: options.annotationTool,
         authorName: options.authorName,
+        ...(options.penTabletMode ? { penTabletMode: options.penTabletMode } : {}),
+        ...(options.penPressure ? { penPressure: options.penPressure } : {}),
         onCreationCompleted: options.emitAnnotationToolAutoReset,
         onTextBoxDraftChanged: documentAnnotations.setTextBoxDraft,
         getTextBoxDraftText: (annotationId) => textBoxDrafts.get(annotationId) ?? null,

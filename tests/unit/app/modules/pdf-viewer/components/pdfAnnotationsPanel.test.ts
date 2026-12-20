@@ -17,6 +17,11 @@ import AppSlider from '@app/components/AppSlider.vue';
 import PdfAnnotationsPanel from '@app/modules/pdf-viewer/components/PdfAnnotationsPanel.vue';
 
 vi.mock('@app/composables/useSettings', () => ({ useSettings: () => ({ settings: { authorName: null } }) }));
+const penTabletMode = vi.hoisted(() => ({
+    enabled: { value: false },
+    setEnabled: vi.fn(),
+}));
+vi.mock('@app/composables/usePenTabletMode', () => ({ usePenTabletMode: () => penTabletMode }));
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
@@ -138,6 +143,8 @@ function inspector(host: HTMLElement) {
 }
 
 afterEach(() => {
+    penTabletMode.enabled.value = false;
+    penTabletMode.setEnabled.mockClear();
     for (const unmount of [...activeUnmounts]) {
         unmount();
     }
@@ -182,6 +189,15 @@ describe('PdfAnnotationsPanel inline inspector', () => {
         state.tool = 'draw';
         await nextTick();
         expect(host.querySelector<HTMLInputElement>('.annotation-tool-options input')?.disabled).toBe(false);
+    });
+    it('shows the repeat control on and locked in pen tablet mode, which the next control turns off', async () => {
+        penTabletMode.enabled.value = true;
+        const { host } = mountPanel();
+        const [keepActive, penMode] = host.querySelectorAll<HTMLInputElement>('.annotation-tool-options input');
+        expect(keepActive?.getAttribute('model-value')).toBe('true');
+        expect(keepActive?.disabled).toBe(true);
+        expect(penMode?.dataset.testid).toBe('annotation-pen-tablet-mode');
+        expect(penMode?.getAttribute('model-value')).toBe('true');
     });
     it('edits defaults while a creation tool is armed even with an existing selection', async () => {
         const { host, state, settingUpdates, propertyUpdates } = mountPanel();

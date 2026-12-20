@@ -19,6 +19,7 @@ const DEFAULT_ZOOM_PRESETS = [
 const DEFAULT_VIEW_MODES = ['single', 'facing', 'facing-first-single'] as const satisfies readonly ISettingsData['defaultViewMode'][];
 const UI_SCALE_PREFERENCES = ['auto', 'compact', 'default', 'comfortable', 'large'] as const satisfies readonly ISettingsData['uiScale'][];
 const TAB_MEMORY_POLICIES = ['conservative', 'aggressive'] as const satisfies readonly ISettingsData['tabMemoryPolicy'][];
+export const PEN_PRESSURE_RESPONSES = ['off', 'normal', 'strong'] as const satisfies readonly NonNullable<ISettingsData['penPressure']>[];
 const PERFORMANCE_MODES = ['auto', 'low', 'medium', 'high'] as const satisfies readonly TPerformanceMode[];
 const MAX_AUTHOR_NAME_LENGTH = 256;
 const MAX_SKIPPED_UPDATE_VERSION_LENGTH = 128;
@@ -64,6 +65,8 @@ export const SETTINGS_SAVE_KEYS = [
     'usageCountEnabled',
     'suppressDefaultViewerPrompt',
     'suppressUnencryptedSaveNotice',
+    'penTabletMode',
+    'penPressure',
 ] as const satisfies readonly TSettingsSaveKey[];
 
 const SETTINGS_SAVE_KEY_SET: ReadonlySet<string> = new Set(SETTINGS_SAVE_KEYS);
@@ -227,6 +230,12 @@ export function sanitizeSettings(raw: unknown): ISettingsData {
     }
     if (isBoolean(value?.suppressUnencryptedSaveNotice)) {
         settings.suppressUnencryptedSaveNotice = value.suppressUnencryptedSaveNotice;
+    }
+    if (isBoolean(value?.penTabletMode)) {
+        settings.penTabletMode = value.penTabletMode;
+    }
+    if (isOneOf(PEN_PRESSURE_RESPONSES, value?.penPressure)) {
+        settings.penPressure = value.penPressure;
     }
     if (isOneOf(RELEASE_CHANNELS, value?.updateChannel)) {
         settings.updateChannel = value.updateChannel;

@@ -47,7 +47,8 @@ import { hasCommandShortcutModifiers, readShortcutKey } from '@app/utils/shortcu
 
 const STARTUP_OPEN_CLAIMED_EVENT_NAME = 'evb:startup-open-claimed';
 const STARTUP_FAILED_EVENT_NAME = 'evb:startup-failed';
-type TTabKeyboardShortcutAction = 'new-tab' | 'close-tab' | 'next-tab' | 'previous-tab' | 'new-pane-right';
+type TTabKeyboardShortcutAction =
+    'new-tab' | 'close-tab' | 'next-tab' | 'previous-tab' | 'new-pane-right' | 'toggle-maximize-pane' | 'toggle-pen-tablet-mode';
 type TRendererDocumentShortcutAction = 'open-file' | 'save-as' | 'export-docx' | 'undo' | 'redo';
 type TRendererDocumentCommandShortcutAction = Exclude<TRendererDocumentShortcutAction, 'open-file'>;
 const RENDERER_MENU_SHORTCUT_ACTIONS: Partial<Record<string, TTabKeyboardShortcutAction>> = {
@@ -55,6 +56,11 @@ const RENDERER_MENU_SHORTCUT_ACTIONS: Partial<Record<string, TTabKeyboardShortcu
     w: 'close-tab',
     // Desktop's Window menu binds CmdOrCtrl+\ to a new pane on the right.
     '\\': 'new-pane-right',
+};
+// Desktop's View menu binds these with Shift held.
+const RENDERER_SHIFTED_MENU_SHORTCUT_ACTIONS: Partial<Record<string, TTabKeyboardShortcutAction>> = {
+    enter: 'toggle-maximize-pane',
+    d: 'toggle-pen-tablet-mode',
 };
 const RENDERER_DOCUMENT_SHORTCUT_COMMANDS: Record<TRendererDocumentCommandShortcutAction, keyof IWorkspaceExpose> = {
     'save-as': 'handleSaveAs',
@@ -104,6 +110,8 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         openNewPane,
         handleWindowTabsAction,
         toggleAssistant,
+        toggleMaximizedPane,
+        togglePenTabletMode,
     } = options;
 
     const menuCleanups: Array<() => void> = [];
@@ -287,6 +295,9 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     function resolveRendererMenuShortcutAction(event: KeyboardEvent) {
         // Alt-modified keys type characters (AltGr is Ctrl+Alt on Windows), as
         // desktop's accelerators do not match them either.
+        if (hasCommandShortcutModifiers(event, { shift: true })) {
+            return RENDERER_SHIFTED_MENU_SHORTCUT_ACTIONS[readShortcutKey(event)] ?? null;
+        }
         const action = hasCommandShortcutModifiers(event) ? (RENDERER_MENU_SHORTCUT_ACTIONS[readShortcutKey(event)] ?? null) : null;
         if (action !== 'new-pane-right') {
             return action;
@@ -359,6 +370,10 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             if (activeTabId.value) {
                 void handleCloseTab(activeTabId.value);
             }
+        } else if (action === 'toggle-maximize-pane') {
+            toggleMaximizedPane();
+        } else if (action === 'toggle-pen-tablet-mode') {
+            togglePenTabletMode();
         } else if (action === 'new-pane-right') {
             guardAsync(Promise.resolve(openNewPane('right')), {
                 category: 'user-visible-operation',
@@ -607,6 +622,8 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     openNewPane,
                     handleWindowTabsAction,
                     toggleAssistant,
+                    toggleMaximizedPane,
+                    togglePenTabletMode,
                 },
                 checkpointRestore.completion,
             );
