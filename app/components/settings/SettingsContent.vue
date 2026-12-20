@@ -73,6 +73,8 @@
                 :settings="settings"
                 :locale-items="localeItems"
                 :selected-flag-icon="selectedFlagIcon"
+                :show-title-bar-setting="isDesktopRuntime"
+                @update:system-title-bar="updateSettingSafely('systemTitleBar', $event)"
                 :show-windows-scale-help="isDesktopRuntime && hostSnapshot.platform === 'win32'"
                 @update:author-name="updateSettingSafely('authorName', $event)"
                 @update:theme="applyTheme"
@@ -466,6 +468,7 @@ const matches = computed(() => {
             t('settings.themeLight'),
             t('settings.themeDark'),
             t('settings.language'),
+            ...(isDesktopRuntime.value ? [t('settings.systemTitleBar')] : []),
             t('settings.uiScale'),
             t('settings.uiScaleAuto'),
             t('settings.uiScaleCompact'),

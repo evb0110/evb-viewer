@@ -2128,6 +2128,7 @@ export default {
         themeLight: 'Light',
         themeDark: 'Dark',
         language: 'Language',
+        systemTitleBar: 'Use the system title bar for new windows',
         uiScale: 'Interface Size',
         uiScaleDescription: 'Auto adjusts on Windows displays scaled above 100%. Pick a preset to override.',
         uiScaleAuto: 'Auto',

@@ -724,6 +724,10 @@ html.dark .tab-bar {
     box-shadow: inset 0 0 0 2px var(--app-text);
 }
 
+.tab.is-active:only-child {
+    max-width: var(--app-single-tab-width, var(--app-content-width-xs));
+}
+
 .tab.is-active {
     max-width: var(--app-content-width-xs);
     font-weight: var(--app-font-weight-medium);

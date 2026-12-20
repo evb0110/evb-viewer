@@ -2167,6 +2167,7 @@ export default {
         themeLight: 'Hell',
         themeDark: 'Dunkel',
         language: 'Sprache',
+        systemTitleBar: 'Systemtitelleiste für neue Fenster verwenden',
         uiScale: 'Oberflächengröße',
         uiScaleDescription:
             'Auto passt sich auf Windows-Displays mit Skalierung über 100 % an. Wählen Sie eine Voreinstellung zum Überschreiben.',

@@ -169,6 +169,12 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
             result: hostEnvironmentSchema,
             main: 'snapshotHostEnvironmentForWindow',
         }),
+        showApplicationMenu: defineForwardedPlatformMethod({
+            name: 'showApplicationMenu',
+            args: noArgs,
+            result: v.boolean(),
+            main: 'showApplicationMenuForWindow',
+        }),
         getZenModeState: defineForwardedPlatformMethod({
             name: 'getZenModeState',
             args: noArgs,

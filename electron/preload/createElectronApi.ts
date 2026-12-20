@@ -83,6 +83,7 @@ export { decodeSystemMemoryInfo };
 
 interface ICreateElectronApiOptions {
     appVersion?: string | null;
+    integratedTitleBar?: boolean;
     diagnosticsPolicy?: IPreloadDiagnosticsApi['startupPolicy'];
     hostEnvironment?: IHostEnvironmentSnapshot | null;
     resourceProfile?: IHostResourceProfileSnapshot | null;
@@ -504,6 +505,7 @@ export function createElectronApi(
 
         diagnostics: { startupPolicy: options.diagnosticsPolicy ?? Object.freeze({ mode: 'unknown' }) },
         startupAppVersion: options.appVersion ?? null,
+        integratedTitleBar: options.integratedTitleBar ?? false,
         startupHostEnvironment: options.hostEnvironment ?? null,
         startupUiScalePreference: options.uiScalePreference ?? null,
 
