@@ -2117,3 +2117,64 @@ fn simd_sparse_block_scatter_matches_full_zigzag() {
         );
     }
 }
+
+/// Exhaustively verify the fused `s == 1` SIMD column pass (`col_pass_s1_neon` /
+/// `col_pass_s1_avx2`) against the scalar reference across every boundary height,
+/// strip widths, non-trivial strides, and extreme `i16` wraparound values.
+#[test]
+fn col_pass_s1_fused_simd_matches_scalar_reference() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_i16 = |extreme: bool| -> i16 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        if extreme && (seed & 7) == 0 {
+            if (seed & 8) == 0 { i16::MAX } else { i16::MIN }
+        } else {
+            (seed >> 48) as i16
+        }
+    };
+
+    for &height in &[1usize, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17, 25] {
+        for &width in &[1usize, 7, 8, 9, 16, 17, 511, 512, 513, 520] {
+            let stride = width + 5;
+            let len = height * stride;
+            let mut input = vec![0i16; len];
+            for r in 0..height {
+                for c in 0..width {
+                    input[r * stride + c] = next_i16(height <= 12 && width <= 17);
+                }
+            }
+
+            let mut expected = input.clone();
+            wavelet::col_pass_wide(&mut expected, width, height, stride, 1, 0, false);
+
+            let mut got = input.clone();
+            wavelet::col_pass_wide(&mut got, width, height, stride, 1, 0, true);
+            assert_eq!(
+                got, expected,
+                "col_pass_wide(s=1, use_simd=true) mismatch for {width}x{height}"
+            );
+
+            let mut expected_s2 = input.clone();
+            wavelet::col_pass_wide(&mut expected_s2, width, height, stride, 2, 1, false);
+            let mut got_s2 = input.clone();
+            wavelet::col_pass_wide(&mut got_s2, width, height, stride, 2, 1, true);
+            assert_eq!(
+                got_s2, expected_s2,
+                "col_pass_wide(s=2, use_simd=true) mismatch for {width}x{height}"
+            );
+
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            if std::is_x86_feature_detected!("avx2") {
+                let mut got_avx2 = input;
+                #[allow(unsafe_code)]
+                unsafe {
+                    wavelet::col_pass_s1_avx2(&mut got_avx2, width, height, stride);
+                }
+                assert_eq!(
+                    got_avx2, expected,
+                    "col_pass_s1_avx2 mismatch for {width}x{height}"
+                );
+            }
+        }
+    }
+}

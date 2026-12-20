@@ -32,7 +32,9 @@ pub(crate) fn encode_num(zp: &mut ZpEncoder, ctx: &mut NumContext, low: i32, hig
             } else {
                 ctx.get_left(node)
             };
-            zp.encode_bit(&mut ctx.nodes[node].ctx, bit);
+            let mut state = (ctx.nodes[node].ctx & 0xff) as u8;
+            zp.encode_bit(&mut state, bit);
+            ctx.nodes[node].ctx = crate::pack_ctx_state(state);
             node = child;
             bit
         } else {

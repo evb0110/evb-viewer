@@ -1948,6 +1948,931 @@ fn add_wide(a: i32x8, b: i32x8) -> i32x8 {
     a + b
 }
 
+/// Horizontal column strip width for the fused `s == 1` SIMD column passes
+/// (512 `i16` = 1 KiB per row; 10 active rows across lifting + prediction stay
+/// within 10 KiB in L1d).
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", feature = "std")))]
+const COL_S1_STRIP: usize = 512;
+
+/// Scalar column-pass tail for stride `s` covering remainder active columns
+/// `col_start..num_cols`.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", feature = "std")))]
+fn col_pass_s_scalar_cols(
+    data: &mut [i16],
+    col_start: usize,
+    num_cols: usize,
+    kmax: usize,
+    row_step: usize,
+    s: usize,
+) {
+    let border = kmax.saturating_sub(3);
+
+    // Lifting (even logical rows)
+    for ci in col_start..num_cols {
+        let col = ci * s;
+        let mut p3 = 0i32;
+        let mut p1 = 0i32;
+        let mut n1 = if kmax >= 1 {
+            data[row_step + col] as i32
+        } else {
+            0
+        };
+        let mut k = 0usize;
+        if kmax >= 3 {
+            let main_end = kmax - 3;
+            while k <= main_end {
+                let k_off = k * row_step + col;
+                let n3 = data[(k + 3) * row_step + col] as i32;
+                let a = p1 + n1;
+                data[k_off] = (data[k_off] as i32 - (((a << 3) + a - (p3 + n3) + 16) >> 5)) as i16;
+                p3 = p1;
+                p1 = n1;
+                n1 = n3;
+                k += 2;
+            }
+        }
+        while k <= kmax {
+            let k_off = k * row_step + col;
+            let a = p1 + n1;
+            data[k_off] = (data[k_off] as i32 - (((a << 3) + a - p3 + 16) >> 5)) as i16;
+            p3 = p1;
+            p1 = n1;
+            n1 = 0;
+            k += 2;
+        }
+    }
+
+    // Prediction (odd logical rows)
+    if kmax < 1 {
+        return;
+    }
+    for ci in col_start..num_cols {
+        let col = ci * s;
+        let p0 = data[col] as i32;
+        if 2 <= kmax {
+            let n2 = data[2 * row_step + col] as i32;
+            let idx = row_step + col;
+            data[idx] = (data[idx] as i32 + ((p0 + n2 + 1) >> 1)) as i16;
+        } else {
+            let idx = row_step + col;
+            data[idx] = (data[idx] as i32 + p0) as i16;
+        }
+        if kmax >= 6 {
+            let mut p3 = data[col] as i32;
+            let mut p1 = data[2 * row_step + col] as i32;
+            let mut n1 = data[4 * row_step + col] as i32;
+            let mut k = 3usize;
+            while k <= border {
+                let k_off = k * row_step + col;
+                let n3 = data[(k + 3) * row_step + col] as i32;
+                let a = p1 + n1;
+                data[k_off] = (data[k_off] as i32 + (((a << 3) + a - (p3 + n3) + 8) >> 4)) as i16;
+                p3 = p1;
+                p1 = n1;
+                n1 = n3;
+                k += 2;
+            }
+        }
+        let mut k = ((border + 1) | 1).max(3);
+        while k <= kmax {
+            let k_off = k * row_step + col;
+            let p = data[(k - 1) * row_step + col] as i32;
+            if k < kmax {
+                let n = data[(k + 1) * row_step + col] as i32;
+                data[k_off] = (data[k_off] as i32 + ((p + n + 1) >> 1)) as i16;
+            } else {
+                data[k_off] = (data[k_off] as i32 + p) as i16;
+            }
+            k += 2;
+        }
+    }
+}
+
+/// AArch64 NEON fused wavefront column pass for `s == 1`.
+///
+/// Tiles columns in L1-resident horizontal strips (`COL_S1_STRIP` = 512 `i16` =
+/// 1 KiB per row) and fuses Lifting of even row `k` with Prediction of odd row
+/// `k - 3` in the steady state (`6 <= k <= kmax - 3`). Every interior row is
+/// streamed sequentially in 16-byte NEON chunks and read/written from RAM/L2
+/// once for the entire column pass instead of twice with 20+ KiB vertical strides.
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn col_pass_s1_neon(
+    data: &mut [i16],
+    width: usize,
+    height: usize,
+    stride: usize,
+) {
+    use core::arch::aarch64::*;
+
+    if width == 0 || height == 0 {
+        return;
+    }
+    assert!(stride >= width);
+    assert!(data.len() >= (height - 1) * stride + width);
+
+    let kmax = height - 1;
+    let border = kmax.saturating_sub(3);
+    let simd_cols = width & !7;
+    let ptr = data.as_mut_ptr();
+
+    let c16 = vdupq_n_s32(16);
+    let c8 = vdupq_n_s32(8);
+    let c1 = vdupq_n_s32(1);
+
+    macro_rules! lift4 {
+        ($cur:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+            let a = vaddq_s32($p1, $n1);
+            let c = vaddq_s32($p3, $n3);
+            let nine_a = vaddq_s32(vshlq_n_s32::<3>(a), a);
+            let delta = vshrq_n_s32::<5>(vsubq_s32(vaddq_s32(nine_a, c16), c));
+            vsubq_s32($cur, delta)
+        }};
+    }
+
+    macro_rules! predict4 {
+        ($cur:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+            let a = vaddq_s32($p1, $n1);
+            let c = vaddq_s32($p3, $n3);
+            let nine_a = vaddq_s32(vshlq_n_s32::<3>(a), a);
+            let delta = vshrq_n_s32::<4>(vsubq_s32(vaddq_s32(nine_a, c8), c));
+            vaddq_s32($cur, delta)
+        }};
+    }
+
+    #[inline(always)]
+    unsafe fn load_opt(
+        ptr: *const i16,
+        stride: usize,
+        row: Option<usize>,
+        c: usize,
+    ) -> core::arch::aarch64::int16x8_t {
+        use core::arch::aarch64::*;
+        match row {
+            Some(r) => vld1q_s16(ptr.add(r * stride + c)),
+            None => vdupq_n_s16(0),
+        }
+    }
+
+    let lift_boundary = |col_start: usize, col_end: usize, k: usize| {
+        let r_p3 = (k >= 3).then(|| k - 3);
+        let r_p1 = (k >= 1).then(|| k - 1);
+        let r_n1 = (k + 1 <= kmax).then_some(k + 1);
+        let r_n3 = (k + 3 <= kmax).then_some(k + 3);
+        let row_k = ptr.add(k * stride);
+        let mut c = col_start;
+        while c < col_end {
+            let cur = vld1q_s16(row_k.add(c));
+            let p3 = load_opt(ptr, stride, r_p3, c);
+            let p1 = load_opt(ptr, stride, r_p1, c);
+            let n1 = load_opt(ptr, stride, r_n1, c);
+            let n3 = load_opt(ptr, stride, r_n3, c);
+            let lo = lift4!(
+                vmovl_s16(vget_low_s16(cur)),
+                vmovl_s16(vget_low_s16(p1)),
+                vmovl_s16(vget_low_s16(n1)),
+                vmovl_s16(vget_low_s16(p3)),
+                vmovl_s16(vget_low_s16(n3))
+            );
+            let hi = lift4!(
+                vmovl_high_s16(cur),
+                vmovl_high_s16(p1),
+                vmovl_high_s16(n1),
+                vmovl_high_s16(p3),
+                vmovl_high_s16(n3)
+            );
+            vst1q_s16(row_k.add(c), vcombine_s16(vmovn_s32(lo), vmovn_s32(hi)));
+            c += 8;
+        }
+    };
+
+    let predict_inner_row = |col_start: usize, col_end: usize, ko: usize| {
+        let r_m3 = ptr.add((ko - 3) * stride) as *const i16;
+        let r_m1 = ptr.add((ko - 1) * stride) as *const i16;
+        let r_0 = ptr.add(ko * stride);
+        let r_p1 = ptr.add((ko + 1) * stride) as *const i16;
+        let r_p3 = ptr.add((ko + 3) * stride) as *const i16;
+        let mut c = col_start;
+        while c < col_end {
+            let cur = vld1q_s16(r_0.add(c));
+            let p3 = vld1q_s16(r_m3.add(c));
+            let p1 = vld1q_s16(r_m1.add(c));
+            let n1 = vld1q_s16(r_p1.add(c));
+            let n3 = vld1q_s16(r_p3.add(c));
+            let lo = predict4!(
+                vmovl_s16(vget_low_s16(cur)),
+                vmovl_s16(vget_low_s16(p1)),
+                vmovl_s16(vget_low_s16(n1)),
+                vmovl_s16(vget_low_s16(p3)),
+                vmovl_s16(vget_low_s16(n3))
+            );
+            let hi = predict4!(
+                vmovl_high_s16(cur),
+                vmovl_high_s16(p1),
+                vmovl_high_s16(n1),
+                vmovl_high_s16(p3),
+                vmovl_high_s16(n3)
+            );
+            vst1q_s16(r_0.add(c), vcombine_s16(vmovn_s32(lo), vmovn_s32(hi)));
+            c += 8;
+        }
+    };
+
+    let predict_avg_row = |col_start: usize, col_end: usize, ko: usize, rp: usize, rn: usize| {
+        let r_p = ptr.add(rp * stride) as *const i16;
+        let r_0 = ptr.add(ko * stride);
+        let r_n = ptr.add(rn * stride) as *const i16;
+        let mut c = col_start;
+        while c < col_end {
+            let cur = vld1q_s16(r_0.add(c));
+            let p = vld1q_s16(r_p.add(c));
+            let n = vld1q_s16(r_n.add(c));
+            let lo = vaddq_s32(
+                vmovl_s16(vget_low_s16(cur)),
+                vshrq_n_s32::<1>(vaddq_s32(
+                    vaddq_s32(vmovl_s16(vget_low_s16(p)), vmovl_s16(vget_low_s16(n))),
+                    c1,
+                )),
+            );
+            let hi = vaddq_s32(
+                vmovl_high_s16(cur),
+                vshrq_n_s32::<1>(vaddq_s32(
+                    vaddq_s32(vmovl_high_s16(p), vmovl_high_s16(n)),
+                    c1,
+                )),
+            );
+            vst1q_s16(r_0.add(c), vcombine_s16(vmovn_s32(lo), vmovn_s32(hi)));
+            c += 8;
+        }
+    };
+
+    let predict_copy_row = |col_start: usize, col_end: usize, ko: usize, rp: usize| {
+        let r_p = ptr.add(rp * stride) as *const i16;
+        let r_0 = ptr.add(ko * stride);
+        let mut c = col_start;
+        while c < col_end {
+            let cur = vld1q_s16(r_0.add(c));
+            let p = vld1q_s16(r_p.add(c));
+            // Wrapping 16-bit addition matches `(cur as i32 + p as i32) as i16`.
+            vst1q_s16(r_0.add(c), vaddq_s16(cur, p));
+            c += 8;
+        }
+    };
+
+    let mut col_start = 0usize;
+    while col_start < simd_cols {
+        let col_end = (col_start + COL_S1_STRIP).min(simd_cols);
+        let mut next_odd = 1usize;
+
+        for k in [0usize, 2, 4] {
+            if k > kmax {
+                break;
+            }
+            lift_boundary(col_start, col_end, k);
+            if k == 4 {
+                predict_avg_row(col_start, col_end, 1, 0, 2);
+                next_odd = 3;
+            }
+        }
+
+        // Steady state: fuse lifting of even row `k` with prediction of odd row
+        // `k - 3`, keeping `row[k - 3]` and narrowed `row[k]` live in registers.
+        let mut k = 6usize;
+        while k + 3 <= kmax {
+            let e_m6 = ptr.add((k - 6) * stride) as *const i16;
+            let e_m4 = ptr.add((k - 4) * stride) as *const i16;
+            let o_m3 = ptr.add((k - 3) * stride);
+            let e_m2 = ptr.add((k - 2) * stride) as *const i16;
+            let o_m1 = ptr.add((k - 1) * stride) as *const i16;
+            let e_0 = ptr.add(k * stride);
+            let o_p1 = ptr.add((k + 1) * stride) as *const i16;
+            let o_p3 = ptr.add((k + 3) * stride) as *const i16;
+
+            let mut c = col_start;
+            while c < col_end {
+                let cur_e = vld1q_s16(e_0.add(c));
+                let vp3 = vld1q_s16(o_m3.add(c));
+                let vp1 = vld1q_s16(o_m1.add(c));
+                let vn1 = vld1q_s16(o_p1.add(c));
+                let vn3 = vld1q_s16(o_p3.add(c));
+
+                let vp3_lo = vmovl_s16(vget_low_s16(vp3));
+                let vp3_hi = vmovl_high_s16(vp3);
+
+                let new_e_lo = lift4!(
+                    vmovl_s16(vget_low_s16(cur_e)),
+                    vmovl_s16(vget_low_s16(vp1)),
+                    vmovl_s16(vget_low_s16(vn1)),
+                    vp3_lo,
+                    vmovl_s16(vget_low_s16(vn3))
+                );
+                let new_e_hi = lift4!(
+                    vmovl_high_s16(cur_e),
+                    vmovl_high_s16(vp1),
+                    vmovl_high_s16(vn1),
+                    vp3_hi,
+                    vmovl_high_s16(vn3)
+                );
+                let new_e_16 = vcombine_s16(vmovn_s32(new_e_lo), vmovn_s32(new_e_hi));
+                vst1q_s16(e_0.add(c), new_e_16);
+
+                let ep3 = vld1q_s16(e_m6.add(c));
+                let ep1 = vld1q_s16(e_m4.add(c));
+                let en1 = vld1q_s16(e_m2.add(c));
+                // Widen the narrowed i16 so extreme wraparound matches reloading e_0.
+                let new_o_lo = predict4!(
+                    vp3_lo,
+                    vmovl_s16(vget_low_s16(ep1)),
+                    vmovl_s16(vget_low_s16(en1)),
+                    vmovl_s16(vget_low_s16(ep3)),
+                    vmovl_s16(vget_low_s16(new_e_16))
+                );
+                let new_o_hi = predict4!(
+                    vp3_hi,
+                    vmovl_high_s16(ep1),
+                    vmovl_high_s16(en1),
+                    vmovl_high_s16(ep3),
+                    vmovl_high_s16(new_e_16)
+                );
+                vst1q_s16(
+                    o_m3.add(c),
+                    vcombine_s16(vmovn_s32(new_o_lo), vmovn_s32(new_o_hi)),
+                );
+                c += 8;
+            }
+            next_odd = k - 1;
+            k += 2;
+        }
+
+        // Remaining boundary even rows (at most 2).
+        while k <= kmax {
+            lift_boundary(col_start, col_end, k);
+            k += 2;
+        }
+
+        // Remaining odd rows (all even rows are now lifted).
+        while next_odd <= kmax {
+            let ko = next_odd;
+            if ko == 1 {
+                if 2 <= kmax {
+                    predict_avg_row(col_start, col_end, 1, 0, 2);
+                } else {
+                    predict_copy_row(col_start, col_end, 1, 0);
+                }
+            } else if ko <= border {
+                predict_inner_row(col_start, col_end, ko);
+            } else if ko < kmax {
+                predict_avg_row(col_start, col_end, ko, ko - 1, ko + 1);
+            } else {
+                predict_copy_row(col_start, col_end, ko, ko - 1);
+            }
+            next_odd += 2;
+        }
+
+        col_start = col_end;
+    }
+
+    if simd_cols < width {
+        col_pass_s_scalar_cols(data, simd_cols, width, kmax, stride, 1);
+    }
+}
+
+/// AArch64 NEON fused wavefront column pass for `s == 2`.
+///
+/// Uses `vld2q_s16` / `vst2q_s16` to load and store 8 active even columns
+/// together with their unchanged odd neighbors in a single vector store,
+/// eliminating both the 8 scalar `str h` stores and the multi-MB vertical cache
+/// strides of the generic `col_pass_body!`.
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn col_pass_s2_neon(
+    data: &mut [i16],
+    width: usize,
+    height: usize,
+    stride: usize,
+) {
+    use core::arch::aarch64::*;
+
+    if width == 0 || height == 0 {
+        return;
+    }
+    assert!(stride >= width);
+    assert!(data.len() >= (height - 1) * stride + width);
+
+    let kmax = (height - 1) >> 1;
+    let border = kmax.saturating_sub(3);
+    let num_cols = width.div_ceil(2);
+    // Each `vld2q_s16` / `vst2q_s16` spans 16 physical `i16`s (`[2*c .. 2*c+16)`),
+    // so require `2 * simd_cols <= width` to stay strictly within `0..width`.
+    let simd_cols = (width / 16) * 8;
+    let row_step = stride << 1;
+    let ptr = data.as_mut_ptr();
+    const COL_S2_STRIP: usize = 256;
+
+    let c16 = vdupq_n_s32(16);
+    let c8 = vdupq_n_s32(8);
+    let c1 = vdupq_n_s32(1);
+
+    macro_rules! lift4 {
+        ($cur:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+            let a = vaddq_s32($p1, $n1);
+            let c = vaddq_s32($p3, $n3);
+            let nine_a = vaddq_s32(vshlq_n_s32::<3>(a), a);
+            let delta = vshrq_n_s32::<5>(vsubq_s32(vaddq_s32(nine_a, c16), c));
+            vsubq_s32($cur, delta)
+        }};
+    }
+
+    macro_rules! predict4 {
+        ($cur:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+            let a = vaddq_s32($p1, $n1);
+            let c = vaddq_s32($p3, $n3);
+            let nine_a = vaddq_s32(vshlq_n_s32::<3>(a), a);
+            let delta = vshrq_n_s32::<4>(vsubq_s32(vaddq_s32(nine_a, c8), c));
+            vaddq_s32($cur, delta)
+        }};
+    }
+
+    #[inline(always)]
+    unsafe fn load_opt_s2(
+        ptr: *const i16,
+        row_step: usize,
+        row: Option<usize>,
+        phys_c: usize,
+    ) -> core::arch::aarch64::int16x8_t {
+        use core::arch::aarch64::*;
+        match row {
+            Some(r) => vld2q_s16(ptr.add(r * row_step + phys_c)).0,
+            None => vdupq_n_s16(0),
+        }
+    }
+
+    let lift_boundary = |col_start: usize, col_end: usize, k: usize| {
+        let r_p3 = (k >= 3).then(|| k - 3);
+        let r_p1 = (k >= 1).then(|| k - 1);
+        let r_n1 = (k + 1 <= kmax).then_some(k + 1);
+        let r_n3 = (k + 3 <= kmax).then_some(k + 3);
+        let row_k = ptr.add(k * row_step);
+        let mut c = col_start;
+        while c < col_end {
+            let pc = c << 1;
+            let cur_pair = vld2q_s16(row_k.add(pc));
+            let cur = cur_pair.0;
+            let p3 = load_opt_s2(ptr, row_step, r_p3, pc);
+            let p1 = load_opt_s2(ptr, row_step, r_p1, pc);
+            let n1 = load_opt_s2(ptr, row_step, r_n1, pc);
+            let n3 = load_opt_s2(ptr, row_step, r_n3, pc);
+            let lo = lift4!(
+                vmovl_s16(vget_low_s16(cur)),
+                vmovl_s16(vget_low_s16(p1)),
+                vmovl_s16(vget_low_s16(n1)),
+                vmovl_s16(vget_low_s16(p3)),
+                vmovl_s16(vget_low_s16(n3))
+            );
+            let hi = lift4!(
+                vmovl_high_s16(cur),
+                vmovl_high_s16(p1),
+                vmovl_high_s16(n1),
+                vmovl_high_s16(p3),
+                vmovl_high_s16(n3)
+            );
+            let out = vcombine_s16(vmovn_s32(lo), vmovn_s32(hi));
+            vst2q_s16(row_k.add(pc), int16x8x2_t(out, cur_pair.1));
+            c += 8;
+        }
+    };
+
+    let predict_inner_row = |col_start: usize, col_end: usize, ko: usize| {
+        let r_m3 = ptr.add((ko - 3) * row_step) as *const i16;
+        let r_m1 = ptr.add((ko - 1) * row_step) as *const i16;
+        let r_0 = ptr.add(ko * row_step);
+        let r_p1 = ptr.add((ko + 1) * row_step) as *const i16;
+        let r_p3 = ptr.add((ko + 3) * row_step) as *const i16;
+        let mut c = col_start;
+        while c < col_end {
+            let pc = c << 1;
+            let cur_pair = vld2q_s16(r_0.add(pc));
+            let cur = cur_pair.0;
+            let p3 = vld2q_s16(r_m3.add(pc)).0;
+            let p1 = vld2q_s16(r_m1.add(pc)).0;
+            let n1 = vld2q_s16(r_p1.add(pc)).0;
+            let n3 = vld2q_s16(r_p3.add(pc)).0;
+            let lo = predict4!(
+                vmovl_s16(vget_low_s16(cur)),
+                vmovl_s16(vget_low_s16(p1)),
+                vmovl_s16(vget_low_s16(n1)),
+                vmovl_s16(vget_low_s16(p3)),
+                vmovl_s16(vget_low_s16(n3))
+            );
+            let hi = predict4!(
+                vmovl_high_s16(cur),
+                vmovl_high_s16(p1),
+                vmovl_high_s16(n1),
+                vmovl_high_s16(p3),
+                vmovl_high_s16(n3)
+            );
+            let out = vcombine_s16(vmovn_s32(lo), vmovn_s32(hi));
+            vst2q_s16(r_0.add(pc), int16x8x2_t(out, cur_pair.1));
+            c += 8;
+        }
+    };
+
+    let predict_avg_row = |col_start: usize, col_end: usize, ko: usize, rp: usize, rn: usize| {
+        let r_p = ptr.add(rp * row_step) as *const i16;
+        let r_0 = ptr.add(ko * row_step);
+        let r_n = ptr.add(rn * row_step) as *const i16;
+        let mut c = col_start;
+        while c < col_end {
+            let pc = c << 1;
+            let cur_pair = vld2q_s16(r_0.add(pc));
+            let cur = cur_pair.0;
+            let p = vld2q_s16(r_p.add(pc)).0;
+            let n = vld2q_s16(r_n.add(pc)).0;
+            let lo = vaddq_s32(
+                vmovl_s16(vget_low_s16(cur)),
+                vshrq_n_s32::<1>(vaddq_s32(
+                    vaddq_s32(vmovl_s16(vget_low_s16(p)), vmovl_s16(vget_low_s16(n))),
+                    c1,
+                )),
+            );
+            let hi = vaddq_s32(
+                vmovl_high_s16(cur),
+                vshrq_n_s32::<1>(vaddq_s32(
+                    vaddq_s32(vmovl_high_s16(p), vmovl_high_s16(n)),
+                    c1,
+                )),
+            );
+            let out = vcombine_s16(vmovn_s32(lo), vmovn_s32(hi));
+            vst2q_s16(r_0.add(pc), int16x8x2_t(out, cur_pair.1));
+            c += 8;
+        }
+    };
+
+    let predict_copy_row = |col_start: usize, col_end: usize, ko: usize, rp: usize| {
+        let r_p = ptr.add(rp * row_step) as *const i16;
+        let r_0 = ptr.add(ko * row_step);
+        let mut c = col_start;
+        while c < col_end {
+            let pc = c << 1;
+            let cur_pair = vld2q_s16(r_0.add(pc));
+            let p = vld2q_s16(r_p.add(pc)).0;
+            vst2q_s16(
+                r_0.add(pc),
+                int16x8x2_t(vaddq_s16(cur_pair.0, p), cur_pair.1),
+            );
+            c += 8;
+        }
+    };
+
+    let mut col_start = 0usize;
+    while col_start < simd_cols {
+        let col_end = (col_start + COL_S2_STRIP).min(simd_cols);
+        let mut next_odd = 1usize;
+
+        for k in [0usize, 2, 4] {
+            if k > kmax {
+                break;
+            }
+            lift_boundary(col_start, col_end, k);
+            if k == 4 {
+                predict_avg_row(col_start, col_end, 1, 0, 2);
+                next_odd = 3;
+            }
+        }
+
+        let mut k = 6usize;
+        while k + 3 <= kmax {
+            let e_m6 = ptr.add((k - 6) * row_step) as *const i16;
+            let e_m4 = ptr.add((k - 4) * row_step) as *const i16;
+            let o_m3 = ptr.add((k - 3) * row_step);
+            let e_m2 = ptr.add((k - 2) * row_step) as *const i16;
+            let o_m1 = ptr.add((k - 1) * row_step) as *const i16;
+            let e_0 = ptr.add(k * row_step);
+            let o_p1 = ptr.add((k + 1) * row_step) as *const i16;
+            let o_p3 = ptr.add((k + 3) * row_step) as *const i16;
+
+            let mut c = col_start;
+            while c < col_end {
+                let pc = c << 1;
+                let cur_e_pair = vld2q_s16(e_0.add(pc));
+                let vp3_pair = vld2q_s16(o_m3.add(pc));
+                let cur_e = cur_e_pair.0;
+                let vp3 = vp3_pair.0;
+                let vp1 = vld2q_s16(o_m1.add(pc)).0;
+                let vn1 = vld2q_s16(o_p1.add(pc)).0;
+                let vn3 = vld2q_s16(o_p3.add(pc)).0;
+
+                let vp3_lo = vmovl_s16(vget_low_s16(vp3));
+                let vp3_hi = vmovl_high_s16(vp3);
+
+                let new_e_lo = lift4!(
+                    vmovl_s16(vget_low_s16(cur_e)),
+                    vmovl_s16(vget_low_s16(vp1)),
+                    vmovl_s16(vget_low_s16(vn1)),
+                    vp3_lo,
+                    vmovl_s16(vget_low_s16(vn3))
+                );
+                let new_e_hi = lift4!(
+                    vmovl_high_s16(cur_e),
+                    vmovl_high_s16(vp1),
+                    vmovl_high_s16(vn1),
+                    vp3_hi,
+                    vmovl_high_s16(vn3)
+                );
+                let new_e_16 = vcombine_s16(vmovn_s32(new_e_lo), vmovn_s32(new_e_hi));
+                vst2q_s16(e_0.add(pc), int16x8x2_t(new_e_16, cur_e_pair.1));
+
+                let ep3 = vld2q_s16(e_m6.add(pc)).0;
+                let ep1 = vld2q_s16(e_m4.add(pc)).0;
+                let en1 = vld2q_s16(e_m2.add(pc)).0;
+                let new_o_lo = predict4!(
+                    vp3_lo,
+                    vmovl_s16(vget_low_s16(ep1)),
+                    vmovl_s16(vget_low_s16(en1)),
+                    vmovl_s16(vget_low_s16(ep3)),
+                    vmovl_s16(vget_low_s16(new_e_16))
+                );
+                let new_o_hi = predict4!(
+                    vp3_hi,
+                    vmovl_high_s16(ep1),
+                    vmovl_high_s16(en1),
+                    vmovl_high_s16(ep3),
+                    vmovl_high_s16(new_e_16)
+                );
+                let new_o_16 = vcombine_s16(vmovn_s32(new_o_lo), vmovn_s32(new_o_hi));
+                vst2q_s16(o_m3.add(pc), int16x8x2_t(new_o_16, vp3_pair.1));
+                c += 8;
+            }
+            next_odd = k - 1;
+            k += 2;
+        }
+
+        while k <= kmax {
+            lift_boundary(col_start, col_end, k);
+            k += 2;
+        }
+
+        while next_odd <= kmax {
+            let ko = next_odd;
+            if ko == 1 {
+                if 2 <= kmax {
+                    predict_avg_row(col_start, col_end, 1, 0, 2);
+                } else {
+                    predict_copy_row(col_start, col_end, 1, 0);
+                }
+            } else if ko <= border {
+                predict_inner_row(col_start, col_end, ko);
+            } else if ko < kmax {
+                predict_avg_row(col_start, col_end, ko, ko - 1, ko + 1);
+            } else {
+                predict_copy_row(col_start, col_end, ko, ko - 1);
+            }
+            next_odd += 2;
+        }
+
+        col_start = col_end;
+    }
+
+    if simd_cols < num_cols {
+        col_pass_s_scalar_cols(data, simd_cols, num_cols, kmax, row_step, 2);
+    }
+}
+
+/// x86_64 AVX2 fused wavefront column pass for `s == 1`.
+///
+/// Structural mirror of [`col_pass_s1_neon`], using 256-bit AVX2 lanes and
+/// `COL_S1_STRIP`-wide horizontal strips to keep both lifting and prediction
+/// hot in L1d.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code, unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn col_pass_s1_avx2(
+    data: &mut [i16],
+    width: usize,
+    height: usize,
+    stride: usize,
+) {
+    use core::arch::x86_64::*;
+
+    if width == 0 || height == 0 {
+        return;
+    }
+    assert!(stride >= width);
+    assert!(data.len() >= (height - 1) * stride + width);
+
+    let kmax = height - 1;
+    let border = kmax.saturating_sub(3);
+    let simd_cols = width & !7;
+    let ptr = data.as_mut_ptr();
+
+    let c16 = _mm256_set1_epi32(16);
+    let c8 = _mm256_set1_epi32(8);
+    let c1 = _mm256_set1_epi32(1);
+    let pack_shuf = _mm256_setr_epi8(
+        0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 4, 5, 8, 9, 12, 13, -1, -1,
+        -1, -1, -1, -1, -1, -1,
+    );
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn load_i32x8(p: *const i16) -> __m256i {
+        _mm256_cvtepi16_epi32(_mm_loadu_si128(p as *const __m128i))
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn load_opt_i32x8(
+        ptr: *const i16,
+        stride: usize,
+        row: Option<usize>,
+        c: usize,
+    ) -> __m256i {
+        match row {
+            Some(r) => {
+                _mm256_cvtepi16_epi32(_mm_loadu_si128(ptr.add(r * stride + c) as *const __m128i))
+            }
+            None => _mm256_setzero_si256(),
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    unsafe fn narrow_i16x8(v: __m256i, pack_shuf: __m256i) -> __m128i {
+        let shuffled = _mm256_shuffle_epi8(v, pack_shuf);
+        let permuted = _mm256_permute4x64_epi64::<0b00_00_10_00>(shuffled);
+        _mm256_castsi256_si128(permuted)
+    }
+
+    macro_rules! lift8 {
+        ($cur:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+            let a = _mm256_add_epi32($p1, $n1);
+            let c = _mm256_add_epi32($p3, $n3);
+            let nine_a = _mm256_add_epi32(_mm256_slli_epi32::<3>(a), a);
+            let delta = _mm256_srai_epi32::<5>(_mm256_sub_epi32(_mm256_add_epi32(nine_a, c16), c));
+            _mm256_sub_epi32($cur, delta)
+        }};
+    }
+
+    macro_rules! predict8 {
+        ($cur:expr, $p1:expr, $n1:expr, $p3:expr, $n3:expr) => {{
+            let a = _mm256_add_epi32($p1, $n1);
+            let c = _mm256_add_epi32($p3, $n3);
+            let nine_a = _mm256_add_epi32(_mm256_slli_epi32::<3>(a), a);
+            let delta = _mm256_srai_epi32::<4>(_mm256_sub_epi32(_mm256_add_epi32(nine_a, c8), c));
+            _mm256_add_epi32($cur, delta)
+        }};
+    }
+
+    let lift_boundary = |col_start: usize, col_end: usize, k: usize| {
+        let r_p3 = (k >= 3).then(|| k - 3);
+        let r_p1 = (k >= 1).then(|| k - 1);
+        let r_n1 = (k + 1 <= kmax).then_some(k + 1);
+        let r_n3 = (k + 3 <= kmax).then_some(k + 3);
+        let row_k = ptr.add(k * stride);
+        let mut c = col_start;
+        while c < col_end {
+            let cur = load_i32x8(row_k.add(c));
+            let p3 = load_opt_i32x8(ptr, stride, r_p3, c);
+            let p1 = load_opt_i32x8(ptr, stride, r_p1, c);
+            let n1 = load_opt_i32x8(ptr, stride, r_n1, c);
+            let n3 = load_opt_i32x8(ptr, stride, r_n3, c);
+            let res = lift8!(cur, p1, n1, p3, n3);
+            _mm_storeu_si128(row_k.add(c) as *mut __m128i, narrow_i16x8(res, pack_shuf));
+            c += 8;
+        }
+    };
+
+    let predict_inner_row = |col_start: usize, col_end: usize, ko: usize| {
+        let r_m3 = ptr.add((ko - 3) * stride) as *const i16;
+        let r_m1 = ptr.add((ko - 1) * stride) as *const i16;
+        let r_0 = ptr.add(ko * stride);
+        let r_p1 = ptr.add((ko + 1) * stride) as *const i16;
+        let r_p3 = ptr.add((ko + 3) * stride) as *const i16;
+        let mut c = col_start;
+        while c < col_end {
+            let cur = load_i32x8(r_0.add(c));
+            let p3 = load_i32x8(r_m3.add(c));
+            let p1 = load_i32x8(r_m1.add(c));
+            let n1 = load_i32x8(r_p1.add(c));
+            let n3 = load_i32x8(r_p3.add(c));
+            let res = predict8!(cur, p1, n1, p3, n3);
+            _mm_storeu_si128(r_0.add(c) as *mut __m128i, narrow_i16x8(res, pack_shuf));
+            c += 8;
+        }
+    };
+
+    let predict_avg_row = |col_start: usize, col_end: usize, ko: usize, rp: usize, rn: usize| {
+        let r_p = ptr.add(rp * stride) as *const i16;
+        let r_0 = ptr.add(ko * stride);
+        let r_n = ptr.add(rn * stride) as *const i16;
+        let mut c = col_start;
+        while c < col_end {
+            let cur = load_i32x8(r_0.add(c));
+            let p = load_i32x8(r_p.add(c));
+            let n = load_i32x8(r_n.add(c));
+            let sum = _mm256_add_epi32(_mm256_add_epi32(p, n), c1);
+            let res = _mm256_add_epi32(cur, _mm256_srai_epi32::<1>(sum));
+            _mm_storeu_si128(r_0.add(c) as *mut __m128i, narrow_i16x8(res, pack_shuf));
+            c += 8;
+        }
+    };
+
+    let predict_copy_row = |col_start: usize, col_end: usize, ko: usize, rp: usize| {
+        let r_p = ptr.add(rp * stride) as *const i16;
+        let r_0 = ptr.add(ko * stride);
+        let mut c = col_start;
+        while c < col_end {
+            let cur = _mm_loadu_si128(r_0.add(c) as *const __m128i);
+            let p = _mm_loadu_si128(r_p.add(c) as *const __m128i);
+            _mm_storeu_si128(r_0.add(c) as *mut __m128i, _mm_add_epi16(cur, p));
+            c += 8;
+        }
+    };
+
+    let mut col_start = 0usize;
+    while col_start < simd_cols {
+        let col_end = (col_start + COL_S1_STRIP).min(simd_cols);
+        let mut next_odd = 1usize;
+
+        for k in [0usize, 2, 4] {
+            if k > kmax {
+                break;
+            }
+            lift_boundary(col_start, col_end, k);
+            if k == 4 {
+                predict_avg_row(col_start, col_end, 1, 0, 2);
+                next_odd = 3;
+            }
+        }
+
+        let mut k = 6usize;
+        while k + 3 <= kmax {
+            let e_m6 = ptr.add((k - 6) * stride) as *const i16;
+            let e_m4 = ptr.add((k - 4) * stride) as *const i16;
+            let o_m3 = ptr.add((k - 3) * stride);
+            let e_m2 = ptr.add((k - 2) * stride) as *const i16;
+            let o_m1 = ptr.add((k - 1) * stride) as *const i16;
+            let e_0 = ptr.add(k * stride);
+            let o_p1 = ptr.add((k + 1) * stride) as *const i16;
+            let o_p3 = ptr.add((k + 3) * stride) as *const i16;
+
+            let mut c = col_start;
+            while c < col_end {
+                let cur_e = load_i32x8(e_0.add(c));
+                let vp3 = load_i32x8(o_m3.add(c));
+                let vp1 = load_i32x8(o_m1.add(c));
+                let vn1 = load_i32x8(o_p1.add(c));
+                let vn3 = load_i32x8(o_p3.add(c));
+
+                let new_e = lift8!(cur_e, vp1, vn1, vp3, vn3);
+                let new_e_16 = narrow_i16x8(new_e, pack_shuf);
+                _mm_storeu_si128(e_0.add(c) as *mut __m128i, new_e_16);
+
+                let ep3 = load_i32x8(e_m6.add(c));
+                let ep1 = load_i32x8(e_m4.add(c));
+                let en1 = load_i32x8(e_m2.add(c));
+                let en3 = _mm256_cvtepi16_epi32(new_e_16);
+                let new_o = predict8!(vp3, ep1, en1, ep3, en3);
+                _mm_storeu_si128(o_m3.add(c) as *mut __m128i, narrow_i16x8(new_o, pack_shuf));
+                c += 8;
+            }
+            next_odd = k - 1;
+            k += 2;
+        }
+
+        while k <= kmax {
+            lift_boundary(col_start, col_end, k);
+            k += 2;
+        }
+
+        while next_odd <= kmax {
+            let ko = next_odd;
+            if ko == 1 {
+                if 2 <= kmax {
+                    predict_avg_row(col_start, col_end, 1, 0, 2);
+                } else {
+                    predict_copy_row(col_start, col_end, 1, 0);
+                }
+            } else if ko <= border {
+                predict_inner_row(col_start, col_end, ko);
+            } else if ko < kmax {
+                predict_avg_row(col_start, col_end, ko, ko - 1, ko + 1);
+            } else {
+                predict_copy_row(col_start, col_end, ko, ko - 1);
+            }
+            next_odd += 2;
+        }
+
+        col_start = col_end;
+    }
+
+    if simd_cols < width {
+        col_pass_s_scalar_cols(data, simd_cols, width, kmax, stride, 1);
+    }
+}
+
 pub(super) fn col_pass_wide(
     data: &mut [i16],
     width: usize,
@@ -1957,6 +2882,23 @@ pub(super) fn col_pass_wide(
     sd: usize,
     use_simd: bool,
 ) {
+    #[cfg(target_arch = "aarch64")]
+    if use_simd && s == 1 {
+        #[allow(unsafe_code)]
+        unsafe {
+            col_pass_s1_neon(data, width, height, stride);
+        }
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if use_simd && s == 2 {
+        #[allow(unsafe_code)]
+        unsafe {
+            col_pass_s2_neon(data, width, height, stride);
+        }
+        return;
+    }
+
     col_pass_body!(
         data = data,
         width = width,
@@ -2097,28 +3039,28 @@ pub(super) unsafe fn inverse_wavelet_transform_from_avx2(
         let sd = s_degree as usize;
         let use_simd = s <= 4;
 
-        col_pass_body!(
-            data = data,
-            width = width,
-            height = height,
-            stride = stride,
-            s = s,
-            sd = sd,
-            use_simd = use_simd,
-            zero = _mm256_setzero_si256(),
-            load = load8s_avx2,
-            store = store8s_avx2,
-            lift = lifting_even_avx2,
-            predict_inner = predict_inner_avx2,
-            predict_avg = predict_avg_avx2,
-            add = add_avx2
-        );
-
         if s == 1 {
+            col_pass_s1_avx2(data, width, height, stride);
             for row in 0..height {
                 row_pass_avx2_s1_row(data, row * stride, width);
             }
         } else {
+            col_pass_body!(
+                data = data,
+                width = width,
+                height = height,
+                stride = stride,
+                s = s,
+                sd = sd,
+                use_simd = use_simd,
+                zero = _mm256_setzero_si256(),
+                load = load8s_avx2,
+                store = store8s_avx2,
+                lift = lifting_even_avx2,
+                predict_inner = predict_inner_avx2,
+                predict_avg = predict_avg_avx2,
+                add = add_avx2
+            );
             row_pass_inner(data, width, height, stride, s, sd, true);
         }
 
