@@ -140,14 +140,17 @@ pub enum Saved {
 
 /// One document's store directory, created at the first Save or the first unsaved edit, whichever comes
 /// first. Every copy of a document's edits shares this slot, so a Save and a drafts write never create two.
-type Slot = Arc<Mutex<Option<DocumentDirectory>>>;
+struct Slot {
+    store: Option<Store>,
+    directory: Mutex<Option<DocumentDirectory>>,
+}
 
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
     source: PathBuf,
     /// One directory per document, behind a lock: every call on it takes `&mut`.
-    document: Slot,
+    document: Arc<Slot>,
     history: DocumentHistory,
     /// An interrupted Save can leave the sole copy of the edits in the
     /// working bytes, with no annotation commands left to replay.
@@ -174,7 +177,7 @@ pub struct PreparedNote {
 pub struct SaveTicket {
     source: PathBuf,
     revision: String,
-    document: Slot,
+    document: Arc<Slot>,
     save_as: Option<PathBuf>,
     pending: PendingSave,
     deletes: Vec<Identity>,
@@ -206,6 +209,7 @@ pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
 
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,
+    store: Option<&Store>,
     source: &Path,
     revision: &str,
 ) -> Result<&'a mut DocumentDirectory, Error> {
@@ -216,14 +220,14 @@ fn ensure_directory<'a>(
                 "The source changed. Your edits are still open.",
             ));
         }
-        let root = store::native_root()?;
-        let store = Store::open(&root).map_err(store_error)?;
+        let store =
+            store.ok_or_else(|| Error::new("store", "No document store for this session"))?;
         let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".into());
         *slot = Some(
-            DocumentDirectory::create(&store, Name::File(&name), None, Init::Destination(source))
+            DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
                 .map_err(store_error)?,
         );
     }
@@ -231,10 +235,13 @@ fn ensure_directory<'a>(
 }
 
 impl PilotEdit {
-    pub fn new(source: PathBuf) -> Self {
+    pub fn new(source: PathBuf, store: Option<Store>) -> Self {
         Self {
             source,
-            document: Arc::new(Mutex::new(None)),
+            document: Arc::new(Slot {
+                store,
+                directory: Mutex::new(None),
+            }),
             history: DocumentHistory::default(),
             unpublished: false,
             appearances: HashMap::new(),
@@ -246,23 +253,41 @@ impl PilotEdit {
     /// back into the history once (no double replay). The note being written, if any, is returned.
     pub fn recover(
         source: PathBuf,
+        store: &Store,
         directory: DocumentDirectory,
         tab: &str,
     ) -> Result<(Self, NoteDrafts), String> {
         let drafts = directory.state().drafts;
-        let mut edits = Self::new(source);
+        let revision = directory.snapshot().current.as_ref().map_or(1, |r| r.id);
+        let mut edits = Self::new(source, Some(store.clone()));
         edits.unpublished = directory.snapshot().needs_publication();
-        *edits.document.lock().unwrap() = Some(directory);
+        *edits.document.directory.lock().unwrap() = Some(directory);
         let Some(drafts) = drafts else {
             return Ok((edits, NoteDrafts::new()));
         };
-        let payload = &drafts["annotationRecovery"]["payload"];
+        let (entities, notes) = Self::decode_drafts(&drafts, revision, tab)?;
+        edits.history.recover(entities);
+        Ok((edits, notes))
+    }
+
+    pub(crate) fn decode_drafts(
+        drafts: &Value,
+        revision: u64,
+        tab: &str,
+    ) -> Result<(Vec<Entity>, NoteDrafts), String> {
+        let envelope = &drafts["annotationRecovery"];
+        let payload = &envelope["payload"];
+        let expected = revision.to_string();
+        if envelope["workingByteRevision"] != "native"
+            && envelope["workingByteRevision"].as_str() != Some(expected.as_str())
+        {
+            return Err("Drafts belong to a different working revision".to_owned());
+        }
         if payload["native"] != 1 {
             return Err("Unsupported annotation recovery data".to_owned());
         }
         let entities = serde_json::from_value(payload["entities"].clone())
             .map_err(|error| error.to_string())?;
-        edits.history.recover(entities);
         let mut notes = NoteDrafts::new();
         if let Some(value) = payload.get("noteDrafts") {
             notes = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
@@ -272,7 +297,7 @@ impl PilotEdit {
                 .map_err(|error| error.to_string())?;
             notes.insert(tab.to_owned(), note);
         }
-        Ok((edits, notes))
+        Ok((entities, notes))
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
@@ -296,6 +321,7 @@ impl PilotEdit {
     /// Where the document's bytes are published: the store's destination once it has one.
     pub fn source(&self) -> PathBuf {
         self.document
+            .directory
             .lock()
             .unwrap()
             .as_ref()
@@ -306,6 +332,7 @@ impl PilotEdit {
     /// The document's store directory, once it has one.
     pub fn directory_id(&self) -> Option<String> {
         self.document
+            .directory
             .lock()
             .unwrap()
             .as_ref()
@@ -315,6 +342,7 @@ impl PilotEdit {
     /// Whether a plain Save must ask for a new name: a protected signed original, or no destination.
     pub fn needs_save_as(&self) -> bool {
         self.document
+            .directory
             .lock()
             .unwrap()
             .as_ref()
@@ -331,7 +359,7 @@ impl PilotEdit {
     /// The working revision, leased for a view, while it holds edits its destination lacks: after a
     /// refused publication. The view then shows what the next Save would publish.
     pub fn working(&self) -> Option<store::lease::ReadLease> {
-        let document = self.document.lock().unwrap();
+        let document = self.document.directory.lock().unwrap();
         let document = document.as_ref()?;
         let state = document.state();
         (state.dirty && state.current.is_some())
@@ -593,7 +621,7 @@ impl PilotEdit {
         drafts: Option<Value>,
         permit: &std::sync::Weak<()>,
     ) -> Result<(), Error> {
-        let mut slot = self.document.lock().unwrap();
+        let mut slot = self.document.directory.lock().unwrap();
         // Check under the same lock as Save and retire. A delayed snapshot
         // cannot put consumed edits back or recreate a discarded directory.
         if permit.strong_count() == 0 {
@@ -602,7 +630,12 @@ impl PilotEdit {
         if slot.is_none() && drafts.is_none() {
             return Ok(());
         }
-        let document = ensure_directory(&mut slot, &self.source, revision)?;
+        let document = ensure_directory(
+            &mut slot,
+            self.document.store.as_ref(),
+            &self.source,
+            revision,
+        )?;
         if document.state().drafts.is_none() && drafts.is_none() {
             return Ok(());
         }
@@ -620,7 +653,7 @@ impl PilotEdit {
     /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
     /// for the next start to settle).
     pub fn retire(&self, discarded: bool) -> Result<(), Error> {
-        let mut slot = self.document.lock().unwrap();
+        let mut slot = self.document.directory.lock().unwrap();
         if slot
             .as_ref()
             .is_some_and(|document| discarded || !document.snapshot().needs_publication())
@@ -643,7 +676,7 @@ impl PilotEdit {
                 "There are no pending edits to save",
             ));
         }
-        let token = match self.document.lock().unwrap().as_ref() {
+        let token = match self.document.directory.lock().unwrap().as_ref() {
             Some(document) => {
                 let state = document.state();
                 format!(
@@ -751,12 +784,13 @@ impl SaveTicket {
             deletes,
             written,
         } = self;
-        let mut slot = document.lock().unwrap();
+        let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
-        let (outcome, result) = match ensure_directory(&mut slot, &source, &revision) {
-            Ok(document) => publish(document, save_as.as_deref(), &deletes, &written),
-            Err(error) => (Outcome::Unwritten, Err(error)),
-        };
+        let (outcome, result) =
+            match ensure_directory(&mut slot, document.store.as_ref(), &source, &revision) {
+                Ok(document) => publish(document, save_as.as_deref(), &deletes, &written),
+                Err(error) => (Outcome::Unwritten, Err(error)),
+            };
         SaveDone {
             pending,
             outcome,

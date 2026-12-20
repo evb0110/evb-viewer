@@ -27,7 +27,7 @@ fn cropped_markers_follow_intrinsic_rotation() {
 
 #[test]
 fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
-    let mut session = PilotEdit::new("unused.pdf".into());
+    let mut session = PilotEdit::new("unused.pdf".into(), None);
     assert!(session.highlight(0, page(), &[]).is_err());
     assert!(
         session
@@ -39,7 +39,7 @@ fn unrepresentable_selection_is_not_silently_replaced_by_its_bounds() {
 
 #[test]
 fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
-    let mut edits = PilotEdit::new("source.pdf".into());
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
     let note = entity(
         Kind::TextBox,
         0,
@@ -73,7 +73,7 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
 
 #[test]
 fn the_pilot_keeps_one_highlight_and_one_note_live() {
-    let mut edits = PilotEdit::new("source.pdf".into());
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
     let quad = [[30., 100., 110., 100., 30., 90., 110., 90.]];
     edits.highlight(0, page(), &quad).unwrap();
     assert_eq!(
@@ -118,7 +118,8 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     ));
     drop(directory);
     let directory = DocumentDirectory::open(&store, "work").unwrap();
-    let (mut recovered, drafts) = PilotEdit::recover(source.clone(), directory, "tab").unwrap();
+    let (mut recovered, drafts) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab").unwrap();
     assert!(recovered.dirty());
     assert!(recovered.drafts(&drafts).is_none());
     assert_eq!(fs::read(&source).unwrap(), original);
@@ -135,7 +136,7 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
 
 #[test]
 fn a_cancelled_draft_worker_does_not_reopen_a_retired_document() {
-    let edits = PilotEdit::new("unreachable.pdf".into());
+    let edits = PilotEdit::new("unreachable.pdf".into(), None);
     let permit = Arc::new(());
     let pending = Arc::downgrade(&permit);
     drop(permit);

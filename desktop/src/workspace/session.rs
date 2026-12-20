@@ -151,6 +151,7 @@ impl Trace {
 
 pub struct Session {
     writer: Option<Writer>,
+    pub store: Option<Store>,
     profile: Option<PathBuf>,
     documents: Vec<WeakEntity<SharedDocument>>,
     pub readers: crate::viewport::Readers,
@@ -171,12 +172,18 @@ pub struct Session {
 impl Global for Session {}
 
 /// Installs the session. `profile` is `None` for diagnostic runs: nothing is checkpointed or recorded.
-pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx: &mut App) {
-    let writer = profile
+pub fn install(
+    profile: Option<PathBuf>,
+    store: Option<Store>,
+    recent: Recent,
+    options: Options,
+    size: (f32, f32),
+    cx: &mut App,
+) {
+    let writer = store
         .as_ref()
-        .and_then(|_| crate::store::native_root().ok())
-        .filter(|root| Store::open(root).is_ok())
-        .map(|root| Writer::start(Checkpoints::new(&root)));
+        .filter(|_| profile.is_some())
+        .map(|store| Writer::start(Checkpoints::new(store.clone())));
     let workspace_path = (crate::version::product_name() == crate::version::NEXT_NAME)
         .then(|| std::env::var_os("EVB_NEXT_WORKSPACE_LOG"))
         .flatten()
@@ -189,7 +196,8 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
     };
     cx.set_global(Session {
         writer,
-        recent: Arc::new(Mutex::new(Recent::load(profile.as_deref()))),
+        store,
+        recent: Arc::new(Mutex::new(recent)),
         profile,
         documents: Vec::new(),
         readers: Default::default(),
@@ -244,6 +252,24 @@ fn finish_inspection(cx: &mut App) {
 }
 
 fn inspected(documents: usize, cx: &mut App) {
+    let write = cx
+        .global::<Session>()
+        .store
+        .as_ref()
+        .and_then(|store| store.activation_write(documents));
+    if let Some(write) = write {
+        let task = cx.background_executor().spawn(async move { write() });
+        cx.spawn(async move |cx| match task.await {
+            Ok(()) => cx.update(|cx| publish_inspection(documents, cx)),
+            Err(error) => eprintln!("evb-viewer-next: cannot confirm profile activation: {error}"),
+        })
+        .detach();
+    } else {
+        publish_inspection(documents, cx);
+    }
+}
+
+fn publish_inspection(documents: usize, cx: &mut App) {
     let inspected = SessionInspected { documents };
     let session = cx.global_mut::<Session>();
     session.inspected = Some(inspected);
@@ -549,7 +575,8 @@ struct Restore {
 }
 
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
-    let root = checkpoints.store_root().to_owned();
+    let store = &checkpoints.store;
+    let root = store.root();
     let found = checkpoints.read_all()?;
     let named: BTreeSet<String> = found
         .iter()
@@ -559,22 +586,20 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let unshown = checkpoints.unshown(&named);
     let claim = checkpoint::plan(
         found,
-        &|dir| checkpoint::holds_unsaved_work(&root, dir),
+        &|dir| checkpoint::holds_unsaved_work(root, dir),
         unshown,
     );
-    let store = Store::open(&root).map_err(|e| std::io::Error::other(e.to_string()))?;
     let mut recovered = BTreeMap::new();
     for stored in &claim.windows {
         for tab in &stored.workspace.tabs {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
                 continue;
             };
-            if recovered.contains_key(directory)
-                || !checkpoint::holds_unsaved_work(&root, directory)
+            if recovered.contains_key(directory) || !checkpoint::holds_unsaved_work(root, directory)
             {
                 continue;
             }
-            let reopened = DocumentDirectory::open(&store, directory)
+            let reopened = DocumentDirectory::open(store, directory)
                 .map_err(|error| error.to_string())
                 .and_then(|document| {
                     let state = document.state();
@@ -588,7 +613,7 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .or_else(|| tab.source_ref.clone().map(PathBuf::from))
                         .ok_or("no destination")?;
                     let (mut edits, mut notes) =
-                        PilotEdit::recover(source.clone(), document, &tab.tab_id)?;
+                        PilotEdit::recover(source.clone(), store, document, &tab.tab_id)?;
                     // An orphan directory may have been offered under a fresh tab id.
                     let owners = claim
                         .windows

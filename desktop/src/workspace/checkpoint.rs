@@ -20,7 +20,7 @@ use super::layout::Node;
 use crate::{
     layout::Anchor,
     store::{
-        fsio,
+        Store, fsio,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     },
 };
@@ -167,7 +167,7 @@ pub type Found = (String, Result<Option<Stored>, String>);
 /// A store root's `workspaces/` folder.
 #[derive(Clone)]
 pub struct Checkpoints {
-    root: PathBuf,
+    pub(super) store: Store,
 }
 
 /// Whether a document directory holds work its destination lacks (`holdsUnsavedWork`). A manifest that
@@ -181,14 +181,8 @@ pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
 }
 
 impl Checkpoints {
-    pub fn new(store_root: &Path) -> Self {
-        Self {
-            root: store_root.to_owned(),
-        }
-    }
-
-    pub fn store_root(&self) -> &Path {
-        &self.root
+    pub fn new(store: Store) -> Self {
+        Self { store }
     }
 
     fn path(&self, window: &str) -> io::Result<PathBuf> {
@@ -196,7 +190,8 @@ impl Checkpoints {
             return Err(fsio::invalid(format!("invalid window id: {window}")));
         }
         Ok(self
-            .root
+            .store
+            .root()
             .join(WORKSPACES_DIR)
             .join(format!("{window}{SUFFIX}")))
     }
@@ -214,7 +209,7 @@ impl Checkpoints {
 
     /// Every window's checkpoint. A crashed write's temporary file is no checkpoint.
     pub fn read_all(&self) -> io::Result<Vec<Found>> {
-        let dir = self.root.join(WORKSPACES_DIR);
+        let dir = self.store.root().join(WORKSPACES_DIR);
         let mut found = Vec::new();
         for name in fsio::list(&dir)? {
             let Some(window) = name
@@ -236,7 +231,7 @@ impl Checkpoints {
     /// (`findUnshownUnsavedDirectories`). Only PDFs, as the old app offers them.
     pub fn unshown(&self, named: &BTreeSet<String>) -> Vec<Recovered> {
         let mut found = Vec::new();
-        let dir = self.root.join(DOCUMENTS_DIR);
+        let dir = self.store.root().join(DOCUMENTS_DIR);
         for id in fsio::list(&dir).unwrap_or_default() {
             if !manifest::is_store_id(&id) || named.contains(&id) {
                 continue;
@@ -251,7 +246,8 @@ impl Checkpoints {
                 continue;
             }
             let protected = self
-                .root
+                .store
+                .root()
                 .join("signed-originals")
                 .join(format!("{id}.json"))
                 .exists();
@@ -581,7 +577,7 @@ mod tests {
     #[test]
     fn checkpoints_on_disk_are_written_whole_and_found_unsaved_work_is_offered() {
         let root = crate::store::testing::scratch("workspace-checkpoints");
-        let checkpoints = Checkpoints::new(&root);
+        let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
         let stored = window(1, &[("tab-a", Some("doc-a"), None)]);
         checkpoints.write("w-1", &stored).unwrap();
         fs::write(root.join(WORKSPACES_DIR).join("w-2.json.abc.tmp"), b"{").unwrap();
