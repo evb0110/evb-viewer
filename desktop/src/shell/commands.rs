@@ -14,6 +14,8 @@ pub enum Action {
     Menu,
     Copy,
     Edit,
+    /// Arms one drag that zooms to the dragged area (#2510).
+    ZoomToArea,
     // Workspace commands (M14): the window in front runs them.
     NewTab,
     NextTab,
@@ -51,6 +53,11 @@ pub struct Focus {
     pub continuous: bool,
     pub fit_width: bool,
     pub fit_height: bool,
+    /// The hand tool pans instead of selecting text.
+    pub hand: bool,
+    /// Pages pair in rows (facing or facing with a single first page).
+    pub facing: bool,
+    pub zoom_area: bool,
     /// Tabs in this window, and other windows: what a move or merge needs.
     pub tabs: usize,
     pub other_windows: usize,
@@ -92,6 +99,7 @@ impl Action {
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
+            Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
             Self::NewTab => ("new-tab", "menu.newTab", "ph:plus"),
             Self::NextTab => ("next-tab", "menu.newTab", ""),
             Self::PreviousTab => ("previous-tab", "menu.newTab", ""),
@@ -161,6 +169,9 @@ impl Action {
             Reader(ContinuousScroll) => focus.continuous,
             Reader(FitWidth) => focus.fit_width,
             Reader(FitHeight) => focus.fit_height,
+            Reader(DragMode) => focus.hand,
+            Reader(ViewMode) => focus.facing,
+            ZoomToArea => focus.zoom_area,
             Reader(ToggleSidebar) => focus.sidebar,
             _ => false,
         };
@@ -168,8 +179,10 @@ impl Action {
             Reader(OpenFile | Settings | Fullscreen) | Menu => (true, true),
             Close => (true, true),
             Reader(
-                Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation,
+                Zoom | ActualSize | ContinuousScroll | FitWidth | FitHeight | PageNavigation
+                | DragMode | ViewMode,
             )
+            | ZoomToArea
             | ZoomOut
             | RotateLeft
             | RotateRight => (open, !focus.composing),

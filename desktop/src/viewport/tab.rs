@@ -701,7 +701,7 @@ impl Viewer {
             .collect()
     }
 
-    fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+    pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
         if let Some(key) = self.history_key(cx) {
             // A page chosen in the sidebar is an explicit jump: it records from any distance.
             let live = self.live_anchor();
@@ -742,7 +742,10 @@ impl Viewer {
 
     pub(super) fn sidebar_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pages = self.sidebar_pages(cx);
-        let sidebar = self.tab.sidebar.as_mut().filter(|s| s.open)?;
+        let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
+            self.rail.hide();
+            return None;
+        };
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
@@ -757,6 +760,13 @@ impl Viewer {
             .clone();
         let selected = sidebar.selected;
         let scroll = sidebar.scroll.clone();
+        // Without a query the page list is the thumbnail rail (M15).
+        let thumbnails = if text.trim().is_empty() {
+            self.rail_element(cx)
+        } else {
+            self.rail.hide();
+            None
+        };
         let current = self.page;
         let mut list = div()
             .id("sidebar-pages")
@@ -818,7 +828,10 @@ impl Viewer {
                         .child(strings.text("sidebar.search").to_owned()),
                 )
                 .child(query)
-                .child(list)
+                .child(match thumbnails {
+                    Some(rail) => rail,
+                    None => list.into_any_element(),
+                })
                 .into_any_element(),
         )
     }

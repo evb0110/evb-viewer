@@ -73,11 +73,17 @@ impl Viewer {
         if action == Action::Reader(Command::PageNavigation) {
             let count = self.pages().len();
             let page = if self.entry.is_empty() {
-                self.page.to_string()
+                self.page_text()
             } else {
                 format!("{}▏", self.entry)
             };
-            button = button.child(format!("{page} / {count}"));
+            // A printed label also names the ordinal it stands for.
+            let ordinal = if self.entry.is_empty() && page != self.page.to_string() {
+                format!(" ({})", self.page)
+            } else {
+                String::new()
+            };
+            button = button.child(format!("{page}{ordinal} / {count}"));
         } else if let Some(data) = icons::svg(icon) {
             // GPUI only paints inline SVGs with a color on the SVG itself.
             button = button.child(
@@ -137,6 +143,8 @@ impl Viewer {
             (RotateLeft, 710.),
             (RotateRight, 750.),
             (Reader(ContinuousScroll), 790.),
+            (Reader(ViewMode), 830.),
+            (Reader(DragMode), 870.),
             (Edit, 520.),
         ];
         for (action, minimum) in actions {
@@ -577,10 +585,7 @@ impl Viewer {
         }
         match &dialog.panel {
             Panel::Page(field) => {
-                let valid = field
-                    .read(cx)
-                    .page_number()
-                    .is_some_and(|n| (1..=self.pages().len()).contains(&n));
+                let valid = self.entry_target(field.read(cx)).is_some();
                 panel = panel.child(
                     div()
                         .flex()

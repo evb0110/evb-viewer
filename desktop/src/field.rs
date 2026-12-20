@@ -177,18 +177,20 @@ pub struct Field {
 }
 
 impl Field {
-    pub fn page(page: usize, cx: &mut Context<Self>) -> Self {
+    /// A page field holding `text`: the current page's label or ordinal.
+    pub fn page(text: String, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Page, 136.0);
-        field.text = page.to_string();
+        field.text = text;
         field.head = field.text.len();
         field
     }
 
-    pub fn page_number(&self) -> Option<usize> {
+    /// The committed text, none while a composition is open.
+    pub fn entry(&self) -> Option<&str> {
         if self.marked.is_some() {
             return None;
         }
-        self.text.trim().parse().ok()
+        Some(&self.text)
     }
 
     pub fn note(cx: &mut Context<Self>) -> Self {
