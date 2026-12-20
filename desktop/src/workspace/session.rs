@@ -26,6 +26,7 @@ use std::{
     fs::File,
     io::Write as _,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Instant,
@@ -126,6 +127,28 @@ struct Inspection {
     windows_ready: bool,
 }
 
+/// One clock and file per diagnostic stream. Opening a second view must not truncate
+/// the first view's events. Only the GPUI thread writes to these files.
+pub(crate) struct Trace {
+    file: File,
+    started: Instant,
+}
+
+impl Trace {
+    fn open(path: &Path) -> Option<Rc<Self>> {
+        let file = File::create(path).ok()?;
+        Some(Rc::new(Self {
+            file,
+            started: Instant::now(),
+        }))
+    }
+
+    pub(crate) fn record(&self, mut line: Value) {
+        line["t"] = json!((self.started.elapsed().as_secs_f64() * 1e5).round() / 100.0);
+        let _ = writeln!(&self.file, "{line}");
+    }
+}
+
 pub struct Session {
     writer: Option<Writer>,
     profile: Option<PathBuf>,
@@ -136,8 +159,8 @@ pub struct Session {
     inspected: Option<SessionInspected>,
     inspection: Option<Inspection>,
     waiting: Vec<Inspected>,
-    log: Option<Arc<Mutex<File>>>,
-    started: Instant,
+    log: Option<Rc<Trace>>,
+    pub(crate) viewer_log: Option<Rc<Trace>>,
     quitting: Option<Confirmations>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -154,13 +177,16 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
         .and_then(|_| crate::store::native_root().ok())
         .filter(|root| Store::open(root).is_ok())
         .map(|root| Writer::start(Checkpoints::new(&root)));
-    let log = (crate::version::product_name() == crate::version::NEXT_NAME)
+    let workspace_path = (crate::version::product_name() == crate::version::NEXT_NAME)
         .then(|| std::env::var_os("EVB_NEXT_WORKSPACE_LOG"))
         .flatten()
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .and_then(|path| File::create(path).ok())
-        .map(|file| Arc::new(Mutex::new(file)));
+        .filter(|path| path.is_absolute());
+    let log = workspace_path.as_deref().and_then(Trace::open);
+    let viewer_log = match &options.log {
+        Some(path) if workspace_path.as_ref() != Some(path) => Trace::open(path),
+        _ => log.clone(),
+    };
     cx.set_global(Session {
         writer,
         recent: Arc::new(Mutex::new(Recent::load(profile.as_deref()))),
@@ -172,7 +198,7 @@ pub fn install(profile: Option<PathBuf>, options: Options, size: (f32, f32), cx:
         inspection: None,
         waiting: Vec::new(),
         log,
-        started: Instant::now(),
+        viewer_log,
         quitting: None,
         front: None,
         options,
@@ -231,11 +257,9 @@ fn inspected(documents: usize, cx: &mut App) {
     }
 }
 
-pub fn log(mut line: Value, cx: &App) {
-    let session = cx.global::<Session>();
-    if let Some(file) = &session.log {
-        line["t"] = json!((session.started.elapsed().as_secs_f64() * 1e5).round() / 100.0);
-        let _ = writeln!(file.lock().unwrap(), "{line}");
+pub fn log(line: Value, cx: &App) {
+    if let Some(log) = &cx.global::<Session>().log {
+        log.record(line);
     }
 }
 

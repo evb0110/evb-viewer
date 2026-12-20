@@ -173,8 +173,7 @@ impl Viewer {
             view,
             note,
         } = seed;
-        let mut viewer = Self::new(options, window, cx);
-        viewer.tab.id = tab_id.unwrap_or_default();
+        let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,

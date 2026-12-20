@@ -44,8 +44,7 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
-    fs::{self, File},
-    io::Write,
+    fs,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -344,8 +343,7 @@ pub struct Viewer {
     planned: Vec<TileKey>,
     zoom_settles: Option<Instant>,
     entry: String,
-    log: Option<File>,
-    started: Instant,
+    log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
     next_document: u64,
@@ -361,11 +359,11 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let log = options
-            .log
-            .as_ref()
-            .and_then(|path| File::create(path).ok());
+    fn new(options: Options, tab_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let log = cx
+            .global::<crate::workspace::session::Session>()
+            .viewer_log
+            .clone();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut viewer = Self {
@@ -392,7 +390,6 @@ impl Viewer {
             zoom_settles: None,
             entry: String::new(),
             log,
-            started: Instant::now(),
             last_input: Instant::now(),
             rested: false,
             next_document: 0,
@@ -402,6 +399,7 @@ impl Viewer {
             released: false,
             tab: tab::Tab::default(),
         };
+        viewer.tab.id = tab_id;
         viewer.defaults(cx);
         viewer.record(
             json!({"event": "start", "tile": viewer.options.tile, "policy": {
@@ -455,11 +453,10 @@ impl Viewer {
     }
 
     fn record(&mut self, mut line: Value) {
-        let Some(log) = &mut self.log else {
-            return;
-        };
-        line["t"] = json!((self.started.elapsed().as_secs_f64() * 1e5).round() / 100.0);
-        let _ = writeln!(log, "{line}");
+        if let Some(log) = &self.log {
+            line["tab"] = json!(self.tab.id);
+            log.record(line);
+        }
     }
 
     fn input(&mut self, kind: &str, detail: Value) {
@@ -1474,6 +1471,7 @@ impl Viewer {
             "continuous": self.continuous,
             "scaleFactor": self.scale_factor,
             "viewport": [self.viewport.0, self.viewport.1],
+            "viewportOrigin": [self.origin.0, self.origin.1],
             "scroll": [self.scroll.left, self.scroll.top],
             "pages": pages,
             "tiles": document.tiles.len(),
