@@ -1,7 +1,10 @@
 //! Pure-Rust BMP decoder with upfront pixel-limit validation and white
 //! compositing for alpha-bearing 32-bit bitmaps.
 
-use crate::{assert_pixel_limit, composite_channel_over_white, DecodedRaster, Result};
+use crate::{
+    assert_pixel_limit, composite_4bpp_row_over_white, composite_channel_over_white, DecodedRaster,
+    Result,
+};
 
 const BMP_FILE_HEADER_LEN: usize = 14;
 const BI_RGB: u32 = 0;
@@ -206,20 +209,71 @@ pub fn read_bmp_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     Ok((header.width, header.height))
 }
 
-fn extract_masked_channel(word: u32, mask: u32) -> u8 {
-    if mask == 0 {
-        return 0;
+const fn build_channel_lut<const N: usize>() -> [u8; N] {
+    let mut table = [0u8; N];
+    let max_val = (N - 1) as u64;
+    let mut i = 0;
+    while i < N {
+        table[i] = ((i as u64 * 255 + max_val / 2) / max_val) as u8;
+        i += 1;
     }
-    let shift = mask.trailing_zeros();
-    let max_val = mask >> shift;
-    if max_val == 0 {
-        return 0;
+    table
+}
+
+const LUT5: [u8; 32] = build_channel_lut::<32>();
+const LUT6: [u8; 64] = build_channel_lut::<64>();
+
+#[derive(Clone, Copy)]
+struct ChannelMask {
+    mask: u32,
+    shift: u32,
+    max_val: u32,
+}
+
+impl ChannelMask {
+    #[inline]
+    const fn new(mask: u32) -> Self {
+        if mask == 0 {
+            Self {
+                mask: 0,
+                shift: 0,
+                max_val: 0,
+            }
+        } else {
+            let shift = mask.trailing_zeros();
+            Self {
+                mask,
+                shift,
+                max_val: mask >> shift,
+            }
+        }
     }
-    let value = (word & mask) >> shift;
-    if max_val == 255 {
-        value as u8
-    } else {
-        ((u64::from(value) * 255 + u64::from(max_val) / 2) / u64::from(max_val)) as u8
+
+    #[inline(always)]
+    fn extract(self, word: u32) -> u8 {
+        if self.max_val == 0 {
+            return 0;
+        }
+        let value = (word & self.mask) >> self.shift;
+        match self.max_val {
+            255 => value as u8,
+            31 => LUT5[value as usize],
+            63 => LUT6[value as usize],
+            max_val => {
+                ((u64::from(value) * 255 + u64::from(max_val) / 2) / u64::from(max_val)) as u8
+            }
+        }
+    }
+
+    /// Returns the little-endian byte offset `0..=3` when this mask selects an
+    /// exact 8-bit lane (`0xFF << (8 * lane)`).
+    #[inline]
+    const fn byte_lane(self) -> Option<usize> {
+        if self.max_val == 255 && self.shift.is_multiple_of(8) && self.shift <= 24 {
+            Some((self.shift / 8) as usize)
+        } else {
+            None
+        }
     }
 }
 
@@ -284,7 +338,7 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                     let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
                     let dst_y = row_index(src_y);
                     let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
-                    for x in 0..width {
+                    for (x, dst_px) in dst_row.chunks_exact_mut(3).enumerate() {
                         let idx = match bpp {
                             1 => ((src_row[x >> 3] >> (7 - (x & 7))) & 1) as usize,
                             4 => {
@@ -295,7 +349,7 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                             _ => unreachable!(),
                         };
                         let color = palette.get(idx).copied().unwrap_or([0, 0, 0]);
-                        dst_row[x * 3..x * 3 + 3].copy_from_slice(&color);
+                        dst_px.copy_from_slice(&color);
                     }
                 }
             }
@@ -313,15 +367,15 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                     return Err("Truncated BMP 16-bit pixel data".into());
                 }
                 for src_y in 0..height {
-                    let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
+                    let src_row = &pixel_data[src_y * row_stride..src_y * row_stride + width * 2];
                     let dst_y = row_index(src_y);
                     let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
-                    for x in 0..width {
-                        let word =
-                            u32::from(u16::from_le_bytes([src_row[x * 2], src_row[x * 2 + 1]]));
-                        dst_row[x * 3] = extract_masked_channel(word, 0x7C00);
-                        dst_row[x * 3 + 1] = extract_masked_channel(word, 0x03E0);
-                        dst_row[x * 3 + 2] = extract_masked_channel(word, 0x001F);
+                    for (src_px, dst_px) in src_row.chunks_exact(2).zip(dst_row.chunks_exact_mut(3))
+                    {
+                        let word = u16::from_le_bytes([src_px[0], src_px[1]]) as usize;
+                        dst_px[0] = LUT5[(word >> 10) & 31];
+                        dst_px[1] = LUT5[(word >> 5) & 31];
+                        dst_px[2] = LUT5[word & 31];
                     }
                 }
             }
@@ -339,13 +393,14 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                     return Err("Truncated BMP 24-bit pixel data".into());
                 }
                 for src_y in 0..height {
-                    let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
+                    let src_row = &pixel_data[src_y * row_stride..src_y * row_stride + width * 3];
                     let dst_y = row_index(src_y);
                     let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
-                    for x in 0..width {
-                        dst_row[x * 3] = src_row[x * 3 + 2];
-                        dst_row[x * 3 + 1] = src_row[x * 3 + 1];
-                        dst_row[x * 3 + 2] = src_row[x * 3];
+                    for (src_px, dst_px) in src_row.chunks_exact(3).zip(dst_row.chunks_exact_mut(3))
+                    {
+                        dst_px[0] = src_px[2];
+                        dst_px[1] = src_px[1];
+                        dst_px[2] = src_px[0];
                     }
                 }
             }
@@ -364,19 +419,15 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                     let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
                     let dst_y = row_index(src_y);
                     let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
-                    for x in 0..width {
-                        let b = src_row[x * 4];
-                        let g = src_row[x * 4 + 1];
-                        let r = src_row[x * 4 + 2];
-                        let a = src_row[x * 4 + 3];
-                        if has_alpha && a != 255 {
-                            dst_row[x * 3] = composite_channel_over_white(r, a);
-                            dst_row[x * 3 + 1] = composite_channel_over_white(g, a);
-                            dst_row[x * 3 + 2] = composite_channel_over_white(b, a);
-                        } else {
-                            dst_row[x * 3] = r;
-                            dst_row[x * 3 + 1] = g;
-                            dst_row[x * 3 + 2] = b;
+                    if has_alpha {
+                        composite_4bpp_row_over_white(src_row, dst_row, 2, 1, 0, 3);
+                    } else {
+                        for (src_px, dst_px) in
+                            src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3))
+                        {
+                            dst_px[0] = src_px[2];
+                            dst_px[1] = src_px[1];
+                            dst_px[2] = src_px[0];
                         }
                     }
                 }
@@ -405,33 +456,128 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
             if pixel_data.len() < required {
                 return Err("Truncated BMP bitfields pixel data".into());
             }
-            for src_y in 0..height {
-                let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
-                let dst_y = row_index(src_y);
-                let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
-                for x in 0..width {
-                    let word = if bytes_per_pixel == 2 {
-                        u32::from(u16::from_le_bytes([src_row[x * 2], src_row[x * 2 + 1]]))
-                    } else {
-                        u32::from_le_bytes([
-                            src_row[x * 4],
-                            src_row[x * 4 + 1],
-                            src_row[x * 4 + 2],
-                            src_row[x * 4 + 3],
-                        ])
-                    };
-                    let r = extract_masked_channel(word, rm);
-                    let g = extract_masked_channel(word, gm);
-                    let b = extract_masked_channel(word, bm);
-                    if am != 0 {
-                        let a = extract_masked_channel(word, am);
-                        dst_row[x * 3] = composite_channel_over_white(r, a);
-                        dst_row[x * 3 + 1] = composite_channel_over_white(g, a);
-                        dst_row[x * 3 + 2] = composite_channel_over_white(b, a);
-                    } else {
-                        dst_row[x * 3] = r;
-                        dst_row[x * 3 + 1] = g;
-                        dst_row[x * 3 + 2] = b;
+            let rc = ChannelMask::new(rm);
+            let gc = ChannelMask::new(gm);
+            let bc = ChannelMask::new(bm);
+            let ac = ChannelMask::new(am);
+            if bytes_per_pixel == 2 {
+                if rm == 0xF800 && gm == 0x07E0 && bm == 0x001F && am == 0 {
+                    for src_y in 0..height {
+                        let src_row =
+                            &pixel_data[src_y * row_stride..src_y * row_stride + width * 2];
+                        let dst_y = row_index(src_y);
+                        let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
+                        for (src_px, dst_px) in
+                            src_row.chunks_exact(2).zip(dst_row.chunks_exact_mut(3))
+                        {
+                            let word = u16::from_le_bytes([src_px[0], src_px[1]]) as usize;
+                            dst_px[0] = LUT5[word >> 11];
+                            dst_px[1] = LUT6[(word >> 5) & 63];
+                            dst_px[2] = LUT5[word & 31];
+                        }
+                    }
+                } else if rm == 0x7C00 && gm == 0x03E0 && bm == 0x001F && am == 0 {
+                    for src_y in 0..height {
+                        let src_row =
+                            &pixel_data[src_y * row_stride..src_y * row_stride + width * 2];
+                        let dst_y = row_index(src_y);
+                        let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
+                        for (src_px, dst_px) in
+                            src_row.chunks_exact(2).zip(dst_row.chunks_exact_mut(3))
+                        {
+                            let word = u16::from_le_bytes([src_px[0], src_px[1]]) as usize;
+                            dst_px[0] = LUT5[(word >> 10) & 31];
+                            dst_px[1] = LUT5[(word >> 5) & 31];
+                            dst_px[2] = LUT5[word & 31];
+                        }
+                    }
+                } else {
+                    for src_y in 0..height {
+                        let src_row =
+                            &pixel_data[src_y * row_stride..src_y * row_stride + width * 2];
+                        let dst_y = row_index(src_y);
+                        let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
+                        for (src_px, dst_px) in
+                            src_row.chunks_exact(2).zip(dst_row.chunks_exact_mut(3))
+                        {
+                            let word = u32::from(u16::from_le_bytes([src_px[0], src_px[1]]));
+                            let r = rc.extract(word);
+                            let g = gc.extract(word);
+                            let b = bc.extract(word);
+                            if am != 0 {
+                                let a = ac.extract(word);
+                                dst_px[0] = composite_channel_over_white(r, a);
+                                dst_px[1] = composite_channel_over_white(g, a);
+                                dst_px[2] = composite_channel_over_white(b, a);
+                            } else {
+                                dst_px[0] = r;
+                                dst_px[1] = g;
+                                dst_px[2] = b;
+                            }
+                        }
+                    }
+                }
+            } else if let (Some(ri), Some(gi), Some(bi)) =
+                (rc.byte_lane(), gc.byte_lane(), bc.byte_lane())
+            {
+                if am == 0 {
+                    for src_y in 0..height {
+                        let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
+                        let dst_y = row_index(src_y);
+                        let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
+                        for (src_px, dst_px) in
+                            src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3))
+                        {
+                            dst_px[0] = src_px[ri];
+                            dst_px[1] = src_px[gi];
+                            dst_px[2] = src_px[bi];
+                        }
+                    }
+                } else if let Some(ai) = ac.byte_lane() {
+                    for src_y in 0..height {
+                        let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
+                        let dst_y = row_index(src_y);
+                        let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
+                        composite_4bpp_row_over_white(src_row, dst_row, ri, gi, bi, ai);
+                    }
+                } else {
+                    for src_y in 0..height {
+                        let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
+                        let dst_y = row_index(src_y);
+                        let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
+                        for (src_px, dst_px) in
+                            src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3))
+                        {
+                            let word =
+                                u32::from_le_bytes([src_px[0], src_px[1], src_px[2], src_px[3]]);
+                            let a = ac.extract(word);
+                            dst_px[0] = composite_channel_over_white(src_px[ri], a);
+                            dst_px[1] = composite_channel_over_white(src_px[gi], a);
+                            dst_px[2] = composite_channel_over_white(src_px[bi], a);
+                        }
+                    }
+                }
+            } else {
+                for src_y in 0..height {
+                    let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
+                    let dst_y = row_index(src_y);
+                    let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
+                    for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3))
+                    {
+                        let word = u32::from_le_bytes([src_px[0], src_px[1], src_px[2], src_px[3]]);
+                        let r = rc.extract(word);
+                        let g = gc.extract(word);
+                        let b = bc.extract(word);
+                        if am != 0 {
+                            let a = ac.extract(word);
+                            dst_px[0] = composite_channel_over_white(r, a);
+                            dst_px[1] = composite_channel_over_white(g, a);
+                            dst_px[2] = composite_channel_over_white(b, a);
+                        } else {
+                            dst_px[0] = r;
+                            dst_px[1] = g;
+                            dst_px[2] = b;
+                        }
                     }
                 }
             }

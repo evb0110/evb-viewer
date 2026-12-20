@@ -9,7 +9,6 @@
 use std::io;
 
 use fax::{
-    decoder::{DecodeStatus, Group4Decoder},
     maps::{black, mode, white, Mode},
     BitReader, ByteReader,
 };
@@ -21,6 +20,318 @@ use crate::Result;
 /// RTC or EOFB padding.
 const STRIP_PADDING_BYTES: usize = 4;
 const EOL_BITS: u8 = 12;
+
+const MODE_INVALID: u8 = 0;
+const MODE_PASS: u8 = 1;
+const MODE_HORIZ: u8 = 2;
+const MODE_V0: u8 = 3;
+const MODE_V1: u8 = 4;
+const MODE_V2: u8 = 5;
+const MODE_V3: u8 = 6;
+const MODE_VM1: u8 = 7;
+const MODE_VM2: u8 = 8;
+const MODE_VM3: u8 = 9;
+const MODE_EXT: u8 = 10;
+
+/// Packed 7-bit Group 4 mode lookup table: `(kind << 4) | len`.
+const MODE_LUT: [u8; 128] = {
+    let mut table = [MODE_INVALID; 128];
+    let codes: [(u8, u8, u8); 10] = [
+        (0b1, 1, MODE_V0),
+        (0b011, 3, MODE_V1),
+        (0b010, 3, MODE_VM1),
+        (0b001, 3, MODE_HORIZ),
+        (0b0001, 4, MODE_PASS),
+        (0b000011, 6, MODE_V2),
+        (0b000010, 6, MODE_VM2),
+        (0b0000011, 7, MODE_V3),
+        (0b0000010, 7, MODE_VM3),
+        (0b0000001, 7, MODE_EXT),
+    ];
+    let mut idx = 0;
+    while idx < codes.len() {
+        let (code, len, kind) = codes[idx];
+        let shift = 7 - len;
+        let base = (code as usize) << shift;
+        let count = 1usize << shift;
+        let packed = (kind << 4) | len;
+        let mut i = 0;
+        while i < count {
+            table[base + i] = packed;
+            i += 1;
+        }
+        idx += 1;
+    }
+    table
+};
+
+struct RunTables<const EXT_LEN: usize> {
+    primary: [u16; 512],
+    ext: [u16; EXT_LEN],
+}
+
+const fn build_run_tables<const EXT_BITS: u8, const EXT_LEN: usize>(
+    entries: &[(u16, fax::Bits)],
+) -> RunTables<EXT_LEN> {
+    let mut primary = [0u16; 512];
+    let mut ext = [0u16; EXT_LEN];
+    let ext_stride = 1usize << EXT_BITS;
+    let max_bits = 9 + EXT_BITS;
+    let mut next_ext = 0usize;
+
+    let mut i = 0;
+    while i < entries.len() {
+        let (val, bits) = entries[i];
+        assert!(bits.len >= 1 && bits.len <= max_bits);
+        assert!(val < 4096);
+        let packed = (val << 4) | (bits.len as u16);
+        if bits.len <= 9 {
+            let shift = 9 - bits.len;
+            let base = (bits.data as usize) << shift;
+            let count = 1usize << shift;
+            let mut j = 0;
+            while j < count {
+                primary[base + j] = packed;
+                j += 1;
+            }
+        } else {
+            let extra = bits.len - 9;
+            let prefix = (bits.data >> extra) as usize;
+            let ext_base = if primary[prefix] == 0 {
+                let base = next_ext;
+                next_ext += ext_stride;
+                assert!(next_ext <= EXT_LEN);
+                primary[prefix] = ((base as u16) << 4) | 0x0f;
+                base
+            } else {
+                assert!((primary[prefix] & 0x0f) == 0x0f);
+                (primary[prefix] >> 4) as usize
+            };
+            let suffix_shift = EXT_BITS - extra;
+            let suffix = ((bits.data & ((1u16 << extra) - 1)) as usize) << suffix_shift;
+            let count = 1usize << suffix_shift;
+            let mut j = 0;
+            while j < count {
+                ext[ext_base + suffix + j] = packed;
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+
+    RunTables { primary, ext }
+}
+
+const WHITE_TABLES: RunTables<64> = build_run_tables::<3, 64>(&white::ENTRIES);
+const BLACK_TABLES: RunTables<512> = build_run_tables::<4, 512>(&black::ENTRIES);
+
+trait G4ByteSource {
+    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> Result<()>;
+}
+
+struct SliceSource<'a> {
+    data: &'a [u8],
+    pos: usize,
+    pad_left: usize,
+}
+
+impl<'a> SliceSource<'a> {
+    #[inline]
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            pad_left: STRIP_PADDING_BYTES,
+        }
+    }
+}
+
+impl G4ByteSource for SliceSource<'_> {
+    #[inline(always)]
+    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> Result<()> {
+        if *bits <= 32 && self.pos + 4 <= self.data.len() {
+            let word = u32::from_be_bytes([
+                self.data[self.pos],
+                self.data[self.pos + 1],
+                self.data[self.pos + 2],
+                self.data[self.pos + 3],
+            ]);
+            *buf |= u64::from(word) << (32 - *bits);
+            *bits = bits.wrapping_add(32);
+            self.pos = self.pos.wrapping_add(4);
+            return Ok(());
+        }
+        while *bits <= 56 {
+            if self.pos < self.data.len() {
+                *buf |= u64::from(self.data[self.pos]) << (56 - *bits);
+                *bits = bits.wrapping_add(8);
+                self.pos = self.pos.wrapping_add(1);
+            } else if self.pad_left > 0 {
+                *bits = bits.wrapping_add(8);
+                self.pad_left -= 1;
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct IterSource<I> {
+    iter: I,
+    chunk: [u8; 256],
+    pos: usize,
+    len: usize,
+    eof: bool,
+    pad_left: usize,
+}
+
+impl<I: Iterator<Item = io::Result<u8>>> IterSource<I> {
+    fn new(iter: I) -> Self {
+        Self {
+            iter,
+            chunk: [0u8; 256],
+            pos: 0,
+            len: 0,
+            eof: false,
+            pad_left: STRIP_PADDING_BYTES,
+        }
+    }
+
+    fn fill_chunk(&mut self) -> Result<()> {
+        self.pos = 0;
+        self.len = 0;
+        while self.len < self.chunk.len() {
+            match self.iter.next() {
+                Some(Ok(b)) => {
+                    self.chunk[self.len] = b;
+                    self.len += 1;
+                }
+                Some(Err(err)) => return Err(err.into()),
+                None => {
+                    self.eof = true;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<I: Iterator<Item = io::Result<u8>>> G4ByteSource for IterSource<I> {
+    #[inline]
+    fn refill(&mut self, buf: &mut u64, bits: &mut u32) -> Result<()> {
+        if *bits <= 32 && self.pos + 4 <= self.len {
+            let word = u32::from_be_bytes([
+                self.chunk[self.pos],
+                self.chunk[self.pos + 1],
+                self.chunk[self.pos + 2],
+                self.chunk[self.pos + 3],
+            ]);
+            *buf |= u64::from(word) << (32 - *bits);
+            *bits = bits.wrapping_add(32);
+            self.pos = self.pos.wrapping_add(4);
+            return Ok(());
+        }
+        while *bits <= 56 {
+            if self.pos < self.len {
+                *buf |= u64::from(self.chunk[self.pos]) << (56 - *bits);
+                *bits = bits.wrapping_add(8);
+                self.pos = self.pos.wrapping_add(1);
+            } else if !self.eof {
+                self.fill_chunk()?;
+            } else if self.pad_left > 0 {
+                *bits = bits.wrapping_add(8);
+                self.pad_left -= 1;
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct G4BitReader<S> {
+    source: S,
+    buf: u64,
+    bits: u32,
+}
+
+impl<S: G4ByteSource> G4BitReader<S> {
+    #[inline]
+    fn new(mut source: S) -> Result<Self> {
+        let mut buf = 0u64;
+        let mut bits = 0u32;
+        source.refill(&mut buf, &mut bits)?;
+        Ok(Self { source, buf, bits })
+    }
+
+    #[inline(always)]
+    fn ensure(&mut self) -> Result<()> {
+        if self.bits < 16 {
+            self.source.refill(&mut self.buf, &mut self.bits)?;
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn consume(&mut self, n: u32) {
+        self.buf <<= n;
+        self.bits = self.bits.wrapping_sub(n);
+    }
+
+    #[inline(always)]
+    fn decode_white_run(&mut self) -> Result<u32> {
+        let mut total = 0u32;
+        loop {
+            self.ensure()?;
+            let mut entry = WHITE_TABLES.primary[(self.buf >> 55) as usize];
+            let mut len = u32::from(entry & 0x0f);
+            if len == 0x0f {
+                let base = usize::from(entry >> 4);
+                entry = WHITE_TABLES.ext[base + (((self.buf >> 52) & 0x07) as usize)];
+                len = u32::from(entry & 0x0f);
+            }
+            if len == 0 || self.bits < len {
+                return Err("Invalid CCITT Group 4 data: invalid white run code".into());
+            }
+            self.consume(len);
+            let run = u32::from(entry >> 4);
+            total = total
+                .checked_add(run)
+                .ok_or("Invalid CCITT Group 4 data: run length overflow")?;
+            if run < 64 {
+                return Ok(total);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn decode_black_run(&mut self) -> Result<u32> {
+        let mut total = 0u32;
+        loop {
+            self.ensure()?;
+            let mut entry = BLACK_TABLES.primary[(self.buf >> 55) as usize];
+            let mut len = u32::from(entry & 0x0f);
+            if len == 0x0f {
+                let base = usize::from(entry >> 4);
+                entry = BLACK_TABLES.ext[base + (((self.buf >> 51) & 0x0f) as usize)];
+                len = u32::from(entry & 0x0f);
+            }
+            if len == 0 || self.bits < len {
+                return Err("Invalid CCITT Group 4 data: invalid black run code".into());
+            }
+            self.consume(len);
+            let run = u32::from(entry >> 4);
+            total = total
+                .checked_add(run)
+                .ok_or("Invalid CCITT Group 4 data: run length overflow")?;
+            if run < 64 {
+                return Ok(total);
+            }
+        }
+    }
+}
 
 fn padded(bytes: impl Iterator<Item = io::Result<u8>>) -> impl Iterator<Item = io::Result<u8>> {
     bytes.chain(std::iter::repeat_n(0, STRIP_PADDING_BYTES).map(Ok))
@@ -37,6 +348,282 @@ fn validate_destination_layout(width: u32, row_stride: usize, bitmap: &[u8]) -> 
     Ok(())
 }
 
+fn decode_g4_rows_with<S: G4ByteSource>(
+    source: S,
+    width: u32,
+    height: usize,
+    mut on_row: impl FnMut(usize, &[i32]) -> Result<()>,
+) -> Result<usize> {
+    let width_i32 =
+        i32::try_from(width).map_err(|_| "Invalid CCITT Group 4 data: width exceeds i32")?;
+    let mut reader = G4BitReader::new(source)?;
+    let cap = (width as usize / 4).max(64) + 3;
+    let mut reference = Vec::<i32>::with_capacity(cap);
+    reference.extend_from_slice(&[width_i32, width_i32, width_i32]);
+    let mut ref_len = 0usize;
+    let mut ref_strict = true;
+    let mut current = Vec::<i32>::with_capacity(cap);
+
+    for y in 0..height {
+        current.clear();
+        let mut p = 0usize;
+        let mut a0 = -1i32;
+        let mut black = false;
+        let mut eof = false;
+        let mut cur_strict = true;
+        let mut last_pushed = -1i32;
+
+        loop {
+            reader.ensure()?;
+            if (reader.buf as i64) < 0 {
+                if reader.bits < 1 {
+                    return Err("Invalid CCITT Group 4 data: unexpected EOF".into());
+                }
+                while reference[p] <= a0 {
+                    p = p.wrapping_add(2);
+                }
+                if p >= ref_len {
+                    reader.consume(1);
+                    break;
+                }
+                let ones = (!reader.buf).leading_zeros().min(reader.bits) as usize;
+                if ref_strict && ones >= 2 {
+                    let avail = ref_len - p;
+                    if ones > avail {
+                        cur_strict &= reference[p] > last_pushed;
+                        current.extend_from_slice(&reference[p..ref_len]);
+                        reader.consume((avail + 1) as u32);
+                        break;
+                    }
+                    cur_strict &= reference[p] > last_pushed;
+                    current.extend_from_slice(&reference[p..p + ones]);
+                    p = p.wrapping_add(ones);
+                    last_pushed = reference[p - 1];
+                    a0 = last_pushed;
+                    black ^= (ones & 1) != 0;
+                    reader.consume(ones as u32);
+                    continue;
+                }
+                reader.consume(1);
+                let a1 = reference[p];
+                cur_strict &= a1 > last_pushed;
+                last_pushed = a1;
+                current.push(a1);
+                a0 = a1;
+                p = p.wrapping_add(1);
+                black = !black;
+                continue;
+            }
+
+            let top7 = (reader.buf >> 57) as usize;
+            if top7 == 0 {
+                if reader.bits >= 12 && (reader.buf >> 52) == 1 {
+                    reader.consume(12);
+                    eof = true;
+                    break;
+                }
+                return Err("Invalid CCITT Group 4 data: invalid mode code".into());
+            }
+
+            let packed = MODE_LUT[top7];
+            let kind = packed >> 4;
+            let len = u32::from(packed & 0x0f);
+            if kind == MODE_INVALID || reader.bits < len {
+                return Err("Invalid CCITT Group 4 data: invalid mode code".into());
+            }
+            reader.consume(len);
+
+            match kind {
+                MODE_PASS => {
+                    while reference[p] <= a0 {
+                        p = p.wrapping_add(2);
+                    }
+                    if p >= ref_len {
+                        if a0 < 0 {
+                            a0 = 0;
+                        } else {
+                            return Err("Invalid CCITT Group 4 data: invalid pass mode".into());
+                        }
+                    } else if p + 1 < ref_len {
+                        a0 = reference[p + 1];
+                        p = p.wrapping_add(2);
+                    } else {
+                        if a0 < 0 {
+                            a0 = 0;
+                        }
+                        p = p.wrapping_add(2);
+                        if p > ref_len + 1 {
+                            p = ref_len + usize::from(((ref_len & 1) == 0) == black);
+                        }
+                    }
+                }
+                MODE_HORIZ => {
+                    let start = a0.max(0) as u32;
+                    let a0a1 = if black {
+                        reader.decode_black_run()?
+                    } else {
+                        reader.decode_white_run()?
+                    };
+                    let a1a2 = if black {
+                        reader.decode_white_run()?
+                    } else {
+                        reader.decode_black_run()?
+                    };
+                    let a1 = start
+                        .checked_add(a0a1)
+                        .ok_or("Invalid CCITT Group 4 data: horizontal run overflow")?;
+                    let a2 = a1
+                        .checked_add(a1a2)
+                        .ok_or("Invalid CCITT Group 4 data: horizontal run overflow")?;
+                    if a1 < width {
+                        let a1_i = a1 as i32;
+                        cur_strict &= a1_i > last_pushed;
+                        last_pushed = a1_i;
+                        current.push(a1_i);
+                    }
+                    if a2 >= width {
+                        break;
+                    }
+                    let a2_i = a2 as i32;
+                    cur_strict &= a2_i > last_pushed;
+                    last_pushed = a2_i;
+                    current.push(a2_i);
+                    a0 = a2_i;
+                }
+                MODE_V1 | MODE_V2 | MODE_V3 | MODE_VM1 | MODE_VM2 | MODE_VM3 => {
+                    let delta: i32 = match kind {
+                        MODE_V1 => 1,
+                        MODE_V2 => 2,
+                        MODE_V3 => 3,
+                        MODE_VM1 => -1,
+                        MODE_VM2 => -2,
+                        _ => -3,
+                    };
+                    while reference[p] <= a0 {
+                        p = p.wrapping_add(2);
+                    }
+                    let a1 = reference[p].wrapping_add(delta);
+                    if a1 < 0 || a1 > width_i32 {
+                        break;
+                    }
+                    if a1 < width_i32 {
+                        cur_strict &= a1 > last_pushed;
+                        last_pushed = a1;
+                        current.push(a1);
+                    }
+                    a0 = a1;
+                    black = !black;
+                    if a0 >= width_i32 {
+                        break;
+                    }
+                    if delta >= 0 {
+                        p = p.wrapping_add(1);
+                    } else if p == 0 {
+                        p = 1;
+                    } else {
+                        p -= 1;
+                        while p >= 2 && reference[p - 2] > a0 {
+                            p -= 2;
+                        }
+                    }
+                }
+                MODE_EXT => {
+                    return Err("Invalid CCITT Group 4 data: unsupported extension mode".into());
+                }
+                _ => return Err("Invalid CCITT Group 4 data: invalid mode code".into()),
+            }
+            if a0 >= width_i32 {
+                break;
+            }
+        }
+
+        if eof {
+            return Ok(y);
+        }
+        on_row(y, &current)?;
+        ref_len = current.len();
+        ref_strict = cur_strict;
+        current.extend_from_slice(&[width_i32, width_i32, width_i32]);
+        std::mem::swap(&mut reference, &mut current);
+    }
+    Ok(height)
+}
+
+#[inline]
+fn fill_black_runs_i32(row: &mut [u8], changes: &[i32], width: usize) {
+    for run in changes.chunks(2) {
+        let start = (run[0] as usize).min(width);
+        let end = run.get(1).map_or(width, |&e| (e as usize).min(width));
+        if start < end {
+            fill_bit_span(row, start, end);
+        }
+    }
+}
+
+fn decode_g4_impl<S: G4ByteSource>(
+    source: S,
+    width: u32,
+    row_stride: usize,
+    bitmap: &mut [u8],
+) -> Result<()> {
+    validate_destination_layout(width, row_stride, bitmap)?;
+    let height = bitmap.len() / row_stride;
+    let width_usize = width as usize;
+    decode_g4_rows_with(source, width, height, |y, changes| {
+        let row = &mut bitmap[y * row_stride..(y + 1) * row_stride];
+        fill_black_runs_i32(row, changes, width_usize);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// Fast slice-backed Group 4 decoder.
+pub(crate) fn decode_g4_rows_slice(
+    bytes: &[u8],
+    width: u32,
+    row_stride: usize,
+    bitmap: &mut [u8],
+) -> Result<()> {
+    decode_g4_impl(SliceSource::new(bytes), width, row_stride, bitmap)
+}
+
+/// Decodes a Group 4 stream row-by-row into a single L1-resident row buffer
+/// and verifies every byte against `expected_rows` without allocating a full
+/// decoded bitmap.
+pub(crate) fn verify_g4_rows_slice(
+    bytes: &[u8],
+    width: u32,
+    row_stride: usize,
+    expected_rows: &[u8],
+) -> Result<()> {
+    validate_destination_layout(width, row_stride, expected_rows)?;
+    let height = expected_rows.len() / row_stride;
+    let width_usize = width as usize;
+    let mut row_buf = vec![0u8; row_stride];
+    let decoded_rows =
+        decode_g4_rows_with(SliceSource::new(bytes), width, height, |y, changes| {
+            if !changes.is_empty() {
+                fill_black_runs_i32(&mut row_buf, changes, width_usize);
+            }
+            let expected = &expected_rows[y * row_stride..(y + 1) * row_stride];
+            if row_buf != expected {
+                return Err("CCITT Group 4 encoding did not reproduce its bitmap".into());
+            }
+            if !changes.is_empty() {
+                row_buf.fill(0);
+            }
+            Ok(())
+        })?;
+    if decoded_rows < height
+        && expected_rows[decoded_rows * row_stride..]
+            .iter()
+            .any(|&b| b != 0)
+    {
+        return Err("CCITT Group 4 encoding did not reproduce its bitmap".into());
+    }
+    Ok(())
+}
+
 /// Decodes `rows` Group 4 rows into `bitmap`, `row_stride` bytes per row.
 ///
 /// `bitmap` must start zero-initialized; returning an error may leave earlier
@@ -47,19 +634,7 @@ pub fn decode_g4_rows(
     row_stride: usize,
     bitmap: &mut [u8],
 ) -> Result<()> {
-    validate_destination_layout(width, row_stride, bitmap)?;
-    let mut decoder = Group4Decoder::new(padded(bytes), width)?;
-    for row in bitmap.chunks_exact_mut(row_stride) {
-        match decoder
-            .advance()
-            .map_err(|error| format!("Invalid CCITT Group 4 data: {error:?}"))?
-        {
-            DecodeStatus::Incomplete => fill_black_runs(row, decoder.transition(), width),
-            // Encoders may end a strip before its trailing all-white rows.
-            DecodeStatus::End => break,
-        }
-    }
-    Ok(())
+    decode_g4_impl(IterSource::new(bytes), width, row_stride, bitmap)
 }
 
 /// Decodes `rows` Group 3 rows into `bitmap`. With `two_dimensional`, each
@@ -272,7 +847,9 @@ fn fill_bit_span(row: &mut [u8], start: usize, end: usize) {
         row[start_byte] |= head_mask & tail_mask;
     } else {
         row[start_byte] |= head_mask;
-        row[start_byte + 1..end_byte].fill(0xFF);
+        if start_byte + 1 < end_byte {
+            row[start_byte + 1..end_byte].fill(0xFF);
+        }
         row[end_byte] |= tail_mask;
     }
 }
