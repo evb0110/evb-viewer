@@ -226,8 +226,18 @@ pub(crate) fn notice(cx: &App) -> Option<(String, bool)> {
 }
 
 pub(crate) fn dismiss(cx: &mut App) {
-    cx.global_mut::<Owner>().notice = None;
-    cx.refresh_windows();
+    if held(cx) {
+        perform(Command::Cancel, cx);
+    } else {
+        cx.global_mut::<Owner>().notice = None;
+        cx.refresh_windows();
+    }
+}
+
+/// Closing a refusal is a decision to stay. Hiding a progress notice or
+/// closing the panel during a download or recheck does not cancel it.
+pub(crate) fn held(cx: &App) -> bool {
+    matches!(cx.global::<Owner>().updates.state(), State::Held { .. })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -440,9 +450,9 @@ fn begin_install(cx: &mut App) {
             .ok_or_else(|| "workspace is still in use".to_owned());
         match owner.updates.preservation_finished(ticket, result) {
             InstallStep::Stale => return,
+            // Keep Cancel actionable until the user acknowledges the refusal.
             InstallStep::Held => {
-                owner.updates.cancel_install();
-                owner.notice = Some(Notice::error("updates.restartHeldDescription"));
+                owner.notice = Some(Notice::error("updates.restartHeldDescription"))
             }
             InstallStep::Recheck(job) => run(job, true, cx),
         }

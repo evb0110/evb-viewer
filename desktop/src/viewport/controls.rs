@@ -229,8 +229,10 @@ impl Viewer {
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.controls.dialog.take() {
             window.focus(&dialog.previous, cx);
-            if let Panel::ConfirmClose { scope, .. } = dialog.panel {
-                cx.emit(super::TabEvent::Cancelled(scope));
+            match dialog.panel {
+                Panel::ConfirmClose { scope, .. } => cx.emit(super::TabEvent::Cancelled(scope)),
+                Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
+                _ => {}
             }
             cx.notify();
         }
@@ -440,9 +442,13 @@ impl Viewer {
             Panel::Settings if update::accepting(cx) => Settings::change(index, delta, cx),
             Panel::Settings => return,
             Panel::Updates => {
-                if let Some(command) = update::Command::ALL.get(index) {
+                if let Some(command) = update::Command::ALL.get(index)
+                    && !(*command == update::Command::Cancel && update::held(cx))
+                {
                     update::perform(*command, cx);
                 } else {
+                    // Cancel a held restart just like Escape, returning
+                    // focus to the editor whose work prevented the restart.
                     self.dismiss(window, cx);
                 }
             }

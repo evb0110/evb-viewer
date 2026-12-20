@@ -1,12 +1,45 @@
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
 import { getAppTempNamespacePath, getAppTempUserId } from '@node-runtime/appTempNamespace';
-import { readCheckpoint, waitForCheckpoint } from '@scripts/release/rehearsal/installedProfile';
+import { readCheckpoint, rendererFiles, waitForCheckpoint, withBlockedDraftWrites } from '@scripts/release/rehearsal/installedProfile';
 
 describe('installed update proof', () => {
+    it('blocks a new snapshot and restores every file even when the input driver fails', async ({ onTestFinished }) => {
+        const root = await mkdtemp(join(tmpdir(), 'installed-checkpoint-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const directory = join(root, 'document');
+        await mkdir(directory);
+        const path = join(directory, MANIFEST_NAME);
+        await writeFile(path, 'original checkpoint');
+        await expect(
+            withBlockedDraftWrites(directory, async () => {
+                await expect(writeFile(join(directory, 'new-draft.json'), 'new text')).rejects.toThrow();
+                throw new Error('input refused');
+            }),
+        ).rejects.toThrow('input refused');
+        expect(await readdir(root)).toEqual(['document']);
+        expect(await readdir(directory)).toEqual([MANIFEST_NAME]);
+        expect(await readFile(path, 'utf8')).toBe('original checkpoint');
+        await writeFile(join(directory, 'new-draft.json'), 'continued editing');
+    });
+
+    it('detects changed or missing renderer data without decoding Chromium files', async ({ onTestFinished }) => {
+        const root = await mkdtemp(join(tmpdir(), 'installed-renderer-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const directory = join(root, 'Local Storage', 'leveldb');
+        await mkdir(directory, { recursive: true });
+        const path = join(directory, '000001.log');
+        await writeFile(path, Buffer.from([0, 255, 123]));
+        const before = await rendererFiles(root);
+        await writeFile(path, Buffer.from([0, 255, 124]));
+        expect(await rendererFiles(root)).not.toEqual(before);
+        await rm(path);
+        await expect(rendererFiles(root)).rejects.toThrow('Missing renderer storage');
+    });
+
     it('follows the live manifest from open editor to committed text and refuses a duplicate', async ({ onTestFinished }) => {
         const root = await mkdtemp(join(tmpdir(), 'installed-proof-'));
         onTestFinished(async () => {

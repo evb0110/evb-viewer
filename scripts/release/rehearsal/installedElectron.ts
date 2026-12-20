@@ -13,7 +13,7 @@ import { installPageEvaluationShims } from '@tests/e2e/electron/helpers/pageRunt
 import { startCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 import { waitForPackagedCdpEndpoint } from '../waitForPackagedCdpEndpoint';
-import { fingerprint, waitForComposition } from './installedProfile';
+import { excludedRendererPreferences, fingerprint, waitForComposition } from './installedProfile';
 
 async function viewer(browser: Browser) {
     const target = await browser.waitForTarget((entry) => entry.type() === 'page' && entry.url().startsWith('evb-viewer://app/'), {
@@ -132,6 +132,25 @@ export async function downloadCandidate(page: Page, version: string) {
 export async function installCandidate(page: Page, quit: () => Promise<void>) {
     await request(page, 'install');
     await quit();
+}
+
+export async function setRendererPreferences(page: Page) {
+    const instanceId = 'private-rehearsal';
+    const model = 'offline-test';
+    const preferences = [
+        JSON.stringify({ instanceId, model, effort: 'medium', speedMode: 'standard' }),
+        JSON.stringify({ provider: 'codex', model: 'old-test' }),
+        JSON.stringify([JSON.stringify([instanceId, model])]),
+    ];
+    const stored = await page.evaluate(
+        (keys, values) => {
+            keys.forEach((key, index) => localStorage.setItem(key, values[index]!));
+            return keys.map((key) => localStorage.getItem(key));
+        },
+        excludedRendererPreferences,
+        preferences,
+    );
+    assert.deepEqual(stored, preferences);
 }
 
 export async function typeComposition(page: Page, profile: string, source: string, text: string) {

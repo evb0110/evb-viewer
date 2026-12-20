@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
 import { decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
 import { getAppStateDir, getAppTempNamespacePath, getAppTempUserId } from '@node-runtime/appTempNamespace';
+
+// Only the disposable predecessor reads or writes these localStorage keys.
+export const excludedRendererPreferences = ['assistant.selection.v2', 'assistant.selection', 'assistant.modelFavorites'] as const;
 
 // Only inspect the durable records. Reading the editor DOM or finding a
 // superseded drafts file cannot prove the next process will recover the note.
@@ -29,6 +32,40 @@ export async function fingerprint(path: string) {
         hash.update(chunk);
     }
     return hash.digest('hex');
+}
+
+/** Compare a stopped Chromium store byte for byte, without decoding LevelDB. */
+export async function rendererFiles(profile: string) {
+    const root = join(profile, 'Local Storage', 'leveldb');
+    const hashes = new Map<string, string>();
+    for (const file of await readdir(root, { withFileTypes: true })) {
+        assert.ok(file.isFile(), 'Unexpected entry in the private renderer store');
+        hashes.set(file.name, await fingerprint(join(root, file.name)));
+    }
+    assert.ok(
+        [...hashes.keys()].some((file) => /[.](?:log|ldb)$/u.test(file)),
+        'Missing renderer storage',
+    );
+    return hashes;
+}
+
+/** Rehearsal only. Retain the whole checkpoint and refuse new files at its
+ * original path, even on Windows or under an administrator account. */
+export async function withBlockedDraftWrites(directory: string, exercise: () => Promise<void>) {
+    const holding = await mkdtemp(join(dirname(directory), '.preserved-'));
+    const saved = join(holding, 'document');
+    await rename(directory, saved);
+    try {
+        await writeFile(directory, 'Blocked for the private upgrade rehearsal', { flag: 'wx' });
+        try {
+            await exercise();
+        } finally {
+            await unlink(directory);
+        }
+    } finally {
+        await rename(saved, directory);
+        await rmdir(holding);
+    }
 }
 
 type TCheckpoint = { readonly draft: string } | { readonly annotation: string; readonly text: string };
