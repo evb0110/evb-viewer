@@ -5,6 +5,7 @@ import type {
     DOCUMENT_WINDOW_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
 import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import { requireDocumentRef } from '@contracts/documentRef';
 import { handleSetWindowTitle } from '@electron/features/documents/main/windowTitleHandler';
 import { resolveExportPath, allowRevealPaths, removeAllowedRevealPath } from '@electron/file-access/openPathCapabilities';
 import { setMenuDocumentState, setMenuTabCount, updateRecentFilesMenu } from '@electron/menu';
@@ -49,6 +50,14 @@ export const documentWindowMainBindings = {
     showItemInFolder: async (context, filePath) => {
         const { handleShowItemInFolder } = await import('@electron/features/documents/main/documentWindowHandlers');
         return handleShowItemInFolder({ owner: context.sender }, filePath);
+    },
+    createWhiteboard: async (context) => {
+        const { createWhiteboardFile } = await import('@electron/features/documents/main/whiteboardFiles');
+        return requireDocumentRef(await createWhiteboardFile(context.sender));
+    },
+    createWhiteboardPage: async (context) => {
+        const { createWhiteboardPageFile } = await import('@electron/features/documents/main/whiteboardFiles');
+        return requireDocumentRef(await createWhiteboardPageFile(context.sender));
     },
 } satisfies TFeatureMainBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE, IpcMainInvokeEvent>;
 

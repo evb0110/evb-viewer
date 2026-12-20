@@ -1035,6 +1035,7 @@ export default {
         styleDescription: 'Escolha uma ferramenta acima para definir a cor e o tamanho, ou clique numa anotação para a editar.',
         styleDescriptionNoAnnotations: 'Escolha uma ferramenta acima para definir a cor e o tamanho.',
         keepActive: 'Manter ferramenta selecionada ativa',
+        addWhiteboardPage: 'Adicionar página',
         penTabletMode: 'Modo de mesa digitalizadora',
         penTabletModeDescription:
             'As ferramentas ficam ativas após cada traço. A caneta usa a ferramenta escolhida, o rato seleciona e move anotações, e o botão lateral ou a borracha da caneta apaga traços.',
@@ -1433,6 +1434,7 @@ export default {
         newPaneRight: 'Novo painel à direita',
         newPaneDown: 'Novo painel para baixo',
         maximizePane: 'Maximizar painel',
+        newWhiteboard: 'Novo quadro branco',
         moveActiveTabToNewWindow: 'Mover separador ativo para nova janela',
         moveActiveTabToWindow: 'Mover separador ativo para janela',
         mergeWindowInto: 'Unir esta janela a',

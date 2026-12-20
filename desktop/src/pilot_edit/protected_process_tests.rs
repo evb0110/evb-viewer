@@ -1,0 +1,338 @@
+//! Protected and damaged inputs against the real engine, without a window (M18, section 9.2). Run as
+//! `page_process_tests` are: evb-engine beside the test executable, `EVB_PAGES_CHECK_DIR` naming a
+//! fresh folder and `EVB_NEXT_STORE_DIR` a fresh absolute store folder; `qpdf` makes the protected
+//! fixtures and reads the results back independently.
+use super::{PilotEdit, Secret, Unlock};
+use crate::{engine, layout::PageBox, store::Store};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
+
+/// The user password of the protected fixtures: no store file, draft or log may ever hold it.
+const SENTINEL: &str = "Sentinel-Pw-7f3a";
+
+fn root(name: &str) -> (PathBuf, Store) {
+    let docs = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(name);
+    fs::create_dir_all(&docs).unwrap();
+    let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+    (docs, Store::open(&stores.join(name)).unwrap())
+}
+
+/// A two-page PDF reading "Page number N", with `startxref` pointing at `xref` or at 0.
+fn plain(path: &Path, broken: bool) {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    for i in 0..2 {
+        let content = format!("BT /F1 24 Tf 30 100 Td (Page number {}) Tj ET", i + 1);
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \
+             /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + 2 * i
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ));
+    }
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for offset in offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    let start = if broken { 0 } else { xref };
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    fs::write(path, pdf).unwrap();
+}
+
+/// `qpdf --encrypt`: AES-256 with `user` (empty for restrictions alone) and an owner password.
+fn encrypt(plain: &Path, out: &Path, user: &str) {
+    let status = Command::new("qpdf")
+        .args([
+            "--encrypt",
+            user,
+            "Owner-9d",
+            "256",
+            "--print=none",
+            "--modify=none",
+            "--",
+        ])
+        .arg(plain)
+        .arg(out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+fn secret(text: &str) -> Secret {
+    let mut secret = Secret::default();
+    secret.push(text);
+    secret
+}
+
+fn opened(unlock: Unlock) -> PilotEdit {
+    match unlock {
+        Unlock::Opened(edits) => *edits,
+        _ => panic!("not opened"),
+    }
+}
+
+fn working(edits: &PilotEdit) -> PathBuf {
+    edits.working().unwrap().path.clone()
+}
+
+fn boxes(path: &Path) -> Arc<[PageBox]> {
+    engine::read_page_sizes(path)
+        .unwrap()
+        .pages
+        .iter()
+        .map(|page| PageBox {
+            view_box: [
+                page.x_points,
+                page.y_points,
+                page.x_points + page.width_points,
+                page.y_points + page.height_points,
+            ],
+            rotation: page.rotation as u16,
+            user_unit: page.user_unit,
+        })
+        .collect()
+}
+
+fn text(pdf: &Path) -> String {
+    let out = Command::new("pdftotext")
+        .arg(pdf)
+        .arg("-")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// `qpdf --show-encryption` says whether the file at `path` is protected.
+fn encrypted(path: &Path) -> bool {
+    let out = Command::new("qpdf")
+        .arg("--show-encryption")
+        .arg(path)
+        .output()
+        .unwrap();
+    !String::from_utf8_lossy(&out.stdout).contains("File is not encrypted")
+}
+
+/// Every file under `dir`, by path, for the sentinel search.
+fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+fn holds(bytes: &[u8], needle: &[u8]) -> bool {
+    bytes.windows(needle.len()).any(|window| window == needle)
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn a_protected_pdf_opens_with_its_password_and_the_password_stays_out_of_the_store() {
+    let (docs, store) = root("protected");
+    let clear = docs.join("clear.pdf");
+    plain(&clear, false);
+    let source = docs.join("protected.pdf");
+    encrypt(&clear, &source, SENTINEL);
+    let original = fs::read(&source).unwrap();
+    assert_eq!(
+        engine::read_page_sizes(&source).unwrap_err().code,
+        "encrypted"
+    );
+    assert!(matches!(
+        PilotEdit::unlock(&source, &store, None).unwrap(),
+        Unlock::NeedsPassword
+    ));
+    let wrong = secret("not-the-password");
+    assert!(matches!(
+        PilotEdit::unlock(&source, &store, Some(&wrong)).unwrap(),
+        Unlock::NeedsPassword
+    ));
+    let mut edits = opened(PilotEdit::unlock(&source, &store, Some(&secret(SENTINEL))).unwrap());
+    let copy = working(&edits);
+    assert!(!encrypted(&copy));
+    assert!(text(&copy).contains("Page number 2"));
+    assert!(!edits.needs_save_as(), "an unsigned PDF saves in place");
+    assert_eq!(
+        fs::read(&source).unwrap(),
+        original,
+        "the open writes nothing to the source"
+    );
+
+    // An edit and its crash drafts, then the Save the reader agreed to.
+    let revision = engine::file_revision(&copy).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
+        .unwrap();
+    let pages = boxes(&copy);
+    edits
+        .highlight(
+            0,
+            pages[0],
+            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
+        )
+        .unwrap();
+    let permit = Arc::new(());
+    edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap();
+    let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("protected");
+    let mut stored = Vec::new();
+    files(&stores, &mut stored);
+    assert!(
+        stored
+            .iter()
+            .any(|path| path.to_string_lossy().contains("drafts"))
+    );
+    edits.save(None, &revision, &pages).unwrap();
+    assert!(
+        !encrypted(&source),
+        "the Save wrote the file without its protection"
+    );
+    assert!(text(&source).contains("Page number 1"));
+
+    let utf16: Vec<u8> = SENTINEL.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut all = Vec::new();
+    files(&stores, &mut all);
+    files(&docs, &mut all);
+    for path in all
+        .iter()
+        .filter(|path| **path != source && **path != clear)
+    {
+        let bytes = fs::read(path).unwrap();
+        assert!(
+            !holds(&bytes, SENTINEL.as_bytes()),
+            "{} holds the password",
+            path.display()
+        );
+        assert!(
+            !holds(&bytes, &utf16),
+            "{} holds the password",
+            path.display()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn restrictions_alone_open_without_a_password_and_a_signed_original_needs_save_as() {
+    let (docs, store) = root("restricted");
+    let clear = docs.join("clear.pdf");
+    plain(&clear, false);
+    let source = docs.join("restricted.pdf");
+    encrypt(&clear, &source, "");
+    let edits = opened(PilotEdit::unlock(&source, &store, None).unwrap());
+    assert!(text(&working(&edits)).contains("Page number 1"));
+    assert!(!edits.needs_save_as());
+    edits.retire(false).unwrap();
+    assert!(
+        edits.directory_id().is_none(),
+        "an unedited copy is not kept"
+    );
+
+    // A signature field with a value: a plain Save would invalidate it.
+    let signed = docs.join("signed-clear.pdf");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R /V 6 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+         /ByteRange [0 10 20 30] /Contents <00112233> >>",
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(b"xref\n0 7\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    pdf.extend(format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    fs::write(&signed, pdf).unwrap();
+    let source = docs.join("signed.pdf");
+    encrypt(&signed, &source, SENTINEL);
+    let edits = opened(PilotEdit::unlock(&source, &store, Some(&secret(SENTINEL))).unwrap());
+    assert!(edits.needs_save_as(), "a signed original needs Save As");
+    edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn a_damaged_pdf_opens_as_its_repaired_copy_and_repair_and_save_publishes_a_valid_file() {
+    let (docs, store) = root("repaired");
+    let source = docs.join("broken-xref.pdf");
+    plain(&source, true);
+    let original = fs::read(&source).unwrap();
+    assert_eq!(
+        engine::read_page_sizes(&source).unwrap_err().code,
+        "corrupt-xref"
+    );
+    assert!(super::opens_prepared("corrupt-xref"));
+
+    let edits = PilotEdit::repair_open(&source, &store).unwrap();
+    let copy = working(&edits);
+    assert_eq!(engine::read_page_sizes(&copy).unwrap().pages.len(), 2);
+    assert!(text(&copy).contains("Page number 2"));
+    assert_eq!(
+        fs::read(&source).unwrap(),
+        original,
+        "the repair is never a silent replacement"
+    );
+    edits.retire(false).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), original);
+
+    // Repair PDF and Save on the unedited copy publishes the validated bytes.
+    let mut edits = PilotEdit::repair_open(&source, &store).unwrap();
+    let copy = working(&edits);
+    let revision = engine::file_revision(&copy).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
+        .unwrap();
+    let ticket = edits
+        .begin_save(None, &revision, boxes(&copy), true)
+        .unwrap();
+    edits.finish_save(ticket.run()).unwrap();
+    assert_eq!(engine::read_page_sizes(&source).unwrap().pages.len(), 2);
+    let check = Command::new("qpdf")
+        .arg("--check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stdout)
+    );
+    assert!(text(&source).contains("Page number 1"));
+    edits.retire(false).unwrap();
+}

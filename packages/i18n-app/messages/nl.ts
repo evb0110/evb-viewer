@@ -1032,6 +1032,7 @@ export default {
         styleDescription: 'Kies hierboven een gereedschap om kleur en grootte in te stellen, of klik op een annotatie om die te bewerken.',
         styleDescriptionNoAnnotations: 'Kies hierboven een gereedschap om kleur en grootte in te stellen.',
         keepActive: 'Geselecteerd gereedschap actief houden',
+        addWhiteboardPage: 'Pagina toevoegen',
         penTabletMode: 'Tekentabletmodus',
         penTabletModeDescription:
             'Gereedschappen blijven actief na elke markering. De pen gebruikt het gekozen gereedschap, de muis selecteert en verplaatst annotaties, en de zijknop of gum van de pen wist streken.',
@@ -1431,6 +1432,7 @@ export default {
         newPaneRight: 'Nieuw paneel rechts',
         newPaneDown: 'Nieuw paneel onder',
         maximizePane: 'Paneel maximaliseren',
+        newWhiteboard: 'Nieuw whiteboard',
         moveActiveTabToNewWindow: 'Actief tabblad naar nieuw venster verplaatsen',
         moveActiveTabToWindow: 'Actief tabblad naar venster verplaatsen',
         mergeWindowInto: 'Dit venster samenvoegen met',

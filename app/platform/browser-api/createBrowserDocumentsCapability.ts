@@ -537,6 +537,8 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         openExport: async (path) => options.externalDocuments?.()?.share(path) ?? false,
         showItemInFolder: (path) =>
             options.externalDocuments?.()?.share(path) ?? withFileCapability((capability) => capability.showItemInFolder(path)),
+        createWhiteboard: () => withFileCapability((capability) => capability.createWhiteboard()),
+        createWhiteboardPage: () => withFileCapability((capability) => capability.createWhiteboardPage()),
     } satisfies IDocumentsWindowCapability & TFeatureBrowserBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE>;
 
     const documentMenu = {

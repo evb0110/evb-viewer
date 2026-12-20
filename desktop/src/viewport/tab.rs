@@ -125,6 +125,8 @@ pub enum TabEvent {
         ok: bool,
     },
     Workspace(Action),
+    /// The protected PDF at this path needs the window for its password question (M18).
+    Unlock(PathBuf),
     /// A document this view made, such as a scan cleanup's output: open it in a new tab in front.
     OpenDocument(Entity<SharedDocument>),
 }
@@ -276,6 +278,11 @@ impl Viewer {
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
     pub fn owner(&self) -> Option<&Entity<SharedDocument>> {
         self.tab.shared.as_ref()
+    }
+
+    /// The document the next open joins: the working copy an open prepared (M18).
+    pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
+        self.tab.shared = Some(shared);
     }
 
     pub fn shows(&self, grant: &crate::application::grant::Grant, cx: &gpui::App) -> bool {

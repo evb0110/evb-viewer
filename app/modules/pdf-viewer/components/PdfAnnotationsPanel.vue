@@ -7,10 +7,10 @@
             />
             <div class="annotation-tool-options">
                 <AppCheckbox
-                    :model-value="keepActive || penTabletMode.enabled.value"
+                    :model-value="keepActive || keepsEveryTool"
                     color="primary"
                     size="sm"
-                    :disabled="tool === 'note' || penTabletMode.enabled.value"
+                    :disabled="tool === 'note' || keepsEveryTool"
                     :label="t('annotations.keepActive')"
                     @update:model-value="handleKeepActiveUpdate"
                 />
@@ -23,6 +23,32 @@
                     data-testid="annotation-pen-tablet-mode"
                     @update:model-value="handlePenTabletModeUpdate"
                 />
+                <div class="annotation-whiteboard-actions">
+                    <AppButton
+                        v-if="openNewWhiteboard"
+                        type="button"
+                        color="neutral"
+                        variant="ghost"
+                        size="xs"
+                        icon="i-ph-chalkboard-simple"
+                        data-testid="annotation-new-whiteboard"
+                        @click="handleNewWhiteboard"
+                    >
+                        {{ t('menu.newWhiteboard') }}
+                    </AppButton>
+                    <AppButton
+                        v-if="whiteboardView?.isWhiteboard.value"
+                        type="button"
+                        color="neutral"
+                        variant="ghost"
+                        size="xs"
+                        icon="i-ph-plus"
+                        data-testid="annotation-whiteboard-add-page"
+                        @click="handleAddWhiteboardPage"
+                    >
+                        {{ t('annotations.addWhiteboardPage') }}
+                    </AppButton>
+                </div>
             </div>
         </div>
 
@@ -77,6 +103,7 @@ import PdfAnnotationCommentsList from '@app/modules/pdf-viewer/components/PdfAnn
 import PdfAnnotationStyleEditor from '@app/modules/pdf-viewer/components/PdfAnnotationStyleEditor.vue';
 import PdfAnnotationToolbar from '@app/modules/pdf-viewer/components/PdfAnnotationToolbar.vue';
 import { annotationIdForSummary } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
+import { guardAsync } from '@app/utils/asyncGuard';
 
 interface IProps {
     tool: TAnnotationTool;
@@ -92,6 +119,9 @@ interface IProps {
 
 const { settings: appSettings } = useSettings();
 const penTabletMode = usePenTabletMode();
+const { openNewWhiteboard, view: whiteboardView } = useWhiteboardCommands();
+// Pen tablet mode and whiteboards keep every tool on, whatever the preference says.
+const keepsEveryTool = computed(() => penTabletMode.enabled.value || whiteboardView?.isWhiteboard.value === true);
 const { t } = useTypedI18n();
 
 const {
@@ -141,6 +171,26 @@ function handleKeepActiveUpdate(value: boolean | 'indeterminate') {
 function handlePenTabletModeUpdate(value: boolean | 'indeterminate') {
     if (value !== 'indeterminate') {
         penTabletMode.setEnabled(value);
+    }
+}
+
+function handleNewWhiteboard() {
+    if (openNewWhiteboard) {
+        guardAsync(openNewWhiteboard(), {
+            category: 'user-visible-operation',
+            scope: 'annotations',
+            message: 'Failed to open a new whiteboard',
+        });
+    }
+}
+
+function handleAddWhiteboardPage() {
+    if (whiteboardView) {
+        guardAsync(whiteboardView.addPage(), {
+            category: 'user-visible-operation',
+            scope: 'annotations',
+            message: 'Failed to add a whiteboard page',
+        });
     }
 }
 
@@ -209,6 +259,13 @@ function deleteComment(comment: IAnnotationCommentSummary) {
     align-items: flex-start;
     min-height: var(--app-control-height-xs);
     padding-inline: var(--app-sidebar-content-padding);
+}
+
+.annotation-whiteboard-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--app-space-xs);
+    margin-inline-start: calc(-1 * var(--app-space-sm));
 }
 
 html[data-shell-layout='compact'] .annotation-tool-options {

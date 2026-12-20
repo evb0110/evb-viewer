@@ -461,6 +461,7 @@ export default {
         styleDescription: 'Choose a tool above to set its color and size, or click an annotation to edit it.',
         styleDescriptionNoAnnotations: 'Choose a tool above to set its color and size.',
         keepActive: 'Keep selected tool active',
+        addWhiteboardPage: 'Add page',
         penTabletMode: 'Pen tablet mode',
         penTabletModeDescription:
             "Tools stay on after each mark. The pen uses the selected tool, the mouse selects and moves annotations, and the pen's side button or eraser removes strokes.",
@@ -1415,6 +1416,7 @@ export default {
         newPaneRight: 'New Pane Right',
         newPaneDown: 'New Pane Down',
         maximizePane: 'Maximize Pane',
+        newWhiteboard: 'New Whiteboard',
         moveActiveTabToNewWindow: 'Move Active Tab to New Window',
         moveActiveTabToWindow: 'Move Active Tab to Window',
         mergeWindowInto: 'Merge This Window Into',

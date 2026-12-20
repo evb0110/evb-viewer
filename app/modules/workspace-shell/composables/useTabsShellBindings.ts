@@ -112,6 +112,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         toggleAssistant,
         toggleMaximizedPane,
         togglePenTabletMode,
+        openNewWhiteboard,
     } = options;
 
     const menuCleanups: Array<() => void> = [];
@@ -624,6 +625,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     toggleAssistant,
                     toggleMaximizedPane,
                     togglePenTabletMode,
+                    openNewWhiteboard,
                 },
                 checkpointRestore.completion,
             );

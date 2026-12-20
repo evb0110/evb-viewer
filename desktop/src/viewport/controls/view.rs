@@ -804,6 +804,9 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Numbering(_)) {
             return Some(self.numbering_overlay(dialog, window, cx));
         }
+        if matches!(dialog.panel, Panel::Password(_) | Panel::Unprotected(_)) {
+            return Some(self.protected_overlay(dialog, window, cx));
+        }
         let (title, rows) = match &dialog.panel {
             Panel::Settings => {
                 let mut rows = LABELS
@@ -874,7 +877,12 @@ impl Viewer {
                 ],
             ),
             Panel::Page(_) => ("annotations.page", vec![]),
-            Panel::Ocr(_) | Panel::Crop(_) | Panel::Numbering(_) | Panel::Output(_) => {
+            Panel::Ocr(_)
+            | Panel::Crop(_)
+            | Panel::Numbering(_)
+            | Panel::Output(_)
+            | Panel::Password(_)
+            | Panel::Unprotected(_) => {
                 unreachable!("rendered above")
             }
         };

@@ -1035,6 +1035,7 @@ export default {
             'Choisissez un outil ci-dessus pour définir sa couleur et sa taille, ou cliquez sur une annotation pour la modifier.',
         styleDescriptionNoAnnotations: 'Choisissez un outil ci-dessus pour définir sa couleur et sa taille.',
         keepActive: 'Garder l’outil actif',
+        addWhiteboardPage: 'Ajouter une page',
         penTabletMode: 'Mode tablette graphique',
         penTabletModeDescription:
             'Les outils restent actifs après chaque tracé. Le stylet utilise l’outil choisi, la souris sélectionne et déplace les annotations, et le bouton latéral ou la gomme du stylet efface les traits.',
@@ -1433,6 +1434,7 @@ export default {
         newPaneRight: 'Nouveau panneau à droite',
         newPaneDown: 'Nouveau panneau vers le bas',
         maximizePane: 'Agrandir le panneau',
+        newWhiteboard: 'Nouveau tableau blanc',
         moveActiveTabToNewWindow: 'Déplacer l’onglet actif vers une nouvelle fenêtre',
         moveActiveTabToWindow: 'Déplacer l’onglet actif vers une fenêtre',
         mergeWindowInto: 'Fusionner cette fenêtre dans',

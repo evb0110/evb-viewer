@@ -42,8 +42,14 @@ pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;
 pub use pages::{Margins, OutputEdits, PageOp, Paged, PagesDone, extract_name};
+mod protected;
+pub use protected::{Secret, Unlock, opens_prepared};
 #[cfg(test)]
 mod page_process_tests;
+#[cfg(test)]
+mod protected_process_tests;
+#[cfg(test)]
+mod protected_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
@@ -186,6 +192,8 @@ pub struct SaveTicket {
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
     pages: Arc<[PageBox]>,
+    /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
+    repair: bool,
 }
 
 /// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
@@ -1050,10 +1058,11 @@ impl PilotEdit {
     /// for the next start to settle).
     pub fn retire(&self, discarded: bool) -> Result<(), Error> {
         let mut slot = self.document.directory.lock().unwrap();
-        if slot
-            .as_ref()
-            .is_some_and(|document| discarded || !document.snapshot().needs_publication())
-            && let Some(document) = slot.take()
+        if slot.as_ref().is_some_and(|document| {
+            let manifest = document.snapshot();
+            // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
+            discarded || !manifest.needs_publication() || manifest.is_unedited_prepared_open()
+        }) && let Some(document) = slot.take()
         {
             document.remove().map_err(store_error)?;
         }
@@ -1061,14 +1070,15 @@ impl PilotEdit {
     }
 
     /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read, whose
-    /// pages are `pages`.
+    /// pages are `pages`; or of Repair PDF and Save (`repair`), which runs with no pending edit too.
     pub fn begin_save(
         &mut self,
         save_as: Option<&Path>,
         revision: &str,
         pages: Arc<[PageBox]>,
+        repair: bool,
     ) -> Result<SaveTicket, Error> {
-        if !self.dirty() {
+        if !repair && !self.dirty() {
             return Err(Error::new(
                 "unchanged",
                 "There are no pending edits to save",
@@ -1117,6 +1127,7 @@ impl PilotEdit {
             written,
             metadata,
             pages,
+            repair,
         })
     }
 
@@ -1147,7 +1158,7 @@ impl PilotEdit {
         revision: &str,
         pages: &[PageBox],
     ) -> Result<Saved, Error> {
-        let ticket = self.begin_save(save_as, revision, pages.into())?;
+        let ticket = self.begin_save(save_as, revision, pages.into(), false)?;
         let done = ticket.run();
         self.finish_save(done)
     }
@@ -1193,6 +1204,7 @@ impl SaveTicket {
             written,
             metadata,
             pages,
+            repair,
         } = self;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("save-run");
@@ -1205,6 +1217,7 @@ impl SaveTicket {
                     &written,
                     &metadata,
                     &pages,
+                    repair,
                 ),
                 Err(error) => (Outcome::Unwritten, Err(error)),
             };
@@ -1223,6 +1236,7 @@ fn publish(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
+    repair: bool,
 ) -> (Outcome, Result<Saved, Error>) {
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
@@ -1239,10 +1253,9 @@ fn publish(
     };
     // After a refused publication the working revision already holds every edit: publish it as it is.
     let output = if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
-        drop(lease);
         None
     } else {
-        match write(&input, deletes, written, metadata, pages, lease) {
+        match write(&input, deletes, written, metadata, pages, None) {
             Ok(output) => Some(output),
             Err(error) => return (Outcome::Unwritten, Err(error)),
         }
@@ -1251,6 +1264,17 @@ fn publish(
         Some((scratch, output, bindings)) => (Some(scratch), Some(output), bindings),
         None => (None, None, Vec::new()),
     };
+    // Repair PDF and Save rebuilds what would publish, the edits included; the rebuild keeps object
+    // numbers, so the bindings stand. A copy that fails validation writes nothing.
+    let (repaired, output) = if repair {
+        match protected::repaired_copy(output.as_deref().unwrap_or(&input), Some(pages.len())) {
+            Ok((scratch, repaired)) => (Some(scratch), Some(repaired)),
+            Err(error) => return (Outcome::Unwritten, Err(error)),
+        }
+    } else {
+        (None, output)
+    };
+    drop(lease);
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
@@ -1264,7 +1288,7 @@ fn publish(
         }),
         save_as,
     });
-    drop(scratch);
+    drop((scratch, repaired));
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
     let committed = document.state().current.map(|current| current.id) != expected;
     let unsaved = |bindings: Vec<Binding>| {

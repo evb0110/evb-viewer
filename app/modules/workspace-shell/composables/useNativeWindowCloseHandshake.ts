@@ -1,5 +1,7 @@
 import type { ComputedRef, Ref } from 'vue';
 import { tryOnScopeDispose } from '@vueuse/core';
+import { partition } from 'es-toolkit';
+import { isWhiteboardDocument } from '@pdf-core/whiteboard';
 import type { IWindowCloseRequest, ISystemCapability, TWindowCloseDecision } from '@contracts/systemPlatformFeature';
 import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import {
@@ -110,7 +112,17 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
             if (options.flushSettings && !(await options.flushSettings())) {
                 return 'cancel';
             }
-            const dirtyTabs = getDocuments().filter((session) => session.snapshot.value.dirty);
+            // Whiteboards keep their strokes without asking; the question
+            // covers only the other documents.
+            const [dirtyWhiteboards, dirtyTabs] = partition(
+                getDocuments().filter((session) => session.snapshot.value.dirty),
+                (session) => isWhiteboardDocument(session.snapshot.value.identity),
+            );
+            for (const session of dirtyWhiteboards) {
+                if (!(await saveTab(session))) {
+                    return 'cancel';
+                }
+            }
             if (dirtyTabs.length === 0) {
                 return await closeWith('save');
             }

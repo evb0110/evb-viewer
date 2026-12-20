@@ -1039,6 +1039,7 @@ export default {
             'Wählen Sie oben ein Werkzeug, um Farbe und Größe festzulegen, oder klicken Sie auf eine Anmerkung, um sie zu bearbeiten.',
         styleDescriptionNoAnnotations: 'Wählen Sie oben ein Werkzeug, um Farbe und Größe festzulegen.',
         keepActive: 'Ausgewähltes Werkzeug aktiv halten',
+        addWhiteboardPage: 'Seite hinzufügen',
         penTabletMode: 'Grafiktablett-Modus',
         penTabletModeDescription:
             'Werkzeuge bleiben nach jeder Markierung aktiv. Der Stift nutzt das gewählte Werkzeug, die Maus wählt und verschiebt Anmerkungen, und die Seitentaste oder der Radierer des Stifts entfernt Striche.',
@@ -1438,6 +1439,7 @@ export default {
         newPaneRight: 'Neuer Bereich rechts',
         newPaneDown: 'Neuer Bereich unten',
         maximizePane: 'Bereich maximieren',
+        newWhiteboard: 'Neues Whiteboard',
         moveActiveTabToNewWindow: 'Aktiven Tab in neues Fenster verschieben',
         moveActiveTabToWindow: 'Aktiven Tab in Fenster verschieben',
         mergeWindowInto: 'Dieses Fenster zusammenführen in',

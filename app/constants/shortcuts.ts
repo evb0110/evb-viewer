@@ -155,6 +155,13 @@ const SHORTCUTS = {
         modifiers: ['mod', 'shift'],
         helpLabelKey: 'annotations.penTabletMode',
     },
+    newWhiteboard: {
+        key: 'B',
+        modifiers: ['mod', 'shift'],
+        // Browsers keep Shift+Command+B for their bookmarks bar.
+        desktopOnly: true,
+        helpLabelKey: 'menu.newWhiteboard',
+    },
 } as const satisfies Record<string, IShortcutDef>;
 
 export type TShortcutName = keyof typeof SHORTCUTS;

@@ -285,6 +285,9 @@ import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { usePenTabletMode } from '@app/composables/usePenTabletMode';
 import { useMaximizedPane } from '@app/modules/workspace-shell/composables/useMaximizedPane';
+import { useNewWhiteboard } from '@app/modules/workspace-shell/composables/useNewWhiteboard';
+import { newWhiteboardCommandKey } from '@app/composables/useWhiteboardCommands';
+import type { TPaneDirection } from '@contracts/editorPanes';
 import { onDocumentNotice, onPdfSaved, type TDocumentNotice } from '@app/utils/managedDocuments';
 import { assertNever } from '@contracts/assertNever';
 import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
@@ -1274,6 +1277,17 @@ watch(
     { immediate: true },
 );
 
+function canOpenNewPane(direction: TPaneDirection) {
+    return activePaneId.value !== null && tabContextAvailabilityByPane.value[activePaneId.value]?.splitEmpty[direction] === true;
+}
+const { openNewWhiteboard } = useNewWhiteboard({
+    hasActiveDocument: computed(() => activeTabId.value !== null && !isTabEmpty(activeTabId.value)),
+    canOpenNewPane,
+    openNewPane: splitEditorEmpty,
+    openPathInAppropriateTab,
+});
+provide(newWhiteboardCommandKey, openNewWhiteboard);
+
 useTabsShellBindings({
     isActive: isShellActive,
     tabs: selectableTabs,
@@ -1300,12 +1314,12 @@ useTabsShellBindings({
     isStartupOpenClaimPending,
     checkForUpdates,
     openNewPane: splitEditorEmpty,
-    canOpenNewPane: (direction) =>
-        activePaneId.value !== null && tabContextAvailabilityByPane.value[activePaneId.value]?.splitEmpty[direction] === true,
+    canOpenNewPane,
     handleWindowTabsAction,
     toggleAssistant: () => assistantPanel.toggle(),
     toggleMaximizedPane,
     togglePenTabletMode: penTabletMode.toggle,
+    openNewWhiteboard,
 });
 function handleDirtyTabCloseDialogOpenUpdate(open: boolean) {
     if (!open) {

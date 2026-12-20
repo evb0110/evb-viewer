@@ -458,6 +458,37 @@ pub fn present(opened: Opened, cx: &mut App) {
 }
 
 /// Shows an open error in the window in front.
+/// A protected or damaged PDF the queue could not open as it is (M18): its open tab comes to the front,
+/// else a view opens it through its working copy.
+pub fn open_prepared(path: PathBuf, cx: &mut App) {
+    for handle in workspaces(cx) {
+        let shown = handle
+            .update(cx, |workspace, window, cx| {
+                workspace.reveal_prepared(&path, window, cx)
+            })
+            .unwrap_or(false);
+        if shown {
+            return;
+        }
+    }
+    match front(cx) {
+        Some(handle) => {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.open_prepared(path, window, cx);
+                window.activate_window();
+            });
+        }
+        None => {
+            let options = cx.global::<Session>().options.clone();
+            let seed = Seed::of(crate::viewport::TabSeed {
+                path: Some(path),
+                ..Default::default()
+            });
+            window::open(options, vec![seed], None, cx);
+        }
+    }
+}
+
 pub fn show_error(key: &'static str, path: Option<PathBuf>, cx: &mut App) {
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| workspace.open_error(key, path, cx));
@@ -532,6 +563,7 @@ struct Restore {
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
+    checkpoints.remove_unedited_prepared();
     let claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
     for stored in &claim.windows {
@@ -646,6 +678,14 @@ pub async fn start(options: Options, initial: Option<Result<Opened, Error>>, cx:
     }
     match initial {
         Some(Ok(opened)) if restored > 0 => cx.update(|cx| present(opened, cx)),
+        Some(Err(error))
+            if restored > 0
+                && crate::pilot_edit::opens_prepared(&error.code)
+                && options.file.is_some() =>
+        {
+            let path = options.file.clone().unwrap_or_default();
+            cx.update(|cx| open_prepared(path, cx));
+        }
         Some(Err(error)) if restored > 0 => {
             cx.update(|cx| {
                 log(

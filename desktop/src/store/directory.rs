@@ -852,6 +852,19 @@ impl DocumentDirectory {
         Ok(Some(current))
     }
 
+    /// Marks the working revision as the open's own decrypted or repaired copy (M18). While it holds no user edit it
+    /// keeps nothing worth restoring: a crash does not bring it back and its last view removes it.
+    pub fn mark_prepared_open(&mut self) -> Result<(), StoreError> {
+        self.admit()?;
+        let mut next = self.manifest.clone();
+        next.extra.insert(
+            manifest::PREPARED_OPEN.into(),
+            serde_json::Value::Bool(true),
+        );
+        let drafts = self.drafts.clone();
+        self.commit_with(next, drafts, false)
+    }
+
     /// Protects the signed original at `path`: from now on a plain Save needs Save As, and Save As refuses it.
     #[allow(
         dead_code,
