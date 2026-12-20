@@ -493,20 +493,28 @@ fn line_of(words: Vec<serde_json::Value>, bbox: [f64; 4], direction: &str) -> se
     serde_json::json!({"bbox": bbox, "direction": direction, "words": words})
 }
 
-fn export_docx(input: &Path, out: &Path) -> (crate::ocr::export::Outcome, Option<String>) {
-    use crate::ocr::export::{Cancel, Request, run};
-    let outcome = run(
-        &Request {
-            input: input.to_owned(),
-            pages: 1,
-            destination: out.to_owned(),
-            reviewed: Default::default(),
-            fallback_rtl: false,
+fn docx_request(input: &Path) -> crate::output::docx::Request {
+    let root = input.parent().unwrap();
+    crate::output::docx::Request {
+        source: crate::output::Source {
+            grant: crate::application::grant::Grant::acquire(input.to_owned()).unwrap(),
+            destination: input.to_owned(),
+            lease: None,
+            edits: None,
+            components: None,
+            total: 1,
+            owner: 5,
+            store: Store::open(&root.join("docx-store")).unwrap(),
         },
-        &Cancel::default(),
-        &|_, _| {},
-    )
-    .unwrap();
+        reviewed: Default::default(),
+        fallback_rtl: false,
+    }
+}
+
+fn export_docx(input: &Path, out: &Path) -> (crate::output::docx::Outcome, Option<String>) {
+    let outcome = docx_request(input)
+        .run(out, &jobs::Stop::default(), &Default::default(), &|_, _| {})
+        .unwrap();
     let xml = out.exists().then(|| {
         let bytes = fs::read(out).unwrap();
         crate::ocr::docx::tests::unzip(&bytes)
@@ -550,7 +558,7 @@ fn r15_structure_reaches_docx_only_from_a_structured_layer() {
     with_layer(&raster, &structured, &tagged_pdf);
     // The control without OCR has no text to export.
     let (control, _) = export_docx(&raster, &root.join("r15-control.docx"));
-    assert_eq!(control, crate::ocr::export::Outcome::NoText);
+    assert_eq!(control, crate::output::docx::Outcome::NoText);
     assert!(!root.join("r15-control.docx").exists());
     // Identical pages and identical plain text, read by independent readers.
     let render = |pdf: &Path| {
@@ -593,7 +601,7 @@ fn r15_structure_reaches_docx_only_from_a_structured_layer() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_OCR_CHECK_DIR"]
 fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
-    use crate::ocr::export::{Cancel, Outcome, Request, run};
+    use crate::output::docx::Outcome;
     let root = PathBuf::from(env::var_os("EVB_OCR_CHECK_DIR").unwrap());
     let s = 300.0 / 72.0;
     let column = |left: f64, texts: &[&str], direction: &str| -> serde_json::Value {
@@ -664,20 +672,10 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
     );
     // A stop before publication leaves no file and no private copy.
     let stopped = root.join("a05-stopped.docx");
-    let cancel = Cancel::default();
-    let stop = cancel.clone();
-    let outcome = run(
-        &Request {
-            input: pdf.clone(),
-            pages: 1,
-            destination: stopped.clone(),
-            reviewed: Default::default(),
-            fallback_rtl: false,
-        },
-        &cancel,
-        &move |_, _| stop.cancel(),
-    )
-    .unwrap();
+    let stop = jobs::Stop::default();
+    let outcome = docx_request(&pdf)
+        .run(&stopped, &stop, &Default::default(), &|_, _| stop.stop())
+        .unwrap();
     assert_eq!(outcome, Outcome::Cancelled);
     assert!(!stopped.exists());
     let leftovers: Vec<_> = fs::read_dir(&root)

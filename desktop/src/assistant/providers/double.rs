@@ -31,5 +31,7 @@ pub fn instance(id: &str, driver: Driver) -> Instance {
         launch_args_secret: false,
         launch_args_blob: false,
         environment: Vec::new(),
+        custom_models: Vec::new(),
+        hidden_models: Vec::new(),
     }
 }

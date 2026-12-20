@@ -1,5 +1,7 @@
 //! Offline output owns its snapshot and destinations. It never moves the document's Save frontier.
 pub mod capture;
+pub mod docx;
+mod extract;
 mod printing;
 mod publication;
 pub use printing::{Orientation, Prepared, Print};
@@ -28,7 +30,7 @@ fn extension(path: &Path) -> Option<Format> {
 }
 
 fn supported(path: &Path) -> bool {
-    extension(path).is_some()
+    extension(path).is_some() || docx::supported(path)
 }
 
 impl Format {

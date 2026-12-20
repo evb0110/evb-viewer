@@ -64,6 +64,21 @@ pub fn digest(bytes: &[u8]) -> u64 {
     })
 }
 
+/// Returns free pages held by glibc arenas back to the OS after retired tile
+/// buffers drop at rest, while keeping glibc's fast arena reuse during active
+/// rendering.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn trim_allocator() {
+    // SAFETY: glibc's malloc_trim(0) is thread-safe and only releases free
+    // pages across allocator arenas back to the kernel.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn trim_allocator() {}
+
 /// The tiles of a `width`×`height` page raster that meet `visible` (x0, y0,
 /// x1, y1 in raster pixels), nearest the centre of `visible` first.
 pub fn grid(width: u32, height: u32, visible: [i64; 4], size: u32) -> Vec<[u32; 4]> {
@@ -419,7 +434,8 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// Retained tiles of the raster of `key` at other scales, to paint
+    /// Painted tiles of the raster of `page` at other scales (retained or
+    /// still visible during zoom grace before the next plan runs), to paint
     /// under the wanted tiles until they arrive.
     pub fn stand_ins<'a>(
         &'a self,
@@ -428,7 +444,7 @@ impl<I> Tiles<I> {
         self.entries
             .iter()
             .filter_map(move |(key, entry)| match &entry.state {
-                State::Retained(image)
+                State::Retained(image) | State::Visible(image)
                     if key.document == page.document
                         && key.revision == page.revision
                         && key.appearance == page.appearance
@@ -478,6 +494,36 @@ impl<I> Tiles<I> {
             }
         }
         dropped
+    }
+
+    /// Retires retained tiles whose `(scale, rotation, appearance)` no longer
+    /// matches any tile in the active plan or read-ahead once the view is at
+    /// rest. Stand-ins stay alive while any decode is pending, and same-scale
+    /// retained tiles for adjacent pages remain cached for scrolling.
+    pub fn retire_other_scales(&mut self, ledger: &mut Ledger) -> usize {
+        if self.plan.is_empty() || !self.at_rest() {
+            return 0;
+        }
+        let stale: Vec<TileKey> = self
+            .entries
+            .iter()
+            .filter(|(key, entry)| {
+                !entry.wanted
+                    && matches!(entry.state, State::Retained(_))
+                    && !self.plan.iter().chain(&self.ahead).any(|active| {
+                        key.scale == active.scale
+                            && key.rotation == active.rotation
+                            && key.appearance == active.appearance
+                    })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let count = stale.len();
+        for key in stale {
+            self.retire(&key, ledger);
+            self.counts.evicted += 1;
+        }
+        count
     }
 
     /// Retires every tile, for closing the document. Requests in flight are
@@ -931,5 +977,122 @@ mod tests {
         );
         assert_eq!(tiles.delivered(2, true, &mut ledger), Delivery::Stale);
         assert!(ledger.is_empty(), "{owed:?}");
+    }
+
+    /// M25: zoom 2.1x -> fitWidth -> at-rest reclaims dead 2.1x tiles while
+    /// keeping stand-ins alive during decode, preserving same-scale retained
+    /// tiles, and zooming back to 2.1x keeps fitWidth stand-ins (zero blank
+    /// frames) while 2.1x tiles redecode cleanly.
+    #[test]
+    fn zoom_2p1_to_fit_width_reclaims_old_scale_at_rest_and_rezoom_stays_nonblank() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 64 << 20,
+            gpu_bytes: 64 << 20,
+            in_flight: 1,
+            read_ahead: true,
+        });
+        let mut tiles = Tiles::<u32>::default();
+
+        // 1. Zoom to 2.1x (8 tiles = 8 MiB CPU + 8 MiB GPU).
+        let at_2p1: Vec<TileKey> = (0..8).map(|x| key(1, 1, 2.1, x * 512)).collect();
+        tiles.plan(at_2p1.clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        assert!(tiles.at_rest());
+        assert_eq!((ledger.cpu(), ledger.gpu()), (8 << 20, 8 << 20));
+
+        // 2. Switch to fitWidth (3 tiles = 3 MiB) + keep 1 same-scale neighbor tile.
+        let fit_neighbor = key(1, 2, 1.0, 0);
+        tiles.plan(vec![fit_neighbor.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 2);
+        let at_fit: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        tiles.plan(at_fit.clone(), &mut ledger);
+
+        // While fitWidth is decoding (!at_rest), 2.1x tiles must NOT retire and
+        // must remain available as stand-ins (no blank frames).
+        assert!(!tiles.at_rest());
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 0);
+        assert_eq!(tiles.stand_ins(&at_fit[0]).count(), 8);
+
+        // 3. Finish fitWidth decode/paint -> at_rest -> retire_other_scales reclaims 2.1x.
+        settle(&mut tiles, &mut ledger, 3);
+        assert!(tiles.at_rest());
+        // Before retirement, all 8 dead 2.1x tiles + 3 fitWidth + 1 neighbor = 12 MiB.
+        assert_eq!((ledger.cpu(), ledger.gpu()), (12 << 20, 12 << 20));
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 8);
+        assert_eq!(tiles.draining(), 8);
+        // Drain across 2 painted frames; all 8 old 2.1x images drop and memory is reclaimed.
+        assert!(tiles.frame_painted(&mut ledger).is_empty());
+        let dropped = tiles.frame_painted(&mut ledger);
+        assert_eq!(dropped.len(), 8);
+        assert_eq!(tiles.draining(), 0);
+        // Only the 3 fitWidth tiles + 1 same-scale retained neighbor remain (4 MiB).
+        assert_eq!((ledger.cpu(), ledger.gpu()), (4 << 20, 4 << 20));
+        assert!(tiles.image(&fit_neighbor).is_some());
+
+        // 4. Zoom back to 2.1x: fitWidth tiles act as stand-ins (zero blank frames)
+        // while 2.1x tiles redecode cleanly.
+        tiles.plan(at_2p1.clone(), &mut ledger);
+        assert!(!tiles.at_rest());
+        assert_eq!(
+            tiles.stand_ins(&at_2p1[0]).count(),
+            3,
+            "fitWidth tiles cover page 1 while 2.1x redecodes"
+        );
+        assert_eq!(tiles.next_request(4, &ledger), Some(at_2p1[0].clone()));
+        assert_eq!(
+            tiles.delivered(4, true, &mut ledger),
+            Delivery::Ready(at_2p1[0].clone())
+        );
+        tiles.uploaded(&at_2p1[0], 99);
+        settle(&mut tiles, &mut ledger, 5);
+        assert!(tiles.at_rest());
+        // Settling at 2.1x now retires the 4 old 1.0x tiles (3 page-1 + 1 neighbor).
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 4);
+        assert!(tiles.frame_painted(&mut ledger).is_empty());
+        assert_eq!(tiles.frame_painted(&mut ledger).len(), 4);
+        assert_eq!((ledger.cpu(), ledger.gpu()), (8 << 20, 8 << 20));
+    }
+
+    /// Regression test for zoom-grace blanks after retiring older scales:
+    /// once 1.0x tiles have been retired after settling at 1.5x, zooming to
+    /// 1.75x paints a probe at 1.75x BEFORE `plan()` runs (during zoom grace).
+    /// The 1.5x tiles are still `State::Visible`, so `stand_ins` must return
+    /// them rather than leaving the page blank until `plan()` fires.
+    #[test]
+    fn stand_ins_cover_zoom_grace_before_plan_after_retire_other_scales() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 32 << 20,
+            gpu_bytes: 32 << 20,
+            in_flight: 1,
+            read_ahead: false,
+        });
+        let mut tiles = Tiles::<u32>::default();
+
+        // Settle at 1.0x, then zoom to 1.5x and settle + retire 1.0x.
+        let at_1p0: Vec<TileKey> = (0..2).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        tiles.plan(at_1p0, &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+
+        let at_1p5: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.5, x * 512)).collect();
+        tiles.plan(at_1p5.clone(), &mut ledger);
+        settle(&mut tiles, &mut ledger, 2);
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 2);
+        assert!(tiles.frame_painted(&mut ledger).is_empty());
+        assert_eq!(tiles.frame_painted(&mut ledger).len(), 2);
+
+        // Zoom to 1.75x under zoom grace: layout updates probe to 1.75x while
+        // `plan()` has NOT yet run, so 1.5x tiles are still `State::Visible`.
+        let probe_1p75 = key(1, 1, 1.75, 0);
+        assert_eq!(
+            tiles.stand_ins(&probe_1p75).count(),
+            3,
+            "still-visible 1.5x tiles must stand in during zoom grace before plan()"
+        );
+
+        // Once zoom grace expires and plan() runs, 1.5x tiles transition to
+        // `State::Retained` and continue standing in until 1.75x arrives.
+        let at_1p75: Vec<TileKey> = (0..4).map(|x| key(1, 1, 1.75, x * 512)).collect();
+        tiles.plan(at_1p75, &mut ledger);
+        assert_eq!(tiles.stand_ins(&probe_1p75).count(), 3);
     }
 }

@@ -4,7 +4,11 @@
 //! token, as a real provider would, and answers with what it saw.
 //! `FAKE_PROVIDER_BEHAVIOR` adds failures: login, malformed, exit, slow,
 //! expose, user-mcp, child. `FAKE_PROVIDER_RECORD` receives one line per
-//! launch with the argument list and the names of the environment variables.
+//! launch with the argument list and the names of the environment variables,
+//! and one line per request that shapes a turn (model, effort, speed tier,
+//! images as type, size and digest, text digest), so a lane can read what
+//! the provider received and in which order. Each CLI reports a small
+//! synthetic model catalog in its own form.
 use serde_json::{Value, json};
 use std::{
     env,
@@ -212,6 +216,39 @@ fn note(method: &str) {
     }
 }
 
+/// A line of the record: what a request carried.
+fn note_value(mut value: Value) {
+    value["pid"] = json!(std::process::id());
+    if let Ok(path) = env::var("FAKE_PROVIDER_RECORD")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "{value}");
+    }
+}
+
+fn digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An image as its type, decoded size and a digest of its base64.
+fn image(mime: &str, base64: &str) -> Value {
+    let padding = base64.bytes().rev().take_while(|b| *b == b'=').count();
+    json!({"mime": mime, "bytes": base64.len() / 4 * 3 - padding, "sha": digest(base64)})
+}
+
+fn data_url(url: &str) -> Value {
+    let (head, data) = url.split_once(',').unwrap_or_default();
+    let mime = head.trim_start_matches("data:").trim_end_matches(";base64");
+    image(mime, data)
+}
+
 fn spawn_child() {
     if behavior("child")
         && let Ok(child) = std::process::Command::new("sleep").arg("300").spawn()
@@ -279,7 +316,16 @@ fn codex(args: &[String]) {
                 }
                 reply(json!({"config": {"mcp_servers": servers}}))
             }
-            "thread/start" => reply(json!({"thread": {"id": "thread-1"}})),
+            "model/list" => reply(json!({"data": [
+                {"model": "gpt-test-pro", "displayName": "GPT Test Pro", "isDefault": true,
+                 "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}],
+                 "defaultReasoningEffort": "medium", "serviceTiers": [{"id": "priority", "name": "Fast"}]},
+                {"model": "gpt-test-mini", "displayName": "GPT Test Mini"}
+            ]})),
+            "thread/start" => {
+                note_value(json!({"method": "thread/start", "model": message["params"]["model"]}));
+                reply(json!({"thread": {"id": "thread-1"}}))
+            }
             "thread/resume" => reply(json!({"thread": {"id": message["params"]["threadId"]}})),
             "turn/start" => {
                 turns += 1;
@@ -293,10 +339,23 @@ fn codex(args: &[String]) {
                 if behavior("exit") {
                     std::process::exit(3);
                 }
-                let text = message["params"]["input"][0]["text"]
+                let params = &message["params"];
+                let text = params["input"][0]["text"]
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
+                let images: Vec<Value> = params["input"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| i["type"] == "image")
+                    .map(|i| data_url(i["url"].as_str().unwrap_or_default()))
+                    .collect();
+                note_value(
+                    json!({"method": "turn/start", "turn": turn, "model": params["model"],
+                    "effort": params["effort"], "serviceTier": params["serviceTier"],
+                    "text": digest(&text), "images": images}),
+                );
                 let (url, token, stop) = (url.clone(), token.clone(), stop.clone());
                 stop.store(false, Ordering::SeqCst);
                 thread::spawn(move || {
@@ -383,6 +442,18 @@ fn claude(args: &[String]) {
     });
     let mut worker: Option<thread::JoinHandle<()>> = None;
     while let Ok(message) = receive.recv() {
+        if message["type"] == "control_request" && message["request"]["subtype"] == "initialize" {
+            out(
+                json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": message["request_id"], "response": {"models": [
+                    {"value": "default", "displayName": "Default", "resolvedModel": "claude-opus-5-5"},
+                    {"value": "opus", "displayName": "Opus", "resolvedModel": "claude-opus-5-5",
+                     "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"], "supportsFastMode": true},
+                    {"value": "haiku", "displayName": "Haiku", "resolvedModel": "claude-haiku-5-5", "supportsEffort": false}
+                ]}}}),
+            );
+            continue;
+        }
         if message["type"] == "control_request" && message["request"]["subtype"] == "interrupt" {
             stop.store(true, Ordering::SeqCst);
             out(
@@ -422,10 +493,21 @@ fn claude(args: &[String]) {
         if behavior("exit") {
             std::process::exit(4);
         }
-        let text = message["message"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let content = &message["message"]["content"];
+        let text = content[0]["text"].as_str().unwrap_or_default().to_owned();
+        let images: Vec<Value> = content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == "image" && b["source"]["type"] == "base64")
+            .map(|b| {
+                image(
+                    b["source"]["media_type"].as_str().unwrap_or_default(),
+                    b["source"]["data"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        note_value(json!({"method": "user", "text": digest(&text), "images": images}));
         let (url, token, stop, session) =
             (url.clone(), token.clone(), stop.clone(), session.clone());
         stop.store(false, Ordering::SeqCst);
@@ -480,6 +562,23 @@ fn pi() {
         };
         match message["type"].as_str().unwrap_or_default() {
             "get_state" => respond("get_state"),
+            "get_available_models" => out(
+                json!({"type": "response", "id": id, "command": "get_available_models",
+                "success": true, "data": {"models": [
+                    {"provider": "openai", "id": "gpt-test", "name": "GPT Test", "reasoning": true},
+                    {"provider": "local", "id": "tiny", "name": "Tiny", "reasoning": false}
+                ]}}),
+            ),
+            "set_model" => {
+                note_value(
+                    json!({"method": "set_model", "provider": message["provider"], "modelId": message["modelId"]}),
+                );
+                respond("set_model");
+            }
+            "set_thinking_level" => {
+                note_value(json!({"method": "set_thinking_level", "level": message["level"]}));
+                respond("set_thinking_level");
+            }
             "abort" => {
                 stop.store(true, Ordering::SeqCst);
                 respond("abort");
@@ -490,6 +589,18 @@ fn pi() {
                     std::process::exit(5);
                 }
                 let text = message["message"].as_str().unwrap_or_default().to_owned();
+                let images: Vec<Value> = message["images"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|i| {
+                        image(
+                            i["mimeType"].as_str().unwrap_or_default(),
+                            i["data"].as_str().unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+                note_value(json!({"method": "prompt", "text": digest(&text), "images": images}));
                 let (url, token, stop) = (url.clone(), token.clone(), stop.clone());
                 stop.store(false, Ordering::SeqCst);
                 thread::spawn(move || {
