@@ -721,6 +721,24 @@ it('does not advertise Android on prerendered pages for a cohort without an APK'
     }
 });
 
+it('keeps the language menu on screen when the translated header wraps on a phone', async () => {
+    const phone = await browser.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
+    try {
+        const page = await phone.newPage();
+        await page.goto(origin + '/ru/tutorials');
+        await page.locator('.language-switcher-trigger').tap();
+        const menu = page.locator('.language-switcher-menu');
+        await menu.waitFor();
+        const bounds = await menu.boundingBox();
+        expect(bounds?.x).toBeGreaterThanOrEqual(0);
+        expect(bounds && bounds.x + bounds.width).toBeLessThanOrEqual(320);
+        await menu.getByRole('button', { name: 'English', exact: true }).tap();
+        await page.waitForURL(origin + '/tutorials');
+    } finally {
+        await phone.close();
+    }
+});
+
 it('opens the language menu by keyboard, pointer and touch, and dismisses it in place', async () => {
     const focused = (page: Page) =>
         page.evaluate(() => document.activeElement?.textContent?.trim() || document.activeElement?.getAttribute('aria-label'));
