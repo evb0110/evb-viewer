@@ -13,6 +13,7 @@
 //! runs the G09 open, jump, close cycles the same way.
 mod controls;
 mod editor;
+pub(crate) mod pilot;
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -62,6 +63,7 @@ const ARROW_STEP: f64 = 40.0;
 
 #[derive(Clone, Debug)]
 pub struct Options {
+    pub pilot: bool,
     pub file: Option<PathBuf>,
     pub tile: u32,
     pub log: Option<PathBuf>,
@@ -299,6 +301,7 @@ impl Step {
 pub struct Viewer {
     controls: controls::Controls,
     editor: editor::Editor,
+    pilot: Option<pilot::Pilot>,
     focus: FocusHandle,
     options: Options,
     ledger: Ledger,
@@ -357,6 +360,7 @@ impl Viewer {
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
             editor: editor::Editor::default(),
+            pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
             focus,
             options: options.clone(),
             ledger: Ledger::new(Policy::CONSTRAINED),
@@ -922,6 +926,9 @@ impl Viewer {
         let delta = event.delta.pixel_delta(px(LINE));
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let zoom_modifier = event.modifiers.control || event.modifiers.platform;
+        if let Some(pilot) = &mut self.pilot {
+            pilot.observe_wheel(event, self.origin, self.viewport);
+        }
         self.input("wheel", json!({"dx": dx, "dy": dy, "zoom": zoom_modifier}));
         if self.geometry.is_none() {
             return;
@@ -1658,7 +1665,7 @@ impl Render for Viewer {
                             })
                         }
                     },
-                    move |_, frame: Frame, window, cx| {
+                    move |_area, frame: Frame, window, cx| {
                         // The paper shadow of the Electron reader, offset and
                         // blur scaled with the page (#2516).
                         let shadow = [BoxShadow {
@@ -1679,6 +1686,8 @@ impl Render for Viewer {
                                 .is_ok()
                             {
                                 keys.extend(key);
+                            } else if entity.read(cx).pilot.is_some() {
+                                std::process::exit(74);
                             }
                         }
                         if let Some(document) = &entity.read(cx).document {
@@ -1692,6 +1701,9 @@ impl Render for Viewer {
                                     .as_ref()
                                     .map(|(number, quads)| (*number, quads.as_slice())),
                             );
+                        }
+                        if entity.read(cx).pilot.is_some() {
+                            entity.read(cx).observe_paint(&keys, _area, window, cx);
                         }
                         let dropped = entity.update(cx, |viewer, cx| viewer.painted(keys, cx));
                         for image in dropped {

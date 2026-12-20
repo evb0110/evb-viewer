@@ -122,7 +122,9 @@ async function installViewReader(page: Page, sampleLimit: number) {
                     const preview =
                         element.classList.contains('page_container--preview-drawn') &&
                         Array.from(element.querySelectorAll<HTMLCanvasElement>('.page_preview canvas')).some(usable);
-                    const state: TState = rendered ? 'ready' : preview ? 'stale' : 'blank';
+                    // The viewer's own raster state: an older raster stretched to the new scale is stale (M07).
+                    const stretched = element.dataset.pageRaster === 'stale';
+                    const state: TState = rendered && !stretched ? 'ready' : rendered || preview || stretched ? 'stale' : 'blank';
                     return {
                         page: Number(element.dataset.page),
                         element,

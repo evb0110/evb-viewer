@@ -467,19 +467,22 @@ pub(crate) unsafe fn lookup4p(
     use std::arch::aarch64::*;
     unsafe {
         let neg = vcltq_f32(x, vdupq_n_f32(0.0)); // NaN -> false (the scalar `x < 0.0`)
-        let ax = vbslq_f32(neg, vnegq_f32(x), x);
+        let ax = vabsq_f32(x);
         let xs = vmulq_f32(ax, vdupq_n_f32(SCALE));
         let idx = vcvtq_u32_f32(xs);
         let big = vcgeq_u32(idx, vdupq_n_u32(TABLE_SIZE as u32 - 1));
         let sidx = vbicq_u32(idx, big);
-        let tp = tab.as_ptr() as *const f32;
+        let tp = tab.as_ptr() as *const f64;
         let lo = vgetq_lane_u64::<0>(vreinterpretq_u64_u32(sidx));
         let hi = vgetq_lane_u64::<1>(vreinterpretq_u64_u32(sidx));
-        let p0 = vld1_f32(tp.add(2 * (lo & 0xffff_ffff) as usize));
-        let p1 = vld1_f32(tp.add(2 * (lo >> 32) as usize));
-        let p2 = vld1_f32(tp.add(2 * (hi & 0xffff_ffff) as usize));
-        let p3 = vld1_f32(tp.add(2 * (hi >> 32) as usize));
-        let (a, b) = (vcombine_f32(p0, p1), vcombine_f32(p2, p3));
+        let p0 = vld1_u64(tp.add((lo as u32) as usize) as *const u64);
+        let p1 = vld1_u64(tp.add((lo >> 32) as usize) as *const u64);
+        let p2 = vld1_u64(tp.add((hi as u32) as usize) as *const u64);
+        let p3 = vld1_u64(tp.add((hi >> 32) as usize) as *const u64);
+        let (a, b) = (
+            vreinterpretq_f32_u64(vcombine_u64(p0, p1)),
+            vreinterpretq_f32_u64(vcombine_u64(p2, p3)),
+        );
         let i0 = vuzp1q_f32(a, b);
         let d = vuzp2q_f32(a, b);
         let frac = vsubq_f32(xs, vcvtq_f32_u32(idx));
@@ -1167,21 +1170,27 @@ unsafe fn fused_lstm_step_neon(
     let lo = vdupq_n_f32(-100.0);
     let hi = vdupq_n_f32(100.0);
     unsafe {
+        let p_ci = g_ci.as_ptr();
+        let p_gi = g_gi.as_ptr();
+        let p_gf = g_gf.as_ptr();
+        let p_go = g_go.as_ptr();
+        let p_st = st.as_mut_ptr();
+        let p_ov = ov.as_mut_ptr();
         while i + 4 <= n {
-            let ci = lookup4p(&TANH_P, vld1q_f32(g_ci.as_ptr().add(i)), false);
-            let gi = lookup4p(&LOGISTIC_P, vld1q_f32(g_gi.as_ptr().add(i)), true);
-            let gf = lookup4p(&LOGISTIC_P, vld1q_f32(g_gf.as_ptr().add(i)), true);
-            let go = lookup4p(&LOGISTIC_P, vld1q_f32(g_go.as_ptr().add(i)), true);
-            let s = vmulq_f32(vld1q_f32(st.as_ptr().add(i)), gf);
+            let ci = lookup4p(&TANH_P, vld1q_f32(p_ci.add(i)), false);
+            let gi = lookup4p(&LOGISTIC_P, vld1q_f32(p_gi.add(i)), true);
+            let gf = lookup4p(&LOGISTIC_P, vld1q_f32(p_gf.add(i)), true);
+            let go = lookup4p(&LOGISTIC_P, vld1q_f32(p_go.add(i)), true);
+            let s = vmulq_f32(vld1q_f32(p_st.add(i)), gf);
             let c = if FMA_CONTRACT {
                 vfmaq_f32(s, ci, gi)
             } else {
                 vaddq_f32(s, vmulq_f32(ci, gi))
             };
             let c = vminq_f32(vmaxq_f32(c, lo), hi);
-            vst1q_f32(st.as_mut_ptr().add(i), c);
+            vst1q_f32(p_st.add(i), c);
             let tc = lookup4p(&TANH_P, c, false);
-            vst1q_f32(ov.as_mut_ptr().add(i), vmulq_f32(tc, go));
+            vst1q_f32(p_ov.add(i), vmulq_f32(tc, go));
             i += 4;
         }
     }
