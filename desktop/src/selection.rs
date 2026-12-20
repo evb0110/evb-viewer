@@ -56,7 +56,9 @@ enum Entry {
     Item(Item),
     Marker {
         #[serde(rename = "type")]
-        _kind: String,
+        kind: String,
+        #[serde(default)]
+        id: Option<String>,
     },
 }
 
@@ -102,6 +104,12 @@ pub struct Inventory {
     stops: Vec<Stop>,
     runs: Vec<Run>,
     incomplete: bool,
+    /// Marked content by id (`p5R_mc0`): the logical UTF-8 range it holds.
+    marked: Vec<(String, Range<usize>)>,
+    /// The reply as search reads it, until the page's view box is known.
+    content: Option<crate::search::text::Content>,
+    /// The page's searchable text and its map onto this inventory (M16).
+    search: Option<crate::search::text::Mapped>,
 }
 
 /// The engine's page-local occurrence, including its independent ordinal.
@@ -147,13 +155,28 @@ impl Inventory {
     /// Decode the data field of an accepted readViewerData reply. A declined
     /// extraction (null content) is distinct from a successful image-only page.
     pub fn from_data(data: Value) -> Result<Self, String> {
+        let searchable = serde_json::from_value(data["content"].clone()).ok();
         let Data::Text { content } = serde_json::from_value(data).map_err(|e| e.to_string())?;
         let content = content.ok_or("The engine declined text extraction")?;
         let mut text = String::new();
         let mut runs = Vec::new();
+        let mut marked = Vec::new();
+        let mut open: Vec<(Option<String>, usize)> = Vec::new();
         let fallback = Style::default();
         for (index, entry) in content.items.into_iter().enumerate() {
-            let Entry::Item(item) = entry else { continue };
+            let item = match entry {
+                Entry::Item(item) => item,
+                Entry::Marker { kind, id } => {
+                    if kind.starts_with("beginMarkedContent") {
+                        open.push((id, text.len()));
+                    } else if kind == "endMarkedContent"
+                        && let Some((Some(id), start)) = open.pop()
+                    {
+                        marked.push((id, start..text.len()));
+                    }
+                    continue;
+                }
+            };
             let style = item
                 .font_name
                 .as_ref()
@@ -183,7 +206,105 @@ impl Inventory {
             stops,
             runs,
             incomplete: content.has_unmapped_text || content.has_unsupported_actual_text,
+            marked,
+            content: searchable,
+            search: None,
         })
+    }
+
+    /// Builds the search map once the page's view box is known.
+    pub fn index_search(&mut self, view: [f64; 4]) {
+        use crate::search::text::{ViewBox, project};
+        if let Some(content) = self.content.take() {
+            self.search = project(&content, ViewBox::from_view(view)).ok();
+        }
+    }
+
+    fn utf16_at_byte(&self, byte: usize) -> Option<usize> {
+        self.stops
+            .binary_search_by_key(&byte, |s| s.byte)
+            .ok()
+            .map(|i| self.stops[i].utf16)
+    }
+
+    /// The logical UTF-16 offset of a UTF-16 offset inside one item.
+    fn item_offset(&self, entry: usize, unit: usize) -> Option<usize> {
+        let run = self.runs.iter().find(|run| run.index == entry)?;
+        let start = self.text[..run.bytes.start].encode_utf16().count();
+        Some(start + unit)
+    }
+
+    /// A search hit's range on this page as grapheme-aligned UTF-16
+    /// offsets, when the page reads as the index read it.
+    pub fn hit_range(&self, start: usize, end: usize, matched: &str) -> Option<(usize, usize)> {
+        let search = self.search.as_ref()?;
+        let units: Vec<u16> = search.text.encode_utf16().collect();
+        if String::from_utf16(units.get(start..end)?).ok()? != matched {
+            return None;
+        }
+        let (first, last) = search.range(start, end)?;
+        let from = self.item_offset(first.entry as usize, first.start as usize)?;
+        let to = self.item_offset(last.entry as usize, last.end as usize)?;
+        let floor = self
+            .stops
+            .partition_point(|s| s.utf16 <= from)
+            .checked_sub(1)?;
+        let ceil = self.stops.partition_point(|s| s.utf16 < to);
+        Some((self.stops[floor].utf16, self.stops.get(ceil)?.utf16))
+    }
+
+    /// The word around a logical UTF-16 offset, as a double click selects it.
+    pub fn word_at(&self, offset: usize) -> (usize, usize) {
+        let Some(byte) = self
+            .stops
+            .iter()
+            .find(|s| s.utf16 == offset)
+            .map(|s| s.byte)
+        else {
+            return (offset, offset);
+        };
+        for (start, word) in self.text.split_word_bound_indices() {
+            let end = start + word.len();
+            if (start..end).contains(&byte) || (end == byte && end == self.text.len()) {
+                if word.chars().all(char::is_whitespace) && end != byte {
+                    break;
+                }
+                return (
+                    self.utf16_at_byte(start).unwrap_or(offset),
+                    self.utf16_at_byte(end).unwrap_or(offset),
+                );
+            }
+        }
+        (offset, offset)
+    }
+
+    /// The line around a logical offset, as a triple click selects it.
+    pub fn line_at(&self, offset: usize) -> (usize, usize) {
+        let byte = self
+            .stops
+            .iter()
+            .find(|s| s.utf16 == offset)
+            .map_or(0, |s| s.byte);
+        let start = self.text[..byte].rfind('\n').map_or(0, |i| i + 1);
+        let end = self.text[byte..]
+            .find('\n')
+            .map_or(self.text.len(), |i| byte + i);
+        (
+            self.utf16_at_byte(start).unwrap_or(0),
+            self.utf16_at_byte(end).unwrap_or(offset),
+        )
+    }
+
+    pub fn end_offset(&self) -> usize {
+        self.stops.last().map_or(0, |s| s.utf16)
+    }
+
+    /// The text and selection quads of one marked-content id.
+    pub fn marked(&self, id: &str) -> Option<Selection<'_>> {
+        let (_, bytes) = self.marked.iter().find(|(m, _)| m == id)?;
+        let start = self.utf16_at_byte(bytes.start)?;
+        let end = self.utf16_at_byte(bytes.end)?;
+        self.select(start, end).ok()
     }
 
     pub fn text(&self) -> &str {

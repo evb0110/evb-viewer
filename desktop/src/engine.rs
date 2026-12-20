@@ -747,6 +747,10 @@ impl Scratch {
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
 }
 
 impl Drop for Scratch {

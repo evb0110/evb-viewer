@@ -1,0 +1,737 @@
+//! The search-results sidebar (M16): the query of the M14 sidebar runs a
+//! document search, and the panel lists one bounded window of its matches.
+//! Next and Previous walk the matches across windows the way Electron's
+//! `goToResult` does: past a truncated window the next one starts after its
+//! last ordinal, before the first a window ends just before it, and with
+//! nothing further they wrap to the first match or to the last window.
+//!
+//! The current match is painted over its page and kept in view. The list is
+//! virtualized; it takes the keyboard (Up, Down, Home, End, Enter) and its
+//! current row is the focused list's active descendant with its ordinal and
+//! the total count, so a screen reader can move among matches that are not
+//! on screen (AT03).
+use super::{Source, Viewer};
+use crate::{
+    layout::{Affinity, Anchor},
+    search::{self, Event, Hit, Offset, Query, Request, Search},
+    selection::layer::Mark,
+    shell::{settings::Settings, theme::Theme},
+};
+use futures::StreamExt;
+use gpui::{
+    AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseButton, ParentElement, Role,
+    ScrollStrategy, Styled, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+};
+use serde_json::json;
+use std::time::Instant;
+
+/// Which match of an arriving window becomes current.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Want {
+    First,
+    Last,
+    Ordinal(usize),
+}
+
+/// One search of one document, as this tab shows it.
+pub(super) struct Found {
+    document: u64,
+    query: Query,
+    generation: u64,
+    results: Vec<Hit>,
+    truncated: bool,
+    offset: Offset,
+    current: Option<usize>,
+    want: Want,
+    searching: bool,
+    progress: Option<(u32, u32)>,
+    error: Option<String>,
+    started: Instant,
+    /// The current match still has to be scrolled into view.
+    reveal: bool,
+}
+
+impl Found {
+    pub fn query_text(&self) -> &str {
+        &self.query.text
+    }
+}
+
+/// Focus targets of the panel, kept across renders.
+pub(super) struct Focuses {
+    pub list: FocusHandle,
+    pub previous: FocusHandle,
+    pub next: FocusHandle,
+    pub options: [FocusHandle; 3],
+    pub scroll: UniformListScrollHandle,
+}
+
+impl Focuses {
+    pub fn new(cx: &mut gpui::App) -> Self {
+        Self {
+            list: cx.focus_handle().tab_stop(true),
+            previous: cx.focus_handle().tab_stop(true),
+            next: cx.focus_handle().tab_stop(true),
+            options: [(); 3].map(|()| cx.focus_handle().tab_stop(true)),
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        [&self.list, &self.previous, &self.next]
+            .into_iter()
+            .chain(&self.options)
+            .any(|handle| handle.contains_focused(window, cx))
+    }
+}
+
+/// `resolveDocumentSearchQuery`: trimmed, and a quoted query keeps its spaces.
+fn resolve(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// `goToResult`: where a step past the window goes.
+fn step_beyond(found: &Found, forward: bool) -> Option<(Offset, Want)> {
+    let first = found.results.first()?.match_index;
+    let last = found.results.last()?.match_index;
+    if !found.truncated && found.offset == Offset::At(0) {
+        return None;
+    }
+    Some(if forward {
+        if found.truncated {
+            (Offset::At(last + 1), Want::First)
+        } else {
+            (Offset::At(0), Want::First)
+        }
+    } else if first > 0 {
+        (
+            Offset::At(first.saturating_sub(search::RESULT_LIMIT)),
+            Want::Ordinal(first - 1),
+        )
+    } else {
+        (Offset::Last, Want::Last)
+    })
+}
+
+impl Viewer {
+    fn found(&self) -> Option<&Found> {
+        self.tab.sidebar.as_ref()?.found.as_ref()
+    }
+
+    fn found_mut(&mut self) -> Option<&mut Found> {
+        self.tab.sidebar.as_mut()?.found.as_mut()
+    }
+
+    /// Starts the document's search worker on first use.
+    fn search_worker(&mut self, cx: &mut Context<Self>) -> Option<&Search> {
+        let document = self.document.as_mut()?;
+        if document.search.is_none() {
+            let source = match &document.source {
+                Source::Pdf(_) => search::Source::Pdf {
+                    path: document.path.clone(),
+                    pages: document.pages.len() as u32,
+                },
+                Source::Djvu(_) => search::Source::Djvu {
+                    path: document.path.clone(),
+                    revision: document.revision.to_string(),
+                },
+            };
+            let (worker, mut events) = search::Search::start(source, &document.revision).ok()?;
+            let id = document.id;
+            let task = cx.spawn(async move |this, cx| {
+                while let Some(event) = events.next().await {
+                    if this
+                        .update(cx, |viewer, cx| viewer.search_event(id, event, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            document.search = Some((worker, task));
+        }
+        document.search.as_ref().map(|(worker, _)| worker)
+    }
+
+    /// Enter in the query field: a new search from the first match.
+    pub(super) fn run_search(&mut self, query: &str, cx: &mut Context<Self>) {
+        let text = resolve(query);
+        let Some(document) = self.document.as_ref().map(|d| d.id) else {
+            return;
+        };
+        let options = self
+            .found()
+            .map(|found| found.query.clone())
+            .unwrap_or_default();
+        let query = Query { text, ..options };
+        let generation = self.found().map_or(1, |found| found.generation + 1);
+        let error = if query.text.is_empty() {
+            None
+        } else {
+            query.admissible().err()
+        };
+        let found = Found {
+            document,
+            query: query.clone(),
+            generation,
+            results: Vec::new(),
+            truncated: false,
+            offset: Offset::At(0),
+            current: None,
+            want: Want::First,
+            searching: !query.text.is_empty() && error.is_none(),
+            progress: None,
+            error: error.map(str::to_owned),
+            started: Instant::now(),
+            reveal: false,
+        };
+        let searching = found.searching;
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.found = Some(found);
+        }
+        self.input(
+            "search",
+            json!({"query": query.text, "generation": generation}),
+        );
+        if searching && let Some(worker) = self.search_worker(cx) {
+            worker.query(Request {
+                generation,
+                query,
+                offset: Offset::At(0),
+            });
+        }
+        cx.notify();
+    }
+
+    fn search_event(&mut self, document: u64, event: Event, cx: &mut Context<Self>) {
+        let Some(found) = self.found_mut().filter(|found| found.document == document) else {
+            return;
+        };
+        match event {
+            Event::Progress { scanned, total } => found.progress = Some((scanned, total)),
+            Event::Failed {
+                generation,
+                message,
+            } if generation == found.generation => {
+                found.searching = false;
+                found.error = Some(message);
+            }
+            Event::Results {
+                generation,
+                window,
+                elapsed,
+            } if generation == found.generation => {
+                found.searching = false;
+                found.truncated = window.truncated;
+                found.results = window.results;
+                let current = match found.want {
+                    Want::First => (!found.results.is_empty()).then_some(0),
+                    Want::Last => found.results.len().checked_sub(1),
+                    Want::Ordinal(ordinal) => found
+                        .results
+                        .iter()
+                        .position(|hit| hit.match_index == ordinal)
+                        .or(found.results.len().checked_sub(1)),
+                };
+                let line = json!({"event": "search-results", "query": found.query.text,
+                    "generation": generation, "results": found.results.len(),
+                    "truncated": found.truncated, "firstOrdinal":
+                    found.results.first().map(|hit| hit.match_index),
+                    "ms": elapsed.as_secs_f64() * 1000.0,
+                    "sinceQueryMs": found.started.elapsed().as_secs_f64() * 1000.0});
+                self.record(line);
+                if let Some(index) = current {
+                    self.select_match(index, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Makes one match of the window current and goes to it.
+    pub(super) fn select_match(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(found) = self.found_mut() else {
+            return;
+        };
+        let Some(hit) = found.results.get(index) else {
+            return;
+        };
+        let page = hit.page_number as usize;
+        let ordinal = hit.match_index;
+        found.current = Some(index);
+        found.reveal = true;
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar
+                .focuses
+                .scroll
+                .scroll_to_item(index, ScrollStrategy::Center);
+        }
+        self.record(
+            json!({"event": "search-current", "index": index, "ordinal": ordinal,
+            "page": page}),
+        );
+        if page != self.page || !self.continuous {
+            self.sidebar_jump(page, cx);
+        }
+        cx.notify();
+    }
+
+    /// Next or Previous match, across result windows.
+    pub(super) fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(found) = self.found() else {
+            return;
+        };
+        if found.searching || found.results.is_empty() {
+            return;
+        }
+        let index = found.current.unwrap_or(0);
+        let next = if forward {
+            index.checked_add(1)
+        } else {
+            index.checked_sub(1)
+        };
+        if let Some(next) = next.filter(|&n| n < found.results.len()) {
+            return self.select_match(next, cx);
+        }
+        let Some((offset, want)) = step_beyond(found, forward) else {
+            let wrap = if forward { 0 } else { found.results.len() - 1 };
+            return self.select_match(wrap, cx);
+        };
+        let request = Request {
+            generation: found.generation + 1,
+            query: found.query.clone(),
+            offset,
+        };
+        let found = self.found_mut().unwrap();
+        found.generation = request.generation;
+        found.offset = offset;
+        found.want = want;
+        found.searching = true;
+        if let Some(worker) = self.search_worker(cx) {
+            worker.query(request);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_option(&mut self, option: usize, cx: &mut Context<Self>) {
+        let document = self.document.as_ref().map_or(0, |d| d.id);
+        let Some(sidebar) = &mut self.tab.sidebar else {
+            return;
+        };
+        let found = sidebar.found.get_or_insert_with(|| Found {
+            document,
+            query: Query::default(),
+            generation: 0,
+            results: Vec::new(),
+            truncated: false,
+            offset: Offset::At(0),
+            current: None,
+            want: Want::First,
+            searching: false,
+            progress: None,
+            error: None,
+            started: Instant::now(),
+            reveal: false,
+        });
+        let flag = match option {
+            0 => &mut found.query.match_case,
+            1 => &mut found.query.whole_word,
+            _ => &mut found.query.use_regex,
+        };
+        *flag = !*flag;
+        let text = sidebar.text.clone();
+        if !resolve(&text).is_empty() {
+            self.run_search(&text, cx);
+        }
+        cx.notify();
+    }
+
+    /// The matches of the current window on the pages in view, to paint.
+    pub(super) fn search_marks(&self) -> Vec<Mark<'_>> {
+        let Some(found) = self.found() else {
+            return Vec::new();
+        };
+        if self.document.as_ref().map(|d| d.id) != Some(found.document) {
+            return Vec::new();
+        }
+        found
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, hit)| Mark {
+                page: hit.page_number as usize,
+                start: hit.start_offset,
+                end: hit.end_offset,
+                matched: &hit.excerpt.matched,
+                current: found.current == Some(index),
+            })
+            .collect()
+    }
+
+    /// Scrolls the current match into view once its page's text is here.
+    /// Returns whether the view moved.
+    pub(super) fn reveal_match(&mut self) -> bool {
+        let Some(found) = self.found().filter(|found| found.reveal) else {
+            return false;
+        };
+        let Some(hit) = found.current.and_then(|i| found.results.get(i)) else {
+            return false;
+        };
+        let page = hit.page_number as usize;
+        let Some(document) = &self.document else {
+            return false;
+        };
+        if !document.text.settled(page) {
+            return false;
+        }
+        let mark = Mark {
+            page,
+            start: hit.start_offset,
+            end: hit.end_offset,
+            matched: &hit.excerpt.matched,
+            current: true,
+        };
+        let located = document.text.mark_fraction(&mark);
+        let mut moved = false;
+        if let Some((fraction, top, bottom)) = located {
+            let area_top = f64::from(self.origin.1);
+            let area_bottom = area_top + self.viewport.1;
+            if top < area_top || bottom > area_bottom {
+                moved = true;
+                let anchor = Anchor {
+                    page: self.geometry_page(page),
+                    page_x_fraction: 0.5,
+                    page_y_fraction: fraction,
+                    viewport_x_fraction: 0.5,
+                    viewport_y_fraction: 0.4,
+                    affinity: Affinity::Center,
+                    row_gap_fraction: None,
+                    pointer_y: None,
+                };
+                let geometry = self.layout(self.viewport, self.scale_factor);
+                self.scroll = geometry.scroll_for_anchor(&anchor, None);
+                self.geometry = Some(geometry);
+                self.rested = false;
+            }
+        }
+        self.record(json!({"event": "search-revealed", "page": page,
+            "located": located.is_some()}));
+        if let Some(found) = self.found_mut() {
+            found.reveal = false;
+        }
+        moved
+    }
+
+    fn list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(found) = self.found() else {
+            return;
+        };
+        let count = found.results.len();
+        if count == 0 || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let index = found.current.unwrap_or(0);
+        let target = match event.keystroke.key.as_str() {
+            "down" => Some((index + 1).min(count - 1)),
+            "up" => Some(index.saturating_sub(1)),
+            "home" => Some(0),
+            "end" => Some(count - 1),
+            "enter" => Some(index),
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.select_match(target, cx);
+            cx.stop_propagation();
+            let _ = window;
+        }
+    }
+
+    /// The panel below the query: options, Previous and Next, a status
+    /// line and the window of matches.
+    pub(super) fn results_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sidebar = self.tab.sidebar.as_ref()?;
+        let found = sidebar.found.as_ref();
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let strings = active.strings.clone();
+        let scale = active.scale();
+        let focuses = &sidebar.focuses;
+        let total_known = found.is_some_and(|f| !f.truncated && f.offset == Offset::At(0));
+        let has_matches = found.is_some_and(|f| !f.results.is_empty());
+        let button =
+            |id: &'static str, label: String, glyph: &'static str, handle: &FocusHandle| {
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .track_focus(handle)
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .focus(move |s| s.border_color(theme.primary))
+                    .child(glyph)
+            };
+        let step = |forward: bool, cx: &mut Context<Self>| {
+            let (id, key, glyph, handle) = if forward {
+                ("search-next", "search.nextMatchLabel", "▼", &focuses.next)
+            } else {
+                (
+                    "search-previous",
+                    "search.previousMatchLabel",
+                    "▲",
+                    &focuses.previous,
+                )
+            };
+            let handle = handle.clone();
+            button(id, strings.text(key).to_owned(), glyph, &handle)
+                .when(!has_matches, |b| b.opacity(0.45))
+                .when(has_matches, |b| {
+                    b.cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            window.focus(&handle, cx);
+                        })
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.input("search-step", json!({"forward": forward}));
+                            viewer.step_match(forward, cx)
+                        }))
+                })
+        };
+        let options = [
+            ("search-case", "search.caseSensitive", "Aa"),
+            ("search-word", "search.wholeWord", "ab"),
+            ("search-regex", "search.regex", ".*"),
+        ];
+        let flags = found.map_or([false; 3], |f| {
+            [f.query.match_case, f.query.whole_word, f.query.use_regex]
+        });
+        let mut controls = div().flex().flex_row().gap_1().items_center();
+        for (index, (id, key, glyph)) in options.into_iter().enumerate() {
+            let on = flags[index];
+            controls =
+                controls.child(
+                    button(
+                        id,
+                        strings.text(key).to_owned(),
+                        glyph,
+                        &focuses.options[index],
+                    )
+                    .aria_toggled(if on {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    })
+                    .when(on, |b| b.bg(theme.selected))
+                    .cursor_pointer()
+                    .on_click(cx.listener(
+                        move |viewer, _: &ClickEvent, _, cx| viewer.toggle_option(index, cx),
+                    )),
+                );
+        }
+        let entity = cx.entity();
+        controls = controls
+            .child(div().flex_1())
+            .child(step(false, cx))
+            .child(step(true, cx))
+            .on_children_prepainted(move |bounds, _, cx| {
+                let ids = [
+                    "search-case",
+                    "search-word",
+                    "search-regex",
+                    "",
+                    "search-previous",
+                    "search-next",
+                ];
+                entity.update(cx, |viewer, _| {
+                    for (id, bounds) in ids.into_iter().zip(bounds) {
+                        viewer.sidebar_bounds.insert(id, bounds);
+                    }
+                });
+            });
+        // The status line a screen reader hears when it changes.
+        let status = match found {
+            None => strings.text("searchResults.enterSearchTerm").to_owned(),
+            Some(f) if f.query.text.is_empty() => {
+                strings.text("searchResults.enterSearchTerm").to_owned()
+            }
+            Some(f) if f.error.is_some() => {
+                format!(
+                    "{}: {}",
+                    strings.text("searchResults.error"),
+                    f.error.as_ref().unwrap()
+                )
+            }
+            Some(f) if f.searching => match f.progress {
+                Some((scanned, total)) => format!(
+                    "{} {}",
+                    strings.text("searchResults.searching"),
+                    strings
+                        .text("searchResults.pagesProgress")
+                        .replace("{processed}", &scanned.to_string())
+                        .replace("{total}", &total.to_string())
+                ),
+                None => strings.text("searchResults.searching").to_owned(),
+            },
+            Some(f) if f.results.is_empty() => strings.text("searchResults.noResults").to_owned(),
+            Some(f) => {
+                let current = f.current.and_then(|i| f.results.get(i));
+                let position = current.map_or(0, |hit| hit.match_index + 1);
+                let last = f.results.last().map_or(0, |hit| hit.match_index + 1);
+                let key = if total_known {
+                    "search.matchPosition"
+                } else {
+                    "search.matchPositionTruncated"
+                };
+                let summary = if total_known {
+                    strings.count("searchResults.resultCount", f.results.len())
+                } else {
+                    strings
+                        .text("searchResults.showingRange")
+                        .replace("{start}", &(f.results[0].match_index + 1).to_string())
+                        .replace("{end}", &last.to_string())
+                };
+                format!(
+                    "{summary} · {}",
+                    strings
+                        .text(key)
+                        .replace("{current}", &position.to_string())
+                        .replace("{total}", &last.to_string())
+                )
+            }
+        };
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .child(controls)
+            .child(
+                div()
+                    .id("search-status")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child(status),
+            );
+        let shown = found.is_some_and(|f| !f.results.is_empty());
+        let entity = cx.entity();
+        panel = panel.on_children_prepainted(move |bounds, _, cx| {
+            entity.update(cx, |viewer, _| {
+                viewer.sidebar_bounds.remove("search-results");
+                if shown && let Some(list) = bounds.get(2) {
+                    viewer.sidebar_bounds.insert("search-results", *list);
+                }
+            });
+        });
+        if let Some(found) = found.filter(|f| !f.results.is_empty()) {
+            let entity = cx.entity();
+            let count = found.results.len();
+            let size = if total_known {
+                count
+            } else {
+                found.results.last().map_or(0, |hit| hit.match_index + 1)
+            };
+            let row_height = px(52. * scale);
+            let page_word = strings.text("annotations.page").to_owned();
+            let match_word = strings.text("searchResults.match").to_owned();
+            let list = uniform_list("search-results-rows", count, {
+                move |range, _window, cx| {
+                    let viewer = entity.read(cx);
+                    let Some(found) = viewer.found() else {
+                        return Vec::new();
+                    };
+                    let labels = viewer.document.as_ref().map(|d| &d.labels);
+                    range
+                        .filter_map(|index| {
+                            let hit = found.results.get(index)?;
+                            let page = hit.page_number as usize;
+                            let printed = labels
+                                .and_then(|labels| labels.label(page))
+                                .unwrap_or_else(|| page.to_string());
+                            let current = found.current == Some(index);
+                            let ordinal = hit.page_match_index + 1;
+                            let title = format!(
+                                "{page_word} {printed} · {}",
+                                match_word.replace("{index}", &ordinal.to_string())
+                            );
+                            let excerpt = format!(
+                                "{}{}{}{}{}",
+                                if hit.excerpt.prefix { "…" } else { "" },
+                                hit.excerpt.before,
+                                hit.excerpt.matched,
+                                hit.excerpt.after,
+                                if hit.excerpt.suffix { "…" } else { "" }
+                            )
+                            .replace('\n', " ");
+                            let entity = entity.clone();
+                            Some(
+                                div()
+                                    .id(("search-result", hit.match_index))
+                                    .role(Role::ListItem)
+                                    .aria_label(format!("{title}: {excerpt}"))
+                                    .aria_selected(current)
+                                    .aria_position_in_set(hit.match_index + 1)
+                                    .aria_size_of_set(size)
+                                    .when(current, |row| row.aria_active_descendant())
+                                    .h(row_height)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .when(current, |row| row.bg(theme.selected))
+                                    .hover(move |row| row.bg(theme.selected))
+                                    .child(div().text_xs().text_color(theme.muted).child(title))
+                                    .child(div().text_sm().child(excerpt))
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default()
+                                    })
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        entity.update(cx, |viewer, cx| {
+                                            viewer.input("search-row", json!({"index": index}));
+                                            viewer.select_match(index, cx)
+                                        })
+                                    }),
+                            )
+                        })
+                        .collect()
+                }
+            })
+            .track_scroll(&focuses.scroll)
+            .flex_1()
+            .min_h_0();
+            panel = panel.child(
+                div()
+                    .id("search-results")
+                    .role(Role::List)
+                    .aria_label(
+                        strings
+                            .text("documentSourceSidebar.searchPlaceholder")
+                            .to_owned(),
+                    )
+                    .track_focus(&focuses.list)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .border_1()
+                    .rounded_md()
+                    .border_color(theme.border)
+                    .focus(move |s| s.border_color(theme.primary))
+                    .on_key_down(cx.listener(Self::list_key))
+                    .child(list),
+            );
+        }
+        Some(panel.into_any_element())
+    }
+}

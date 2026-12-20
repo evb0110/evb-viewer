@@ -1569,6 +1569,7 @@ dependencies = [
  "uds_windows",
  "unicode-bidi",
  "unicode-linebreak",
+ "unicode-properties",
  "unicode-segmentation",
  "url",
  "windows-sys 0.61.2",

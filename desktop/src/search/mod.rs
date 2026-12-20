@@ -1,0 +1,668 @@
+//! Document search (M16, section 8.1): the index and its queries for one
+//! open document revision, as Electron's `searchIndex.ts` runs them.
+//!
+//! A worker thread owns the document's index. It reads the page text the
+//! way Electron does (`text.rs` for PDF, DjVu zones joined by line), writes
+//! the page records the `search` engine job reads, builds the index once and
+//! answers each query with a `lookup` over it, one bounded result window at
+//! a time. The index lives in scratch the worker owns: closing the document
+//! drops the worker, which stops any engine it runs and removes the scratch.
+//! A newer query replaces one still waiting; a query never cancels a build.
+#[cfg(test)]
+mod tests;
+pub mod text;
+
+use crate::{
+    djvu,
+    engine::{self, Error, Reply, RunEvent, RunProcess, Scratch},
+};
+use futures::channel::mpsc as channel;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use text::{Content, PageText, ViewBox};
+
+/// `SEARCH_RESULT_LIMIT` and `SEARCH_EXCERPT_CONTEXT_CHARS`.
+pub const RESULT_LIMIT: usize = 500;
+const CONTEXT_CHARS: usize = 56;
+/// `SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes`.
+const MAX_TOTAL_TEXT_BYTES: usize = 256 << 20;
+/// `SEARCH_QUERY_MAX_LENGTH` and `SEARCH_REGEX_QUERY_MAX_LENGTH`, in UTF-16.
+const MAX_QUERY: usize = 2048;
+const MAX_REGEX_QUERY: usize = 512;
+/// Electron reads the first eight pages alone so that early matches show.
+const FIRST_BATCH: usize = 8;
+const BATCH: usize = 256;
+const DJVU_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Query {
+    pub text: String,
+    pub match_case: bool,
+    pub whole_word: bool,
+    pub use_regex: bool,
+}
+
+impl Query {
+    /// `validateSearchQuery`'s length rule. An empty query has no results.
+    pub fn admissible(&self) -> Result<(), &'static str> {
+        let length = self.text.encode_utf16().count();
+        let limit = if self.use_regex {
+            MAX_REGEX_QUERY
+        } else {
+            MAX_QUERY
+        };
+        if length > limit {
+            return Err("search.queryTooLong");
+        }
+        Ok(())
+    }
+}
+
+/// Where a result window starts: an ordinal, or the last full window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offset {
+    At(usize),
+    Last,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Excerpt {
+    pub prefix: bool,
+    pub suffix: bool,
+    pub before: String,
+    #[serde(rename = "match")]
+    pub matched: String,
+    pub after: String,
+}
+
+/// One match, as the engine's `SearchMatch` reports it.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hit {
+    pub page_number: u32,
+    pub page_match_index: usize,
+    /// The match's ordinal in the whole document.
+    pub match_index: usize,
+    /// UTF-16 offsets in the page's indexed text.
+    pub start_offset: usize,
+    pub end_offset: usize,
+    pub excerpt: Excerpt,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    pub results: Vec<Hit>,
+    /// A match exists past this window.
+    pub truncated: bool,
+    pub page_count: u32,
+}
+
+/// What the worker tells its document's views.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// Pages whose text the index already holds.
+    Progress {
+        scanned: u32,
+        total: u32,
+    },
+    Results {
+        generation: u64,
+        window: Window,
+        /// Time from the request to its answer.
+        elapsed: Duration,
+    },
+    Failed {
+        generation: u64,
+        message: String,
+    },
+}
+
+pub struct Request {
+    pub generation: u64,
+    pub query: Query,
+    pub offset: Offset,
+}
+
+/// What the worker reads.
+#[derive(Clone)]
+pub enum Source {
+    Pdf { path: PathBuf, pages: u32 },
+    Djvu { path: PathBuf, revision: String },
+}
+
+/// The search of one open document revision. Dropping it stops the worker.
+pub struct Search {
+    requests: Option<mpsc::Sender<Request>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Search {
+    pub fn start(
+        source: Source,
+        revision: &str,
+    ) -> Result<(Self, channel::UnboundedReceiver<Event>), Error> {
+        let (requests, inbox) = mpsc::channel();
+        let (events, receiver) = channel::unbounded();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            source,
+            revision: format!("text-10:rev:{revision}"),
+            scratch: Scratch::create()?,
+            index: None,
+            stop: stop.clone(),
+            events,
+            engine: engine::engine_path()?,
+        };
+        thread::Builder::new()
+            .name("evb-search".into())
+            .spawn(move || worker.run(inbox))?;
+        Ok((
+            Self {
+                requests: Some(requests),
+                stop,
+            },
+            receiver,
+        ))
+    }
+
+    pub fn query(&self, request: Request) {
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(request);
+        }
+    }
+}
+
+impl Drop for Search {
+    /// The worker kills a running engine within one poll, then removes its
+    /// scratch and ends. Nothing here waits for it.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.requests = None;
+    }
+}
+
+struct Worker {
+    source: Source,
+    revision: String,
+    scratch: Scratch,
+    index: Option<Result<PathBuf, String>>,
+    stop: Arc<AtomicBool>,
+    events: channel::UnboundedSender<Event>,
+    engine: PathBuf,
+}
+
+/// The page record `encodePdfSearchPageRecord` writes.
+fn record(page: u32, text: &PageText) -> Vec<u8> {
+    let (flags, bytes): (u32, &[u8]) = match text {
+        PageText::Text { text, incomplete } => (if *incomplete { 2 } else { 0 }, text.as_bytes()),
+        PageText::Unavailable => (2, b""),
+        PageText::OverBudget => (1, b""),
+    };
+    let mut out = Vec::with_capacity(12 + bytes.len());
+    out.extend_from_slice(&page.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// One OCR visibility entry, for Electron's pure EVB OCR substitution.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Visibility {
+    page_number: u32,
+    evb_ocr_layer: bool,
+    painted_text: bool,
+    hidden_text: bool,
+    uncertain: Option<String>,
+    unsupported: Option<String>,
+    evb_ocr_lines: Option<Vec<OcrLine>>,
+}
+
+#[derive(Deserialize)]
+struct OcrLine {
+    text: String,
+}
+
+impl Visibility {
+    /// `isPureEvbOcrVisibility` with decoded lines.
+    fn pure_lines(&self) -> Option<&[OcrLine]> {
+        (self.evb_ocr_layer
+            && !self.painted_text
+            && !self.hidden_text
+            && self.uncertain.is_none()
+            && self.unsupported.is_none())
+        .then_some(self.evb_ocr_lines.as_deref())
+        .flatten()
+    }
+}
+
+/// `resolvePdfPageCropStatus` from the page-size sidecar: only a page whose
+/// effective crop equals its media box is uncropped.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SidecarPage {
+    page_number: u32,
+    media_x_points: Option<f64>,
+    media_y_points: Option<f64>,
+    media_width_points: Option<f64>,
+    media_height_points: Option<f64>,
+    crop_x_points: Option<f64>,
+    crop_y_points: Option<f64>,
+    crop_width_points: Option<f64>,
+    crop_height_points: Option<f64>,
+}
+
+impl SidecarPage {
+    fn uncropped(&self) -> bool {
+        let (Some(mx), Some(my), Some(mw), Some(mh)) = (
+            self.media_x_points,
+            self.media_y_points,
+            self.media_width_points,
+            self.media_height_points,
+        ) else {
+            return false;
+        };
+        if ![mx, my, mw, mh].iter().all(|v| v.is_finite()) || mw <= 0.0 || mh <= 0.0 {
+            return false;
+        }
+        let crop = [
+            self.crop_x_points,
+            self.crop_y_points,
+            self.crop_width_points,
+            self.crop_height_points,
+        ];
+        if crop.iter().all(Option::is_none) {
+            return true;
+        }
+        let [Some(cx), Some(cy), Some(cw), Some(ch)] = crop else {
+            return false;
+        };
+        if ![cx, cy, cw, ch].iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let (x0, y0, x1, y1) = (
+            mx.max(cx),
+            my.max(cy),
+            (mx + mw).min(cx + cw),
+            (my + mh).min(cy + ch),
+        );
+        x1 > x0 && y1 > y0 && x0 == mx && y0 == my && x1 == mx + mw && y1 == my + mh
+    }
+}
+
+impl Worker {
+    fn run(mut self, inbox: mpsc::Receiver<Request>) {
+        while let Ok(mut request) = inbox.recv() {
+            // Only the newest waiting query is answered.
+            while let Ok(newer) = inbox.try_recv() {
+                request = newer;
+            }
+            let started = Instant::now();
+            if self.index.is_none() {
+                let built = self.build();
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                self.index = Some(built.map_err(|error| error.message));
+                while let Ok(newer) = inbox.try_recv() {
+                    request = newer;
+                }
+            }
+            let event = match &self.index {
+                Some(Ok(index)) => match self.lookup(index, &request) {
+                    Ok(window) => Event::Results {
+                        generation: request.generation,
+                        window,
+                        elapsed: started.elapsed(),
+                    },
+                    Err(error) => Event::Failed {
+                        generation: request.generation,
+                        message: error.message,
+                    },
+                },
+                Some(Err(message)) => Event::Failed {
+                    generation: request.generation,
+                    message: message.clone(),
+                },
+                None => unreachable!(),
+            };
+            if self.stop.load(Ordering::Relaxed) || self.events.unbounded_send(event).is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Runs one engine job, killing it when the document closes.
+    fn job(
+        &self,
+        inputs: &[&Path],
+        job: Value,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<engine::JobResult, Error> {
+        let scratch = Scratch::create()?;
+        let (sender, events) = mpsc::channel();
+        let process =
+            RunProcess::spawn(&self.engine, inputs, scratch.path(), &job, move |event| {
+                let _ = sender.send(event);
+            })?;
+        let result = loop {
+            if self.stop.load(Ordering::Relaxed) {
+                process.kill()?;
+                return Err(Error::new("cancelled", "the document closed"));
+            }
+            match events.recv_timeout(Duration::from_millis(50)) {
+                Ok(RunEvent::Progress { completed, total }) => progress(completed, total),
+                Ok(RunEvent::Finished(result)) => break result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(Error::new("exited", "the engine ended without a reply"));
+                }
+            }
+        };
+        match &result {
+            Ok(_) => process.finish(engine::RUN_EXIT_TIMEOUT)?,
+            Err(_) => process.kill()?,
+        }
+        let mut result = result?;
+        // Keep a named output past the job scratch.
+        if let Some(name) = result.output.take() {
+            let kept = self
+                .scratch
+                .path()
+                .join(format!("out-{}", name.replace('/', "-")));
+            fs::rename(scratch.path().join(&name), &kept)?;
+            result.output = Some(kept.to_string_lossy().into_owned());
+        }
+        Ok(result)
+    }
+
+    fn progress(&self, scanned: u32, total: u32) {
+        let _ = self
+            .events
+            .unbounded_send(Event::Progress { scanned, total });
+    }
+
+    fn build(&self) -> Result<PathBuf, Error> {
+        let records = self.scratch.path().join("pages");
+        let mut file = File::create(&records)?;
+        let page_count = match &self.source {
+            Source::Pdf { path, pages } => {
+                self.read_pdf(path, *pages, &mut file)?;
+                Some(*pages)
+            }
+            Source::Djvu { path, revision } => {
+                self.read_djvu(path, revision, &mut file)?;
+                None
+            }
+        };
+        file.flush()?;
+        drop(file);
+        let result = self.job(
+            &[&records],
+            json!({"kind": "search", "options": {"op": "index", "revision": self.revision,
+                "pageCount": page_count}}),
+            &mut |_, _| {},
+        )?;
+        if result.report["op"] != "coverage" {
+            return Err(Error::new("protocol", "missing search index coverage"));
+        }
+        let output = result
+            .output
+            .ok_or_else(|| Error::new("protocol", "the index job wrote no index"))?;
+        let index = self.scratch.path().join("index");
+        fs::rename(output, &index)?;
+        fs::remove_file(&records)?;
+        Ok(index)
+    }
+
+    /// Electron's `streamPdfPageTexts` with the `visible-search` purpose.
+    fn read_pdf(&self, path: &Path, pages: u32, file: &mut File) -> Result<(), Error> {
+        let mut total_bytes = 0usize;
+        let mut sidecar: Option<HashMap<u32, bool>> = None;
+        let mut next = 1u32;
+        let mut first = true;
+        while next <= pages {
+            let size = if first { FIRST_BATCH } else { BATCH } as u32;
+            first = false;
+            let batch: Vec<u32> = (next..=pages.min(next + size - 1)).collect();
+            next = batch.last().unwrap() + 1;
+            let mut decoded = self.ocr_substitutions(path, &batch, &mut sidecar);
+            let wanted: Vec<u32> = batch
+                .iter()
+                .copied()
+                .filter(|p| !decoded.contains_key(p))
+                .collect();
+            let mut texts = HashMap::new();
+            if !wanted.is_empty() {
+                let result = self.job(
+                    &[path],
+                    json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search",
+                        "pages": wanted}}),
+                    &mut |_, _| {},
+                )?;
+                let output = result
+                    .output
+                    .ok_or_else(|| Error::new("protocol", "the text job wrote no pages"))?;
+                for line in BufReader::new(File::open(&output)?).split(b'\n') {
+                    let (number, text) = pdf_line(&line?)?;
+                    texts.insert(number, text);
+                }
+                fs::remove_file(output)?;
+            }
+            for page in batch {
+                let Some(text) = decoded.remove(&page).or_else(|| texts.remove(&page)) else {
+                    // The engine stops at the document's real page count.
+                    return Ok(());
+                };
+                let text = match text {
+                    PageText::Text { text, .. }
+                        if total_bytes + text.len() > MAX_TOTAL_TEXT_BYTES =>
+                    {
+                        PageText::OverBudget
+                    }
+                    other => other,
+                };
+                if let PageText::Text { text, .. } = &text {
+                    total_bytes += text.len();
+                }
+                file.write_all(&record(page, &text))?;
+                self.progress(page, pages);
+                if text == PageText::OverBudget {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pages Electron reads from a pure EVB OCR layer's decoded lines.
+    /// An inspection that fails leaves every page to the text job, as there.
+    fn ocr_substitutions(
+        &self,
+        path: &Path,
+        pages: &[u32],
+        sidecar: &mut Option<HashMap<u32, bool>>,
+    ) -> HashMap<u32, PageText> {
+        let mut decoded = HashMap::new();
+        let Ok(result) = self.job(
+            &[path],
+            json!({"kind": "pdf-operation", "options": {"operation": "ocrTextVisibility",
+                "afterPage": 0, "pages": pages, "payload": "with-evb-ocr-text"}}),
+            &mut |_, _| {},
+        ) else {
+            return decoded;
+        };
+        let Ok(visibility) =
+            serde_json::from_value::<Vec<Visibility>>(result.report["data"]["pages"].clone())
+        else {
+            return decoded;
+        };
+        for page in visibility {
+            let Some(lines) = page.pure_lines() else {
+                continue;
+            };
+            let uncropped = sidecar
+                .get_or_insert_with(|| self.crop_statuses(path))
+                .get(&page.page_number)
+                .copied()
+                .unwrap_or(false);
+            if !uncropped {
+                continue;
+            }
+            let text = text::ocr_lines_text(lines.iter().map(|line| line.text.as_str()));
+            decoded.insert(
+                page.page_number,
+                if text.len() > text::MAX_PAGE_TEXT_BYTES {
+                    PageText::OverBudget
+                } else {
+                    PageText::Text {
+                        text,
+                        incomplete: false,
+                    }
+                },
+            );
+        }
+        decoded
+    }
+
+    fn crop_statuses(&self, path: &Path) -> HashMap<u32, bool> {
+        let mut statuses = HashMap::new();
+        let Ok(result) = self.job(
+            &[path],
+            json!({"kind": "pdf-operation", "options": {"operation": "readPageSizesSidecar",
+                "afterPage": 1}}),
+            &mut |_, _| {},
+        ) else {
+            return statuses;
+        };
+        let Some(output) = result.output else {
+            return statuses;
+        };
+        #[derive(Deserialize)]
+        struct Chunk {
+            pages: Vec<SidecarPage>,
+        }
+        if let Ok(file) = File::open(&output) {
+            for line in BufReader::new(file).lines().skip(1).map_while(Result::ok) {
+                if let Ok(chunk) = serde_json::from_str::<Chunk>(&line) {
+                    for page in chunk.pages {
+                        statuses.insert(page.page_number, page.uncropped());
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(output);
+        statuses
+    }
+
+    /// Electron's `djvuSearchDocument`: every page's zones, in order.
+    fn read_djvu(&self, path: &Path, revision: &str, file: &mut File) -> Result<(), Error> {
+        let mut opened = djvu::open(path.to_owned(), revision.to_owned(), DJVU_TIMEOUT)?;
+        let total = opened.document.page_count;
+        let mut result = Ok(());
+        for page in 1..=total {
+            if self.stop.load(Ordering::Relaxed) {
+                result = Err(Error::new("cancelled", "the document closed"));
+                break;
+            }
+            opened.session.read_djvu(
+                u64::from(page),
+                json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
+            )?;
+            let text = match djvu::answer(&mut opened.session, DJVU_TIMEOUT)? {
+                Reply::Data {
+                    data: Some(data), ..
+                } => djvu_page(&data["value"]),
+                _ => String::new(),
+            };
+            file.write_all(&record(
+                page,
+                &PageText::Text {
+                    text,
+                    incomplete: false,
+                },
+            ))?;
+            self.progress(page, total);
+        }
+        let _ = opened.session.close();
+        result
+    }
+
+    fn lookup(&self, index: &Path, request: &Request) -> Result<Window, Error> {
+        let offset = match request.offset {
+            Offset::At(at) => json!(at),
+            Offset::Last => json!("last"),
+        };
+        let result = self.job(
+            &[index],
+            json!({"kind": "search", "options": {"op": "lookup", "revision": self.revision,
+                "query": {"query": request.query.text, "limit": RESULT_LIMIT,
+                    "contextChars": CONTEXT_CHARS, "resultOffset": offset,
+                    "matchCase": request.query.match_case, "wholeWord": request.query.whole_word,
+                    "useRegex": request.query.use_regex, "pages": null}}}),
+            &mut |_, _| {},
+        )?;
+        match result.report["op"].as_str() {
+            Some("matches") => serde_json::from_value(result.report["value"].clone())
+                .map_err(|error| Error::new("protocol", error)),
+            Some("stale") => Err(Error::new("stale", "the search index is out of date")),
+            _ => Err(Error::new("protocol", "unexpected search report")),
+        }
+    }
+}
+
+/// One line of the `text` job: `[page, text, structure]`.
+fn pdf_line(line: &[u8]) -> Result<(u32, PageText), Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Geometry {
+        page_number: u32,
+        view: [f64; 4],
+    }
+    #[derive(Deserialize)]
+    struct Text {
+        content: Option<Content>,
+        error: Option<String>,
+    }
+    let (geometry, text, _): (Geometry, Text, Value) =
+        serde_json::from_slice(line).map_err(|error| Error::new("protocol", error))?;
+    if let Some(error) = text.error {
+        return Err(Error::new("text", error));
+    }
+    Ok((
+        geometry.page_number,
+        text::page_text(text.content.as_ref(), ViewBox::from_view(geometry.view)),
+    ))
+}
+
+/// A DjVu `page-text` value as search text.
+pub fn djvu_page(value: &Value) -> String {
+    let zones: Vec<(Option<i64>, &str)> = value["zones"]
+        .as_array()
+        .map(|zones| {
+            zones
+                .iter()
+                .filter_map(|zone| {
+                    let text = zone["text"].as_str()?;
+                    Some((zone["lineId"].as_i64().filter(|id| *id >= 0), text))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    text::djvu_text(&zones, value["text"].as_str().unwrap_or("")).0
+}
