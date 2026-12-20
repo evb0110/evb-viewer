@@ -34,6 +34,8 @@ pub(super) enum Tool {
     Text,
     /// Freehand ink; stays armed for the next stroke.
     Draw,
+    /// A shape drawn by dragging; stays armed for the next one.
+    Shape(super::figures::Figure),
 }
 
 impl Tool {
@@ -42,6 +44,7 @@ impl Tool {
             Self::Note => Action::Reader(Command::QuickNote),
             Self::Text => Action::TextBox,
             Self::Draw => Action::Draw,
+            Self::Shape(figure) => figure.action(),
         }
     }
 }
@@ -61,6 +64,7 @@ pub(super) fn style(action: Action) -> (&'static str, f64) {
         Action::Squiggly => ("#16a34a", 0.7),
         Action::Draw => ("#e11d48", 0.9),
         Action::TextBox => ("#111827", 1.),
+        Action::Rectangle | Action::Circle | Action::Line | Action::Arrow => ("#2563eb", 1.),
         _ => ("#f59e0b", 1.),
     }
 }
@@ -80,6 +84,10 @@ pub(super) struct Editor {
     shaping: bool,
     pub(super) tool: Option<Tool>,
     pub(super) stroke: Option<Stroke>,
+    /// A figure being dragged out with a shape tool.
+    pub(super) sketch: Option<super::figures::Sketch>,
+    /// Decoded pending images, for the paint.
+    pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
     busy: bool,
     message: String,
@@ -369,7 +377,7 @@ impl Viewer {
             self.editor.select(None);
             self.editor.feedback_key(match tool {
                 Tool::Note => "annotations.placeHint",
-                Tool::Text | Tool::Draw => "",
+                Tool::Text | Tool::Draw | Tool::Shape(_) => "",
             });
         }
         self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
@@ -884,6 +892,11 @@ impl Viewer {
             Action::Reader(Command::QuickNote),
             Action::TextBox,
             Action::Draw,
+            Action::Rectangle,
+            Action::Circle,
+            Action::Line,
+            Action::Arrow,
+            Action::Image,
             Action::DeleteAnnotation,
             Action::Reader(Command::Undo),
             Action::Reader(Command::Redo),

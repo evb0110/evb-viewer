@@ -390,8 +390,7 @@ fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
 
 #[test]
 fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
-    let raster = json!({"kind": "raster", "mimeType": "image/png", "dataBase64": "iVBORw0KGgo=",
-        "byteLength": 8, "sha256": "a".repeat(64), "width": 1, "height": 1});
+    let raster = crate::pilot_edit::raster(&tiny_png()).unwrap();
     let image = |image: Value, page_index: u32| {
         let mut record = electron_m17();
         let payload = &mut record["annotationRecovery"]["payload"];
@@ -424,8 +423,14 @@ fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
     without_bytes.as_object_mut().unwrap().remove("dataBase64");
     assert!(image(without_bytes, 0).is_err());
     let mut bad_digest = raster.clone();
-    bad_digest["sha256"] = json!("not-a-digest");
-    assert!(image(bad_digest, 0).is_err());
+    bad_digest["sha256"] = json!("a".repeat(64));
+    assert!(
+        image(bad_digest, 0).is_err(),
+        "bytes that are not the named image"
+    );
+    let mut short = raster.clone();
+    short["byteLength"] = json!(raster["byteLength"].as_u64().unwrap() + 1);
+    assert!(image(short, 0).is_err());
     assert!(
         image(raster, 3).is_err(),
         "a page the document does not have"
@@ -480,4 +485,16 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     let saved = edits.get("anno_n1").unwrap();
     assert_eq!(saved.fields["contents"], "committed");
     assert_eq!(saved.identity.pdf_ref.as_deref(), Some("5 0 R"));
+}
+
+/// A one-pixel PNG.
+pub(crate) fn tiny_png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([200, 30, 30, 255]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
 }

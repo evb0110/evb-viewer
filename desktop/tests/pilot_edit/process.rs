@@ -459,3 +459,100 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
         fs::metadata(&third).unwrap().len()
     );
 }
+
+/// M17 piece C: shapes of every tool and a placed PNG save once; after reopen the image moves in place
+/// with its stored image, and a shape's line ending survives.
+#[test]
+#[ignore = "requires evb-engine beside the test executable, a fresh PILOT_EDIT_DIR with original.pdf and EVB_NEXT_STORE_DIR"]
+fn shapes_and_a_placed_image_save_once_and_move_after_reopen() {
+    use crate::history::annotations::Kind;
+    let root = PathBuf::from(env::var_os("PILOT_EDIT_DIR").unwrap());
+    let source = root.join("original.pdf");
+    let page = crate::pilot_edit::recovery::pages(&source)(0).unwrap();
+    let pages = [
+        page,
+        crate::pilot_edit::recovery::pages(&source)(1).unwrap(),
+    ];
+    let mut session = PilotEdit::new(source.clone(), Some(fixture_store()));
+    session
+        .import(PilotEdit::read_annotations(&source).unwrap(), "0")
+        .unwrap();
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba([(x * 6) as u8, 80, 200, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let placed = session.place_image(0, page, &png).unwrap();
+    let mut shapes = Vec::new();
+    for (tool, extra) in [
+        ("rectangle", json!({})),
+        ("circle", json!({"fill": "#22c55e"})),
+        (
+            "line",
+            json!({"points": [{"x": 0.1, "y": 0.8}, {"x": 0.4, "y": 0.9}]}),
+        ),
+        (
+            "arrow",
+            json!({"points": [{"x": 0.5, "y": 0.8}, {"x": 0.9, "y": 0.9}]}),
+        ),
+    ] {
+        let mut fields = json!({"tool": tool, "strokeColor": "#2563eb", "strokeWidth": 2, "fill": null,
+            "opacity": 1, "rect": {"left": 0.1, "top": 0.1, "width": 0.3, "height": 0.2}});
+        if tool == "line" || tool == "arrow" {
+            fields["rect"] = json!({"left": if tool == "line" { 0.1 } else { 0.5 }, "top": 0.8,
+                "width": if tool == "line" { 0.3 } else { 0.4 }, "height": 0.1});
+        }
+        for (key, value) in extra.as_object().unwrap() {
+            fields[key] = value.clone();
+        }
+        shapes.push(session.create(Kind::Shape, 0, fields).unwrap());
+    }
+    let first = root.join("figures-first.pdf");
+    let revision = engine::file_revision(&source).unwrap();
+    assert_eq!(
+        session.save(Some(&first), &revision, &pages).unwrap(),
+        Saved::Done
+    );
+    let saved = parsed(&first);
+    let stamp = named(&saved, &placed);
+    assert_eq!(stamp.len(), 1, "{saved:#?}");
+    assert_eq!(stamp[0]["kind"], "stamp");
+    let digest: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&png)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    assert_eq!(stamp[0]["image"]["sha256"], digest);
+    for id in &shapes {
+        assert_eq!(named(&saved, id).len(), 1, "{id} once");
+    }
+    let arrow = named(&saved, &shapes[3])[0];
+    assert_eq!(arrow["pdfSubtype"], "Line");
+    assert_eq!(arrow["lineEndStyle"], "closedArrow");
+    assert_eq!(named(&saved, &shapes[1])[0]["fillColor"], "#22c55e");
+    assert_eq!(split(&saved), (2, 5));
+
+    // Reopened, the image moves in place; it keeps its stored image.
+    let mut reopened = PilotEdit::new(first.clone(), Some(fixture_store()));
+    reopened
+        .import(PilotEdit::read_annotations(&first).unwrap(), "1")
+        .unwrap();
+    assert!(reopened.move_by(&placed, 0.1, 0.05).unwrap());
+    let second = root.join("figures-second.pdf");
+    let revision = engine::file_revision(&first).unwrap();
+    reopened.save(Some(&second), &revision, &pages).unwrap();
+    let moved = parsed(&second);
+    let stamp2 = named(&moved, &placed);
+    assert_eq!(stamp2.len(), 1);
+    assert_eq!(stamp2[0]["objectNumber"], stamp[0]["objectNumber"]);
+    assert_eq!(stamp2[0]["image"]["sha256"], digest);
+    assert!(
+        (stamp2[0]["rect"]["left"].as_f64().unwrap()
+            - stamp[0]["rect"]["left"].as_f64().unwrap()
+            - 0.1)
+            .abs()
+            < 1e-3
+    );
+    assert_eq!(split(&moved), (2, 5));
+}

@@ -32,7 +32,7 @@ futures = "0.3"
 getrandom = "0.3.4"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 log = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 # Exact fractional mtimeMs equality is part of the reading-position witness.

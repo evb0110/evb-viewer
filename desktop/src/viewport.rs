@@ -16,6 +16,7 @@ mod annotations;
 mod controls;
 mod editor;
 mod export;
+mod figures;
 mod find;
 mod health;
 mod reader;
@@ -1251,7 +1252,7 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.stroke_end(cx) || self.drop_carry(cx) {
+        if self.sketch_end(cx) || self.stroke_end(cx) || self.drop_carry(cx) {
             cx.notify();
             return;
         }
@@ -2105,6 +2106,8 @@ impl Render for Viewer {
                     } else if viewer.hand {
                         viewer.input("pan-start", json!({}));
                         viewer.drag = Some(Drag::Pan(event.position));
+                    } else if viewer.sketch_from(event.position) {
+                        viewer.input("sketch-start", json!({}));
                     } else if viewer.stroke_from(event.position) {
                         viewer.input("stroke-start", json!({}));
                     } else if viewer.annotation_pointer(
@@ -2135,7 +2138,9 @@ impl Render for Viewer {
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if event.dragging()
-                    && (viewer.stroke_to(event.position) || viewer.carry_to(event.position))
+                    && (viewer.sketch_to(event.position)
+                        || viewer.stroke_to(event.position)
+                        || viewer.carry_to(event.position))
                 {
                     cx.notify();
                     return;

@@ -276,7 +276,9 @@ impl Viewer {
             if carry.is_some_and(|carry| carry.id == entity.identity.id) {
                 continue;
             }
-            paint_entity(window, doc, entity, 1.0);
+            if !paint_raster(window, doc, entity, &self.editor.rasters) {
+                paint_entity(window, doc, entity, 1.0);
+            }
         }
         if let Some(carry) = carry
             && let Some(entity) = edits.get(&carry.id)
@@ -293,10 +295,36 @@ impl Viewer {
             if let Some(patch) = patch {
                 moved.fields.extend(patch);
             }
-            paint_entity(window, doc, &moved, 0.7);
+            if !paint_raster(window, doc, &moved, &self.editor.rasters) {
+                paint_entity(window, doc, &moved, 0.7);
+            }
             outline(window, doc, &moved);
         } else if let Some(entity) = self.editor.selected().and_then(|id| edits.get(id)) {
             outline(window, doc, entity);
+        }
+        // The figure being dragged out, in its tool's style.
+        if let Some(sketch) = &self.editor.sketch {
+            let color = self
+                .editor
+                .color
+                .unwrap_or(super::editor::style(sketch.figure.action()).0);
+            if let serde_json::Value::Object(fields) = sketch.fields(color) {
+                let preview = Entity {
+                    kind: Kind::Shape,
+                    identity: crate::history::annotations::Identity {
+                        id: String::new(),
+                        pdf_ref: None,
+                    },
+                    page_index: sketch.page_index,
+                    revision: 0,
+                    persisted_revision: -1,
+                    deleted: false,
+                    author: None,
+                    materialized: false,
+                    fields,
+                };
+                paint_entity(window, doc, &preview, 0.8);
+            }
         }
         // The stroke being drawn, in the draw tool's style.
         if let Some(stroke) = &self.editor.stroke
@@ -588,6 +616,37 @@ fn paint_entity(window: &mut Window, doc: &Document, entity: &Entity, alpha: f32
             }
         }
     });
+}
+
+/// A pending image from its own bytes, in its rectangle; false when it is not a raster the view decodes.
+fn paint_raster(
+    window: &mut Window,
+    doc: &Document,
+    entity: &Entity,
+    rasters: &std::cell::RefCell<super::figures::Rasters>,
+) -> bool {
+    if entity.kind != Kind::PlacedImage || entity.fields["image"]["kind"] != "raster" {
+        return false;
+    }
+    let (Some(placed), Some(rect)) = (Placed::of(doc, entity), rect_field(entity, "rect")) else {
+        return false;
+    };
+    let Some(image) = rasters.borrow_mut().get(&entity.fields["image"]) else {
+        return false;
+    };
+    let corners = placed.corners(rect);
+    let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
+        (a.min(f32::from(p.x)), b.max(f32::from(p.x)))
+    });
+    let (y0, y1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), p| {
+        (a.min(f32::from(p.y)), b.max(f32::from(p.y)))
+    });
+    let bounds = gpui::Bounds::from_corners(point(px(x0), px(y0)), point(px(x1), px(y1)));
+    let clip = placed.placement.bounds;
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), image, 0, false);
+    });
+    true
 }
 
 /// The selection's frame around an annotation's bounds.

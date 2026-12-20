@@ -400,3 +400,28 @@ fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
         "undo shows the first preview again"
     );
 }
+
+#[test]
+fn a_placed_image_keeps_its_bytes_and_fits_the_page() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let png = recovery::tests::tiny_png();
+    let id = edits.place_image(0, page(), &png).unwrap();
+    let image = &edits.get(&id).unwrap().fields["image"];
+    assert_eq!(image["kind"], "raster");
+    assert_eq!(image["mimeType"], "image/png");
+    assert_eq!(image["byteLength"], png.len());
+    let rect: geometry::Rect =
+        serde_json::from_value(edits.get(&id).unwrap().fields["rect"].clone()).unwrap();
+    assert!(rect.valid() && rect.width <= 0.5 + 1e-9 && rect.height <= 0.5 + 1e-9);
+    let payload = kinds::payload(&[edits.get(&id).unwrap().clone()], &[], &[page()]).unwrap();
+    assert_eq!(payload["placedImages"][0]["stableKey"], id.as_str());
+    assert_eq!(
+        payload["placedImages"][0]["bytesBase64"],
+        image["dataBase64"]
+    );
+    assert!(
+        edits
+            .place_image(0, page(), b"GIF89a not an image")
+            .is_err()
+    );
+}

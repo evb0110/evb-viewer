@@ -18,6 +18,15 @@ pub enum Action {
     TextBox,
     /// Arms freehand ink: each stroke is one annotation (M17).
     Draw,
+    /// Arm a shape tool: a drag on a page draws the figure (M17).
+    Rectangle,
+    Circle,
+    Line,
+    Arrow,
+    /// Places a PNG or JPEG file on the page in view (M17).
+    Image,
+    /// Places an image from the clipboard on the page in view (M17).
+    PasteImage,
     /// Deletes the selected annotation (M17).
     DeleteAnnotation,
     Close,
@@ -127,6 +136,12 @@ impl Action {
             Self::Squiggly => ("squiggly", "annotations.squiggly", "ph:wave-sine"),
             Self::TextBox => ("text-box", "annotations.text", "ph:text-t"),
             Self::Draw => ("draw", "annotations.draw", "ph:scribble"),
+            Self::Rectangle => ("rectangle", "annotations.rectangle", "ph:rectangle"),
+            Self::Circle => ("circle", "annotations.circle", "ph:circle"),
+            Self::Line => ("line", "annotations.line", "ph:line-segment"),
+            Self::Arrow => ("arrow", "annotations.arrow", "ph:arrow-up-right"),
+            Self::Image => ("image", "annotations.imageLabel", "ph:image"),
+            Self::PasteImage => ("paste-image", "menu.pasteImageFromClipboard", ""),
             Self::Close => ("close", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
@@ -194,6 +209,7 @@ impl Action {
             Action::Find => "F",
             Action::Highlight => "Shift+H",
             Action::DeleteAnnotation => return "Del".into(),
+            Action::PasteImage => "V",
             Action::Menu => return "F10".into(),
             _ => return String::new(),
         };
@@ -216,7 +232,9 @@ impl Action {
             ZoomToArea => focus.zoom_area,
             Reader(ToggleSidebar) => focus.sidebar,
             Reader(ToggleTextReview) => focus.review,
-            Reader(QuickNote) | TextBox | Draw => focus.tool == Some(self),
+            Reader(QuickNote) | TextBox | Draw | Rectangle | Circle | Line | Arrow => {
+                focus.tool == Some(self)
+            }
             _ => false,
         };
         let (visible, available) = match self {
@@ -234,7 +252,9 @@ impl Action {
             Highlight | Underline | StrikeOut | Squiggly => {
                 (focus.pdf, editing && focus.has_selection)
             }
-            TextBox | Draw => (focus.pdf, editing),
+            TextBox | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
+                (focus.pdf, editing)
+            }
             DeleteAnnotation => (focus.pdf, editing && focus.annotation),
             Copy => (open, !focus.composing && focus.has_selection),
             SelectAll => (focus.pdf, !focus.composing),
@@ -319,6 +339,7 @@ impl Action {
             (true, true, "n") => Reader(QuickNote),
             (true, true, "e") => Reader(ExportDocx),
             (true, false, "c") => Copy,
+            (true, false, "v") => PasteImage,
             (true, false, "a") => SelectAll,
             (true, false, "f") => Find,
             (true, false, "w") => Close,
