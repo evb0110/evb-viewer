@@ -140,6 +140,32 @@ describe('release download redirect endpoint', () => {
         expect(fetchImpl).not.toHaveBeenCalled();
     });
 
+    it('serves Next installers only from next-v tags and Electron installers only from Electron tags', async () => {
+        const nextTag = 'next-v0.2.0-nightly.20261221.1';
+        const nextAsset = 'EVB-Viewer-Next-0.2.0-nightly.20261221.1-arm64.dmg';
+        const fetchImpl = vi.fn(
+            async () => new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/x' } }),
+        );
+        for (const params of [
+            { tag: nextTag, asset: 'EVB-Viewer-0.1.598-arm64.dmg' },
+            { tag: 'v0.1.598', asset: nextAsset },
+            { tag: 'next-v0.2.0', asset: nextAsset },
+        ]) {
+            stubEndpointGlobals({ params, fetchImpl });
+            const { default: handler } = await import(endpointPath);
+            await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 400 });
+        }
+        expect(fetchImpl).not.toHaveBeenCalled();
+
+        stubEndpointGlobals({ params: { tag: nextTag, asset: nextAsset }, fetchImpl });
+        const { default: handler } = await import(endpointPath);
+        expect(await handler(eventStub)).toEqual({ location: 'https://release-assets.githubusercontent.com/x', code: 302 });
+        expect(fetchImpl).toHaveBeenCalledWith(
+            `https://github.com/evb0110/evb-viewer/releases/download/${nextTag}/${nextAsset}`,
+            expect.objectContaining({ method: 'HEAD' }),
+        );
+    });
+
     it('returns 404 when GitHub reports the release asset does not exist', async () => {
         const fetchImpl = vi.fn(async () => new Response(null, { status: 404 }));
         stubEndpointGlobals({
