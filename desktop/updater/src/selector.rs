@@ -677,7 +677,6 @@ struct RecordAsset {
 }
 
 struct AuthenticAsset {
-    name: String,
     size: u64,
     sha256: [u8; 32],
     url: String,
@@ -715,7 +714,6 @@ impl ReleaseRecord {
             return refuse("no SHA-256 digest");
         };
         Ok(Some(AuthenticAsset {
-            name: name.to_owned(),
             size: asset.size,
             sha256,
             url: expected_url,
