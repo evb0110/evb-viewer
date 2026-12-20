@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, rename } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -64,7 +64,8 @@ function paths(platform: INativeTarget['platform']) {
     }
     if (platform === 'win32') {
         const local = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.LOCALAPPDATA);
-        const root = join(local, 'Programs', appName);
+        // NSIS must remember the user's actual path on both updater legs.
+        const root = join(local, 'Custom Location', appName);
         return {
             root,
             executable: join(root, appName + '.exe'),
@@ -94,6 +95,22 @@ export async function installedReader(directory: string, { platform }: INativeTa
     }
     assert.equal(process.env.EVB_APP_STATE_DIR, undefined);
     assert.equal(process.env.EVB_AUTOMATION_USER_DATA_DIR, undefined);
+    async function windowsRegistration(version: string) {
+        await output('powershell.exe', [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            resolve('scripts/release/rehearsal/installedRegistration.ps1'),
+            executable,
+            version,
+        ]);
+        console.log('Verified Windows registrations', version);
+    }
+    if (platform === 'win32') {
+        await windowsRegistration('absent');
+    }
     const input = join(directory, 'reader-input');
     if (platform === 'darwin') {
         await output('swiftc', ['scripts/release/rehearsal/installedWindow.swift', '-o', input]);
@@ -191,8 +208,8 @@ export async function installedReader(directory: string, { platform }: INativeTa
             '--verify',
             '--strict',
             '--deep',
-            '-R',
-            'anchor apple generic and identifier "com.evb.viewer" and certificate leaf[subject.OU] = "' + team + '"',
+            // Without the leading "=" codesign interprets the rule as a filename.
+            '-R=anchor apple generic and identifier "com.evb.viewer" and certificate leaf[subject.OU] = "' + team + '"',
             bundle,
         ]);
         await output('spctl', ['--assess', '--type', 'execute', bundle]);
@@ -228,7 +245,36 @@ export async function installedReader(directory: string, { platform }: INativeTa
         assert.equal(await output(executable, ['--version']), version);
         if (platform === 'darwin') {
             await verifyMac(root);
+        } else if (platform === 'win32') {
+            await windowsRegistration(version);
+        } else {
+            assert.equal(await realpath('/usr/bin/evb-viewer'), executable);
+            const desktop = await readFile('/usr/share/applications/evb-viewer.desktop', 'utf8');
+            assert.ok(desktop.split('\n').includes('Exec="' + executable + '" %U'));
+            const types = desktop.match(/^MimeType=(.*)$/mu)?.[1]?.split(';');
+            for (const mime of ['application/pdf', 'image/vnd.djvu', 'image/jp2']) {
+                assert.ok(types?.includes(mime), 'Missing desktop association ' + mime);
+            }
         }
+    }
+
+    async function uninstall() {
+        await stopped();
+        if (platform === 'win32') {
+            await output(join(root, 'Uninstall EVB Viewer.exe'), ['/currentuser', '/S']);
+            await waitUntil('NSIS uninstall', async () => !existsSync(executable) && !existsSync(join(root, 'Uninstall EVB Viewer.exe')));
+            await windowsRegistration('absent');
+        } else if (platform === 'linux') {
+            await output('sudo', ['-n', 'dpkg', '--remove', 'evb-viewer']);
+            assert.ok(!existsSync('/usr/share/applications/evb-viewer.desktop'));
+            assert.ok(!existsSync('/usr/bin/evb-viewer'));
+        } else {
+            // A drag installation has no uninstaller. Keep the displaced bundle
+            // in the disposable job directory until the whole drill is over.
+            await rename(root, join(directory, 'removed.app'));
+        }
+        assert.ok(!existsSync(executable));
+        console.log('Removed the installed application');
     }
 
     async function stageIdle() {
@@ -268,7 +314,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
         assert.ok(!existsSync(executable));
         console.log('Disabled the previous executable, retaining its user profile');
     }
-    return { profile, executable, asar, stage, start, stopped, interrupt, install, verifyNative, disable, keys, stageIdle };
+    return { profile, executable, asar, stage, start, stopped, interrupt, install, verifyNative, uninstall, disable, keys, stageIdle };
 }
 
 export type TInstalledReader = Awaited<ReturnType<typeof installedReader>>;

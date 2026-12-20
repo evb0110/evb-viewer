@@ -8,10 +8,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { PDFDocument } from 'pdf-lib';
 import * as v from 'valibot';
 import { downloadCandidate, installCandidate, setRendererPreferences, typeComposition, withInstalledElectron } from './installedElectron';
+import { checkLegacyProxy } from './installedMcp';
 import type { packagePredecessor } from './installedPredecessor';
 import { fingerprint, rendererFiles, waitForComposition, withBlockedDraftWrites } from './installedProfile';
 import { continueDraft, inspected, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
 import { installedReader, type TInstalledReader, waitUntil } from './installedReader';
+import { checkWindowsRefusal } from './installedWindowsHold';
 import { installerFiles, type INativeTarget } from './nativeMatrix';
 import { type IPrivateFeedHandle, PRIVATE_FEED_ROUTES } from './privateUpdateFeed';
 
@@ -150,6 +152,7 @@ export async function exerciseInstalledUpdates(
     try {
         await reader.install(predecessor.installer, predecessor.installerSha256, predecessor.version);
         assert.equal(await fingerprint(reader.asar), predecessor.asar);
+        await checkLegacyProxy(reader.executable, reader.asar);
         const cursor = offered(feed, candidate);
         const note = await withInstalledElectron(reader.executable, source, async (page, quit) => {
             await setRendererPreferences(page);
@@ -183,6 +186,14 @@ export async function exerciseInstalledUpdates(
         const saved = { annotation: note.annotation, text };
         await saveAndQuit(reader, source, [saved]);
         const published = await fingerprint(source);
+        if (target.platform === 'win32') {
+            const { primary } = installerFiles(target, successor.tag);
+            const bytes = feed.asset(successor.tag, primary);
+            assert.ok(bytes);
+            await checkWindowsRefusal(reader, directory, join(successor.stage, primary), bytes.sha256, candidate.version);
+        } else {
+            await checkLegacyProxy(reader.executable, reader.asar);
+        }
         if (direct) {
             reader.start(source);
             await painted(reader, candidate.version, 2);
@@ -224,6 +235,10 @@ export async function exerciseInstalledUpdates(
         assert.equal(await fingerprint(source), published);
         await continueDraft(reader, source, second.annotation, '3', '4');
         await saveAndQuit(reader, source, [saved, { annotation: second.annotation, text: '3 4' }]);
+        const repaired = await fingerprint(source);
+        await checkLegacyProxy(reader.executable, reader.asar);
+        await reader.uninstall();
+        assert.equal(await fingerprint(source), repaired);
         assert.equal((await savedNotes(source)).length, 2);
         assert.deepEqual(await rendererFiles(reader.profile), originalRenderer);
         console.log('Assistant selection and favourites excluded. Electron Local Storage bytes unchanged through repair.');
@@ -233,7 +248,7 @@ export async function exerciseInstalledUpdates(
                 versions: [predecessor.version, ...builds.map((leg) => leg.version)],
                 source: original,
                 published,
-                repaired: await fingerprint(source),
+                repaired,
                 notes: 2,
             }),
         );

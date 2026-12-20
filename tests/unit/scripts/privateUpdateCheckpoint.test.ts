@@ -1,12 +1,38 @@
-import { mkdir, mkdtemp, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
 import { getAppTempNamespacePath, getAppTempUserId } from '@node-runtime/appTempNamespace';
+import { checkLegacyProxy } from '@scripts/release/rehearsal/installedMcp';
 import { readCheckpoint, rendererFiles, waitForCheckpoint, withBlockedDraftWrites } from '@scripts/release/rehearsal/installedProfile';
 
 describe('installed update proof', () => {
+    it('requires a live legacy proxy before and after the installer attempt', async ({ onTestFinished }) => {
+        const root = await mkdtemp(join(tmpdir(), 'EVB Viewer '));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const executable = join(root, process.platform === 'win32' ? 'EVB Viewer.exe' : 'EVB Viewer');
+        if (process.platform === 'win32') {
+            await copyFile(process.execPath, executable);
+        } else {
+            await symlink(process.execPath, executable);
+        }
+        const asar = join(root, 'resources', 'app.asar');
+        const script = join(asar, 'scripts', 'evb-mcp-proxy.mjs');
+        await mkdir(join(asar, 'scripts'), { recursive: true });
+        await copyFile(join(process.cwd(), 'scripts', 'evb-mcp-proxy.mjs'), script);
+        let attempted = false;
+        await checkLegacyProxy(executable, asar, async () => {
+            attempted = true;
+            await rm(script);
+        });
+        expect(attempted).toBe(true);
+
+        // A client returning the expected JSON itself never reached the authenticated listener.
+        await writeFile(script, `process.stdin.once('data', () => console.log('{"jsonrpc":"2.0","id":1,"result":{}}'));`);
+        await expect(checkLegacyProxy(executable, asar)).rejects.toThrow('Proxy did not reach the authenticated listener');
+    });
+
     it('blocks a new snapshot and restores every file even when the input driver fails', async ({ onTestFinished }) => {
         const root = await mkdtemp(join(tmpdir(), 'installed-checkpoint-'));
         onTestFinished(() => rm(root, { recursive: true, force: true }));
