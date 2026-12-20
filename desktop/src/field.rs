@@ -184,7 +184,7 @@ pub struct Field {
     selecting: bool,
     logged: Option<String>,
     logged_layout: Option<String>,
-    /// The accessible name a review paragraph carries.
+    /// The accessible name of an annotation or a review paragraph.
     label: Option<String>,
 }
 
@@ -209,13 +209,10 @@ impl Field {
         Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width)
     }
 
-    pub fn note(cx: &mut Context<Self>) -> Self {
-        Self::new(cx.focus_handle().tab_stop(true), Mode::Draft, 360.0)
-    }
-
-    /// A note draft that comes back with its text after a crash or a tab move.
-    pub fn note_with(text: &str, cx: &mut Context<Self>) -> Self {
-        let mut field = Self::note(cx);
+    /// The draft may already have text after an edit, a crash or a tab move.
+    pub fn note(text: &str, label: String, cx: &mut Context<Self>) -> Self {
+        let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Draft, 360.0);
+        field.label = Some(label);
         field.text = text.to_owned();
         field.head = field.text.len();
         field.anchor = field.head;
@@ -311,8 +308,15 @@ impl Field {
         if self.text.is_empty() || self.mode == Mode::Pending {
             return;
         }
-        *self = Self::new(self.focus_handle.clone(), self.mode, self.width);
+        self.reset();
         cx.notify();
+    }
+
+    fn reset(&mut self) {
+        *self = Self {
+            label: self.label.take(),
+            ..Self::new(self.focus_handle.clone(), self.mode, self.width)
+        };
     }
 
     /// Discard the transaction, including composition and both undo stacks.
@@ -321,7 +325,7 @@ impl Field {
         if self.mode != Mode::Draft {
             return false;
         }
-        *self = Self::new(self.focus_handle.clone(), Mode::Draft, self.width);
+        self.reset();
         cx.notify();
         true
     }
@@ -1042,8 +1046,8 @@ impl Render for Field {
             Mode::Probe => ("probe-field", "Probe text", CONTEXT),
             Mode::Page => ("page-field", "annotations.page", "TextField PageNumber"),
             Mode::Search => ("search-field", "sidebar.search", "TextField SearchQuery"),
-            Mode::Draft => ("note-field", "FreeText note", "TextField Note"),
-            Mode::Pending => ("note-field", "FreeText note", "PendingNote"),
+            Mode::Draft => ("note-field", "", "TextField Note"),
+            Mode::Pending => ("note-field", "", "PendingNote"),
             Mode::Paragraph => ("paragraph-field", "", CONTEXT),
             Mode::Composer => ("assistant-input", "assistant.documentPlaceholder", CONTEXT),
         };
@@ -1511,7 +1515,7 @@ mod tests {
     fn note_admission_and_cancellation_are_transaction_boundaries(cx: &mut TestAppContext) {
         cx.update(install);
         let (host, cx) = cx.add_window_view(|window, cx| {
-            let field = cx.new(Field::note);
+            let field = cx.new(|cx| Field::note("", "Text".into(), cx));
             window.focus(&field.focus_handle(cx), cx);
             NoteHost {
                 field,
@@ -1581,7 +1585,7 @@ mod tests {
 
     #[gpui::test]
     fn note_scroll_keeps_platform_and_pointer_coordinates_together(cx: &mut TestAppContext) {
-        let (field, cx) = cx.add_window_view(|_, cx| Field::note(cx));
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
         let content = "1\n2\n3\n4\n5\n6";
         cx.update(|window, cx| {
             field.update(cx, |field, cx| {
