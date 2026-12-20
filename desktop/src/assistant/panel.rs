@@ -3,9 +3,11 @@
 //! in front; it holds none itself, so closing it changes nothing. Every
 //! control is a tab stop with a label and answers Enter and Space.
 use super::{
-    chat::{DocumentTab, Key, Role, Status},
+    attachments::{self, Attachment},
+    chat::{DocumentTab, Key, Outgoing, Role, Status},
     codex_registration::State as Registration,
-    runtime::{self, Assistant, Panel},
+    models,
+    runtime::{self, Assistant, Catalog, Panel},
     secrets::Secret,
     workspace::Guard,
 };
@@ -27,6 +29,41 @@ actions!(
 );
 
 const WIDTH: f32 = 384.0;
+
+/// A pasted image and its thumbnail, decoded once.
+pub struct Pasted {
+    pub attachment: Attachment,
+    thumb: std::sync::Arc<gpui::Image>,
+}
+
+/// Electron's presets (`assistantPresets.ts`) and the MCP prompt carrying
+/// each one's workflow: the captured `promptTexts` are byte-identical to
+/// `resolveAssistantPresetInstructions` at the pin.
+const PRESETS: [(&str, &str, &str); 3] = [
+    (
+        "add-bookmarks",
+        "assistant.presetAddBookmarks",
+        "evb_rebuild_verified_bookmarks",
+    ),
+    (
+        "number-pages",
+        "assistant.presetNumberPages",
+        "evb_number_pages_from_printed_pages",
+    ),
+    (
+        "check-ocr-readiness",
+        "assistant.presetCheckOcr",
+        "evb_check_document_prep",
+    ),
+];
+
+fn workflow(prompt: &str) -> &'static str {
+    super::mcp::contract()
+        .prompt_texts
+        .get(prompt)
+        .and_then(|t| t.as_str())
+        .unwrap_or_default()
+}
 
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
@@ -59,6 +96,9 @@ fn ensure(owner: &DocumentTab, cx: &mut App) {
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
         strip: cx.focus_handle().tab_stop(true),
+        images: Vec::new(),
+        error: None,
+        picker: false,
     };
     cx.global_mut::<Assistant>()
         .panels
@@ -110,56 +150,417 @@ fn key_of(target: &Target, cx: &App) -> Option<(Key, Guard)> {
     ))
 }
 
-fn send(target: &Target, window: &mut Window, cx: &mut App) {
+fn selected_instance(cx: &App) -> Option<super::providers::Instance> {
+    let assistant = cx.global::<Assistant>();
+    let id = assistant.selected.as_ref()?;
+    assistant
+        .instances
+        .as_ref()?
+        .iter()
+        .find(|i| &i.id == id)
+        .cloned()
+}
+
+/// Sends `outgoing` for the tab's document; a refusal stays in the composer.
+fn deliver(target: &Target, outgoing: Outgoing, window: &mut Window, cx: &mut App) -> bool {
     let Some((key, guard)) = key_of(target, cx) else {
-        return;
+        return false;
     };
-    let Some(field) = cx
+    let Some(instance) = selected_instance(cx) else {
+        return false;
+    };
+    let window_id = window.window_handle().window_id().as_u64();
+    let Some(chats) = runtime::chats(cx) else {
+        return false;
+    };
+    let result = chats.send(&key, &instance, window_id, guard, outgoing);
+    let strings = cx.global::<Settings>().active.strings.clone();
+    let sent = match result {
+        Ok(()) => true,
+        Err(refused) => {
+            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+                panel.error = Some(refused.render(&strings));
+            }
+            false
+        }
+    };
+    runtime::trace(cx);
+    cx.refresh_windows();
+    sent
+}
+
+/// The composer's draft and images. While a turn runs this steers it.
+fn send(target: &Target, window: &mut Window, cx: &mut App) {
+    let Some((field, images)) = cx
         .global::<Assistant>()
         .panels
         .get(&target.owner)
         .filter(|p| p.open)
+        .map(|p| {
+            (
+                p.field.clone(),
+                p.images
+                    .iter()
+                    .map(|i| i.attachment.clone())
+                    .collect::<Vec<_>>(),
+            )
+        })
+    else {
+        return;
+    };
+    let message = field.read(cx).entry().unwrap_or_default().trim().to_owned();
+    if message.is_empty() && images.is_empty() {
+        return;
+    }
+    let Some(instance) = selected_instance(cx) else {
+        return;
+    };
+    let outgoing = Outgoing {
+        shown: message.clone(),
+        text: message,
+        images,
+        settings: runtime::settings(&instance, cx),
+    };
+    if deliver(target, outgoing, window, cx) {
+        field.update(cx, |field, cx| field.clear_text(cx));
+        if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+            panel.images.clear();
+            panel.error = None;
+        }
+        runtime::trace(cx);
+        cx.refresh_windows();
+    }
+}
+
+/// A preset sends its label, which the transcript shows, with its workflow.
+/// The composer keeps what is being typed.
+fn send_preset(target: &Target, label: String, prompt: &str, window: &mut Window, cx: &mut App) {
+    let Some(instance) = selected_instance(cx) else {
+        return;
+    };
+    let outgoing = Outgoing {
+        text: format!("{label}\n\n{}", workflow(prompt)),
+        shown: label,
+        images: Vec::new(),
+        settings: runtime::settings(&instance, cx),
+    };
+    deliver(target, outgoing, window, cx);
+}
+
+static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Ctrl+V with an image on the clipboard attaches it; text pastes as before.
+fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
+    let Some(item) = cx.read_from_clipboard() else {
+        return false;
+    };
+    let pasted: Vec<gpui::Image> = item
+        .entries()
+        .iter()
+        .filter_map(|e| match e {
+            gpui::ClipboardEntry::Image(image) => Some(image.clone()),
+            _ => None,
+        })
+        .collect();
+    if pasted.is_empty() {
+        return false;
+    }
+    let strings = cx.global::<Settings>().active.strings.clone();
+    let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
+        return true;
+    };
+    panel.error = None;
+    for image in pasted {
+        let name = strings
+            .text("assistant.imageAttachmentFallbackName")
+            .replace("{count}", &(panel.images.len() + 1).to_string());
+        let id = NEXT_IMAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match attachments::admit(
+            panel.images.len(),
+            id,
+            name,
+            image.format.mime_type(),
+            image.bytes.clone(),
+        ) {
+            Ok(attachment) => panel.images.push(Pasted {
+                attachment,
+                thumb: std::sync::Arc::new(image),
+            }),
+            Err(refused) => {
+                let limit = refused == attachments::Refused::Limit;
+                panel.error = Some(refused.render(&strings));
+                if limit {
+                    break;
+                }
+            }
+        }
+    }
+    runtime::trace(cx);
+    cx.refresh_windows();
+    true
+}
+
+/// Returns focus to the composer when the focused control goes away.
+fn focus_composer(owner: &DocumentTab, window: &mut Window, cx: &mut App) {
+    if let Some(field) = cx
+        .global::<Assistant>()
+        .panels
+        .get(owner)
         .map(|p| p.field.clone())
-    else {
-        return;
-    };
-    let Some(message) = field.read(cx).entry().map(|text| text.trim().to_owned()) else {
-        return;
-    };
-    if message.is_empty() {
-        return;
+    {
+        let focus = field.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
     }
-    let Some(instance) = cx
-        .global::<Assistant>()
-        .instances
-        .as_ref()
-        .and_then(|all| all.iter().find(|i| i.id == key.instance).cloned())
-    else {
-        return;
-    };
-    let busy = cx
-        .global::<Assistant>()
-        .chats
-        .as_ref()
-        .and_then(|c| c.get(&key))
-        .is_some_and(|c| c.busy());
-    if busy {
-        return;
+}
+
+fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.images.retain(|i| i.attachment.id != id);
+        panel.error = None;
     }
-    let Some(chats) = runtime::chats(cx) else {
+    focus_composer(owner, window, cx);
+    runtime::trace(cx);
+    cx.refresh_windows();
+}
+
+fn toggle_picker(owner: &DocumentTab, cx: &mut App) {
+    let open = {
+        let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) else {
+            return;
+        };
+        panel.picker = !panel.picker;
+        panel.picker
+    };
+    if open && let Some(instance) = selected_instance(cx) {
+        runtime::probe(&instance, cx);
+    }
+    runtime::trace(cx);
+    cx.refresh_windows();
+}
+
+fn choose(cx: &mut App, change: impl FnOnce(&mut models::Choice)) {
+    let Some(instance) = cx.global::<Assistant>().selected.clone() else {
         return;
     };
-    chats.send(
-        &key,
-        &instance,
-        window.window_handle().window_id().as_u64(),
-        guard,
-        message,
-        None,
+    change(
+        cx.global_mut::<Assistant>()
+            .choices
+            .entry(instance)
+            .or_default(),
     );
     runtime::trace(cx);
-    field.update(cx, |field, cx| field.clear_text(cx));
     cx.refresh_windows();
+}
+
+/// The model, its efforts and its speed: only what the provider reports.
+fn picker(owner: &DocumentTab, theme: Theme, cx: &App) -> AnyElement {
+    let t = |key: &'static str| text(cx, key);
+    let mut list = div()
+        .id("assistant-model-picker")
+        .role(A11y::Group)
+        .aria_label(SharedString::from(t("assistant.model")))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_1()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .text_xs();
+    let Some(instance) = selected_instance(cx) else {
+        return list
+            .child(t("assistant.instanceMissing"))
+            .into_any_element();
+    };
+    let assistant = cx.global::<Assistant>();
+    let catalog = runtime::catalog(&instance, cx);
+    let choice = assistant
+        .choices
+        .get(&instance.id)
+        .cloned()
+        .unwrap_or_default();
+    let chosen = models::chosen(&catalog, &choice).cloned();
+    match assistant.catalogs.get(&instance.id) {
+        Some(Catalog::Checking) => {
+            list = list.child(
+                div()
+                    .id("assistant-model-status")
+                    .role(A11y::Status)
+                    .text_color(theme.muted)
+                    .child(t("assistant.statusChecking")),
+            );
+        }
+        Some(Catalog::Failed(why)) => {
+            list = list.child(
+                div()
+                    .text_color(theme.warning)
+                    .whitespace_normal()
+                    .child(format!("{} · {why}", t("assistant.statusUnavailable"))),
+            );
+        }
+        _ if catalog.is_empty() => {
+            list = list.child(
+                div()
+                    .text_color(theme.muted)
+                    .child(t("assistant.noReportedModels")),
+            );
+        }
+        _ => {}
+    }
+    let close = owner.clone();
+    for (index, model) in catalog.iter().enumerate() {
+        let on = chosen.as_ref().is_some_and(|c| c.id == model.id);
+        let id = model.id.clone();
+        let owner = close.clone();
+        list = list.child(option(
+            ("assistant-model", index),
+            format!("{}: {}", t("assistant.model"), model.label),
+            on,
+            theme,
+            model.label.clone(),
+            move |window, cx| {
+                let id = id.clone();
+                choose(cx, |c| c.model = Some(id));
+                if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
+                    panel.picker = false;
+                }
+                focus_composer(&owner, window, cx);
+            },
+        ));
+    }
+    if let Some(model) = &chosen {
+        let effort = models::resolve(&catalog, &choice).effort;
+        if let Some(efforts) = model.efforts.as_ref().filter(|e| !e.is_empty()) {
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(t("assistant.reasoning"));
+            for (index, level) in efforts.iter().enumerate() {
+                let id = level.id.clone();
+                row = row.child(option(
+                    ("assistant-effort", index),
+                    format!("{}: {}", t("assistant.reasoning"), level.label),
+                    effort.as_deref() == Some(level.id.as_str()),
+                    theme,
+                    level.label.clone(),
+                    move |_, cx| {
+                        let id = id.clone();
+                        choose(cx, |c| c.effort = Some(id));
+                    },
+                ));
+            }
+            list = list.child(row);
+        }
+        if model
+            .tiers
+            .iter()
+            .any(|t| matches!(t.as_str(), "priority" | "fast"))
+        {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(t("assistant.speed"));
+            for (index, (fast, key)) in [
+                (true, "assistant.speedFast"),
+                (false, "assistant.speedStandard"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                row = row.child(option(
+                    ("assistant-speed", index),
+                    format!("{}: {}", t("assistant.speedMode"), t(key)),
+                    choice.fast == fast,
+                    theme,
+                    t(key),
+                    move |_, cx| choose(cx, |c| c.fast = fast),
+                ));
+            }
+            list = list.child(row);
+        }
+    }
+    list.into_any_element()
+}
+
+/// One choice in the picker; the chosen one is marked.
+fn option(
+    id: (&'static str, usize),
+    label: String,
+    selected: bool,
+    theme: Theme,
+    body: String,
+    act: impl Fn(&mut Window, &mut App) + Clone + 'static,
+) -> AnyElement {
+    let key_act = act.clone();
+    div()
+        .id(id)
+        .role(A11y::Button)
+        .aria_label(SharedString::from(label))
+        .aria_selected(selected)
+        .tab_index(0)
+        .px_1()
+        .rounded_md()
+        .cursor_pointer()
+        .when(selected, |d| {
+            d.bg(theme.selected).font_weight(gpui::FontWeight::SEMIBOLD)
+        })
+        .hover(move |s| s.bg(theme.selected))
+        .focus(move |s| s.border_1().border_color(theme.primary))
+        .child(if selected {
+            format!("✓ {body}")
+        } else {
+            body
+        })
+        .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                && !event.keystroke.modifiers.modified()
+            {
+                key_act(window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .into_any_element()
+}
+
+/// The model choice's summary: model · effort · Fast.
+fn model_summary(cx: &App) -> String {
+    let Some(instance) = selected_instance(cx) else {
+        return text(cx, "assistant.effortDefault");
+    };
+    let catalog = runtime::catalog(&instance, cx);
+    let choice = cx
+        .global::<Assistant>()
+        .choices
+        .get(&instance.id)
+        .cloned()
+        .unwrap_or_default();
+    let settings = models::resolve(&catalog, &choice);
+    let chosen = models::chosen(&catalog, &choice);
+    let mut parts = vec![chosen.map_or_else(
+        || {
+            choice
+                .model
+                .clone()
+                .unwrap_or_else(|| text(cx, "assistant.effortDefault"))
+        },
+        |m| m.label.clone(),
+    )];
+    if let Some(effort) = &settings.effort {
+        parts.push(
+            chosen
+                .and_then(|m| m.efforts.as_ref())
+                .and_then(|e| e.iter().find(|l| &l.id == effort))
+                .map_or_else(|| effort.clone(), |l| l.label.clone()),
+        );
+    }
+    if settings.tier.is_some() {
+        parts.push(text(cx, "assistant.speedFast"));
+    }
+    parts.join(" · ")
 }
 
 fn stop(target: &Target, cx: &mut App) {
@@ -203,6 +604,7 @@ fn next_instance(cx: &mut App) {
         .map_or(0, |i| (i + 1) % enabled.len());
     assistant.selected = Some(enabled[at].clone());
     runtime::refresh_secrets(cx);
+    runtime::trace(cx);
     cx.refresh_windows();
 }
 
@@ -823,11 +1225,18 @@ pub fn mount(
                     .notice
                     .as_ref()
                     .map_or_else(|| message.text.clone(), |n| n.render(&strings));
-                let spoken = if who.is_empty() {
+                let images = message.images.join(", ");
+                let mut spoken = if who.is_empty() {
                     body.clone()
                 } else {
                     format!("{who}: {body}")
                 };
+                if !images.is_empty() {
+                    spoken = format!(
+                        "{spoken} · {}: {images}",
+                        text(cx, "assistant.imageAttachments")
+                    );
+                }
                 messages = messages.child(
                     div()
                         .id(("assistant-message", index))
@@ -845,10 +1254,45 @@ pub fn mount(
                                 .text_color(color)
                                 .whitespace_normal()
                                 .child(body),
-                        ),
+                        )
+                        .when(!images.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .child(format!("🖼 {images}")),
+                            )
+                        }),
                 );
             }
         }
+    }
+    // A steer waits, shown, until the interrupted turn settles.
+    for (index, queued) in conversation
+        .map(|c| c.queued())
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+    {
+        let who = text(cx, "assistant.roleUser");
+        let line = format!("{who} · {}", text(cx, "assistant.sending"));
+        messages = messages.child(
+            div()
+                .id(("assistant-queued", index))
+                .role(A11y::ListItem)
+                .aria_label(SharedString::from(format!("{line}: {queued}")))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(theme.muted).child(line))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(queued.to_owned()),
+                ),
+        );
     }
     if let Some(conversation) = conversation.filter(|c| c.busy()) {
         let mut working = text(cx, "assistant.working");
@@ -937,7 +1381,16 @@ pub fn mount(
             move |_, cx| new_chat(&new_target, cx),
         ));
     let act_target = target.clone();
-    let action = if busy {
+    let draft_empty = field.read(cx).entry().is_none_or(|t| t.trim().is_empty());
+    let pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)> = panel
+        .images
+        .iter()
+        .map(|i| (i.attachment.id, i.attachment.name.clone(), i.thumb.clone()))
+        .collect();
+    let composer_error = panel.error.clone();
+    let picker_open = panel.picker;
+    // While a turn runs, an empty composer stops it and a draft steers it.
+    let action = if busy && draft_empty && pasted.is_empty() {
         control(
             "assistant-stop",
             text(cx, "assistant.stop"),
@@ -950,15 +1403,17 @@ pub fn mount(
             move |_, cx| stop(&act_target, cx),
         )
     } else {
+        let key = if busy {
+            "assistant.sendSteer"
+        } else {
+            "assistant.send"
+        };
         control(
             "assistant-send",
-            text(cx, "assistant.send"),
+            text(cx, key),
             &buttons[2],
             theme,
-            div()
-                .text_sm()
-                .child(text(cx, "assistant.send"))
-                .into_any_element(),
+            div().text_sm().child(text(cx, key)).into_any_element(),
             move |window, cx| send(&act_target, window, cx),
         )
     };
@@ -968,6 +1423,65 @@ pub fn mount(
         text(cx, "assistant.workspacePlaceholder")
     };
     let send_target = target.clone();
+    let paste_owner = owner.clone();
+    let mut chips = div()
+        .id("assistant-images")
+        .role(A11y::List)
+        .aria_label(SharedString::from(text(cx, "assistant.imageAttachments")))
+        .flex()
+        .flex_wrap()
+        .gap_1();
+    for (index, (id, name, thumb)) in pasted.iter().cloned().enumerate() {
+        let remove_owner = owner.clone();
+        chips = chips.child(
+            div()
+                .id(("assistant-image", index))
+                .role(A11y::ListItem)
+                .aria_label(SharedString::from(name.clone()))
+                .flex()
+                .items_center()
+                .gap_1()
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    gpui::img(thumb)
+                        .size(px(32.))
+                        .object_fit(gpui::ObjectFit::Cover),
+                )
+                .child(div().text_xs().child(name.clone()))
+                .child(secret_control(
+                    ("assistant-image-remove", index),
+                    text(cx, "assistant.removeImageAttachment").replace("{name}", &name),
+                    theme,
+                    move |window, cx| remove_image(&remove_owner, id, window, cx),
+                    "✕".into(),
+                )),
+        );
+    }
+    let mut presets = div().flex().flex_wrap().gap_1();
+    for (index, (_, label, prompt)) in PRESETS.iter().enumerate() {
+        let label = text(cx, label);
+        let preset_target = target.clone();
+        let sent = label.clone();
+        presets = presets.child(secret_control(
+            ("assistant-preset", index),
+            label.clone(),
+            theme,
+            move |window, cx| send_preset(&preset_target, sent.clone(), prompt, window, cx),
+            label,
+        ));
+    }
+    let picker_owner = owner.clone();
+    let summary = model_summary(cx);
+    let model_button = secret_control(
+        ("assistant-model-choice", 0),
+        format!("{}: {summary}", text(cx, "assistant.model")),
+        theme,
+        move |_, cx| toggle_picker(&picker_owner, cx),
+        summary.clone(),
+    );
     let composer = div()
         .id("assistant-composer")
         .key_context("AssistantComposer")
@@ -978,8 +1492,43 @@ pub fn mount(
         .flex()
         .flex_col()
         .gap_1()
+        .when(has_document, |d| d.child(presets))
+        .when(!pasted.is_empty(), |d| d.child(chips))
         .when(has_document, |d| d.child(field.clone()))
-        .child(div().flex().justify_end().child(action))
+        .when_some(composer_error, |d, error| {
+            d.child(
+                div()
+                    .id("assistant-composer-error")
+                    .role(A11y::Alert)
+                    .aria_label(SharedString::from(error.clone()))
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .whitespace_normal()
+                    .child(error),
+            )
+        })
+        .when(picker_open, |d| d.child(picker(&owner, theme, cx)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(model_button),
+                )
+                .child(action),
+        )
+        .capture_action(move |_: &crate::field::Paste, _, cx| {
+            if paste_image(&paste_owner, cx) {
+                cx.stop_propagation();
+            }
+        })
         .on_action(move |_: &SendMessage, window, cx| {
             send(&send_target, window, cx);
         });
@@ -1065,5 +1614,70 @@ mod tests {
             assert_eq!(panel.field.read(cx).entry(), Some("private draft"));
             assert!(cx.global::<Assistant>().chats.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            runtime::install_with(None, false, Vec::new(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
+        cx.update(|window, cx| {
+            let owner = DocumentTab {
+                tab: "a".into(),
+                document: Some(17),
+            };
+            ensure(&owner, cx);
+            set_open(&owner, true, window, cx);
+            let mut png = Vec::new();
+            image::RgbImage::new(2, 2)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            let clip = |bytes: Vec<u8>, format| {
+                gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes))
+            };
+            cx.write_to_clipboard(clip(png.clone(), gpui::ImageFormat::Png));
+            assert!(paste_image(&owner, cx));
+            assert!(paste_image(&owner, cx));
+            let names: Vec<String> = cx.global::<Assistant>().panels[&owner]
+                .images
+                .iter()
+                .map(|i| i.attachment.name.clone())
+                .collect();
+            assert_eq!(names, ["Image 1", "Image 2"]);
+            let first = cx.global::<Assistant>().panels[&owner].images[0]
+                .attachment
+                .id;
+            remove_image(&owner, first, window, cx);
+            assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1);
+            // A broken image is refused with Electron's message; text pastes as text.
+            cx.write_to_clipboard(clip(b"broken".to_vec(), gpui::ImageFormat::Png));
+            assert!(paste_image(&owner, cx));
+            let panel = &cx.global::<Assistant>().panels[&owner];
+            assert_eq!(panel.images.len(), 1);
+            assert_eq!(panel.error.as_deref(), Some("Could not read Image 2."));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("words".into()));
+            assert!(!paste_image(&owner, cx));
+        });
+    }
+
+    #[test]
+    fn presets_carry_electrons_workflows() {
+        for (_, _, prompt) in PRESETS {
+            assert!(workflow(prompt).len() > 900, "{prompt}");
+        }
+        assert!(
+            workflow("evb_rebuild_verified_bookmarks")
+                .starts_with("Build or correct PDF bookmarks")
+        );
+        assert!(
+            workflow("evb_number_pages_from_printed_pages")
+                .starts_with("Reconstruct the PDF page labels")
+        );
+        assert!(
+            workflow("evb_check_document_prep")
+                .starts_with("Check whether the active EVB Viewer document")
+        );
     }
 }

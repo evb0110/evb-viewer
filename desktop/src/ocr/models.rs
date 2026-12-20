@@ -197,9 +197,32 @@ pub fn default_dir(profile: Option<&Path>) -> PathBuf {
     )
 }
 
+/// Concurrent model downloads by host tier: 1 on low-resource hosts, 3 otherwise.
+fn default_concurrency_for(tier: crate::jobs::HostTier) -> usize {
+    match tier {
+        crate::jobs::HostTier::Low => 1,
+        crate::jobs::HostTier::Medium | crate::jobs::HostTier::High => 3,
+    }
+}
+
+fn default_concurrency() -> usize {
+    let logical_cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    let total_ram_bytes = std::env::var("EVB_MEMORY_MIB")
+        .ok()
+        .and_then(|mib| mib.parse::<u64>().ok())
+        .map(|mib| mib.saturating_mul(1 << 20))
+        .or_else(crate::ledger::host_memory);
+    default_concurrency_for(crate::jobs::detect_host_tier(logical_cpus, total_ram_bytes))
+}
+
 impl Models {
     pub fn new(dir: PathBuf) -> Self {
-        Self::with(dir, Box::new(registry_pin), Timing::default(), 3)
+        Self::with(
+            dir,
+            Box::new(registry_pin),
+            Timing::default(),
+            default_concurrency(),
+        )
     }
 
     pub fn with(dir: PathBuf, pin: Box<PinOf>, timing: Timing, concurrency: usize) -> Self {
@@ -790,3 +813,16 @@ impl Shared {
 #[cfg(test)]
 #[path = "models_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod tier_tests {
+    use super::*;
+    use crate::jobs::HostTier;
+
+    #[test]
+    fn low_tier_caps_concurrent_model_downloads_to_one() {
+        assert_eq!(default_concurrency_for(HostTier::Low), 1);
+        assert_eq!(default_concurrency_for(HostTier::Medium), 3);
+        assert_eq!(default_concurrency_for(HostTier::High), 3);
+    }
+}

@@ -11,7 +11,10 @@ pub mod codex;
 pub mod pi;
 mod rpc;
 
-use super::secrets::{Secret, Store};
+use super::{
+    models::{Model, Settings},
+    secrets::{Secret, Store},
+};
 use serde::Deserialize;
 use std::{
     ffi::OsString,
@@ -76,6 +79,14 @@ struct StoredInstance {
     launch_args_secret: Option<bool>,
     launch_args_encrypted: Option<String>,
     environment: Option<Vec<StoredEnv>>,
+    custom_models: Option<Vec<StoredModel>>,
+    hidden_models: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct StoredModel {
+    slug: String,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +116,9 @@ pub struct Instance {
     pub launch_args_secret: bool,
     pub launch_args_blob: bool,
     pub environment: Vec<EnvEntry>,
+    /// `customModels` as (slug, name) and `hiddenModels`, read only.
+    pub custom_models: Vec<(String, Option<String>)>,
+    pub hidden_models: Vec<String>,
 }
 
 impl Instance {
@@ -120,6 +134,8 @@ impl Instance {
             launch_args_secret: false,
             launch_args_blob: false,
             environment: Vec::new(),
+            custom_models: Vec::new(),
+            hidden_models: Vec::new(),
         }
     }
 
@@ -159,6 +175,14 @@ impl Instance {
             launch_args_secret: secret_args,
             launch_args_blob: stored.launch_args_encrypted.is_some(),
             environment,
+            custom_models: stored
+                .custom_models
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| !m.slug.trim().is_empty() && m.slug.trim().len() <= 128)
+                .map(|m| (m.slug.trim().to_owned(), m.name))
+                .collect(),
+            hidden_models: stored.hidden_models.unwrap_or_default(),
         }
     }
 }
@@ -449,9 +473,42 @@ pub fn split_args(text: &str) -> Vec<String> {
     words
 }
 
+/// One image of a turn, already within the composer's limits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub mime: String,
+    pub base64: String,
+}
+
+impl Image {
+    pub fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.base64)
+    }
+}
+
+/// What one turn sends: the text the provider reads (a preset's workflow
+/// included), its images and the instance's resolved model settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Turn {
+    pub text: String,
+    pub images: Vec<Image>,
+    pub settings: Settings,
+}
+
+impl Turn {
+    /// The text, or Electron's image-only prompt when there is none.
+    pub fn prompt(&self) -> &str {
+        if self.text.trim().is_empty() && !self.images.is_empty() {
+            super::attachments::IMAGE_ONLY_PROMPT
+        } else {
+            &self.text
+        }
+    }
+}
+
 /// One running conversation's process, whatever its driver.
 pub trait Session: Send {
-    fn send(&mut self, text: &str, model: Option<&str>) -> Result<(), String>;
+    fn send(&mut self, turn: &Turn) -> Result<(), String>;
     fn interrupt(&mut self) -> Result<(), String>;
     /// Ends the process tree. Idempotent.
     fn stop(&mut self);
@@ -480,7 +537,9 @@ pub struct Start<'a> {
     pub cwd: &'a Path,
     pub mcp_url: String,
     pub mcp_token: String,
-    pub model: Option<String>,
+    /// The settings of the first turn. Claude fixes effort and Fast mode
+    /// for its process; Codex and Pi apply each turn's own.
+    pub settings: Settings,
     pub resume: Option<String>,
     pub profile: Option<&'a Path>,
 }
@@ -492,6 +551,17 @@ pub fn start(driver: Driver, start: Start, events: Events) -> Result<Box<dyn Ses
         Driver::Codex => codex::start(start, events).map(|s| Box::new(s) as Box<dyn Session>),
         Driver::Claude => claude::start(start, events).map(|s| Box::new(s) as Box<dyn Session>),
         Driver::Pi => pi::start(start, events).map(|s| Box::new(s) as Box<dyn Session>),
+    }
+}
+
+/// Reads the instance's model catalog from its CLI without starting a
+/// conversation: no MCP server, token or document is involved. Runs only
+/// when the user opens the model choice.
+pub fn probe(driver: Driver, launch: Launch, cwd: &Path) -> Result<Vec<Model>, String> {
+    match driver {
+        Driver::Codex => codex::probe(launch, cwd),
+        Driver::Claude => claude::probe(launch, cwd),
+        Driver::Pi => pi::probe(launch, cwd),
     }
 }
 

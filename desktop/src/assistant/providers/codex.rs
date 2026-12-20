@@ -197,7 +197,7 @@ pub fn start(start: Start, events: Events) -> Result<Codex, String> {
         Some(id) => id,
         None => {
             let mut params = common.clone();
-            if let Some(model) = &start.model {
+            if let Some(model) = &start.settings.model {
                 params["model"] = model.clone().into();
             }
             params["serviceName"] = "EVB Assistant".into();
@@ -312,18 +312,30 @@ fn pump(
 }
 
 impl Session for Codex {
-    fn send(&mut self, text: &str, model: Option<&str>) -> Result<(), String> {
+    fn send(&mut self, turn: &super::Turn) -> Result<(), String> {
         *self.turn.lock().unwrap() = Some(Turn {
             thread: self.thread.clone(),
             id: None,
             interrupted: false,
         });
-        let mut params = json!({"threadId": self.thread,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
+        let mut input = vec![json!({"type": "text", "text": turn.prompt(), "text_elements": []})];
+        input.extend(
+            turn.images
+                .iter()
+                .map(|image| json!({"type": "image", "url": image.data_url()})),
+        );
+        let mut params = json!({"threadId": self.thread, "input": input,
             "cwd": self.cwd, "approvalPolicy": "never",
             "sandboxPolicy": {"type": "readOnly", "networkAccess": false}, "personality": "friendly"});
-        if let Some(model) = model {
-            params["model"] = model.into();
+        let settings = &turn.settings;
+        if let Some(model) = &settings.model {
+            params["model"] = model.clone().into();
+        }
+        if let Some(effort) = &settings.effort {
+            params["effort"] = effort.clone().into();
+        }
+        if let Some(tier) = &settings.tier {
+            params["serviceTier"] = tier.clone().into();
         }
         let response = self.rpc.request("turn/start", params, CONTROL)?;
         let id = response["turn"]["id"]
@@ -372,6 +384,64 @@ impl Drop for Codex {
     fn drop(&mut self) {
         self.rpc.stop();
     }
+}
+
+/// `model/list` through a bare `app-server`, as Electron's probe reads it:
+/// no isolation overrides are needed because no conversation starts.
+pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<Vec<super::Model>, String> {
+    let (incoming, _received) = mpsc::channel();
+    let mut args: Vec<std::ffi::OsString> = vec!["app-server".into()];
+    args.extend(launch.launch_args.iter().map(Into::into));
+    let rpc = Rpc::spawn(
+        Spec {
+            program: &launch.program,
+            args,
+            env: launch.env.clone(),
+            cwd,
+        },
+        incoming,
+    )
+    .map_err(|e| format!("Codex could not start: {e}"))?;
+    let result = (|| {
+        rpc.request(
+            "initialize",
+            json!({"clientInfo": {"name": "evb-viewer", "title": "EVB Viewer", "version": crate::version::APP_VERSION},
+                "capabilities": {"experimentalApi": true}}),
+            INITIALIZE,
+        )?;
+        rpc.notify("initialized", None)?;
+        let mut models: Vec<super::Model> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let mut params = json!({"includeHidden": false});
+            if let Some(cursor) = &cursor {
+                params["cursor"] = cursor.clone().into();
+            }
+            let page = rpc.request("model/list", params, CONTROL)?;
+            let listed = crate::assistant::models::codex(&page)
+                .ok_or("Codex returned an invalid model catalog.")?;
+            for model in listed {
+                if !models.iter().any(|m| m.id == model.id) {
+                    models.push(model);
+                }
+            }
+            cursor = page["nextCursor"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned);
+            match &cursor {
+                None => break,
+                Some(c) if !seen.insert(c.clone()) => {
+                    return Err("Codex repeated a model catalog page.".to_owned());
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(models)
+    })();
+    rpc.stop();
+    result
 }
 
 #[cfg(test)]

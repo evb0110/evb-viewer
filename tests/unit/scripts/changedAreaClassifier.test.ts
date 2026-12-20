@@ -461,6 +461,14 @@ describe('changed-area classifier', () => {
         }
     });
 
+    it('rebuilds the native desktop when the assistant model manifest it embeds changes', () => {
+        const selected = classifyChangedFiles(['electron/features/agent/t3ModelManifest.json'], { event: 'pull_request' }).selected;
+        expect(selected).toContain('desktop_native');
+        expect(classifyChangedFiles(['electron/features/agent/assistantService.ts'], { event: 'pull_request' }).selected).not.toContain(
+            'desktop_native',
+        );
+    });
+
     it('runs only desktop_native for a desktop/-only change and adds it to a mixed change', () => {
         const pr = { event: 'pull_request' };
         const desktopFiles = [
@@ -1530,9 +1538,14 @@ describe('changed-area classifier', () => {
                     expect(sparse.trim().length, `${jobId} checkout must define sparse-checkout`).toBeGreaterThan(0);
                     const coneModeDisabled = step.with?.['sparse-checkout-cone-mode'] === false;
                     if (coneModeDisabled) {
-                        expect(sparse, `${jobId} non-cone sparse checkout must exclude landing/public/films`).toContain(
-                            '!/landing/public/films/',
-                        );
+                        const patterns = sparse.split('\n').map((line) => line.trim());
+                        // Either the films are excluded by name, or every top-level directory is
+                        // excluded and landing/ is never added back.
+                        const excludesAllDirectories = patterns.includes('!/*/') && !patterns.some((line) => line.startsWith('/landing'));
+                        expect(
+                            patterns.includes('!/landing/public/films/') || excludesAllDirectories,
+                            `${jobId} non-cone sparse checkout must exclude landing/public/films`,
+                        ).toBe(true);
                     } else {
                         expect(sparse, `${jobId} cone sparse checkout must not include landing`).not.toMatch(/(?:^|\n)\s*landing\b/u);
                     }
