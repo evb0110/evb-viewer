@@ -9,7 +9,10 @@
 //! evenly between the windows, never below one visible view (`FLOOR`). A
 //! window that closes takes its renderer, and every texture it uploaded,
 //! with it: its account leaves the pool whole and the others' shares grow
-//! (GPU retirement across windows, M15).
+//! (GPU retirement across windows, M15). A view that is not on screen (a
+//! background tab) gives its tiles back and takes no part in the split
+//! until it renders again, so a shown view can always hold one visible
+//! view's worth (P0, G08).
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 const MIB: u64 = 1 << 20;
@@ -153,6 +156,8 @@ struct Account {
     leases: u64,
     /// Highest CPU and GPU charge seen, for the lanes.
     peak: (u64, u64),
+    /// Not on screen: no share of its own while hidden.
+    hidden: bool,
 }
 
 #[derive(Debug)]
@@ -166,8 +171,17 @@ struct State {
 }
 
 impl State {
+    /// The views that split the pool: those on screen.
+    fn shown(&self) -> usize {
+        self.accounts
+            .values()
+            .filter(|account| !account.hidden)
+            .count()
+            .max(1)
+    }
+
     fn share(&self) -> u64 {
-        let windows = self.accounts.len().max(1) as u64;
+        let windows = self.shown() as u64;
         (self.policy.cpu_bytes / windows)
             .max(FLOOR.min(self.policy.cpu_bytes))
             .min(self.policy.cpu_bytes)
@@ -275,6 +289,13 @@ impl Ledger {
         self.pool.0.borrow().share()
     }
 
+    /// Whether this view is off screen; a hidden view holds no share.
+    pub fn set_hidden(&mut self, hidden: bool) -> bool {
+        let mut state = self.pool.0.borrow_mut();
+        let account = state.accounts.get_mut(&self.id).expect("joined");
+        std::mem::replace(&mut account.hidden, hidden) != hidden
+    }
+
     /// This window holds more than its share, after another window joined.
     pub fn over_share(&self) -> bool {
         self.cpu() > self.share()
@@ -288,7 +309,7 @@ impl Ledger {
         let cap = self
             .policy()
             .cpu_bytes
-            .max(share * self.pool.windows() as u64);
+            .max(share * self.pool.0.borrow().shown() as u64);
         if self.cpu() + bytes > share || total + bytes > cap {
             return None;
         }
@@ -448,5 +469,22 @@ mod tests {
         drop(windows);
         let two: Vec<Ledger> = (0..2).map(|_| pool.join()).collect();
         assert_eq!(two[1].share(), 32 * MIB);
+    }
+
+    /// P0: a background tab takes no share, so the shown view can hold a
+    /// whole visible view; shown again, the split is even once more.
+    #[test]
+    fn a_hidden_view_takes_no_share_of_the_split() {
+        let pool = Pool::for_tier(Tier::Constrained);
+        let mut shown = pool.join();
+        let mut hidden = pool.join();
+        assert_eq!(shown.share(), FLOOR);
+        assert!(hidden.set_hidden(true));
+        assert!(!hidden.set_hidden(true), "unchanged");
+        assert_eq!(shown.share(), pool.policy().cpu_bytes);
+        let lease = shown.reserve(32 * MIB).expect("a whole visible view fits");
+        assert!(hidden.set_hidden(false));
+        assert!(shown.over_share(), "the shown view sheds to the even split");
+        shown.release(lease);
     }
 }

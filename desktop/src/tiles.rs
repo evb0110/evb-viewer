@@ -540,6 +540,49 @@ impl<I> Tiles<I> {
         format!("{counts:?}")
     }
 
+    /// Wanted tiles whose image was made but never painted (G08).
+    pub fn undrawn(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|entry| entry.wanted && matches!(entry.state, State::UploadPending(_)))
+            .count()
+    }
+
+    /// Retires every tile not awaiting a reply, so the next plan requests
+    /// it again and makes a fresh image (G08 recovery). Requests in flight
+    /// keep their slots: their replies are still owed.
+    pub fn discard_settled(&mut self, ledger: &mut Ledger) {
+        let keys: Vec<TileKey> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !matches!(entry.state, State::Decoding))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.retire(&key, ledger);
+        }
+    }
+
+    /// A view that is not on screen gives back every settled tile and its
+    /// lease at once: the renderer holds none of its images. Requests in
+    /// flight keep their slots. Returns the images to let go.
+    pub fn release_hidden(&mut self, ledger: &mut Ledger) -> Vec<I> {
+        self.discard_settled(ledger);
+        self.plan.clear();
+        self.ahead.clear();
+        // An owed reply retires on arrival instead of being kept.
+        for entry in self.entries.values_mut() {
+            entry.wanted = false;
+        }
+        self.draining
+            .drain(..)
+            .filter_map(|(image, lease, _)| {
+                ledger.release(lease);
+                image
+            })
+            .collect()
+    }
+
     /// Wanted keys that could not be reserved.
     pub fn missing(&self) -> usize {
         self.plan
@@ -817,5 +860,76 @@ mod tests {
         tiles.lost_in_flight(&mut ledger);
         tiles.close(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    /// G08: images made but never drawn are counted, and discarding the
+    /// settled tiles makes the next plan ask for every one of them again,
+    /// while a request still owed keeps its slot.
+    #[test]
+    fn undrawn_tiles_are_counted_and_renewed_without_losing_an_owed_reply() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 8 << 20,
+            gpu_bytes: 8 << 20,
+            in_flight: 1,
+            read_ahead: false,
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        tiles.plan(wanted.clone(), &mut ledger);
+        // Two tiles arrive and get images, but no frame paints them.
+        for _ in 0..2 {
+            let key = tiles.next_request(1, &ledger).unwrap();
+            assert_eq!(
+                tiles.delivered(1, true, &mut ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(&key, 0);
+        }
+        let owed = tiles.next_request(2, &ledger).unwrap();
+        assert_eq!((tiles.undrawn(), tiles.in_flight_len()), (2, 1));
+        assert!(!tiles.at_rest());
+        tiles.discard_settled(&mut ledger);
+        assert_eq!(
+            (tiles.undrawn(), tiles.missing(), tiles.in_flight_len()),
+            (0, 2, 1)
+        );
+        // The owed reply still lands, and the next plan asks for the rest again.
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(owed.clone())
+        );
+        tiles.uploaded(&owed, 0);
+        tiles.plan(wanted, &mut ledger);
+        settle(&mut tiles, &mut ledger, 3);
+        assert!(tiles.at_rest());
+    }
+
+    /// A hidden view gives back what it holds at once, without a frame,
+    /// except a request whose reply is still owed.
+    #[test]
+    fn a_hidden_view_returns_its_leases_without_painting() {
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 8 << 20,
+            gpu_bytes: 8 << 20,
+            in_flight: 1,
+            read_ahead: false,
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        tiles.plan(wanted, &mut ledger);
+        for _ in 0..2 {
+            let key = tiles.next_request(1, &ledger).unwrap();
+            tiles.delivered(1, true, &mut ledger);
+            tiles.uploaded(&key, 7);
+        }
+        let owed = tiles.next_request(2, &ledger).unwrap();
+        assert_eq!(ledger.cpu(), 3 << 20);
+        assert_eq!(tiles.release_hidden(&mut ledger), vec![7, 7]);
+        assert_eq!(
+            (ledger.cpu(), tiles.len(), tiles.draining()),
+            (1 << 20, 1, 0)
+        );
+        assert_eq!(tiles.delivered(2, true, &mut ledger), Delivery::Stale);
+        assert!(ledger.is_empty(), "{owed:?}");
     }
 }
