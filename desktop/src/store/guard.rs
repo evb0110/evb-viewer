@@ -32,15 +32,15 @@ impl Environment {
     }
 }
 
-/// Every folder an installed EVB Viewer may hold live state in, on this system.
-pub fn live_roots(env: &Environment) -> Vec<PathBuf> {
+/// Resolve both roots together so the import guard and installed launch
+/// cannot disagree about the platform's state directory.
+fn roots(env: &Environment) -> (Option<PathBuf>, Option<PathBuf>) {
     let var = |key: &str| (env.var)(key).map(PathBuf::from);
     let home = |rest: &[&str]| {
         env.home
             .as_ref()
             .map(|home| rest.iter().fold(home.clone(), |path, part| path.join(part)))
     };
-    let mut roots = Vec::new();
     let (user_data, app_state) = if cfg!(windows) {
         (
             var("APPDATA").or_else(|| home(&["AppData", "Roaming"])),
@@ -59,10 +59,22 @@ pub fn live_roots(env: &Environment) -> Vec<PathBuf> {
                 .or_else(|| home(&[".local", "state"])),
         )
     };
+    (user_data, app_state.map(|dir| dir.join(APP_STATE_NAME)))
+}
+
+pub(super) fn installed_state(env: &Environment) -> Option<PathBuf> {
+    roots(env).1.filter(|path| path.is_absolute())
+}
+
+/// Every folder an installed EVB Viewer may hold live state in, on this system.
+pub fn live_roots(env: &Environment) -> Vec<PathBuf> {
+    let var = |key: &str| (env.var)(key).map(PathBuf::from);
+    let (user_data, app_state) = roots(env);
+    let mut roots = Vec::new();
     if let Some(user_data) = user_data {
         roots.extend(USER_DATA_NAMES.iter().map(|name| user_data.join(name)));
     }
-    roots.extend(app_state.map(|dir| dir.join(APP_STATE_NAME)));
+    roots.extend(app_state);
     roots.extend(var("EVB_APP_STATE_DIR"));
     roots.extend(var("EVB_AUTOMATION_USER_DATA_DIR"));
     roots

@@ -22,8 +22,7 @@ use std::path::Path;
 struct Draft {
     field: Entity<Field>,
     _changes: gpui::Subscription,
-    number: usize,
-    rect: [f64; 4],
+    note: NoteDraft,
 }
 
 #[derive(Default)]
@@ -67,11 +66,9 @@ impl Editor {
     /// The note being written, for a crash checkpoint or a tab move.
     pub(super) fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         let draft = self.draft.as_ref()?;
-        Some(NoteDraft {
-            page: draft.number,
-            rect: draft.rect,
-            text: draft.field.read(cx).text().to_owned(),
-        })
+        let mut note = draft.note.clone();
+        note.text = draft.field.read(cx).text().to_owned();
+        Some(note)
     }
 
     pub(super) fn draft_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
@@ -83,17 +80,16 @@ impl Editor {
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
         self.tools = true;
         let field = cx.new(|cx| Field::note_with(&note.text, cx));
-        self.draft = Some(Draft::new(field, note.page, note.rect, cx));
+        self.draft = Some(Draft::new(field, note, cx));
     }
 }
 
 impl Draft {
-    fn new(field: Entity<Field>, number: usize, rect: [f64; 4], cx: &mut Context<Viewer>) -> Self {
+    fn new(field: Entity<Field>, note: NoteDraft, cx: &mut Context<Viewer>) -> Self {
         let changes = cx.observe(&field, |viewer, _, cx| viewer.sync_note(cx));
         Self {
             field,
-            number,
-            rect,
+            note,
             _changes: changes,
         }
     }
@@ -221,15 +217,19 @@ impl Viewer {
         let Some((number, point)) = doc.text.pdf_point(position) else {
             return true;
         };
+        let page = doc.pages[number - 1];
+        let note = match NoteDraft::new(number as u32 - 1, page, note_rect(page, point), 14.) {
+            Ok(note) => note,
+            Err(error) => {
+                self.editor.feedback(error.message);
+                cx.notify();
+                return true;
+            }
+        };
         doc.text.clear();
         let field = cx.new(Field::note);
         window.focus(&field.focus_handle(cx), cx);
-        self.editor.draft = Some(Draft::new(
-            field,
-            number,
-            note_rect(doc.pages[number - 1], point),
-            cx,
-        ));
+        self.editor.draft = Some(Draft::new(field, note, cx));
         self.sync_note(cx);
         self.editor.feedback("");
         self.record(json!({"event":"note-draft","page":number}));
@@ -266,7 +266,8 @@ impl Viewer {
         let Some(doc) = self.document.as_ref().filter(|doc| doc.edits.is_some()) else {
             return;
         };
-        let (id, number, rect) = (doc.id, draft.number, draft.rect);
+        let mut note = draft.note.clone();
+        let (id, number) = (doc.id, note.page());
         let page = doc.pages[number - 1];
         let field = draft.field.clone();
         let Some(text) = field.update(cx, Field::begin_commit) else {
@@ -279,7 +280,8 @@ impl Viewer {
         self.editor.busy = true;
         self.editor.feedback("Checking note…");
         let worker = cx.background_executor().spawn(async move {
-            PilotEdit::prepare_note(number as u32 - 1, page, rect, 14., &text)
+            note.text = text;
+            PilotEdit::prepare_note(note, page)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = worker.await;
@@ -515,7 +517,7 @@ impl Viewer {
                             .child(format!(
                                 "{} {}",
                                 labels.text("annotations.page"),
-                                draft.number
+                                draft.note.page()
                             ))
                             .child(feedback)
                             .child(

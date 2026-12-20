@@ -491,11 +491,21 @@ fn page_subset<S: ByteSource>(
             .collect(),
         target,
         pages_id,
-        object_map: HashMap::new(),
-        retained_pages: vec![HashMap::new(); sources.len()],
+        object_map: HashMap::with_capacity(
+            sources
+                .iter()
+                .map(|doc| doc.objects.len())
+                .sum::<usize>()
+                .min(65_536),
+        ),
+        retained_pages: sources
+            .iter()
+            .zip(source_page_lists)
+            .map(|(_, pages)| HashMap::with_capacity(pages.len()))
+            .collect(),
         named_destinations,
-        completed_pages: HashSet::new(),
-        pending_objects: Vec::new(),
+        completed_pages: HashSet::with_capacity(page_sequence.len()),
+        pending_objects: Vec::with_capacity(256),
     };
     for source in page_sequence {
         let out_id = *clone_context
@@ -658,26 +668,15 @@ fn page_subset<S: ByteSource>(
     }
 
     // Build output StructTreeRoot / ParentTree / MarkInfo from contributing sources.
+    let mut retained_objects_by_source: Vec<HashMap<ObjectId, ObjectId>> =
+        (0..sources.len()).map(|_| HashMap::new()).collect();
+    for (&(idx, src_id), &target_id) in &clone_context.object_map {
+        retained_objects_by_source[idx].insert(src_id, target_id);
+    }
     let mut structure_sources = Vec::with_capacity(contributing_indices.len());
     for &source_index in &contributing_indices {
-        let retained_pages: HashMap<ObjectId, ObjectId> = page_sequence
-            .iter()
-            .filter(|page| page.document_index == source_index)
-            .filter_map(|page| {
-                clone_context
-                    .object_map
-                    .get(&(source_index, page.page_id))
-                    .copied()
-                    .map(|target_id| (page.page_id, target_id))
-            })
-            .collect();
-        let retained_objects: HashMap<ObjectId, ObjectId> = clone_context
-            .object_map
-            .iter()
-            .filter_map(|(&(idx, src_id), &target_id)| {
-                (idx == source_index).then_some((src_id, target_id))
-            })
-            .collect();
+        let retained_pages = clone_context.retained_pages[source_index].clone();
+        let retained_objects = std::mem::take(&mut retained_objects_by_source[source_index]);
         structure_sources.push(crate::split_catalog::StructureSource {
             source_index,
             document: sources[source_index],
@@ -1790,20 +1789,22 @@ impl PageCloneContext<'_> {
                         // Already remapped to output page IDs (or retained primary name).
                         continue;
                     }
-                    if key.as_slice() == b"Next" {
-                        *value = self.clone_action_payload_direct(source_index, value.clone())?;
+                    let owned = std::mem::replace(value, Object::Null);
+                    *value = if key.as_slice() == b"Next" {
+                        self.clone_action_payload_direct(source_index, owned)?
                     } else {
-                        *value = self.clone_direct_references(source_index, value.clone())?;
-                    }
+                        self.clone_direct_references(source_index, owned)?
+                    };
                 }
                 Ok(Object::Dictionary(dict))
             }
-            Object::Array(items) => Ok(Object::Array(
-                items
-                    .into_iter()
-                    .map(|item| self.clone_action_payload_direct(source_index, item))
-                    .collect::<Result<_>>()?,
-            )),
+            Object::Array(mut items) => {
+                for item in &mut items {
+                    let owned = std::mem::replace(item, Object::Null);
+                    *item = self.clone_action_payload_direct(source_index, owned)?;
+                }
+                Ok(Object::Array(items))
+            }
             other => self.clone_direct_references(source_index, other),
         }
     }
@@ -1873,39 +1874,38 @@ impl PageCloneContext<'_> {
                 .and_then(|v| deref_local(source_doc, v))
                 .and_then(|v| v.as_name().ok());
             let is_link = subtype == Some(b"Link");
-            let is_widget_or_page = subtype == Some(b"Widget") || obj_type == Some(b"Page");
+            let is_widget = subtype == Some(b"Widget");
+            let is_widget_or_page = is_widget || obj_type == Some(b"Page");
             if is_link || is_widget_or_page {
                 let mut rebuilt = Dictionary::new();
-                for (key, value) in dict.iter() {
+                for (key, value) in dict.into_iter() {
                     if is_link && key.as_slice() == b"Dest" {
                         let expand_names = source_index > 0;
                         let named = &self.named_destinations[source_index];
                         let retained = &self.retained_pages[source_index];
                         if let Some(remapped) = named.remap_local_subset(
-                            value,
+                            &value,
                             &|id| retained.get(&id).copied(),
                             expand_names,
                         ) {
-                            rebuilt.set(key.clone(), remapped);
+                            rebuilt.set(key, remapped);
                         }
                         continue;
                     }
-                    if (is_link || subtype == Some(b"Widget")) && key.as_slice() == b"A" {
-                        if let Some(remapped) = self.remap_subset_action(source_index, value)? {
-                            rebuilt.set(key.clone(), remapped);
+                    if (is_link || is_widget) && key.as_slice() == b"A" {
+                        if let Some(remapped) = self.remap_subset_action(source_index, &value)? {
+                            rebuilt.set(key, remapped);
                         }
                         continue;
                     }
                     if key.as_slice() == b"AA" {
-                        if let Some(remapped) = self.remap_subset_aa(source_index, value)? {
-                            rebuilt.set(key.clone(), Object::Dictionary(remapped));
+                        if let Some(remapped) = self.remap_subset_aa(source_index, &value)? {
+                            rebuilt.set(key, Object::Dictionary(remapped));
                         }
                         continue;
                     }
-                    rebuilt.set(
-                        key.clone(),
-                        self.clone_direct_references(source_index, value.clone())?,
-                    );
+                    let mapped = self.clone_direct_references(source_index, value)?;
+                    rebuilt.set(key, mapped);
                 }
                 return Ok(Object::Dictionary(rebuilt));
             }
@@ -1970,26 +1970,31 @@ impl PageCloneContext<'_> {
 
 /// Walk direct containers for overlay extraction, resolving named destinations
 /// anywhere in the annotation/action graph (including nested `/Next` GoTo actions)
-/// before mapping page references.
-fn map_overlay_object_references(
-    object: Object,
+/// before mapping page references, mutating containers in place without cloning.
+fn map_overlay_object_references_in_place(
+    object: &mut Object,
     source: &Document,
     named_destinations: &crate::internal_destinations::NamedDestinations<'_>,
     reference: &mut impl FnMut(ObjectId) -> Result<Object>,
-) -> Result<Object> {
+) -> Result<()> {
     match object {
-        Object::Reference(id) => reference(id),
-        Object::Array(items) => Ok(Object::Array(
-            items
-                .into_iter()
-                .map(|item| {
-                    map_overlay_object_references(item, source, named_destinations, reference)
-                })
-                .collect::<Result<_>>()?,
-        )),
+        Object::Reference(id) => {
+            *object = reference(*id)?;
+            Ok(())
+        }
+        Object::Array(items) => {
+            for item in items {
+                map_overlay_object_references_in_place(
+                    item,
+                    source,
+                    named_destinations,
+                    reference,
+                )?;
+            }
+            Ok(())
+        }
         Object::Dictionary(_) | Object::Stream(_) => {
-            let mut object = object;
-            let dictionary = match &mut object {
+            let dictionary = match object {
                 Object::Dictionary(dictionary) => dictionary,
                 Object::Stream(stream) => &mut stream.dict,
                 _ => unreachable!(),
@@ -2019,36 +2024,47 @@ fn map_overlay_object_references(
                 }
             }
             for (_, value) in dictionary.iter_mut() {
-                *value = map_overlay_object_references(
-                    value.clone(),
+                map_overlay_object_references_in_place(
+                    value,
                     source,
                     named_destinations,
                     reference,
                 )?;
             }
-            Ok(object)
+            Ok(())
         }
-        object => Ok(object),
+        _ => Ok(()),
     }
 }
 
-/// Walk direct containers only; each caller owns indirect-object identity.
-pub(crate) fn map_page_object_references(
-    object: Object,
-    imported: Option<&Document>,
+fn map_overlay_object_references(
+    mut object: Object,
+    source: &Document,
+    named_destinations: &crate::internal_destinations::NamedDestinations<'_>,
     reference: &mut impl FnMut(ObjectId) -> Result<Object>,
 ) -> Result<Object> {
+    map_overlay_object_references_in_place(&mut object, source, named_destinations, reference)?;
+    Ok(object)
+}
+
+fn map_page_object_references_in_place(
+    object: &mut Object,
+    imported: Option<&Document>,
+    reference: &mut impl FnMut(ObjectId) -> Result<Object>,
+) -> Result<()> {
     match object {
-        Object::Reference(id) => reference(id),
-        Object::Array(items) => Ok(Object::Array(
-            items
-                .into_iter()
-                .map(|item| map_page_object_references(item, imported, reference))
-                .collect::<Result<_>>()?,
-        )),
+        Object::Reference(id) => {
+            *object = reference(*id)?;
+            Ok(())
+        }
+        Object::Array(items) => {
+            for item in items {
+                map_page_object_references_in_place(item, imported, reference)?;
+            }
+            Ok(())
+        }
         Object::Dictionary(_) | Object::Stream(_) => {
-            let mut object = object;
-            let dictionary = match &mut object {
+            let dictionary = match object {
                 Object::Dictionary(dictionary) => dictionary,
                 Object::Stream(stream) => &mut stream.dict,
                 _ => unreachable!(),
@@ -2072,10 +2088,20 @@ pub(crate) fn map_page_object_references(
                 }
             }
             for (_, value) in dictionary.iter_mut() {
-                *value = map_page_object_references(value.clone(), imported, reference)?;
+                map_page_object_references_in_place(value, imported, reference)?;
             }
-            Ok(object)
+            Ok(())
         }
-        object => Ok(object),
+        _ => Ok(()),
     }
+}
+
+/// Walk direct containers only; each caller owns indirect-object identity.
+pub(crate) fn map_page_object_references(
+    mut object: Object,
+    imported: Option<&Document>,
+    reference: &mut impl FnMut(ObjectId) -> Result<Object>,
+) -> Result<Object> {
+    map_page_object_references_in_place(&mut object, imported, reference)?;
+    Ok(object)
 }

@@ -532,7 +532,14 @@ impl Viewer {
         let edits = (matches!(source, Source::Pdf(_))
             && self.options.edits.is_none()
             && self.options.script.is_empty())
-        .then(|| PilotEdit::new(path));
+        .then(|| {
+            PilotEdit::new(
+                path,
+                cx.global::<crate::workspace::session::Session>()
+                    .store
+                    .clone(),
+            )
+        });
         self.document = Some(Document {
             grant,
             id,

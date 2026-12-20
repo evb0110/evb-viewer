@@ -4,6 +4,7 @@
 pub mod grant;
 mod instance;
 pub(crate) mod update;
+pub(crate) use instance::Instance;
 
 use crate::{
     engine::Error,
@@ -141,7 +142,6 @@ struct Workspace {
     queue: Queue<Result<Opened, Error>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
-    _owner: Option<instance::Instance>,
 }
 impl Global for Workspace {}
 
@@ -275,6 +275,13 @@ pub fn run(
         owner = Some(instance);
     }
     let settings = Settings::load(profile.as_deref());
+    let recent = crate::workspace::recent::Recent::load(
+        profile.as_deref(),
+        owner
+            .as_ref()
+            .is_some_and(|owner| owner.installed_profile().is_some()),
+    )?;
+    let store = crate::store::Store::for_session(owner, settings.error)?;
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => return Ok(()),
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
@@ -297,7 +304,7 @@ pub fn run(
             update::install(updates, cx);
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
-        session::install(profile, options.clone(), window_size, cx);
+        session::install(profile, store, recent, options.clone(), window_size, cx);
         update::observe_session(cx);
         crate::shell::install(cx);
         crate::assistant::runtime::install(
@@ -318,7 +325,6 @@ pub fn run(
             },
             initial_frame: wait.then_some(ready),
             presenting: true,
-            _owner: owner,
         });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

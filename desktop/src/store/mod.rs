@@ -14,6 +14,7 @@ pub mod directory;
 pub mod drill;
 pub mod fsio;
 pub mod guard;
+mod installed;
 pub mod lease;
 pub mod manifest;
 pub mod publication;
@@ -111,8 +112,16 @@ impl From<serde_json::Error> for StoreError {
 
 /// A store root: `documents/<id>/` directories and `signed-originals/<id>.json` records, the layout the
 /// old app keeps under its profile namespace's `document-store` folder.
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    // A background checkpoint or Save can outlive the last window.
+    owner: Option<std::sync::Arc<Ownership>>,
+}
+
+struct Ownership {
+    _instance: crate::application::Instance,
+    activation: Option<installed::Activation>,
 }
 
 impl Store {
@@ -122,13 +131,51 @@ impl Store {
             return Err(StoreError::LiveProfile(live));
         }
         let root = std::path::absolute(root)?;
-        Ok(Self { root })
+        Ok(Self { root, owner: None })
     }
 
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
-    )]
+    /// Only the application instance owns a live profile. Diagnostics have
+    /// no instance and can write only through Next's ordinary isolated store.
+    pub fn for_session(
+        owner: Option<crate::application::Instance>,
+        settings_error: Option<&'static str>,
+    ) -> io::Result<Option<Self>> {
+        let (mut store, activation) =
+            if let Some(profile) = owner.as_ref().and_then(|owner| owner.installed_profile()) {
+                if let Some(reason) = settings_error {
+                    return Err(fsio::invalid(reason));
+                }
+                let (root, activation) = installed::prepare(profile)?;
+                (Self { root, owner: None }, activation)
+            } else if crate::version::product_name() == crate::version::NEXT_NAME {
+                let root = std::env::var_os("EVB_NEXT_STORE_DIR")
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute())
+                    .unwrap_or(crate::application::profile_root()?.join("document-store"));
+                (Self::open(&root).map_err(io::Error::other)?, None)
+            } else {
+                return Ok(None);
+            };
+        store.owner = owner.map(|instance| {
+            std::sync::Arc::new(Ownership {
+                _instance: instance,
+                activation,
+            })
+        });
+        Ok(Some(store))
+    }
+
+    /// Keep the claim alive until the receipt has reached disk, even if
+    /// the final window closes while the background job is running.
+    pub fn activation_write(
+        &self,
+        documents: usize,
+    ) -> Option<impl FnOnce() -> io::Result<()> + Send + 'static> {
+        let owner = self.owner.clone()?;
+        owner.activation.as_ref()?;
+        Some(move || owner.activation.as_ref().unwrap().ready(documents))
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -146,19 +193,6 @@ impl Store {
         ids.sort();
         Ok(ids)
     }
-}
-
-/// The native profile's `document-store` folder. On Next, an absolute `EVB_NEXT_STORE_DIR` replaces it for
-/// tests and rehearsals.
-pub fn native_root() -> io::Result<PathBuf> {
-    if crate::version::product_name() == crate::version::NEXT_NAME
-        && let Some(dir) = std::env::var_os("EVB_NEXT_STORE_DIR")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-    {
-        return Ok(dir);
-    }
-    Ok(crate::application::profile_root()?.join("document-store"))
 }
 
 #[cfg(test)]

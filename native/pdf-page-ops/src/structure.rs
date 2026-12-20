@@ -742,74 +742,251 @@ fn check(doc: &Document, pages: &[ObjectId], warnings: &mut Vec<String>) -> Resu
     })
 }
 
+fn validate_single_stream(
+    doc: &Document,
+    (number, generation): ObjectId,
+    stream: &Stream,
+    flate_first: bool,
+    all_supported: bool,
+    single_plain_flate: bool,
+) -> std::result::Result<(), String> {
+    if flate_first {
+        inflate(&stream.content, &mut io::sink())
+            .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?;
+        if single_plain_flate {
+            return Ok(());
+        }
+    }
+    if all_supported {
+        if let Err(error) = decompressed_stream_with_limit_in_document(
+            doc,
+            stream,
+            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        ) {
+            return Err(format!(
+                "Cannot decode PDF stream {number} {generation} R: {error}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_streams<'d>(
     doc: &'d Document,
     pages: &[ObjectId],
     warnings: &mut Vec<String>,
     read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<std::borrow::Cow<'d, Stream>>,
 ) -> Result<()> {
-    for (&id @ (number, generation), obj) in &doc.objects {
-        let Object::Stream(stream) = obj else {
-            continue;
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use rayon::prelude::*;
+
+        const CHECK_BATCH_BYTES: usize = 32 * 1024 * 1024;
+        const CHECK_BATCH_ITEMS: usize = 64;
+
+        let mut stream_batch: Vec<(ObjectId, Stream, bool, bool, bool)> = Vec::new();
+        let mut batch_bytes = 0usize;
+        let flush_streams = |batch: &mut Vec<(ObjectId, Stream, bool, bool, bool)>| -> Result<()> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let results: Vec<std::result::Result<(), String>> = if batch.len() == 1 {
+                batch
+                    .iter()
+                    .map(
+                        |(id, stream, flate_first, all_supported, single_plain_flate)| {
+                            validate_single_stream(
+                                doc,
+                                *id,
+                                stream,
+                                *flate_first,
+                                *all_supported,
+                                *single_plain_flate,
+                            )
+                        },
+                    )
+                    .collect()
+            } else {
+                batch
+                    .par_iter()
+                    .map(
+                        |(id, stream, flate_first, all_supported, single_plain_flate)| {
+                            validate_single_stream(
+                                doc,
+                                *id,
+                                stream,
+                                *flate_first,
+                                *all_supported,
+                                *single_plain_flate,
+                            )
+                        },
+                    )
+                    .collect()
+            };
+            batch.clear();
+            for res in results {
+                if let Err(message) = res {
+                    return Err(message.into());
+                }
+            }
+            Ok(())
         };
-        let filters = match stream.dict.get_deref(b"Filter", doc) {
-            Ok(Object::Name(name)) => vec![name.as_slice()],
-            Ok(Object::Array(names)) => names
-                .iter()
-                .map(|f| doc.dereference(f)?.1.as_name())
-                .collect::<lopdf::Result<Vec<_>>>()?,
-            _ => continue,
-        };
-        let flate_first = filters.first() == Some(&b"FlateDecode".as_slice());
-        let all_supported = filters.iter().all(|f| {
-            matches!(
-                *f,
-                b"FlateDecode"
-                    | b"LZWDecode"
-                    | b"ASCII85Decode"
-                    | b"ASCIIHexDecode"
-                    | b"RunLengthDecode"
-            )
-        });
-        if !flate_first && !all_supported {
-            continue;
-        }
-        let stream = read_stream(id, stream, MAX_ENCODED_PDF_BYTES)
-            .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?;
-        if flate_first {
-            inflate(&stream.content, &mut io::sink())
-                .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?;
-            if filters.len() == 1 && !stream.dict.has(b"DecodeParms") {
+
+        for (&id @ (number, generation), obj) in &doc.objects {
+            let Object::Stream(stream) = obj else {
+                continue;
+            };
+            let filters = match stream.dict.get_deref(b"Filter", doc) {
+                Ok(Object::Name(name)) => vec![name.as_slice()],
+                Ok(Object::Array(names)) => names
+                    .iter()
+                    .map(|f| doc.dereference(f)?.1.as_name())
+                    .collect::<lopdf::Result<Vec<_>>>()?,
+                _ => continue,
+            };
+            let flate_first = filters.first() == Some(&b"FlateDecode".as_slice());
+            let all_supported = filters.iter().all(|f| {
+                matches!(
+                    *f,
+                    b"FlateDecode"
+                        | b"LZWDecode"
+                        | b"ASCII85Decode"
+                        | b"ASCIIHexDecode"
+                        | b"RunLengthDecode"
+                )
+            });
+            if !flate_first && !all_supported {
                 continue;
             }
-        }
-        if all_supported {
-            if let Err(error) = decompressed_stream_with_limit_in_document(
-                doc,
-                &stream,
-                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-            ) {
-                return Err(
-                    format!("Cannot decode PDF stream {number} {generation} R: {error}").into(),
-                );
+            let stream = read_stream(id, stream, MAX_ENCODED_PDF_BYTES)
+                .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?
+                .into_owned();
+            let single_plain_flate = filters.len() == 1 && !stream.dict.has(b"DecodeParms");
+            batch_bytes = batch_bytes.saturating_add(stream.content.len());
+            stream_batch.push((id, stream, flate_first, all_supported, single_plain_flate));
+            if stream_batch.len() >= CHECK_BATCH_ITEMS || batch_bytes >= CHECK_BATCH_BYTES {
+                flush_streams(&mut stream_batch)?;
+                batch_bytes = 0;
             }
         }
-    }
-    for (index, &page) in pages.iter().enumerate() {
-        let content = page_content_read_with_limit(
-            doc,
-            page,
-            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-            &read_stream,
-        )?;
-        if parse_complete_content_with_inline_images(&content)?
-            .0
-            .is_err()
-        {
-            warnings.push(format!("Invalid content on page {}", index + 1));
+        flush_streams(&mut stream_batch)?;
+
+        let mut page_batch: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut page_bytes = 0usize;
+        let flush_pages =
+            |batch: &mut Vec<(usize, Vec<u8>)>, warnings: &mut Vec<String>| -> Result<()> {
+                if batch.is_empty() {
+                    return Ok(());
+                }
+                let results: Vec<(usize, std::result::Result<bool, String>)> = if batch.len() == 1 {
+                    batch
+                        .iter()
+                        .map(|(index, content)| {
+                            (
+                                *index,
+                                parse_complete_content_with_inline_images(content)
+                                    .map(|(parsed, _)| parsed.is_err())
+                                    .map_err(|e| e.to_string()),
+                            )
+                        })
+                        .collect()
+                } else {
+                    batch
+                        .par_iter()
+                        .map(|(index, content)| {
+                            (
+                                *index,
+                                parse_complete_content_with_inline_images(content)
+                                    .map(|(parsed, _)| parsed.is_err())
+                                    .map_err(|e| e.to_string()),
+                            )
+                        })
+                        .collect()
+                };
+                batch.clear();
+                for (index, outcome) in results {
+                    if outcome.map_err(Box::<dyn std::error::Error>::from)? {
+                        warnings.push(format!("Invalid content on page {}", index + 1));
+                    }
+                }
+                Ok(())
+            };
+
+        for (index, &page) in pages.iter().enumerate() {
+            let content = page_content_read_with_limit(
+                doc,
+                page,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+                &read_stream,
+            )?;
+            page_bytes = page_bytes.saturating_add(content.len());
+            page_batch.push((index, content));
+            if page_batch.len() >= CHECK_BATCH_ITEMS || page_bytes >= CHECK_BATCH_BYTES {
+                flush_pages(&mut page_batch, warnings)?;
+                page_bytes = 0;
+            }
         }
+        flush_pages(&mut page_batch, warnings)?;
+        Ok(())
     }
-    Ok(())
+
+    #[cfg(target_family = "wasm")]
+    {
+        for (&id @ (number, generation), obj) in &doc.objects {
+            let Object::Stream(stream) = obj else {
+                continue;
+            };
+            let filters = match stream.dict.get_deref(b"Filter", doc) {
+                Ok(Object::Name(name)) => vec![name.as_slice()],
+                Ok(Object::Array(names)) => names
+                    .iter()
+                    .map(|f| doc.dereference(f)?.1.as_name())
+                    .collect::<lopdf::Result<Vec<_>>>()?,
+                _ => continue,
+            };
+            let flate_first = filters.first() == Some(&b"FlateDecode".as_slice());
+            let all_supported = filters.iter().all(|f| {
+                matches!(
+                    *f,
+                    b"FlateDecode"
+                        | b"LZWDecode"
+                        | b"ASCII85Decode"
+                        | b"ASCIIHexDecode"
+                        | b"RunLengthDecode"
+                )
+            });
+            if !flate_first && !all_supported {
+                continue;
+            }
+            let stream = read_stream(id, stream, MAX_ENCODED_PDF_BYTES)
+                .map_err(|e| format!("Cannot decode PDF stream {number} {generation} R: {e}"))?;
+            let single_plain_flate = filters.len() == 1 && !stream.dict.has(b"DecodeParms");
+            validate_single_stream(
+                doc,
+                id,
+                &stream,
+                flate_first,
+                all_supported,
+                single_plain_flate,
+            )
+            .map_err(Box::<dyn std::error::Error>::from)?;
+        }
+        for (index, &page) in pages.iter().enumerate() {
+            let content = page_content_read_with_limit(
+                doc,
+                page,
+                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+                &read_stream,
+            )?;
+            if parse_complete_content_with_inline_images(&content)?
+                .0
+                .is_err()
+            {
+                warnings.push(format!("Invalid content on page {}", index + 1));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn canonical_filter_name(name: &[u8]) -> &[u8] {
@@ -920,6 +1097,82 @@ fn apply_remaining_filters(dict: &mut Dictionary, filters: &[Vec<u8>], parms: &[
             }
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) enum RecompressStreamKind {
+    Raw,
+    Flate,
+    AsciiWrapped(Vec<Vec<u8>>),
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn classify_recompress_stream(
+    doc: &Document,
+    dict: &Dictionary,
+) -> Option<RecompressStreamKind> {
+    if dict.has(b"F") {
+        return None;
+    }
+    let filters = resolve_stream_filters(doc, dict)?;
+    match filters.as_slice() {
+        [] if !dict.has_type(b"Metadata") => Some(RecompressStreamKind::Raw),
+        [name] if canonical_filter_name(name) == b"FlateDecode" => {
+            Some(RecompressStreamKind::Flate)
+        }
+        _ => {
+            let count = filters
+                .iter()
+                .take_while(|name| is_ascii_wrapper_filter(name))
+                .count();
+            if count == 0 || count > 4 {
+                return None;
+            }
+            let parms = resolve_aligned_decode_parms(doc, dict, filters.len())?;
+            if !parms[..count]
+                .iter()
+                .all(|entry| is_empty_decode_parms(doc, entry))
+            {
+                return None;
+            }
+            Some(RecompressStreamKind::AsciiWrapped(filters))
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn recompress_stream_bytes(
+    doc: &Document,
+    stream_dict: &Dictionary,
+    kind: &RecompressStreamKind,
+    raw: &[u8],
+) -> std::result::Result<Option<Stream>, String> {
+    let mut dict = stream_dict.clone();
+    let data = match kind {
+        RecompressStreamKind::Raw => {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            encoder.write_all(raw).map_err(|e| e.to_string())?;
+            dict.set("Filter", "FlateDecode");
+            encoder.finish().map_err(|e| e.to_string())?
+        }
+        RecompressStreamKind::Flate => {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            inflate(raw, &mut encoder).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())?
+        }
+        RecompressStreamKind::AsciiWrapped(filters) => {
+            let Some(data) =
+                strip_ascii_wrappers(doc, &mut dict, filters, raw, 0, raw.len() as u64)
+                    .map_err(|e| e.to_string())?
+            else {
+                return Ok(None);
+            };
+            data
+        }
+    };
+    let mut updated = Stream::new(dict, data);
+    updated.allows_compression = false;
+    Ok(Some(updated))
 }
 
 fn recompress_loaded_stream(doc: &Document, stream: &Stream) -> Result<Option<Stream>> {

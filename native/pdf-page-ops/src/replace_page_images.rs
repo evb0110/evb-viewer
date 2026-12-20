@@ -457,6 +457,8 @@ pub(crate) fn replace_page_images_in<R: Clone + PartialEq>(
         changed_pages,
         #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
         summary: Default::default(),
+        #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+        has_remaining_lossless_candidates: false,
     })
 }
 

@@ -297,14 +297,16 @@ pub(crate) fn canonical_bilevel(
     } else {
         0xFFu8 << (8 - tail_bits)
     };
-    for row in rows.chunks_exact_mut(stride) {
-        if !painted_black_when_set {
-            for byte in row.iter_mut() {
-                *byte = !*byte;
-            }
+    if !painted_black_when_set {
+        for byte in &mut rows {
+            *byte = !*byte;
         }
-        if let Some(last) = row.last_mut() {
-            *last &= tail_mask;
+    }
+    if tail_mask != 0xFF {
+        for row in rows.chunks_exact_mut(stride) {
+            if let Some(last) = row.last_mut() {
+                *last &= tail_mask;
+            }
         }
     }
     Some(CanonicalBilevel {
@@ -327,15 +329,22 @@ pub(crate) enum BilevelCodec {
 pub(crate) fn encode_smallest_bilevel(
     image: &CanonicalBilevel,
 ) -> Option<(BilevelCodec, Vec<u8>, Dictionary)> {
-    let mut best: Option<(BilevelCodec, Vec<u8>)> = None;
-    if let Ok(data) =
-        evb_image_codecs::bilevel::encode_ccitt_g4(&image.rows, image.width, image.height)
-    {
-        best = Some((BilevelCodec::CcittG4, data));
-    }
-    if let Ok(data) =
+    #[cfg(not(target_family = "wasm"))]
+    let (ccitt, jbig2) = rayon::join(
+        || evb_image_codecs::bilevel::encode_ccitt_g4(&image.rows, image.width, image.height).ok(),
+        || {
+            evb_image_codecs::bilevel::encode_jbig2_generic(&image.rows, image.width, image.height)
+                .ok()
+        },
+    );
+    #[cfg(target_family = "wasm")]
+    let (ccitt, jbig2) = (
+        evb_image_codecs::bilevel::encode_ccitt_g4(&image.rows, image.width, image.height).ok(),
         evb_image_codecs::bilevel::encode_jbig2_generic(&image.rows, image.width, image.height)
-    {
+            .ok(),
+    );
+    let mut best: Option<(BilevelCodec, Vec<u8>)> = ccitt.map(|data| (BilevelCodec::CcittG4, data));
+    if let Some(data) = jbig2 {
         if best
             .as_ref()
             .is_none_or(|(_, current)| data.len() < current.len())
