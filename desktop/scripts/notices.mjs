@@ -44,7 +44,13 @@ function inventory() {
     for (const pkg of graph.packages) {
         if (graph.workspace_members.includes(pkg.id) && pkg.license === 'MIT' && pkg.name.startsWith('evb-')) {
             members.add(pkg.name);
-        } else if (pkg.source === 'registry+https://github.com/rust-lang/crates.io-index') {
+        } else if (
+            pkg.source === 'registry+https://github.com/rust-lang/crates.io-index' ||
+            (pkg.source === null &&
+                key(pkg) === 'gpui_platform_macos 0.3.0' &&
+                pkg.license === 'Apache-2.0' &&
+                pkg.manifest_path === path.join(desktop, 'vendor', 'gpui_platform_macos', 'Cargo.toml'))
+        ) {
             packages.set(key(pkg), pkg);
         } else {
             throw new Error(`Review non-registry dependency or workspace license: ${key(pkg)}`);
@@ -184,7 +190,8 @@ function crateNotices(pkg, packages, register) {
         include(file, file.endsWith('/README') ? contents.split('License\n*******')[1]?.split('Credits\n*******')[0].trim() : contents);
     }
     const authors = pkg.authors.join(', ') || `${pkg.name} contributors`;
-    const source = `https://static.crates.io/crates/${pkg.name}/${pkg.name}-${pkg.version}.crate`;
+    const upstream = `https://static.crates.io/crates/${pkg.name}/${pkg.name}-${pkg.version}.crate`;
+    const source = pkg.source === null ? `${upstream} (modified in desktop/vendor/${pkg.name}, GPUI #761)` : upstream;
     return [`${key(pkg)} | ${elected.join(' AND ')} | ${authors}`, `  Source: ${source}`, `  ${refs.join(', ')}`].join('\n');
 }
 

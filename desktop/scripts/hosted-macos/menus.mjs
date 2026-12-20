@@ -1,0 +1,22 @@
+// Use the candidate's catalog order and titles, including region variants.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
+
+const directory = process.argv[2];
+const { LOCALE_DEFINITIONS } = await import(pathToFileURL(resolve('packages/i18n-core/localeDefinitions.ts')).href);
+const menus = LOCALE_DEFINITIONS.map(({ code, name }) => {
+    const text = JSON.parse(gunzipSync(readFileSync(resolve(directory, `${code}.json.gz`))).toString());
+    return {
+        code,
+        language: `${text['settings.language']} ${name}`,
+        file: text['menu.file'],
+        view: text['menu.view'],
+        window: text['menu.window'],
+        recent: text['menu.openRecent'],
+        close: text['menu.closeTab'],
+        settings: text['toolbar.settings'],
+    };
+});
+writeFileSync(resolve(directory, 'menus.json'), JSON.stringify(menus), { flag: 'wx' });

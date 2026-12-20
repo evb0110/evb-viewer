@@ -12,6 +12,7 @@ on:
           - cli
           - gpui-probe
           - gpui-m10
+          - gpui-m24
       paired:
         description: Include the five paired Electron runs at the performance checkpoints (D27)
         type: boolean
@@ -84,7 +85,7 @@ jobs:
 
   gpui-macos:
     name: Hosted macOS native acceptance (${{ inputs.acceptance }})
-    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' }}
+    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-m24' }}
     runs-on: macos-15
     timeout-minutes: 180
     defaults:
@@ -177,6 +178,32 @@ jobs:
         run: |
           "$RUNNER_TEMP/probe" | tee "$PILOT_OUT/capability.txt"
           test -s "$PILOT_OUT/probe.png"
+
+      - name: Prepare the native menu check
+        if: ${{ inputs.acceptance == 'gpui-m24' }}
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+
+      - name: Stage a reader, engine, PDF and native menu labels
+        if: ${{ inputs.acceptance == 'gpui-m24' }}
+        run: |
+          node scripts/build-native-tool.mjs evb-engine
+          mkdir -m 700 "$RUNNER_TEMP/bin" "$RUNNER_TEMP/fixtures"
+          cp "$PILOT_BIN" .tmp/evb-engine/darwin-arm64/bin/evb-engine "$RUNNER_TEMP/bin/"
+          cp desktop/tests/fixtures/print/marked-two-page.pdf "$RUNNER_TEMP/fixtures/"
+          node desktop/scripts/export-shell.mjs "$RUNNER_TEMP/fixtures"
+          node .devkit/driver/desktop/scripts/hosted-macos/menus.mjs "$RUNNER_TEMP/fixtures"
+          shasum -a 256 "$RUNNER_TEMP"/bin/* "$RUNNER_TEMP"/fixtures/* > "$PILOT_OUT/inputs.txt"
+          printf 'PILOT_BIN=%s/bin/evb-viewer-next\nPILOT_INPUTS=%s/fixtures\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Exercise AppKit menus through language and Recents changes
+        if: ${{ inputs.acceptance == 'gpui-m24' }}
+        timeout-minutes: 5
+        run: |
+          "$RUNNER_TEMP/probe" --menus 2>&1 | tee "$PILOT_OUT/menus.log"
 
       - name: Prepare the engine, Electron and WASM
         if: ${{ inputs.acceptance == 'gpui-m10' }}

@@ -20,7 +20,10 @@ final class Viewer {
   let output: URL
   var pid: pid_t { child.processIdentifier }
 
-  init(_ driver: Milestone, _ file: URL, log name: String?, options: [String] = []) throws {
+  init(
+    _ driver: Milestone, _ file: URL, log name: String?, options: [String] = [],
+    workspace: Bool = false
+  ) throws {
     output = driver.output
     log = name.map { driver.output.appendingPathComponent($0 + ".jsonl") }
     child.executableURL = driver.executable
@@ -32,8 +35,12 @@ final class Viewer {
     var environment = ProcessInfo.processInfo.environment
     environment["HOME"] = home.path
     environment["EVB_NEXT_STORE_DIR"] = home.appendingPathComponent("document-store").path
+    environment["EVB_USAGE_PING_DISABLED"] = "1"
+    // --log deliberately disables the normal workspace, including Recents.
+    environment["EVB_NEXT_WORKSPACE_LOG"] = workspace ? log?.path : nil
     child.environment = environment
-    child.arguments = (log.map { ["--log", $0.path] } ?? []) + options + [file.path]
+    let flags = workspace ? [] : log.map { ["--log", $0.path] } ?? []
+    child.arguments = flags + options + [file.path]
     child.standardOutput = FileHandle.nullDevice
     child.standardError = FileHandle.standardError
     try child.run()
