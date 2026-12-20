@@ -134,7 +134,8 @@ struct Interest {
 }
 
 enum Work {
-    Pdf(TileRequest, Option<Arc<Appearance>>),
+    /// A tile and the FreeText previews its slice names.
+    Pdf(TileRequest, Vec<Arc<Appearance>>),
     Djvu,
     Text(Value),
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
@@ -280,10 +281,10 @@ impl Client {
         &self,
         key: TileKey,
         tile: TileRequest,
-        appearance: Option<Arc<Appearance>>,
+        appearances: Vec<Arc<Appearance>>,
     ) -> Result<(), Error> {
         let generation = tile.generation;
-        self.submit(Work::Pdf(tile, appearance), Some(key), generation)
+        self.submit(Work::Pdf(tile, appearances), Some(key), generation)
     }
 
     pub fn render_djvu(&self, key: TileKey, generation: u64) -> Result<(), Error> {
@@ -429,11 +430,12 @@ fn execute(
         }
     };
     match &demand.work {
-        Work::Pdf(tile, appearance) => {
-            let next_pdf = appearance
-                .as_ref()
-                .map(|a| (a.digest.as_str(), a.document.as_str()));
-            if !session.prepare_appearance(next_pdf)? {
+        Work::Pdf(tile, appearances) => {
+            let previews: Vec<(&str, &str)> = appearances
+                .iter()
+                .map(|a| (a.digest.as_str(), a.document.as_str()))
+                .collect();
+            while !session.prepare_appearances(&previews)? {
                 if session.rejected_appearance().is_some() {
                     return Ok(Reply::Failed {
                         generation: Some(serial),
@@ -522,7 +524,7 @@ mod tests {
                     height: 1,
                     slice: json!({"intent":"display"}),
                 },
-                None,
+                Vec::new(),
             ),
             key: Some(key(0)),
         }

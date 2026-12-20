@@ -46,16 +46,17 @@ pub struct Session {
     epoch: u64,
     /// The newest view generation asked for.
     generation: u64,
-    // The pilot admits one FreeText command. Never send its PDF once per tile.
-    appearance: Option<Intern>,
+    /// The FreeText previews this process holds, by digest. Never send a PDF once per tile.
+    appearances: Vec<(String, Intern)>,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
     replies: mpsc::Receiver<(u64, Result<Reply, Error>)>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 enum Intern {
-    Pending(String),
-    Ready(String),
-    Rejected(String),
+    Pending,
+    Ready,
+    Rejected,
 }
 
 impl Session {
@@ -68,7 +69,7 @@ impl Session {
             process: None,
             epoch: 0,
             generation: 0,
-            appearance: None,
+            appearances: Vec::new(),
             sender,
             replies,
         };
@@ -84,7 +85,7 @@ impl Session {
     }
 
     fn send_open(&mut self) -> Result<(), Error> {
-        self.appearance = None;
+        self.appearances.clear();
         let request = Request::Open {
             path: self.path.clone(),
             revision: self.revision.clone(),
@@ -160,44 +161,49 @@ impl Session {
     /// Drops what the engine retains for this document.
     pub fn release(&mut self) -> Result<(), Error> {
         self.send(self.generation, &Request::Release)?;
-        self.appearance = None;
+        self.appearances.clear();
         Ok(())
     }
 
-    /// Return false while waiting for the engine to confirm the new PDF.
-    /// An undo or a new draft may supersede it before its acknowledgement.
-    pub fn prepare_appearance(&mut self, next: Option<(&str, &str)>) -> Result<bool, Error> {
-        match &self.appearance {
-            Some(Intern::Pending(_)) => return Ok(false),
-            Some(Intern::Rejected(old)) if next.is_some_and(|(digest, _)| digest == old) => {
-                return Ok(false);
-            }
-            Some(Intern::Rejected(_)) => self.appearance = None,
-            Some(Intern::Ready(old)) if next.is_some_and(|(digest, _)| digest == old) => {
-                return Ok(true);
-            }
-            Some(Intern::Ready(_)) => self.release()?,
-            None => {}
+    /// Interns the previews a tile names, one at a time. Returns false while waiting for the engine to
+    /// confirm one, or while one of them was rejected; an undo or a new draft may supersede it before its
+    /// acknowledgement. A preview no longer named releases them all, so the process holds only what the
+    /// view shows.
+    pub fn prepare_appearances(&mut self, next: &[(&str, &str)]) -> Result<bool, Error> {
+        let named = |digest: &str| next.iter().any(|(wanted, _)| *wanted == digest);
+        if self.appearances.iter().any(|(digest, state)| {
+            *state == Intern::Pending || (*state == Intern::Rejected && named(digest))
+        }) {
+            return Ok(false);
         }
-        let Some((digest, document)) = next else {
+        self.appearances
+            .retain(|(_, state)| *state == Intern::Ready);
+        if self.appearances.iter().any(|(digest, _)| !named(digest)) {
+            self.release()?;
+        }
+        let Some((digest, document)) = next
+            .iter()
+            .find(|(digest, _)| !self.appearances.iter().any(|(held, _)| held == digest))
+        else {
             return Ok(true);
         };
         self.send(
             self.generation,
             &Request::Intern {
-                digest: digest.to_owned(),
-                document: document.to_owned(),
+                digest: (*digest).to_owned(),
+                document: (*document).to_owned(),
             },
         )?;
-        self.appearance = Some(Intern::Pending(digest.to_owned()));
+        self.appearances
+            .push(((*digest).to_owned(), Intern::Pending));
         Ok(false)
     }
 
     pub fn rejected_appearance(&self) -> Option<&str> {
-        match &self.appearance {
-            Some(Intern::Rejected(digest)) => Some(digest),
-            _ => None,
-        }
+        self.appearances
+            .iter()
+            .find(|(_, state)| *state == Intern::Rejected)
+            .map(|(digest, _)| digest.as_str())
     }
 
     pub fn read_viewer_data(&mut self, generation: u64, query: Value) -> Result<(), Error> {
@@ -234,12 +240,16 @@ impl Session {
             return None;
         }
         let reply = match reply {
-            Ok(Reply::Interned(digest)) => match &self.appearance {
-                Some(Intern::Pending(expected)) if *expected == digest => {
-                    self.appearance = Some(Intern::Ready(digest.clone()));
+            Ok(Reply::Interned(digest)) => match self
+                .appearances
+                .iter_mut()
+                .find(|(expected, state)| *state == Intern::Pending && *expected == digest)
+            {
+                Some((_, state)) => {
+                    *state = Intern::Ready;
                     Ok(Reply::Interned(digest))
                 }
-                _ => Err(Error::new(
+                None => Err(Error::new(
                     "protocol",
                     "Unexpected appearance acknowledgement",
                 )),
@@ -255,9 +265,12 @@ impl Session {
                     generation: None,
                     ..
                 })
-        ) && let Some(Intern::Pending(digest)) = &self.appearance
-        {
-            self.appearance = Some(Intern::Rejected(digest.clone()));
+        ) {
+            for (_, state) in &mut self.appearances {
+                if *state == Intern::Pending {
+                    *state = Intern::Rejected;
+                }
+            }
         }
         if reply.is_err()
             && let Some(process) = self.process.take()
@@ -337,7 +350,7 @@ mod tests {
             process: None,
             epoch: 2,
             generation: 5,
-            appearance: Some(Intern::Pending("note".into())),
+            appearances: vec![("note".into(), Intern::Pending)],
             sender,
             replies,
         }
@@ -358,8 +371,8 @@ mod tests {
         session.accept(2, failure(None)).unwrap().unwrap();
         assert_eq!(session.rejected_appearance(), Some("note"));
         // A resend would fail, since this session has no process.
-        assert!(!session.prepare_appearance(Some(("note", "pdf"))).unwrap());
-        assert!(session.prepare_appearance(None).unwrap());
+        assert!(!session.prepare_appearances(&[("note", "pdf")]).unwrap());
+        assert!(session.prepare_appearances(&[]).unwrap());
         assert!(session.rejected_appearance().is_none());
     }
 
@@ -370,7 +383,7 @@ mod tests {
             .accept(2, Ok(Reply::Interned("note".into())))
             .unwrap()
             .unwrap();
-        assert!(session.prepare_appearance(Some(("note", "pdf"))).unwrap());
+        assert!(session.prepare_appearances(&[("note", "pdf")]).unwrap());
         let mut session = pending();
         let error = session
             .accept(2, Ok(Reply::Interned("other".into())))

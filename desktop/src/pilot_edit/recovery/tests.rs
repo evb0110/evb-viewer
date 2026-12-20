@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    pilot_edit::{Binding, Settled, mutation},
+    pilot_edit::{Binding, Settled, kinds},
     store::{Store, directory::DocumentDirectory, manifest::Revision, testing::scratch},
 };
 use std::{fs, sync::Arc};
@@ -55,20 +55,23 @@ fn electron_capture_replays_into_one_highlight_and_an_uncommitted_field() {
     assert_eq!(read.entities.len(), 1);
     let highlight = &read.entities[0];
     assert_eq!(highlight.identity.id, "new-mark");
-    assert_eq!(highlight.fields["quads"].as_array().unwrap().len(), 2);
-    assert_eq!(mutation(highlight)["contents"], "Highlight comment");
-    assert_eq!(mutation(highlight)["author"], "Pilot");
+    assert_eq!(highlight.fields["quadPoints"].as_array().unwrap().len(), 2);
+    let hint = &kinds::payload(std::slice::from_ref(highlight), &[], &[page(0)]).unwrap()["markup"]
+        ["hints"][0];
+    assert_eq!(hint["contents"], "Highlight comment");
+    assert_eq!(hint["author"], "Pilot");
     let note = &read.notes["claimed"];
     assert_eq!(note.text, "Untouched ܫܠܳܡܳܐ հայերեն");
     assert_eq!(note.generation, 5);
-    assert_eq!(note.base.fields["rect"], json!([30., 60., 110., 70.]));
-    assert_eq!(mutation(&note.base)["color"], json!([34, 51, 68]));
+    let request = kinds::text_box(&note.base, page(0)).unwrap();
+    assert_eq!(request["rect"], json!([30., 60., 110., 70.]));
+    assert_eq!(request["color"], json!([34, 51, 68]));
     assert_eq!(note.base.fields["fontSize"], 12);
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
     edits.history.recover(read.entities);
     edits.generation = read.generation;
-    assert!(edits.note().is_none());
-    assert_eq!(edits.highlight_overlay().unwrap().1.len(), 2);
+    assert!(edits.note_edits(&[page(0)]).added.is_empty());
+    assert_eq!(edits.overlays().count(), 1);
     let output = encode(&edits, &read.notes, "book", 2).unwrap();
     let replay = decode(&output, &directory(), &manifest(), "other", |_| {
         Some(page(0))
@@ -89,7 +92,8 @@ fn first_write_names_the_new_directory_and_reopens_linked_compositions_once() {
     let bytes = b"%PDF-1.7\n% fixture\n%%EOF\n";
     fs::write(&source, bytes).unwrap();
     let store = Store::open(&root.join("profile-copy/document-store")).unwrap();
-    let edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(Vec::new(), "1").unwrap();
     let permit = Arc::new(());
     let mut notes = NoteDrafts::new();
     for (tab, text) in [("left", "未確定"), ("right", "զեկույց")] {
@@ -112,12 +116,14 @@ fn first_write_names_the_new_directory_and_reopens_linked_compositions_once() {
     assert!(envelope["workingCopyRef"].is_null());
     assert_eq!(envelope["payload"]["version"], 3);
     assert_eq!(envelope["payload"]["entities"].as_array().unwrap().len(), 2);
-    let (edits, restored) = PilotEdit::recover(source.clone(), &store, document, "right", |_| {
-        Some(page(90))
-    })
-    .unwrap();
+    let (mut edits, restored) =
+        PilotEdit::recover(source.clone(), &store, document, "right", |_| {
+            Some(page(90))
+        })
+        .unwrap();
+    edits.import(Vec::new(), "1").unwrap();
     assert!(!edits.dirty());
-    assert!(edits.note().is_none());
+    assert!(edits.note_edits(&[page(90)]).added.is_empty());
     for (tab, draft) in notes {
         assert_eq!(restored[&tab].text, draft.text);
         assert_eq!(restored[&tab].base.identity, draft.base.identity);
@@ -172,7 +178,7 @@ fn an_undone_saved_highlight_reopens_as_one_deletion() {
         next.removed().collect::<Vec<_>>(),
         vec![(0, "16R".to_string())]
     );
-    assert!(next.highlight_overlay().is_none());
+    assert_eq!(next.overlays().count(), 0);
 }
 
 #[test]
@@ -199,7 +205,12 @@ fn reject_the_entire_plan_when_one_record_cannot_be_replayed() {
         ("/payload/entities/1/kind", json!("placed-image")),
         ("/payload/entities/1/quadPoints/0/width", json!(-0.1)),
         ("/payload/entities/1/color", json!("#foo123")),
-        ("/payload/entities/1/subtype", json!("Underline")),
+        ("/payload/entities/1/subtype", json!("Bold")),
+        (
+            "/payload/entities/1/identity",
+            json!({"id": "new-mark", "pdfRef": "12 0 R"}),
+        ),
+        ("/payload/entities/0/rect/width", json!(0)),
         ("/payload/entities/1/pageIndex", json!(1)),
         ("/payload/drafts/0/geometry/top", json!(1.2)),
         ("/payload/drafts/0/annotationId", json!("detached")),
@@ -234,4 +245,189 @@ fn only_the_next_reader_upgrades_the_old_native_envelope() {
     let output = encode(&edits, &recovered.notes, "book", 2).unwrap();
     let read = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(read.notes["tab"].text, "legacy");
+}
+
+/// The real AnnotationStore's captureCanonicalAnnotationRecovery over the engine's parse of every kind
+/// (`kinds.parse.json`) after M17 edits: a saved square moved, a saved ink deleted, a saved note's text
+/// and position changed, a saved underline recoloured, and a new squiggly, sticky note, arrow and ink.
+fn electron_m17() -> Value {
+    let mut record: Value = serde_json::from_str(include_str!("electron-m17.json")).unwrap();
+    record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
+    record
+}
+
+fn read_of_the_same_bytes() -> Vec<Entity> {
+    serde_json::from_str::<Vec<Value>>(include_str!("../kinds.parse.json"))
+        .unwrap()
+        .iter()
+        .filter_map(kinds::from_parse)
+        .collect()
+}
+
+fn square_page() -> PageBox {
+    PageBox {
+        view_box: [0., 0., 200., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    }
+}
+
+#[test]
+fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
+    let value = electron_m17();
+    let read = decode(&value, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert_eq!(read.entities.len(), 8);
+    assert!(read.notes.is_empty());
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.history.recover(read.entities);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    assert!(edits.dirty());
+    let square = edits.get("evb-shape:anno_s1").unwrap();
+    assert_eq!(square.identity.pdf_ref.as_deref(), Some("15 0 R"));
+    assert_eq!(square.fields["rect"]["left"], 0.2);
+    assert!(edits.get("evb-shape:anno_ink").is_none());
+    assert_eq!(
+        edits.removed().collect::<Vec<_>>(),
+        vec![(0, "17R".to_owned())]
+    );
+    assert_eq!(
+        edits.get("anno_n1").unwrap().fields["contents"],
+        "ܫܠܡܐ edited"
+    );
+    assert_eq!(edits.get("anno_u1").unwrap().fields["color"], "#aa0000");
+    for id in ["new-squiggly", "new-note", "new-arrow", "new-ink"] {
+        assert!(edits.get(id).unwrap().identity.pdf_ref.is_none(), "{id}");
+    }
+    // What a Save would write: in place for the saved ones, created for the new ones.
+    let written: Vec<Entity> = edits.pending().cloned().collect();
+    let payload = kinds::payload(&written, &[], &[square_page()]).unwrap();
+    assert_eq!(payload["updates"][0]["objectNumber"], 5);
+    assert_eq!(payload["notes"][0]["stableKey"], "new-note");
+    let shapes = payload["shapes"]["shapes"].as_array().unwrap();
+    assert_eq!(shapes.len(), 3);
+    assert_eq!(shapes[0]["annotationId"], "15 0 R");
+    assert_eq!(payload["markup"]["hints"].as_array().unwrap().len(), 2);
+    // The native draft of the same state reads back the same, with the predecessor's changed fields.
+    let output = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    assert_eq!(
+        output["annotationRecovery"]["payload"]["changedFields"],
+        value["annotationRecovery"]["payload"]["changedFields"]
+    );
+    let replay = decode(&output, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    let expected: Vec<Entity> = edits
+        .history
+        .annotations()
+        .pending_changes()
+        .into_iter()
+        .filter(|(_, fields)| !fields.is_empty())
+        .map(|(entity, _)| portable(entity.clone()))
+        .collect();
+    assert_eq!(replay.entities, expected);
+}
+
+#[test]
+fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
+    let root = scratch("unsupported-drafts");
+    let source = root.join("book.pdf");
+    fs::write(&source, b"%PDF-1.7\n% fixture\n%%EOF\n").unwrap();
+    let store = Store::open(&root.join("profile-copy/document-store")).unwrap();
+    let mut document = DocumentDirectory::create(
+        &store,
+        crate::store::directory::Name::File("book.pdf"),
+        Some("book".into()),
+        crate::store::directory::Init::Destination(&source),
+    )
+    .unwrap();
+    for (pointer, value) in [
+        (
+            "/annotationRecovery/payload/metadata",
+            json!({"pageLabels": [{"start": 0, "style": "D"}]}),
+        ),
+        ("/scanCleanup", json!({"version": 1, "pages": []})),
+        (
+            "/pageOperations",
+            json!([{"kind": "rotate", "pageIndex": 0}]),
+        ),
+    ] {
+        let mut record = electron_m17();
+        record["annotationRecovery"]["workingCopyRef"] = Value::Null;
+        record["annotationRecovery"]["documentInstanceId"] = json!("book");
+        record["annotationRecovery"]["workingByteRevision"] = json!("1");
+        record["annotationRecovery"]["payload"]["annotationReadRevision"] = json!("1");
+        match record.pointer_mut(pointer) {
+            Some(slot) => *slot = value,
+            None => {
+                record[pointer.trim_start_matches('/')] = value;
+            }
+        }
+        let expected = document.snapshot().current.as_ref().map(|c| c.id);
+        document
+            .set_drafts(
+                expected,
+                Some(record.clone()),
+                crate::store::directory::DraftGuard::default(),
+            )
+            .unwrap();
+        let held = document.state().drafts.unwrap();
+        drop(document);
+        let reopened = DocumentDirectory::open(&store, "book").unwrap();
+        let refused = PilotEdit::recover(source.clone(), &store, reopened, "tab", |_| {
+            Some(square_page())
+        });
+        assert!(refused.is_err(), "{pointer}");
+        document = DocumentDirectory::open(&store, "book").unwrap();
+        assert_eq!(document.state().drafts.unwrap(), held, "{pointer}");
+    }
+    drop(document);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_new_image_without_its_bytes_or_on_a_missing_page_is_refused() {
+    let raster = json!({"kind": "raster", "mimeType": "image/png", "dataBase64": "iVBORw0KGgo=",
+        "byteLength": 8, "sha256": "a".repeat(64), "width": 1, "height": 1});
+    let image = |image: Value, page_index: u32| {
+        let mut record = electron_m17();
+        let payload = &mut record["annotationRecovery"]["payload"];
+        payload["entities"][4] = json!({"kind": "placed-image", "identity": {"id": "new-image"},
+            "pageIndex": page_index, "revision": 0, "persistedRevision": -1, "deleted": false,
+            "author": null, "createdAt": 1780000000000u64, "modifiedAt": null,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2}, "rotation": 0, "image": image});
+        payload["changedFields"]
+            .as_object_mut()
+            .unwrap()
+            .remove("new-squiggly");
+        payload["changedFields"]["new-image"] = json!([
+            "kind",
+            "pageIndex",
+            "deleted",
+            "author",
+            "rect",
+            "rotation",
+            "image"
+        ]);
+        decode(&record, &directory(), &manifest(), "tab", |n| {
+            (n == 0).then(square_page)
+        })
+    };
+    assert!(image(raster.clone(), 0).is_ok());
+    // A stored image's reference alone cannot create a new annotation: its bytes are unresolved.
+    let stored = json!({"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "a".repeat(64)});
+    assert!(image(stored, 0).is_err());
+    let mut without_bytes = raster.clone();
+    without_bytes.as_object_mut().unwrap().remove("dataBase64");
+    assert!(image(without_bytes, 0).is_err());
+    let mut bad_digest = raster.clone();
+    bad_digest["sha256"] = json!("not-a-digest");
+    assert!(image(bad_digest, 0).is_err());
+    assert!(
+        image(raster, 3).is_err(),
+        "a page the document does not have"
+    );
 }

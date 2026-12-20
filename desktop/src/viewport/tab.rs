@@ -418,9 +418,10 @@ impl Viewer {
                     session::register(&shared, cx);
                     shared
                 });
-            shared.update(cx, |shared, _| {
+            shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
                 shared.attach();
+                shared.import(cx);
             });
             self.tab.generation = shared.read(cx).generation;
             self.tab._observe =
@@ -485,8 +486,16 @@ impl Viewer {
             let shared = shared.read(cx);
             (shared.edits.clone(), shared.generation, shared.view_path())
         };
+        let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             document.project(edits);
+        }
+        self.rested = false;
+        if !was_editable
+            && self.editable()
+            && let Some(edits) = self.document.as_ref().and_then(|doc| doc.edits.as_ref())
+        {
+            self.record(json!({"event": "annotations-read", "count": edits.saved_count()}));
         }
         if generation != self.tab.generation && !self.tab.reopening {
             self.tab.generation = generation;

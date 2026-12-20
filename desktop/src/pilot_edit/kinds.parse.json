@@ -1,0 +1,158 @@
+[
+  {
+    "kind": "note",
+    "pageIndex": 0,
+    "objectNumber": 5,
+    "generationNumber": 0,
+    "name": "anno_n1",
+    "author": null,
+    "createdAt": 1780000000000,
+    "modifiedAt": 0,
+    "position": {
+      "left": 0.775,
+      "top": 0.07499999999999996,
+      "width": 0.1,
+      "height": 0.1
+    },
+    "contents": "hello note",
+    "color": "#ffcc00",
+    "open": false,
+    "replies": []
+  },
+  {
+    "kind": "text-box",
+    "pageIndex": 0,
+    "objectNumber": 9,
+    "generationNumber": 0,
+    "name": "anno_t1",
+    "author": null,
+    "createdAt": 0,
+    "modifiedAt": 0,
+    "text": "box",
+    "rect": {
+      "left": 0.1,
+      "top": 0.7,
+      "width": 0.5,
+      "height": 0.2
+    },
+    "rotation": 0,
+    "fontSize": 12.0,
+    "color": "#111827",
+    "source": {
+      "version": 1,
+      "settlementRect": [20.0, 20.0, 120.0, 60.0],
+      "borderWidth": 0.0,
+      "staleFill": false
+    },
+    "replies": []
+  },
+  {
+    "kind": "shape",
+    "pageIndex": 0,
+    "objectNumber": 15,
+    "generationNumber": 0,
+    "name": "evb-shape:anno_s1",
+    "author": null,
+    "createdAt": 0,
+    "modifiedAt": 0,
+    "stableKey": "evb-shape:anno_s1",
+    "pdfSubtype": "Square",
+    "type": "rectangle",
+    "x": 0.1,
+    "y": 0.09999999999999998,
+    "width": 0.30000000000000004,
+    "height": 0.20000000000000007,
+    "x2": null,
+    "y2": null,
+    "color": "#ff0000",
+    "fillColor": null,
+    "opacity": 1.0,
+    "strokeWidth": 2.0,
+    "points": null,
+    "strokes": null,
+    "lineStartStyle": null,
+    "lineEndStyle": null,
+    "replies": []
+  },
+  {
+    "kind": "shape",
+    "pageIndex": 0,
+    "objectNumber": 17,
+    "generationNumber": 0,
+    "name": "evb-shape:anno_ink",
+    "author": null,
+    "createdAt": 0,
+    "modifiedAt": 0,
+    "stableKey": "evb-shape:anno_ink",
+    "pdfSubtype": "Ink",
+    "type": "polyline",
+    "x": 0.5,
+    "y": 0.5,
+    "width": 0.30000000000000004,
+    "height": 0.30000000000000004,
+    "x2": null,
+    "y2": null,
+    "color": "#0000ff",
+    "fillColor": null,
+    "opacity": 1.0,
+    "strokeWidth": 3.0,
+    "points": [
+      {
+        "x": 0.5,
+        "y": 0.5
+      },
+      {
+        "x": 0.7,
+        "y": 0.8
+      }
+    ],
+    "strokes": [
+      [
+        {
+          "x": 0.5,
+          "y": 0.5
+        },
+        {
+          "x": 0.7,
+          "y": 0.8
+        }
+      ],
+      [
+        {
+          "x": 0.6,
+          "y": 0.5
+        },
+        {
+          "x": 0.8,
+          "y": 0.6
+        }
+      ]
+    ],
+    "lineStartStyle": null,
+    "lineEndStyle": null,
+    "replies": []
+  },
+  {
+    "kind": "highlight",
+    "pageIndex": 0,
+    "objectNumber": 19,
+    "generationNumber": 0,
+    "name": "anno_u1",
+    "author": null,
+    "createdAt": 0,
+    "modifiedAt": 0,
+    "subtype": "Underline",
+    "quadPoints": [
+      {
+        "left": 0.1,
+        "top": 0.5,
+        "width": 0.3,
+        "height": 0.05
+      }
+    ],
+    "color": "#00aa00",
+    "opacity": 1.0,
+    "contents": "",
+    "replies": []
+  }
+]

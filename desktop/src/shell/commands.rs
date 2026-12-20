@@ -10,6 +10,8 @@ pub enum Action {
     RotateLeft,
     RotateRight,
     Highlight,
+    /// Deletes the selected annotation (M17).
+    DeleteAnnotation,
     Close,
     Menu,
     Copy,
@@ -47,6 +49,8 @@ pub struct Focus {
     pub pdf: bool,
     pub editable: bool,
     pub has_selection: bool,
+    /// An annotation is selected in the document (M17).
+    pub annotation: bool,
     pub dirty: bool,
     pub undo: bool,
     pub redo: bool,
@@ -99,6 +103,7 @@ impl Action {
                 "ph:arrow-clockwise",
             ),
             Self::Highlight => ("highlight", "annotations.highlight", "ph:highlighter"),
+            Self::DeleteAnnotation => ("delete-annotation", "annotations.delete", "ph:trash"),
             Self::Close => ("close", "common.close", "ph:x"),
             Self::Menu => ("menu", "toolbar.appMenu", "ph:list"),
             Self::Copy => ("copy", "menu.copy", "ph:copy"),
@@ -165,6 +170,7 @@ impl Action {
             Action::SelectAll => "A",
             Action::Find => "F",
             Action::Highlight => "Shift+H",
+            Action::DeleteAnnotation => return "Del".into(),
             Action::Menu => return "F10".into(),
             _ => return String::new(),
         };
@@ -201,6 +207,7 @@ impl Action {
             | RotateRight => (open, !focus.composing),
             Reader(QuickNote) | Edit => (focus.pdf, editing),
             Highlight => (focus.pdf, editing && focus.has_selection),
+            DeleteAnnotation => (focus.pdf, editing && focus.annotation),
             Copy => (open, !focus.composing && focus.has_selection),
             SelectAll => (focus.pdf, !focus.composing),
             Find => (open, !focus.composing),

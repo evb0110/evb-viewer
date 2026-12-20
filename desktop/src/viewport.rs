@@ -12,6 +12,7 @@
 //! any input (the hidden macOS lane and the W10 spike), and `--cycles N`
 //! runs the G09 open, jump, close cycles the same way.
 pub(crate) mod agent;
+mod annotations;
 mod controls;
 mod editor;
 mod find;
@@ -1237,6 +1238,10 @@ impl Viewer {
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_carry(cx) {
+            cx.notify();
+            return;
+        }
         if let Some(drag) = self.drag.take() {
             if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
@@ -1285,6 +1290,9 @@ impl Viewer {
             "key",
             json!({"key":key,"secondary":false,"shift":modifiers.shift}),
         );
+        if self.annotation_key(key, modifiers.shift, cx) {
+            return;
+        }
         match key {
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 if self.entry.len() < 6 {
@@ -1616,7 +1624,11 @@ impl Viewer {
             if let Err(error) = document.session.render(
                 key,
                 request,
-                document.edits.as_ref().and_then(PilotEdit::appearance),
+                document
+                    .edits
+                    .as_ref()
+                    .map(PilotEdit::appearances)
+                    .unwrap_or_default(),
             ) {
                 failed = Some(error.to_string());
             }
@@ -2043,6 +2055,8 @@ impl Render for Viewer {
                     } else if viewer.hand {
                         viewer.input("pan-start", json!({}));
                         viewer.drag = Some(Drag::Pan(event.position));
+                    } else if viewer.annotation_pointer(event.position) {
+                        viewer.input("annotation-carry", json!({}));
                     } else if let Some(target) = (event.click_count == 1)
                         .then(|| viewer.document.as_ref()?.text.link_at(event.position))
                         .flatten()
@@ -2063,6 +2077,10 @@ impl Render for Viewer {
                 }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if event.dragging() && viewer.carry_to(event.position) {
+                    cx.notify();
+                    return;
+                }
                 match viewer.drag {
                     Some(Drag::Pan(last)) if event.dragging() => {
                         let delta = event.position - last;
@@ -2143,7 +2161,7 @@ impl Render for Viewer {
                                         document
                                             .edits
                                             .as_ref()
-                                            .map(PilotEdit::note_edits)
+                                            .map(|edits| edits.note_edits(&document.pages))
                                             .unwrap_or_default(),
                                     )));
                                 }
@@ -2191,17 +2209,8 @@ impl Render for Viewer {
                         }
                         let viewer = entity.read(cx);
                         if let Some(document) = &viewer.document {
-                            let overlay = document
-                                .edits
-                                .as_ref()
-                                .and_then(PilotEdit::highlight_overlay);
-                            document.text.paint(
-                                window,
-                                overlay
-                                    .as_ref()
-                                    .map(|(number, quads)| (*number, quads.as_slice())),
-                                &viewer.search_marks(),
-                            );
+                            viewer.paint_annotations(window);
+                            document.text.paint(window, &viewer.search_marks());
                             if let Source::Djvu(view) = &document.source {
                                 for (page, quads, current) in viewer.djvu_marks(view) {
                                     let color = if current { CURRENT_MARK } else { MARK };

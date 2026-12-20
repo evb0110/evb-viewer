@@ -32,6 +32,10 @@ pub(super) struct Editor {
     draft: Option<Draft>,
     busy: bool,
     message: String,
+    /// The annotation the next Delete, arrow key or carry acts on.
+    selected: Option<String>,
+    /// A pointer carrying the selected annotation.
+    pub(super) carry: Option<super::annotations::Carry>,
 }
 
 impl Editor {
@@ -47,6 +51,17 @@ impl Editor {
         if !self.busy && self.draft.is_none() {
             *self = Self::default();
         }
+    }
+
+    pub(super) fn select(&mut self, id: Option<String>) {
+        if id.is_none() {
+            self.carry = None;
+        }
+        self.selected = id;
+    }
+
+    pub(super) fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
     }
 
     pub(super) fn feedback(&mut self, message: impl Into<String>) {
@@ -105,10 +120,12 @@ fn note_rect(page: PageBox, [x, y]: [f64; 2]) -> [f64; 4] {
 }
 
 impl Viewer {
+    /// Editing starts once the bytes' annotations are in the history.
     pub(super) fn editable(&self) -> bool {
         self.document
             .as_ref()
-            .is_some_and(|doc| doc.edits.is_some())
+            .and_then(|doc| doc.edits.as_ref())
+            .is_some_and(PilotEdit::ready)
     }
 
     fn edit_snapshot(&self) -> Option<(&Document, PilotEdit)> {
@@ -117,7 +134,9 @@ impl Viewer {
     }
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
-    fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+    pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+        // What the view shows changes: the next settled frame is a new rest.
+        self.rested = false;
         if let Some(document) = &mut self.document {
             document.set_edits(edits.clone());
         }
@@ -182,19 +201,8 @@ impl Viewer {
         if self.editor.blocked() || !self.editable() {
             return;
         }
-        if self
-            .document
-            .as_ref()
-            .and_then(|doc| doc.edits.as_ref())
-            .and_then(PilotEdit::note)
-            .is_some()
-        {
-            self.editor
-                .feedback("This pilot supports one note. Undo it to replace it.");
-        } else {
-            self.editor.feedback("Click the page to place a note");
-            self.editor.placing = true;
-        }
+        self.editor.feedback("Click the page to place a note");
+        self.editor.placing = true;
         cx.notify();
     }
 
@@ -398,9 +406,10 @@ impl Viewer {
             return;
         };
         let (id, revision) = (doc.id, doc.revision.clone());
+        let pages: std::sync::Arc<[PageBox]> = doc.pages.as_slice().into();
         let save_as = target.is_some();
         let ticket = shared.update(cx, |shared, cx| {
-            shared.begin_save(target.as_deref(), &revision, cx)
+            shared.begin_save(target.as_deref(), &revision, pages, cx)
         });
         let ticket = match ticket {
             None => {
@@ -551,6 +560,7 @@ impl Viewer {
                     [
                         Action::Highlight,
                         Action::Reader(Command::QuickNote),
+                        Action::DeleteAnnotation,
                         Action::Reader(Command::Undo),
                         Action::Reader(Command::Redo),
                         Action::Reader(Command::SaveAs),

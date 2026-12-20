@@ -2,21 +2,38 @@ use super::{Error, PageBox};
 use crate::layout::page_transform;
 use serde::{Deserialize, Serialize};
 
+/// A rectangle in marker space: fractions of the page's crop turned by its own rotation.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Rect {
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
+pub(crate) struct Rect {
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+/// A PDF user-space point of `page` in marker space.
+pub(crate) fn marker_point(page: PageBox, [x, y]: [f64; 2]) -> [f64; 2] {
+    let ([a, b, c, d, e, f], w, h) =
+        page_transform(page.view_box, page.user_unit, 1.0, page.rotation);
+    [(a * x + c * y + e) / w, (b * x + d * y + f) / h]
+}
+
+/// A marker-space point of `page` in PDF user space.
+pub(crate) fn pdf_point(page: PageBox, [u, v]: [f64; 2]) -> [f64; 2] {
+    let ([a, b, c, d, e, f], w, h) =
+        page_transform(page.view_box, page.user_unit, 1.0, page.rotation);
+    let det = a * d - b * c;
+    let (x, y) = (u * w - e, v * h - f);
+    [(d * x - c * y) / det, (a * y - b * x) / det]
 }
 
 impl Rect {
-    pub(super) fn from_pdf(page: PageBox, [l, b, r, t]: [f64; 4]) -> Result<Self, Error> {
+    pub(crate) fn from_pdf(page: PageBox, [l, b, r, t]: [f64; 4]) -> Result<Self, Error> {
         markers(page, &[[l, t, r, t, l, b, r, b]]).map(|(bounds, _)| bounds)
     }
 
-    pub(super) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         self.width > 0.
             && self.height > 0.
             && self.left >= 0.
@@ -27,7 +44,7 @@ impl Rect {
 
     /// The predecessor records fractions of the rotated crop. The engine
     /// writes unrotated PDF coordinates, including a nonzero crop origin.
-    pub(super) fn pdf(self, page: PageBox) -> Result<[f64; 4], String> {
+    pub(crate) fn pdf(self, page: PageBox) -> Result<[f64; 4], String> {
         let ([a, b, c, d, e, f], w, h) =
             page_transform(page.view_box, page.user_unit, 1., page.rotation);
         let det = a * d - b * c;
@@ -48,7 +65,32 @@ impl Rect {
         Ok(rect)
     }
 
-    pub(super) fn union(self, other: Self) -> Self {
+    pub(crate) fn contains(&self, [x, y]: [f64; 2]) -> bool {
+        x >= self.left
+            && x <= self.left + self.width
+            && y >= self.top
+            && y <= self.top + self.height
+    }
+
+    /// The rectangle grown by `by` on every side.
+    pub(crate) fn grown(self, by: f64) -> Self {
+        Self {
+            left: self.left - by,
+            top: self.top - by,
+            width: self.width + 2. * by,
+            height: self.height + 2. * by,
+        }
+    }
+
+    pub(crate) fn translated(self, dx: f64, dy: f64) -> Self {
+        Self {
+            left: self.left + dx,
+            top: self.top + dy,
+            ..self
+        }
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
         let left = self.left.min(other.left);
         let top = self.top.min(other.top);
         Self {
@@ -60,7 +102,7 @@ impl Rect {
     }
 }
 
-pub(super) fn markers(page: PageBox, quads: &[[f64; 8]]) -> Result<(Rect, Vec<Rect>), Error> {
+pub(crate) fn markers(page: PageBox, quads: &[[f64; 8]]) -> Result<(Rect, Vec<Rect>), Error> {
     let ([a, b, c, d, e, f], w, h) =
         page_transform(page.view_box, page.user_unit, 1.0, page.rotation);
     let point = |x, y| ((a * x + c * y + e) / w, (b * x + d * y + f) / h);

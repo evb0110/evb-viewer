@@ -1,13 +1,16 @@
 //! One reader for preflight and replay of Electron's document-drafts v3.
-//! The pilot writes new FreeText and Highlight entities, undone creations
-//! that have already reached the PDF, and open FreeText editors. Refuse a
-//! wider plan as a whole until its authoring path can also save it.
+//! It takes the annotation kinds of M17 (text boxes, notes, the four text markups, placed images and
+//! shapes): new ones, changes and deletions of saved ones, and open FreeText editors. Entities are held
+//! in the predecessor's canonical form, so a draft is the history's own record. A plan that names page,
+//! label, bookmark or metadata state (M18) or scan cleanup (M21) is refused as a whole, before anything
+//! changes. A changed saved annotation binds by identity to the read of the same working bytes, which the
+//! envelope's byte revision pins; the digests of `heldFields` are checked for form only (D28).
 use super::{Entity, Error, Kind, NoteDraft, NoteDrafts, PageBox, PilotEdit, geometry::Rect};
 use crate::{history::plan::normalize_object_ref, store::manifest::Manifest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -92,55 +95,51 @@ pub(crate) struct Recovered {
     pub(super) notes: NoteDrafts,
 }
 
-fn changed(entity: &Entity) -> Result<&'static [&'static str], &'static str> {
-    if entity.deleted {
-        return Ok(&["deleted"]);
-    }
-    match entity.kind {
-        Kind::TextBox => Ok(&[
-            "kind",
-            "pageIndex",
-            "deleted",
-            "author",
-            "text",
-            "rect",
-            "rotation",
-            "fontSize",
-            "color",
-        ]),
-        Kind::TextMarkup => Ok(&[
-            "kind",
-            "pageIndex",
-            "deleted",
-            "author",
-            "subtype",
-            "contents",
-            "quadPoints",
-            "color",
-            "opacity",
-        ]),
-        _ => Err(UNSUPPORTED),
-    }
+/// Fields a kind's entity may carry beside its semantic ones: timestamps, and what a read derives.
+fn known(kind: Kind, key: &str) -> bool {
+    matches!(key, "createdAt" | "modifiedAt" | "replies")
+        || match kind {
+            Kind::TextBox => matches!(
+                key,
+                "text"
+                    | "rect"
+                    | "rotation"
+                    | "fontSize"
+                    | "color"
+                    | "frame"
+                    | "readOnly"
+                    | "recoveryData"
+            ),
+            Kind::Note => matches!(
+                key,
+                "contents" | "position" | "color" | "open" | "recoveryData"
+            ),
+            Kind::TextMarkup => matches!(
+                key,
+                "subtype" | "contents" | "quadPoints" | "color" | "opacity" | "selectedText"
+            ),
+            Kind::PlacedImage => matches!(key, "rect" | "rotation" | "image"),
+            Kind::Shape => matches!(
+                key,
+                "tool"
+                    | "pdfSubtype"
+                    | "lineStartStyle"
+                    | "lineEndStyle"
+                    | "rect"
+                    | "points"
+                    | "strokes"
+                    | "strokeColor"
+                    | "strokeWidth"
+                    | "fill"
+                    | "opacity"
+            ),
+        }
 }
 
-/// Store fractions of the rotated crop, never the engine's PDF coordinates.
-fn canonical(mut entity: Entity) -> Result<Entity, Error> {
-    let fields = &mut entity.fields;
-    let missing = || Error::new("drafts", UNSUPPORTED);
-    match entity.kind {
-        Kind::TextBox => {
-            let rect = fields.remove("markerRect").ok_or_else(missing)?;
-            fields.insert("rect".into(), rect);
-        }
-        Kind::TextMarkup => {
-            fields.remove("quads");
-            fields.remove("bounds");
-            let lines = fields.remove("lines").ok_or_else(missing)?;
-            fields.insert("quadPoints".into(), lines);
-        }
-        _ => return Err(missing()),
-    }
-    Ok(entity)
+/// The record a draft holds of an entity: its canonical fields, without what only this app derives.
+fn portable(mut entity: Entity) -> Entity {
+    entity.fields.remove("source");
+    entity
 }
 
 pub(super) fn encode(
@@ -152,33 +151,34 @@ pub(super) fn encode(
     let mut entities = Vec::new();
     let mut drafts = Vec::new();
     let mut changes = Map::new();
-    let pending = edits.history.annotations().list().filter(|entity| {
-        entity.is_dirty() && (!entity.deleted || entity.identity.pdf_ref.is_some())
-    });
-    for entity in pending {
-        entities.push(canonical(entity.clone())?);
+    for (entity, fields) in edits.history.annotations().pending_changes() {
+        if fields.is_empty() {
+            continue;
+        }
+        changes.insert(entity.identity.id.clone(), json!(fields));
+        entities.push(portable(entity.clone()));
     }
     for (tab, note) in notes {
         if note.text.encode_utf16().count() > MAX_TEXT {
             return Err(Error::new("drafts", "The open note is too long to recover"));
         }
-        let entity = canonical((*note.base).clone())?;
+        let entity = portable((*note.base).clone());
         drafts.push(json!({
             "kind": "text-box", "annotationId": entity.identity.id,
             "canonicalRevision": entity.revision, "text": note.text,
             "geometry": entity.fields["rect"], "generation": note.generation,
             "ownerTabId": tab,
         }));
-        entities.push(entity);
-    }
-    for entity in &entities {
-        let fields = changed(entity).map_err(|reason| Error::new("drafts", reason))?;
         if changes
-            .insert(entity.identity.id.clone(), json!(fields))
+            .insert(
+                entity.identity.id.clone(),
+                json!(entity.changed_since(None)),
+            )
             .is_some()
         {
             return Err(Error::new("drafts", "Duplicate annotation identity"));
         }
+        entities.push(entity);
     }
     let token = revision.to_string();
     Ok(json!({"annotationRecovery": {
@@ -193,98 +193,176 @@ pub(super) fn encode(
 }
 
 pub(super) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
-    let s = value?.as_str()?.strip_prefix('#')?;
-    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let [_, r, g, b] = u32::from_str_radix(s, 16).ok()?.to_be_bytes();
-    Some([r, g, b])
+    super::kinds::rgb(value)
 }
 
-fn project(entity: &mut Entity, page: PageBox, editor: Option<&Editor>) -> Result<(), String> {
-    let fields = &mut entity.fields;
-    if !fields.contains_key("color")
-        || (!fields["color"].is_null() && rgb(fields.get("color")).is_none())
+fn hex(value: Option<&Value>) -> bool {
+    value.is_some_and(|v| v.is_null() || rgb(Some(v)).is_some())
+}
+
+fn finite(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64).filter(|n| n.is_finite())
+}
+
+fn rect(value: Option<&Value>) -> Option<Rect> {
+    serde_json::from_value(value?.clone())
+        .ok()
+        .filter(Rect::valid)
+}
+
+fn on_page(value: Option<&Value>) -> bool {
+    let inside = |n: f64| (-1e-9..=1.0 + 1e-9).contains(&n);
+    let point = |p: &Value| {
+        finite(p.get("x")).is_some_and(inside) && finite(p.get("y")).is_some_and(inside)
+    };
+    value.is_none_or(|v| {
+        v.as_array().is_some_and(|items| {
+            items.iter().all(|item| match item {
+                Value::Array(stroke) => !stroke.is_empty() && stroke.iter().all(point),
+                other => point(other),
+            })
+        })
+    })
+}
+
+/// Checks one entity's own fields before replay reads them (`hasKindFields`, within the page).
+fn validate(entity: &Entity, editor: Option<&Editor>) -> Result<(), &'static str> {
+    let fields = &entity.fields;
+    if fields.keys().any(|key| !known(entity.kind, key))
         || ["createdAt", "modifiedAt"].iter().any(|&key| {
             fields
                 .get(key)
                 .is_some_and(|v| !v.is_null() && v.as_u64().is_none_or(|v| v > MAX_SAFE))
         })
-        || fields.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "createdAt"
-                    | "modifiedAt"
-                    | "text"
-                    | "fontSize"
-                    | "color"
-                    | "rotation"
-                    | "rect"
-                    | "subtype"
-                    | "contents"
-                    | "quadPoints"
-                    | "opacity"
-                    | "selectedText"
-            )
-        })
+        || fields.get("replies").is_some_and(|v| !v.is_array())
+        || !fields.contains_key("createdAt")
     {
-        return Err(UNSUPPORTED.into());
+        return Err(UNSUPPORTED);
     }
-    match entity.kind {
+    let text = |key| fields.get(key).and_then(Value::as_str);
+    let valid = match entity.kind {
         Kind::TextBox => {
             // Cancel of a new editor discards the proposal. Reopening an
             // existing label for editing needs a baseline to return to.
-            if !fields.get("text").is_some_and(Value::is_string)
-                || (editor.is_some() && fields["text"] != "")
-                || !matches!(
+            text("text").is_some()
+                && (editor.is_none() || fields["text"] == "")
+                && matches!(
                     fields.get("rotation").and_then(Value::as_u64),
                     Some(0 | 90 | 180 | 270)
                 )
-                || !fields
-                    .get("fontSize")
-                    .and_then(Value::as_f64)
-                    .is_some_and(|n| n > 0.)
-            {
-                return Err(UNSUPPORTED.into());
-            }
-            let original: Rect = serde_json::from_value(fields.remove("rect").ok_or(UNSUPPORTED)?)
-                .map_err(|_| UNSUPPORTED)?;
-            if !original.valid() {
-                return Err(UNSUPPORTED.into());
-            }
-            let marker = editor.and_then(|draft| draft.geometry).unwrap_or(original);
-            fields.insert("rect".into(), json!(marker.pdf(page)?));
-            fields.insert("markerRect".into(), json!(marker));
+                && finite(fields.get("fontSize")).is_some_and(|n| n > 0.)
+                && hex(fields.get("color"))
+                && rect(fields.get("rect")).is_some()
+                && editor
+                    .and_then(|draft| draft.geometry)
+                    .is_none_or(|marker| marker.valid())
+        }
+        Kind::Note => {
+            text("contents").is_some_and(|t| t.encode_utf16().count() <= MAX_TEXT)
+                && rect(fields.get("position")).is_some()
+                && hex(fields.get("color"))
+                && fields.get("open").is_some_and(Value::is_boolean)
         }
         Kind::TextMarkup => {
-            if fields.get("subtype").and_then(Value::as_str) != Some("Highlight")
-                || !fields.get("contents").is_some_and(Value::is_string)
-                || !fields.get("opacity").is_some_and(|v| {
-                    v.is_null() || v.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))
+            matches!(
+                text("subtype"),
+                Some("Highlight" | "Underline" | "StrikeOut" | "Squiggly")
+            ) && text("contents").is_some()
+                && hex(fields.get("color"))
+                && fields.get("opacity").is_some_and(|v| {
+                    v.is_null() || finite(Some(v)).is_some_and(|n| (0.0..=1.0).contains(&n))
                 })
-            {
-                return Err(UNSUPPORTED.into());
-            }
-            let lines: Vec<Rect> =
-                serde_json::from_value(fields.remove("quadPoints").ok_or(UNSUPPORTED)?)
-                    .map_err(|_| UNSUPPORTED)?;
-            let mut quads = Vec::new();
-            for line in &lines {
-                let [l, b, r, t] = line.pdf(page)?;
-                quads.push([l, t, r, t, l, b, r, b]);
-            }
-            let bounds = lines
-                .iter()
-                .copied()
-                .reduce(Rect::union)
-                .ok_or(UNSUPPORTED)?;
-            fields.insert("bounds".into(), json!(bounds));
-            fields.insert("lines".into(), json!(lines));
-            fields.insert("quads".into(), json!(quads));
+                && fields
+                    .get("quadPoints")
+                    .and_then(Value::as_array)
+                    .is_some_and(|lines| {
+                        !lines.is_empty()
+                            && lines.len() <= 512
+                            && lines.iter().all(|line| rect(Some(line)).is_some())
+                    })
         }
-        _ => return Err(UNSUPPORTED.into()),
+        Kind::PlacedImage => {
+            let image = fields.get("image").unwrap_or(&Value::Null);
+            let digest = image["sha256"]
+                .as_str()
+                .is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+            let raster = image["kind"] == "raster"
+                && matches!(image["mimeType"].as_str(), Some("image/png" | "image/jpeg"))
+                && image["dataBase64"].is_string()
+                && image["width"].as_u64().is_some_and(|n| n > 0)
+                && image["height"].as_u64().is_some_and(|n| n > 0);
+            let stored = image["objectNumber"].as_u64().is_some_and(|n| n > 0)
+                && image["generationNumber"].as_u64().is_some();
+            rect(fields.get("rect")).is_some()
+                && finite(fields.get("rotation")).is_some()
+                && image["byteLength"].as_u64().is_some_and(|n| n > 0)
+                && digest
+                // A new image is written from its own bytes; a saved one moves with its stored image.
+                && (raster || (stored && entity.identity.pdf_ref.is_some()))
+        }
+        Kind::Shape => {
+            let bounds: Option<Rect> = fields
+                .get("rect")
+                .and_then(|r| serde_json::from_value(r.clone()).ok());
+            matches!(
+                text("tool"),
+                Some("draw" | "rectangle" | "circle" | "line" | "arrow")
+            ) && bounds.is_some_and(|r| {
+                r.width >= 0.
+                    && r.height >= 0.
+                    && r.left >= -1e-9
+                    && r.top >= -1e-9
+                    && r.left + r.width <= 1.0 + 1e-9
+                    && r.top + r.height <= 1.0 + 1e-9
+            }) && rgb(fields.get("strokeColor")).is_some()
+                && finite(fields.get("strokeWidth")).is_some_and(|n| n > 0.)
+                && fields
+                    .get("fill")
+                    .is_some_and(|v| v.is_null() || v == "transparent" || rgb(Some(v)).is_some())
+                && finite(fields.get("opacity")).is_some_and(|n| (0.0..=1.0).contains(&n))
+                && on_page(fields.get("points"))
+                && on_page(fields.get("strokes"))
+                && ["pdfSubtype", "lineStartStyle", "lineEndStyle"]
+                    .iter()
+                    .all(|key| fields.get(*key).is_none_or(Value::is_string))
+        }
+    };
+    if valid { Ok(()) } else { Err(UNSUPPORTED) }
+}
+
+/// `heldFields` names, for changed entities, a 28-digit digest per semantic field.
+fn held_fields_valid(held: &Map<String, Value>, changed: &BTreeMap<String, Vec<String>>) -> bool {
+    held.iter().all(|(id, digests)| {
+        changed.contains_key(id)
+            && digests.as_object().is_some_and(|digests| {
+                digests.values().all(|digest| {
+                    digest.as_str().is_some_and(|d| {
+                        d.len() == 28 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                })
+            })
+    })
+}
+
+/// The changed fields a draft may name for `entity`: every semantic field of a new one, `deleted` among
+/// others for a deleted saved one, and fields of its own kind for a changed saved one.
+fn changes_valid(entity: &Entity, names: &[String]) -> bool {
+    let semantic = entity.changed_since(None);
+    let unique: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    if unique.len() != names.len() || names.iter().any(|name| !semantic.contains(name)) {
+        return false;
     }
-    Ok(())
+    if entity.identity.pdf_ref.is_none() {
+        return unique == semantic.iter().map(String::as_str).collect();
+    }
+    if entity.deleted {
+        unique.contains("deleted")
+    } else {
+        !unique.is_empty()
+            && !unique
+                .iter()
+                .any(|name| matches!(*name, "deleted" | "kind" | "pageIndex"))
+    }
 }
 
 /// Electron allocates a session id independently of the directory. Its
@@ -324,7 +402,7 @@ pub(crate) fn decode(
         || payload.version != 3
         || payload.annotation_mutation_generation != envelope.annotation_mutation_generation
         || payload.annotation_mutation_generation > MAX_SAFE
-        || !payload.held_fields.is_empty()
+        || !held_fields_valid(&payload.held_fields, &payload.changed_fields)
         || !payload.metadata.is_empty()
         || payload.entities.is_empty()
     {
@@ -344,41 +422,39 @@ pub(crate) fn decode(
             return Err(UNSUPPORTED.into());
         }
     }
-    let mut live = HashSet::new();
     for mut entity in payload.entities {
         let id = &entity.identity.id;
         // Consuming each entry also rejects duplicate and dangling ids.
         let fields = payload.changed_fields.remove(id).ok_or(UNSUPPORTED)?;
-        let expected = changed(&entity)?;
         if id.trim().is_empty()
+            || id.encode_utf16().count() > 2_048
             || entity.materialized
             || !(0..=MAX_SAFE as i64).contains(&entity.revision)
             || entity.persisted_revision < -1
             || !entity.is_dirty()
-            || fields.len() != expected.len()
-            || fields.iter().map(String::as_str).collect::<BTreeSet<_>>()
-                != expected.iter().copied().collect()
+            || !changes_valid(&entity, &fields)
         {
             return Err(UNSUPPORTED.into());
         }
         let editor = editors.remove(id);
-        if entity.deleted {
-            let reference = entity.identity.pdf_ref.as_deref().ok_or(UNSUPPORTED)?;
-            if editor.is_some()
-                || entity.persisted_revision < 0
-                || normalize_object_ref(Some(reference)).as_deref() != Some(reference)
-            {
-                return Err(UNSUPPORTED.into());
+        match entity.identity.pdf_ref.as_deref() {
+            // A saved annotation, changed or deleted: it binds to the read of these working bytes.
+            Some(reference) => {
+                if editor.is_some()
+                    || entity.persisted_revision < 0
+                    || normalize_object_ref(Some(reference)).as_deref() != Some(reference)
+                {
+                    return Err(UNSUPPORTED.into());
+                }
             }
-        } else if entity.identity.pdf_ref.is_some()
-            || entity.persisted_revision != -1
-            || (editor.is_none() && !live.insert(entity.kind))
-        {
-            return Err(UNSUPPORTED.into());
+            None => {
+                if entity.persisted_revision != -1 || entity.deleted {
+                    return Err(UNSUPPORTED.into());
+                }
+            }
         }
-        let bounds = page(entity.page_index)
-            .ok_or("Cannot locate an annotation in the recovered document")?;
-        project(&mut entity, bounds, editor.as_ref())?;
+        page(entity.page_index).ok_or("Cannot locate an annotation in the recovered document")?;
+        validate(&entity, editor.as_ref())?;
         if let Some(editor) = editor {
             let owner = editor.owner_tab_id.unwrap_or_else(|| tab.to_owned());
             if entity.kind != editor.kind
@@ -387,6 +463,9 @@ pub(crate) fn decode(
                 || recovered.notes.contains_key(&owner)
             {
                 return Err(UNSUPPORTED.into());
+            }
+            if let Some(marker) = editor.geometry {
+                entity.fields.insert("rect".into(), json!(marker));
             }
             recovered.notes.insert(
                 owner,
@@ -451,11 +530,15 @@ pub(super) fn legacy(
                 let rect = serde_json::from_value(fields.get("rect").ok_or(UNSUPPORTED)?.clone())
                     .map_err(|_| UNSUPPORTED)?;
                 let marker = Rect::from_pdf(bounds, rect).map_err(|e| e.to_string())?;
-                fields.insert("markerRect".into(), json!(marker));
+                fields.insert("rect".into(), json!(marker));
                 fields.insert("color".into(), json!("#111827"));
                 fields.insert("rotation".into(), json!(0));
             }
             Kind::TextMarkup => {
+                let lines = fields.remove("lines").ok_or(UNSUPPORTED)?;
+                fields.remove("quads");
+                fields.remove("bounds");
+                fields.insert("quadPoints".into(), lines);
                 fields.insert("contents".into(), json!(""));
                 fields.insert("color".into(), json!("#ffdf40"));
                 fields.insert("opacity".into(), json!(0.5));
