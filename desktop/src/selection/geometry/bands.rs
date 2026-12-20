@@ -50,36 +50,7 @@ impl Inventory {
                 let rtl = group[0].rtl;
                 let right = group[group.len() - 1].end;
                 let quad = run.quad(left, right);
-                let points = project(&[quad], matrix)
-                    .next()
-                    .unwrap()
-                    .map(|v| v * f64::from(scale));
-                let mut rect = Rect::new(points[0], points[1], points[0], points[1]);
-                for xy in points.chunks_exact(2).skip(1) {
-                    rect = rect.union_pt((xy[0], xy[1]).into());
-                }
-                let sign = if rtl { -1. } else { 1. };
-                let dx = (points[2] - points[0]) * sign;
-                let dy = (points[3] - points[1]) * sign;
-                let (direction, extent) = if dx.abs() >= dy.abs() {
-                    (
-                        if dx >= 0. {
-                            TextDirection::LeftToRight
-                        } else {
-                            TextDirection::RightToLeft
-                        },
-                        rect.width(),
-                    )
-                } else {
-                    (
-                        if dy >= 0. {
-                            TextDirection::TopToBottom
-                        } else {
-                            TextDirection::BottomToTop
-                        },
-                        rect.height(),
-                    )
-                };
+                let (rect, direction, extent) = device_band(quad, matrix, scale, rtl);
                 let mut positions = Vec::new();
                 let mut widths = Vec::new();
                 let mut lengths = Vec::new();
@@ -155,4 +126,46 @@ impl Inventory {
         }
         nodes
     }
+}
+
+/// Project the text-relative quad before choosing a screen direction. In
+/// particular, a rotated vertical run can advance right to left on screen.
+fn device_band(
+    quad: [f64; 8],
+    matrix: [f64; 6],
+    scale: f32,
+    rtl: bool,
+) -> (Rect, TextDirection, f64) {
+    let points = project(&[quad], matrix)
+        .next()
+        .unwrap()
+        .map(|v| v * f64::from(scale));
+    let mut rect = Rect::new(points[0], points[1], points[0], points[1]);
+    for &[x, y] in &points.as_chunks::<2>().0[1..] {
+        rect = rect.union_pt((x, y).into());
+    }
+    let sign = if rtl { -1. } else { 1. };
+    let dx = (points[2] - points[0]) * sign;
+    let dy = (points[3] - points[1]) * sign;
+    let (direction, extent) = if dx.abs() >= dy.abs() {
+        (
+            if dx >= 0. {
+                TextDirection::LeftToRight
+            } else {
+                TextDirection::RightToLeft
+            },
+            rect.width(),
+        )
+    } else {
+        (
+            if dy >= 0. {
+                TextDirection::TopToBottom
+            } else {
+                TextDirection::BottomToTop
+            },
+            rect.height(),
+        )
+    };
+
+    (rect, direction, extent)
 }
