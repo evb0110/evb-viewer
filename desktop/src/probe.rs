@@ -3,6 +3,8 @@
 //! buttons and a list. It logs the graphics backend and adapter at start, and
 //! one line per state change, to stderr and to LOG when given.
 use crate::field::{self, Field};
+pub mod teardown;
+
 use crate::text_layout::BaseDirection;
 use gpui::{
     App, AppContext, Bounds, Context, Corners, DevicePixels, Entity, FocusHandle, Focusable,

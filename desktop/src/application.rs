@@ -253,7 +253,11 @@ pub fn run(
     mut paths: Vec<PathBuf>,
 ) -> std::io::Result<()> {
     let (mut tx, mut rx) = mpsc::channel(16);
-    let diagnostic = options.log.is_some() || options.edits.is_some() || !options.script.is_empty();
+    // The M07 pilot is a measurement child too: it never claims the user's profile.
+    let diagnostic = options.pilot
+        || options.log.is_some()
+        || options.edits.is_some()
+        || !options.script.is_empty();
     let mut profile = None;
     let mut owner = None;
     if !diagnostic {
