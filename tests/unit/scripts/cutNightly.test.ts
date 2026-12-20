@@ -430,6 +430,7 @@ describe('release workflow channel boundaries', () => {
                     GITHUB_REF_PROTECTED: 'true',
                     INPUT_TAG: '',
                     NIGHTLY_READY: 'true',
+                    NIGHTLY_DESKTOP: step('gate', 'resolve').env?.NIGHTLY_DESKTOP,
                     DRY_RUN: 'false',
                     ...overrides,
                 },
