@@ -309,6 +309,8 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     'scripts/ci/ci-health.mjs',
     'scripts/ci/eval-history.mjs',
     'scripts/ci/ghaOffload.ts',
+    'scripts/ci/prune-main-caches.mjs',
+    'scripts/ci/resolve-offload-e2e-plan.mjs',
     'scripts/test-ocr-quality-corpus.mjs',
     'scripts/ocrLanguageQualityFixtures.mjs',
     'scripts/ocrQualityMetrics.mjs',

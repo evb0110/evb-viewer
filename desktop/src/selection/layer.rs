@@ -33,10 +33,15 @@ pub(crate) enum PageData {
     Annotations(Annotations),
     Structure(Option<Element>),
     PageIndex(Option<usize>),
+    /// A DjVu `page-text` reply: the page's text zones (M16).
+    DjvuText(Value),
 }
 
 impl PageData {
-    pub fn decode(data: Value) -> Option<Self> {
+    pub fn decode(mut data: Value) -> Option<Self> {
+        if data.get("op").and_then(Value::as_str) == Some("page-text") {
+            return Some(Self::DjvuText(data.get_mut("value")?.take()));
+        }
         match data.get("kind")?.as_str()? {
             "text" => Inventory::from_data(data).ok().map(Self::Text),
             "annotations" => serde_json::from_value(data).ok().map(Self::Annotations),
@@ -596,15 +601,7 @@ impl Layer {
     /// A match's bounding box in window logical pixels.
     pub fn mark_rect(&self, mark: &Mark) -> Option<[f64; 4]> {
         let page = self.pages.get(&mark.page)?;
-        let quads = self.mark_quads(mark)?;
-        let points: Vec<f64> = super::project(&quads, page.placement.matrix)
-            .flatten()
-            .collect();
-        let xs = points.iter().step_by(2);
-        let ys = points.iter().skip(1).step_by(2);
-        let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
-        let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
-        (x0 <= x1).then_some([x0, y0, x1, y1])
+        window_rect(page.placement, &self.mark_quads(mark)?)
     }
 
     /// A match's vertical centre on its page, from 0 at the top to 1, and
@@ -631,7 +628,7 @@ impl Layer {
     ) {
         for mark in marks {
             if let Some(quads) = self.mark_quads(mark) {
-                let color = if mark.current { 0xff8c0090 } else { 0xffd23f5c };
+                let color = if mark.current { CURRENT_MARK } else { MARK };
                 self.paint_quads(window, mark.page, &quads, color);
             }
         }
@@ -644,24 +641,9 @@ impl Layer {
     }
 
     fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
-        let Some(page) = self.pages.get(&number) else {
-            return;
-        };
-        let Placement { matrix, bounds, .. } = page.placement;
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for [x0, y0, x1, y1, x2, y2, x3, y3] in super::project(quads, matrix) {
-                let p = |x: f64, y: f64| point(px(x as f32), px(y as f32));
-                let mut path = PathBuilder::fill();
-                path.move_to(p(x0, y0));
-                path.line_to(p(x1, y1));
-                path.line_to(p(x3, y3));
-                path.line_to(p(x2, y2));
-                path.close();
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, rgba(color));
-                }
-            }
-        });
+        if let Some(page) = self.pages.get(&number) {
+            paint_at(window, page.placement, quads, color);
+        }
     }
 
     /// As in M03, supply real descendants for the platform accessibility
@@ -895,6 +877,39 @@ fn bounds_of(quads: &[[f64; 8]], matrix: [f64; 6], scale: f32) -> Option<accessk
         x1: x1 * s,
         y1: y1 * s,
     })
+}
+
+/// The search match colours: the current one and the others in the window.
+pub(crate) const CURRENT_MARK: u32 = 0xff8c0090;
+pub(crate) const MARK: u32 = 0xffd23f5c;
+
+/// Fills page-space quads on a placed page, clipped to the page.
+pub(crate) fn paint_at(window: &mut Window, placement: Placement, quads: &[[f64; 8]], color: u32) {
+    let Placement { matrix, bounds, .. } = placement;
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for [x0, y0, x1, y1, x2, y2, x3, y3] in super::project(quads, matrix) {
+            let p = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+            let mut path = PathBuilder::fill();
+            path.move_to(p(x0, y0));
+            path.line_to(p(x1, y1));
+            path.line_to(p(x3, y3));
+            path.line_to(p(x2, y2));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgba(color));
+            }
+        }
+    });
+}
+
+/// A quad set's bounding box in window logical pixels.
+pub(crate) fn window_rect(placement: Placement, quads: &[[f64; 8]]) -> Option<[f64; 4]> {
+    let points: Vec<f64> = super::project(quads, placement.matrix).flatten().collect();
+    let xs = points.iter().step_by(2);
+    let ys = points.iter().skip(1).step_by(2);
+    let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+    let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+    (x0 <= x1).then_some([x0, y0, x1, y1])
 }
 
 fn note_bytes(note: &Note) -> usize {

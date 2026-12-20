@@ -1,5 +1,6 @@
 //! The provider test double: `examples/fake-provider.rs`, which `cargo test`
-//! builds beside the test executable.
+//! builds beside the test executable. A run filtered to the binary
+//! (`--bin evb-viewer-next`) doesn't rebuild examples: `cargo build --examples` first.
 use super::{Driver, Instance};
 use std::path::PathBuf;
 

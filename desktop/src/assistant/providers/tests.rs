@@ -6,7 +6,7 @@ const LEGACY: &str = r#"{
   "version": 1,
   "instances": [
     {"id": "codex", "driver": "codex", "displayName": "Codex work", "enabled": true,
-     "homePath": "/home/u/.codex-work",
+     "homePath": "/home/example/.codex-work",
      "environment": [{"name": "OPENAI_BASE_URL", "secret": false, "value": "https://proxy"},
                      {"name": "OPENAI_API_KEY", "secret": true, "encrypted": "djEwAAAAopaque=="}]},
     {"id": "codex-personal", "driver": "codex", "displayName": "Codex personal", "enabled": false},
@@ -95,7 +95,7 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
     );
     assert_eq!(
         env.get(std::ffi::OsStr::new("CODEX_HOME")).unwrap(),
-        "/home/u/.codex-work"
+        "/home/example/.codex-work"
     );
     assert!(!env.contains_key(std::ffi::OsStr::new("CLAUDECODE")));
     assert!(!env.contains_key(std::ffi::OsStr::new("EVB_MCP_TOKEN")));
