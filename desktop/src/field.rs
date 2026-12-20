@@ -133,11 +133,18 @@ fn family_for(character: char) -> &'static str {
     }
 }
 
-#[derive(Clone)]
 struct Snapshot {
     text: String,
     anchor: usize,
     head: usize,
+    affinity: Affinity,
+}
+
+/// A preedit is provisional. It owns the original text and selection until
+/// the input method either accepts the replacement or cancels it.
+struct Composition {
+    before: Snapshot,
+    marked: Range<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,10 +170,7 @@ pub struct Field {
     head: usize,
     affinity: Affinity,
     goal_x: Option<f32>,
-    marked: Option<Range<usize>>,
-    /// The state before the composition in progress, so that a whole
-    /// composition is one undo step and a cancel restores it.
-    composing_from: Option<Snapshot>,
+    composition: Option<Composition>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     typing: bool,
@@ -195,7 +199,7 @@ impl Field {
 
     /// The committed text, none while a composition is open.
     pub fn entry(&self) -> Option<&str> {
-        if self.marked.is_some() {
+        if self.composition.is_some() {
             return None;
         }
         Some(&self.text)
@@ -257,8 +261,7 @@ impl Field {
             head: 0,
             affinity: Affinity::Downstream,
             goal_x: None,
-            marked: None,
-            composing_from: None,
+            composition: None,
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
@@ -282,7 +285,7 @@ impl Field {
     /// Hand one immutable draft to the worker. The engine decides whether
     /// the PDF appearance supports its glyphs, independently of UI fallback.
     pub fn begin_commit(&mut self, cx: &mut Context<Self>) -> Option<String> {
-        if self.mode != Mode::Draft || self.marked.is_some() || self.text.trim().is_empty() {
+        if self.mode != Mode::Draft || self.composition.is_some() || self.text.trim().is_empty() {
             return None;
         }
         self.mode = Mode::Pending;
@@ -326,10 +329,7 @@ impl Field {
     /// Escape applies to the innermost transaction first. Some platforms
     /// consume it in the IME before GPUI dispatches an action.
     fn cancel_note(&mut self, _: &CancelNote, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(before) = self.composing_from.take() {
-            self.undo.pop();
-            self.restore(before, window, cx);
-        } else {
+        if !self.cancel_composition(window, cx) {
             cx.propagate();
         }
     }
@@ -352,6 +352,7 @@ impl Field {
             text: self.text.clone(),
             anchor: self.anchor,
             head: self.head,
+            affinity: self.affinity,
         }
     }
 
@@ -359,9 +360,8 @@ impl Field {
         self.text = snapshot.text;
         self.anchor = snapshot.anchor;
         self.head = snapshot.head;
-        self.affinity = Affinity::Downstream;
-        self.marked = None;
-        self.composing_from = None;
+        self.affinity = snapshot.affinity;
+        self.composition = None;
         self.goal_x = None;
         window.notify_text_input_changed(&self.focus_handle);
         window.invalidate_character_coordinates();
@@ -377,13 +377,19 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typed = range.is_empty() && !new_text.is_empty() && !new_text.contains('\n');
-        if !(typed && self.typing) && self.composing_from.is_none() {
-            self.undo.push(self.snapshot());
+        let typed = self.composition.is_none()
+            && range.is_empty()
+            && !new_text.is_empty()
+            && !new_text.contains('\n');
+        if self.composition.is_none() {
+            if !(typed && self.typing) {
+                self.undo.push(self.snapshot());
+            }
+            self.redo.clear();
         }
         self.typing = typed;
-        self.redo.clear();
         self.text.replace_range(range.clone(), new_text);
+        self.commit_composition();
         let caret = range.start + new_text.len();
         self.anchor = caret;
         self.head = caret;
@@ -594,6 +600,9 @@ impl Field {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_composition(window, cx) {
+            return;
+        }
         if let Some(snapshot) = self.undo.pop() {
             self.redo.push(self.snapshot());
             self.typing = false;
@@ -605,6 +614,9 @@ impl Field {
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_composition(window, cx) {
+            return;
+        }
         if let Some(snapshot) = self.redo.pop() {
             self.undo.push(self.snapshot());
             self.typing = false;
@@ -701,7 +713,7 @@ impl Field {
             &self.text,
             self.width,
             self.direction,
-            self.marked.as_ref(),
+            self.marked(),
         )
     }
 
@@ -776,7 +788,7 @@ impl Field {
             self.head,
             self.affinity,
             rects.join(" "),
-            self.marked.as_ref().map(|m| self.range_utf16(m)),
+            self.marked().map(|m| self.range_utf16(m)),
             self.width,
             self.direction,
             lines.join(", "),
@@ -836,15 +848,17 @@ impl EntityInputHandler for Field {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.as_ref().map(|range| self.range_utf16(range))
+        self.marked().map(|range| self.range_utf16(range))
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == Mode::Probe {
-            log::info!(target: "probe", "ime unmark marked={:?}", self.marked.as_ref().map(|m| self.range_utf16(m)));
+            log::info!(target: "probe", "ime unmark marked={:?}", self.marked().map(|m| self.range_utf16(m)));
         }
-        self.marked = None;
-        self.finish_composition(window, cx);
+        self.commit_composition();
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
     }
 
     fn replace_text_in_range(
@@ -860,14 +874,18 @@ impl EntityInputHandler for Field {
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
+            .or(self.marked().cloned())
             .unwrap_or(self.selection());
         if self.mode == Mode::Probe {
-            log::info!(target: "probe", "ime commit range_utf16={range_utf16:?} replaced={range:?} text={text:?} composing={}", self.marked.is_some());
+            log::info!(target: "probe", "ime commit range_utf16={range_utf16:?} replaced={range:?} text={text:?} composing={}", self.composition.is_some());
         }
-        self.marked = None;
+        // GPUI on Wayland clears a cancelled preedit by deleting the
+        // marked range. An ordinary committed deletion still goes to edit.
+        if text.is_empty() && self.marked() == Some(&range) {
+            self.cancel_composition(window, cx);
+            return;
+        }
         self.edit(range, text, window, cx);
-        self.finish_composition(window, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -884,19 +902,28 @@ impl EntityInputHandler for Field {
         let range = range_utf16
             .as_ref()
             .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
+            .or(self.marked().cloned())
             .unwrap_or(self.selection());
         if self.mode == Mode::Probe {
             log::info!(target: "probe", "ime mark range_utf16={range_utf16:?} replaced={range:?} text={new_text:?} selected_utf16={new_selected:?}");
         }
-        if self.composing_from.is_none() {
-            self.undo.push(self.snapshot());
-            self.composing_from = Some(self.snapshot());
+        // XIM sends an empty preedit on cancellation. Deleting it in
+        // place would also delete the committed selection it replaced.
+        if new_text.is_empty() {
+            self.cancel_composition(window, cx);
+            return;
         }
-        self.redo.clear();
+        let marked = range.start..range.start + new_text.len();
+        if let Some(composition) = &mut self.composition {
+            composition.marked = marked;
+        } else {
+            self.composition = Some(Composition {
+                before: self.snapshot(),
+                marked,
+            });
+        }
         self.typing = false;
         self.text.replace_range(range.clone(), new_text);
-        self.marked = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         let start_utf16 = self.utf16(range.start);
         let inserted = new_text.encode_utf16().count();
         let selected = new_selected
@@ -909,9 +936,6 @@ impl EntityInputHandler for Field {
         window.notify_text_input_changed(&self.focus_handle);
         window.invalidate_character_coordinates();
         cx.notify();
-        if self.marked.is_none() {
-            self.finish_composition(window, cx);
-        }
     }
 
     fn bounds_for_range(
@@ -974,25 +998,31 @@ impl EntityInputHandler for Field {
 }
 
 impl Field {
-    /// Ends a composition: a cancel leaves the text as it was before it, and
-    /// a commit leaves one undo step.
-    fn finish_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked.is_some() {
-            return;
+    fn marked(&self) -> Option<&Range<usize>> {
+        self.composition.as_ref().map(|c| &c.marked)
+    }
+
+    fn cancel_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(composition) = self.composition.take() else {
+            return false;
+        };
+        self.restore(composition.before, window, cx);
+        if self.mode == Mode::Probe {
+            log::info!(target: "probe", "ime cancelled text_unchanged=true");
         }
-        if let Some(before) = self.composing_from.take() {
-            if before.text == self.text {
-                self.undo.pop();
-                if self.mode == Mode::Probe {
-                    log::info!(target: "probe", "ime cancelled text_unchanged=true");
-                }
-            } else if self.mode == Mode::Probe {
+        true
+    }
+
+    fn commit_composition(&mut self) {
+        if let Some(Composition { before, .. }) = self.composition.take()
+            && before.text != self.text
+        {
+            if self.mode == Mode::Probe {
                 log::info!(target: "probe", "ime finished inserted={}", self.text.len() as isize - before.text.len() as isize);
             }
+            self.undo.push(before);
+            self.redo.clear();
         }
-        window.notify_text_input_changed(&self.focus_handle);
-        window.invalidate_character_coordinates();
-        cx.notify();
     }
 }
 
@@ -1621,6 +1651,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn preedit_cancellation_restores_replaced_text_and_preserves_redo(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.set_text("apple", window, cx);
+                field.anchor = 5;
+                field.head = 3;
+                field.replace_text_in_range(None, "s", window, cx);
+                field.undo(&Undo, window, cx);
+            })
+        });
+        for cancel in ["empty preedit", "delete marked text", "undo"] {
+            compose(&field, cx, &[("に", 1), ("日本語", 3)]);
+            assert_eq!(text(&field, cx), "app日本語");
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    match cancel {
+                        "empty preedit" => {
+                            field.replace_and_mark_text_in_range(None, "", None, window, cx)
+                        }
+                        "delete marked text" => {
+                            field.replace_text_in_range(Some(3..6), "", window, cx)
+                        }
+                        _ => field.undo(&Undo, window, cx),
+                    }
+                    assert_eq!(field.entry(), Some("apple"));
+                    assert_eq!((field.anchor, field.head), (5, 3));
+                })
+            });
+        }
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.redo(&Redo, window, cx);
+                assert_eq!(field.entry(), Some("apps"));
+                field.replace_text_in_range(Some(0..1), "", window, cx);
+                assert_eq!(field.entry(), Some("pps"));
+            })
+        });
+    }
+
+    #[gpui::test]
     fn japanese_composition_commits_once_and_cancels_once(cx: &mut TestAppContext) {
         let (field, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
         cx.update(|window, cx| field.update(cx, |field, cx| field.set_text("ab", window, cx)));
@@ -1646,7 +1717,7 @@ mod tests {
         assert_eq!(text(&field, cx), "a日本語b");
         let state = cx.update(|_, cx| {
             let field = field.read(cx);
-            (field.marked.clone(), field.selection(), field.undo.len())
+            (field.marked().cloned(), field.selection(), field.undo.len())
         });
         assert_eq!(
             state,
