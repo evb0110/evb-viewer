@@ -2154,6 +2154,7 @@ export default {
         themeLight: 'Licht',
         themeDark: 'Donker',
         language: 'Taal',
+        systemTitleBar: 'Systeemtitelbalk gebruiken voor nieuwe vensters',
         uiScale: 'Interfacegrootte',
         uiScaleDescription:
             'Auto past zich aan op Windows-beeldschermen die boven 100% zijn geschaald. Kies een vooraf ingesteld profiel om te overschrijven.',

@@ -42,6 +42,7 @@ const deferredAutomationDocumentOpens = new Map<
 >();
 const electronApi = createElectronApi(ipcRenderer, webUtils, {
     appVersion: readAppVersionArgument(),
+    integratedTitleBar: process.argv.includes('--evb-integrated-title-bar'),
     diagnosticsPolicy: readDiagnosticsPolicyArgument(),
     hostEnvironment: readHostEnvironmentArgument(),
     uiScalePreference: readUiScalePreferenceArgument(),

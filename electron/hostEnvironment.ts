@@ -1,4 +1,4 @@
-import { BrowserWindow, screen } from 'electron';
+import { BrowserWindow, Menu, screen } from 'electron';
 import type { Event, Input, Rectangle } from 'electron';
 import {
     HOST_ENVIRONMENT_ARGUMENT_PREFIX,
@@ -25,6 +25,7 @@ import {
     startHostMemoryPressureMonitor,
 } from '@electron/resources/hostMemoryPressureMonitor';
 import { getAllRegisteredAppWindows, onAppWindowRegistryChange } from '@electron/window/registry';
+import { TITLE_BAR_HEIGHT } from '@electron/window/titleBar';
 import { onWindowClosed } from '@electron/window/onWindowClosed';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
@@ -463,6 +464,15 @@ export const hostMainBindings = {
     snapshotHostRasterBudgetForWindow: (context) => snapshotHostRasterBudgetForWindow(BrowserWindow.fromWebContents(context.sender)),
     snapshotHostMemoryPressureForWindow: (context) => snapshotHostMemoryPressureForWindow(BrowserWindow.fromWebContents(context.sender)),
     snapshotHostEnvironmentForWindow: (context) => snapshotHostEnvironmentForWindow(BrowserWindow.fromWebContents(context.sender)),
+    showApplicationMenuForWindow: (context) => {
+        const window = BrowserWindow.fromWebContents(context.sender);
+        const menu = Menu.getApplicationMenu();
+        if (!window || !menu || process.platform === 'darwin') {
+            return false;
+        }
+        menu.popup({ window, x: 0, y: TITLE_BAR_HEIGHT });
+        return true;
+    },
     snapshotHostZenModeForWindow: (context) => snapshotHostZenModeForWindow(BrowserWindow.fromWebContents(context.sender)),
     setHostZenModeForWindow: (context, active) => setHostZenModeForWindow(BrowserWindow.fromWebContents(context.sender), active),
     restoreHostNormalWindowForWindow: (context, contentSize?: IHostWindowSize) =>

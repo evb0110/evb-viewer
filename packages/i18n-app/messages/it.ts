@@ -2153,6 +2153,7 @@ export default {
         themeLight: 'Chiaro',
         themeDark: 'Scuro',
         language: 'Lingua',
+        systemTitleBar: 'Usa la barra del titolo di sistema per le nuove finestre',
         uiScale: 'Dimensione dell’interfaccia',
         uiScaleDescription: 'Auto si adatta sui display Windows con scala superiore al 100%. Scegli un preset per sovrascrivere.',
         uiScaleAuto: 'Auto',

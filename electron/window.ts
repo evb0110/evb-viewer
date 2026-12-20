@@ -26,6 +26,7 @@ import { attachNativeWindowCloseHandshake } from '@electron/window/windowCloseHa
 import type { IRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
 import { captureMainFailure } from '@electron/features/diagnostics/public';
 import { createWindowStartupOptions } from '@electron/window/createWindowStartupOptions';
+import { registerCaptionTheme, titleBarOptions } from '@electron/window/titleBar';
 import { loadSettings } from '@electron/settings';
 import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import { deferCleanCheckpointDocumentsForOomRecovery } from '@electron/workspaceCheckpointStore';
@@ -710,11 +711,12 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
     const startupTheme = startupSettings?.theme ?? 'system';
     const useDarkBackground = startupTheme === 'system' ? nativeTheme.shouldUseDarkColors : startupTheme === 'dark';
     const encodedStartupTheme = Buffer.from(JSON.stringify(useDarkBackground ? 'dark' : 'light'), 'utf8').toString('base64url');
+    const frame = titleBarOptions(process.platform, useDarkBackground, startupSettings?.systemTitleBar);
     const window = new BrowserWindow({
         ...startupOptions.bounds,
         title: config.window.title,
         ...(windowIconPath ? { icon: windowIconPath } : {}),
-        autoHideMenuBar: false,
+        ...frame,
         show: false,
         ...(keepAutomationRendererActive ? { paintWhenInitiallyHidden: true } : {}),
         backgroundColor: STARTUP_OVERLAY_PALETTES[useDarkBackground ? 'dark' : 'light'].background,
@@ -723,10 +725,17 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
             contextIsolation: true,
             sandbox: true,
             preload: preloadPath,
-            additionalArguments: [...startupOptions.additionalArguments, `${STARTUP_THEME_ARGUMENT_PREFIX}${encodedStartupTheme}`],
+            additionalArguments: [
+                ...startupOptions.additionalArguments,
+                `${STARTUP_THEME_ARGUMENT_PREFIX}${encodedStartupTheme}`,
+                ...(frame.titleBarOverlay ? ['--evb-integrated-title-bar'] : []),
+            ],
             ...(keepAutomationRendererActive ? { backgroundThrottling: false } : {}),
         },
     });
+    if (typeof frame.titleBarOverlay === 'object') {
+        registerCaptionTheme(window, useDarkBackground);
+    }
     const windowWebContents = window.webContents;
     let lastFrameSubscriptionAtMs: number | null = null;
     if (keepAutomationRendererActive) {
