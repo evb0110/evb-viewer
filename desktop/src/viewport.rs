@@ -2029,6 +2029,7 @@ impl Render for Viewer {
         let hint_text = settings.strings.text("zoom.zoomToAreaHint").to_owned();
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
+        let text_status = self.text_status(cx);
         let sidebar = self.sidebar_element(cx);
         let review = self.review_element(window, cx);
         let update = self.update_notice(cx);
@@ -2161,6 +2162,7 @@ impl Render for Viewer {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_selection))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_selection))
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2303,7 +2305,8 @@ impl Render for Viewer {
                     },
                 )
                 .size_full(),
-            );
+            )
+            .children(text_status);
         div()
             .id("viewer")
             .track_focus(&self.focus)

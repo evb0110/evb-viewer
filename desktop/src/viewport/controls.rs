@@ -44,6 +44,9 @@ struct Dialog {
     previous: FocusHandle,
     selected: usize,
     scroll: gpui::ScrollHandle,
+    /// An Undo (false) or Redo (true) asked for while the Close question is open: it takes effect
+    /// after Cancel, as in Electron (E018).
+    deferred: Option<bool>,
 }
 
 pub(super) struct Controls {
@@ -51,6 +54,8 @@ pub(super) struct Controls {
     dialog: Option<Dialog>,
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>)>,
+    /// A close waiting on the Save its question chose: it goes on once the Save publishes.
+    pub(super) closing: Option<(Scope, Changes)>,
 }
 
 impl Controls {
@@ -68,6 +73,7 @@ impl Controls {
             dialog: None,
             picker: false,
             error: None,
+            closing: None,
         }
     }
 }
@@ -234,6 +240,7 @@ impl Viewer {
             previous,
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
+            deferred: None,
         });
         window.focus(&focus, cx);
         cx.notify();
@@ -243,7 +250,12 @@ impl Viewer {
         if let Some(dialog) = self.controls.dialog.take() {
             window.focus(&dialog.previous, cx);
             match dialog.panel {
-                Panel::ConfirmClose { scope, .. } => cx.emit(super::TabEvent::Cancelled(scope)),
+                Panel::ConfirmClose { scope, .. } => {
+                    cx.emit(super::TabEvent::Cancelled(scope));
+                    if let Some(redo) = dialog.deferred {
+                        self.history(redo, cx);
+                    }
+                }
                 Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
                 _ => {}
             }
@@ -504,7 +516,22 @@ impl Viewer {
                 scope,
                 changes,
             } => {
-                if index == 1 && self.document.as_ref().is_some_and(|doc| doc.id == *target) {
+                let current = self.document.as_ref().is_some_and(|doc| doc.id == *target);
+                if index == 1 && current {
+                    // Save, then close: the close goes on once the Save publishes (`publish`).
+                    let (scope, changes) = (*scope, changes.clone());
+                    if let Some(dialog) = self.controls.dialog.take() {
+                        window.focus(&dialog.previous, cx);
+                    }
+                    if self.editor.composing() {
+                        // An open note is not saved: finish it first.
+                        self.editor.feedback_key("noteWindow.writeNote");
+                        cx.emit(super::TabEvent::Cancelled(scope));
+                    } else {
+                        self.controls.closing = Some((scope, changes));
+                        self.save(cx);
+                    }
+                } else if index == 2 && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,
                         changes: changes.clone(),
@@ -547,11 +574,19 @@ impl Viewer {
             let len = match &dialog.panel {
                 Panel::Settings => LABELS.len() + usize::from(update::supported(cx)),
                 Panel::Updates => update::Command::ALL.len() + 1,
-                Panel::ConfirmClose { .. } => 2,
+                Panel::ConfirmClose { .. } => 3,
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
+            // The history waits for the question's answer instead of changing under it (E018).
+            if matches!(dialog.panel, Panel::ConfirmClose { .. })
+                && let Some(Action::Reader(command @ (Command::Undo | Command::Redo))) =
+                    Action::shortcut(event)
+            {
+                dialog.deferred = Some(command == Command::Redo);
+                return true;
+            }
             let selected = dialog.selected;
             match key {
                 "escape" => self.dismiss(window, cx),
