@@ -7,12 +7,21 @@
             />
             <div class="annotation-tool-options">
                 <AppCheckbox
-                    :model-value="keepActive"
+                    :model-value="keepActive || penTabletMode.enabled.value"
                     color="primary"
                     size="sm"
-                    :disabled="tool === 'note'"
+                    :disabled="tool === 'note' || penTabletMode.enabled.value"
                     :label="t('annotations.keepActive')"
                     @update:model-value="handleKeepActiveUpdate"
+                />
+                <AppCheckbox
+                    :model-value="penTabletMode.enabled.value"
+                    color="primary"
+                    size="sm"
+                    :label="t('annotations.penTabletMode')"
+                    :title="t('annotations.penTabletModeDescription')"
+                    data-testid="annotation-pen-tablet-mode"
+                    @update:model-value="handlePenTabletModeUpdate"
                 />
             </div>
         </div>
@@ -82,6 +91,7 @@ interface IProps {
 }
 
 const { settings: appSettings } = useSettings();
+const penTabletMode = usePenTabletMode();
 const { t } = useTypedI18n();
 
 const {
@@ -126,6 +136,12 @@ function handleKeepActiveUpdate(value: boolean | 'indeterminate') {
         return;
     }
     emit('update:keep-active', value);
+}
+
+function handlePenTabletModeUpdate(value: boolean | 'indeterminate') {
+    if (value !== 'indeterminate') {
+        penTabletMode.setEnabled(value);
+    }
 }
 
 function setTool(nextTool: TAnnotationTool) {
@@ -189,7 +205,8 @@ function deleteComment(comment: IAnnotationCommentSummary) {
     --app-checkbox-label-size: var(--app-sidebar-row-font-size);
 
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    align-items: flex-start;
     min-height: var(--app-control-height-xs);
     padding-inline: var(--app-sidebar-content-padding);
 }

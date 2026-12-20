@@ -213,6 +213,8 @@ export type TAppTheme = 'light' | 'dark';
 export type TAppLocale = TLocale;
 export type TUiScalePreference = 'auto' | 'compact' | 'default' | 'comfortable' | 'large';
 export type TTabMemoryPolicy = 'conservative' | 'aggressive';
+/** How strongly pen pressure changes an ink stroke's width. */
+export type TPenPressureResponse = 'off' | 'normal' | 'strong';
 
 export interface ISettingsData {
     version: number;
@@ -239,6 +241,9 @@ export interface ISettingsData {
     usageCountLastSentMonth?: string;
     suppressDefaultViewerPrompt?: boolean;
     suppressUnencryptedSaveNotice?: boolean;
+    /** Pen tablet mode: tools stay on, the pen draws and the mouse selects. */
+    penTabletMode?: boolean;
+    penPressure?: TPenPressureResponse;
     updateChannel?: TAppUpdateChannel;
     skippedUpdateVersion?: string;
 }

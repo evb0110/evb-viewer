@@ -1,4 +1,5 @@
 import type { ComputedRef, InjectionKey, Ref, ShallowRef } from 'vue';
+import type { TPenPressureResponse } from '@contracts/shared';
 import type {
     IAnnotationSettings,
     IAnnotationMarkerRect,
@@ -105,6 +106,9 @@ export interface IAnnotationEditorSurface {
     readonly movingIds: ComputedRef<ReadonlySet<AnnotationId>>;
     readonly activeTool: ComputedRef<TAnnotationTool>;
     readonly settings: ComputedRef<IAnnotationSettings | null>;
+    /** Pen tablet mode: the pen uses the active tool and the mouse selects. */
+    readonly penTabletMode: ComputedRef<boolean>;
+    readonly penPressure: ComputedRef<TPenPressureResponse>;
     getEntitiesForPage(pageIndex: number): readonly AnnotationEntity[];
     getPaintInput(entity: AnnotationEntity): AnnotationEntity;
     isOriginalAppearance(entity: AnnotationEntity): boolean;
@@ -124,6 +128,8 @@ export interface IAnnotationEditorSurface {
     getTextBoxDraftRect(annotationId: AnnotationId): IAnnotationMarkerRect | null;
     discardUnsavedAnnotation(annotationId: AnnotationId): boolean;
     deleteAnnotation(annotationId: AnnotationId): boolean;
+    /** Deletes these annotations as one undo step. */
+    deleteAnnotations(annotationIds: readonly AnnotationId[]): void;
     deleteSelection(): void;
     moveSelection(deltaX: number, deltaY: number, ids?: ReadonlySet<AnnotationId>): void;
     nudgeSelection(deltaX: number, deltaY: number): void;
@@ -181,6 +187,8 @@ interface IUsePdfAnnotationEditorSurfaceOptions {
     activeTool: ComputedRef<TAnnotationTool>;
     isActive?: ComputedRef<boolean>;
     settings: ComputedRef<IAnnotationSettings | null>;
+    penTabletMode?: ComputedRef<boolean>;
+    penPressure?: ComputedRef<TPenPressureResponse>;
     authorName?: ComputedRef<string | null | undefined>;
     onCreationCompleted?: (tool: TAnnotationTool) => void;
     onTextBoxDraftChanged?: (annotationId: AnnotationId, text: string | null) => void;
@@ -948,16 +956,26 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         return true;
     }
 
-    function deleteSelection() {
+    function deleteInOneStep(annotationIds: () => readonly AnnotationId[]) {
         cancelPointerSession();
         const pending = commitTextSession(() =>
             (options.runHistoryTransaction ?? ((action: () => void) => action()))(() => {
-                [...selectedIds.value].forEach((id) => deleteAnnotation(id));
+                annotationIds().forEach((id) => deleteAnnotation(id));
             }),
         );
         if (pending) {
             void pending.catch((error) => BrowserLogger.warn('annotations', 'Annotation deletion refused', error));
         }
+    }
+
+    function deleteAnnotations(annotationIds: readonly AnnotationId[]) {
+        if (annotationIds.length > 0) {
+            deleteInOneStep(() => annotationIds);
+        }
+    }
+
+    function deleteSelection() {
+        deleteInOneStep(() => [...selectedIds.value]);
     }
 
     function translateEntity(entity: AnnotationEntity, deltaX: number, deltaY: number) {
@@ -1253,6 +1271,8 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         selectedIds,
         activeTool: options.activeTool,
         settings: options.settings,
+        penTabletMode: options.penTabletMode ?? computed(() => false),
+        penPressure: options.penPressure ?? computed<TPenPressureResponse>(() => 'normal'),
         getEntitiesForPage: (pageIndex) => (options.paintsPage?.(pageIndex) === false ? [] : (entitiesByPage.value.get(pageIndex) ?? [])),
         getPaintInput(entity) {
             if (entity.kind === 'text-box' && editingId.value === entity.identity.id) {
@@ -1283,6 +1303,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         getTextBoxDraftRect,
         discardUnsavedAnnotation,
         deleteAnnotation,
+        deleteAnnotations,
         deleteSelection,
         moveSelection,
         nudgeSelection: moveSelection,

@@ -13,6 +13,9 @@ interface IUseMenuSyncDeps {
     assistantPanelEnabled: Readonly<Ref<boolean>>;
     shellState: IWorkspaceShellState;
     tabContextAvailabilityByPane: Readonly<Ref<Record<string, ITabContextAvailability>>>;
+    canMaximizePane?: Readonly<Ref<boolean>>;
+    isPaneMaximized?: Readonly<Ref<boolean>>;
+    penTabletMode?: Readonly<Ref<boolean>>;
 }
 
 function sendMenuUpdate(update: Promise<void>, message: string) {
@@ -78,6 +81,9 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
             isFitHeightActive: toolbar?.isFitHeightActive ?? false,
             canToggleAssistant: documentInteractive && deps.assistantPanelEnabled.value,
             canCreatePane: availability?.splitEmpty.right === true || availability?.splitEmpty.down === true,
+            canMaximizePane: deps.canMaximizePane?.value === true || deps.isPaneMaximized?.value === true,
+            isPaneMaximized: deps.isPaneMaximized?.value === true,
+            penTabletMode: deps.penTabletMode?.value === true,
             canCloseTab: availability?.canClose === true,
             canTransferActiveTab: availability?.canMoveToWindow === true,
         };

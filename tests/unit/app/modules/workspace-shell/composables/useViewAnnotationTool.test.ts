@@ -42,6 +42,20 @@ describe('useViewAnnotationTool', () => {
         expect(tools.annotationTool.value).toBe('select');
         expect(keepActive.value).toBe(setting);
     });
+    it('keeps every tool, the note tool included, in pen tablet mode', () => {
+        const { deps, tools } = createHarness();
+        const scope = effectScope();
+        const penTools = scope.run(() =>
+            useViewAnnotationTool({ ...deps, annotationKeepActive: ref(false), keepEveryToolActive: ref(true) }),
+        )!;
+        onTestFinished(() => scope.stop());
+        for (const tool of ['note', 'draw', 'text'] as const) {
+            penTools.handleAnnotationToolChange(tool);
+            penTools.handleAnnotationToolAutoReset();
+            expect(penTools.annotationTool.value).toBe(tool);
+        }
+        expect(tools.annotationTool.value).toBe('none');
+    });
     it.each([true, false])('waits for text protection before changing the tool (accepted: %s)', async (accepted) => {
         const { viewer, deps, menuOpen, tools } = createHarness();
         const protection = Promise.withResolvers<undefined>();

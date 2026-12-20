@@ -44,6 +44,13 @@ To turn a sideways page just for reading, choose **View → Rotate View Clockwis
 
 For side-by-side reading, open a file tab's context menu and choose **Split Right**.
 Each pane has its own tabs. The shared toolbar acts on the active pane.
+To work in one pane for a while, choose **View → Maximize Pane**
+(Command-Shift-Return on macOS, Ctrl+Shift+Enter on Windows and Linux). The
+other panes keep their place and come back when you choose it again or move to
+another pane.
+
+Drawing with a pen tablet such as a Wacom is covered in
+[pen tablets](pen-tablets.md).
 
 ## Make a scan searchable
 

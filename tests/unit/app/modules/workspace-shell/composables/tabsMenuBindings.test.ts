@@ -33,6 +33,8 @@ function createDeps(overrides: Partial<Parameters<typeof registerTabsMenuBinding
         openNewPane: vi.fn(async (_direction) => {}),
         handleWindowTabsAction: vi.fn(async (_action) => {}),
         toggleAssistant: vi.fn(),
+        toggleMaximizedPane: vi.fn(),
+        togglePenTabletMode: vi.fn(),
         ...overrides,
     } satisfies Parameters<typeof registerTabsMenuBindings>[1];
 }

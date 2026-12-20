@@ -336,3 +336,20 @@ it('uses the same pressure-derived Ink width during preview and on commit, ignor
     expect(drawing.shape().strokeWidth).toBe(5);
     expect(finishDrawingShape(drawing.shape())?.strokeWidth).toBe(5);
 });
+
+it.each([
+    ['off', 4, 4],
+    ['normal', 2, 6],
+    ['strong', 1, 8],
+] as const)('scales Ink width by mean pen pressure with the %s response', (response, lightWidth, firmWidth) => {
+    const settings = { ...DEFAULT_ANNOTATION_SETTINGS, inkThickness: 4 };
+    const light = beginShapeDrawing(PAGE, 'draw', 0.1, 0.1, settings, response);
+    light.extend(0.2, 0.2, 0.01);
+    light.extend(0.3, 0.3, 0.01);
+    const firm = beginShapeDrawing(PAGE, 'draw', 0.1, 0.1, settings, response);
+    firm.extend(0.2, 0.2, 1);
+    firm.extend(0.3, 0.3, 1);
+    expect(light.shape().strokeWidth).toBeCloseTo(lightWidth, 1);
+    expect(firm.shape().strokeWidth).toBeCloseTo(firmWidth, 5);
+    expect(finishDrawingShape(firm.shape())?.strokeWidth).toBeCloseTo(firmWidth, 5);
+});

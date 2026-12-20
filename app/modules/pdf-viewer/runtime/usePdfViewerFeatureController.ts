@@ -56,6 +56,8 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         continuousScroll,
         isActive,
         authorName,
+        penTabletMode,
+        penPressure,
         readZoom,
     } = usePdfViewerPropModel(props);
     const { t } = useTypedI18n();
@@ -246,6 +248,8 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         annotationKeepActive,
         annotationSettings,
         authorName,
+        penTabletMode,
+        penPressure,
         clearPendingImagePlacement,
         emitAnnotationModified: (payload) => emit('annotation-modified', payload),
         emitAnnotationState: (state) => emit('annotation-state', state),

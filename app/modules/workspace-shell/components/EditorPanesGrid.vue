@@ -16,18 +16,18 @@
         ]"
     >
         <div
-            v-if="!zenMode || nodeContainsPane(splitNode.first, zenActivePaneId)"
+            v-if="!soloMode || nodeContainsPane(splitNode.first, soloPaneId)"
             :id="`editor-split-primary-${splitNode.id}`"
             class="editor-split-pane editor-split-pane-first"
             :data-contains-active="activePaneId ? nodeContainsPane(splitNode.first, activePaneId) : undefined"
-            :class="{ 'is-zen-pane': zenMode }"
+            :class="{ 'is-solo-pane': soloMode }"
             :style="firstPaneStyle"
         >
             <EditorPanesGrid
                 :node="splitNode.first"
                 :active-pane-id="activePaneId"
-                :zen-mode="zenMode"
-                :zen-active-pane-id="zenActivePaneId"
+                :solo-mode="soloMode"
+                :solo-pane-id="soloPaneId"
                 @set-pane-slot="forwardPaneSlot"
                 @update-split-ratio="(splitId, ratio) => emit('update-split-ratio', splitId, ratio)"
                 @update-layout-resizing="emit('update-layout-resizing', $event)"
@@ -35,7 +35,7 @@
         </div>
 
         <div
-            v-if="!zenMode"
+            v-if="!soloMode"
             ref="sashRef"
             class="editor-sash"
             :class="splitNode.orientation === 'horizontal' ? 'is-vertical-line' : 'is-horizontal-line'"
@@ -54,15 +54,15 @@
         />
 
         <div
-            v-if="!zenMode || nodeContainsPane(splitNode.second, zenActivePaneId)"
+            v-if="!soloMode || nodeContainsPane(splitNode.second, soloPaneId)"
             class="editor-split-pane editor-split-pane-second"
             :data-contains-active="activePaneId ? nodeContainsPane(splitNode.second, activePaneId) : undefined"
         >
             <EditorPanesGrid
                 :node="splitNode.second"
                 :active-pane-id="activePaneId"
-                :zen-mode="zenMode"
-                :zen-active-pane-id="zenActivePaneId"
+                :solo-mode="soloMode"
+                :solo-pane-id="soloPaneId"
                 @set-pane-slot="forwardPaneSlot"
                 @update-split-ratio="(splitId, ratio) => emit('update-split-ratio', splitId, ratio)"
                 @update-layout-resizing="emit('update-layout-resizing', $event)"
@@ -84,13 +84,14 @@ defineOptions({ name: 'EditorPanesGrid' });
 const {
     node,
     activePaneId = null,
-    zenActivePaneId,
-    zenMode,
+    soloPaneId,
+    soloMode,
 } = defineProps<{
     node: TEditorLayoutNode;
     activePaneId?: string | null;
-    zenMode: boolean;
-    zenActivePaneId: string | null;
+    /** Shows only the pane `soloPaneId`, for zen mode or a maximized pane. */
+    soloMode: boolean;
+    soloPaneId: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -127,7 +128,7 @@ useResizeObserver(splitContainerRef, ([entry]) => {
 const splitRatio = computed(() => clamp(splitNode.value?.ratio ?? 0.5, splitRatioBounds.value.minRatio, splitRatioBounds.value.maxRatio));
 
 const firstPaneStyle = computed(() => {
-    if (!splitNode.value || zenMode) {
+    if (!splitNode.value || soloMode) {
         return undefined;
     }
     return { flexBasis: `calc((100% - var(--app-editor-sash-size)) * ${splitRatio.value})` };
@@ -336,7 +337,7 @@ onUnmounted(clearResizeListeners);
     flex-shrink: 0;
 }
 
-.editor-split-pane-first.is-zen-pane {
+.editor-split-pane-first.is-solo-pane {
     flex-basis: 100%;
 }
 

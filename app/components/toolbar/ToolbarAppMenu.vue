@@ -940,6 +940,16 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             'right',
         ),
         createMenuEventItem('onMenuSplitEditor', t('menu.newPaneDown'), 'i-ph-square-split-vertical', { disabled: paneDisabled }, 'down'),
+        createMenuEventItem('onMenuToggleMaximizePane', t('menu.maximizePane'), 'i-ph-corners-out', {
+            disabled: state?.canMaximizePane !== true,
+            checked: state?.isPaneMaximized === true,
+            shortcut: shortcutLabels.value.toggleMaximizePane,
+        }),
+        { type: 'separator' },
+        createMenuEventItem('onMenuTogglePenTabletMode', t('annotations.penTabletMode'), 'i-ph-pen-nib', {
+            checked: state?.penTabletMode === true,
+            shortcut: shortcutLabels.value.togglePenTabletMode,
+        }),
     );
     items.push(
         { type: 'separator' },

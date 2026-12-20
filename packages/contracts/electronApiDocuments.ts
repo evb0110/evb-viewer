@@ -601,6 +601,8 @@ export interface IDocumentsMenuCapability {
     onMenuNavigateBack: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuNavigateForward: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuToggleAssistant: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuToggleMaximizePane: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
+    onMenuTogglePenTabletMode: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuFind: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuUndo: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
     onMenuRedo: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;

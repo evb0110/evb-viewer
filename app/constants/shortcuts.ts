@@ -141,6 +141,20 @@ const SHORTCUTS = {
         key: '\\',
         modifiers: ['mod'],
     },
+    toggleMaximizePane: {
+        key: '\u21A9',
+        modifiers: ['mod', 'shift'],
+        nonMacOverride: {
+            key: 'Enter',
+            modifiers: ['mod', 'shift'],
+        },
+        helpLabelKey: 'menu.maximizePane',
+    },
+    togglePenTabletMode: {
+        key: 'D',
+        modifiers: ['mod', 'shift'],
+        helpLabelKey: 'annotations.penTabletMode',
+    },
 } as const satisfies Record<string, IShortcutDef>;
 
 export type TShortcutName = keyof typeof SHORTCUTS;
