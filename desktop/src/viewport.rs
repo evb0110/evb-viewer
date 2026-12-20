@@ -26,6 +26,7 @@ mod pages;
 mod reader;
 mod review;
 mod scan;
+mod scrollbar;
 mod styles;
 pub(crate) use reader::Readers;
 mod tab;
@@ -114,6 +115,8 @@ impl gpui::Global for MemoryPool {}
 /// A pointer drag on the pages that is not a text selection.
 #[derive(Clone, Copy, Debug)]
 enum Drag {
+    /// Pointer offset from the top of the scrollbar thumb.
+    Thumb(f64),
     /// The hand tool moves the pages with the pointer (A04).
     Pan(gpui::Point<Pixels>),
     /// Zoom to the dragged area (#2510), from where it started.
@@ -1369,7 +1372,9 @@ impl Viewer {
             return;
         }
         if let Some(drag) = self.drag.take() {
-            if let Drag::Area(start, _) = drag {
+            if let Drag::Thumb(grab) = drag {
+                self.drag_thumb(event.position.y, grab);
+            } else if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
                 self.area_armed = false;
                 if self.zoom_to_area(start, event.position) {
@@ -2312,6 +2317,11 @@ impl Render for Viewer {
                         cx.notify();
                         return;
                     }
+                    if viewer.document.is_some() && viewer.scrollbar_down(event.position) {
+                        window.focus(&viewer.focus, cx);
+                        cx.notify();
+                        return;
+                    }
                     if viewer.note_pointer(event.position, window, cx) {
                         // The reader's focusable ancestor receives this mouse-down
                         // next. Let the newly opened field keep keyboard focus.
@@ -2380,6 +2390,11 @@ impl Render for Viewer {
                     return;
                 }
                 match viewer.drag {
+                    Some(Drag::Thumb(grab)) if event.dragging() => {
+                        viewer.drag_thumb(event.position.y, grab);
+                        cx.notify();
+                        return;
+                    }
                     Some(Drag::Pan(last)) if event.dragging() => {
                         let delta = event.position - last;
                         viewer.scroll_by(
@@ -2523,6 +2538,9 @@ impl Render for Viewer {
                                     paint_at(window, view.places[&page], &quads, color);
                                 }
                             }
+                        }
+                        if viewer.document.is_some() && !viewer.capture.active() {
+                            viewer.paint_scrollbar(_area, theme, window);
                         }
                         // Focus and activation address the same link in this pane.
                         for (node, key) in links.take() {
