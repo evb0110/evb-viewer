@@ -1,10 +1,38 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { notarizeMacDmgArtifacts } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const helperId = 'com.evb.viewer.update-helper';
+const launcherId = 'com.evb.viewer.legacy-launch';
+const framework = 'Contents/Frameworks/Squirrel.framework';
+export const legacyLaunchPath = framework + '/Resources/ShipIt';
+
+// Squirrel.Mac re-execs the old resource path in the *new* app after
+// replacement. Keep both paths to one signed, launch-only executable.
+export function stageLegacyLauncher(app, source, version, plist) {
+    const bundle = path.join(app, framework);
+    const current = path.join(bundle, 'Versions/A');
+    const resources = path.join(current, 'Resources');
+    mkdirSync(resources, { recursive: true });
+    copyFileSync(source, path.join(current, 'Squirrel'));
+    writeFileSync(
+        path.join(resources, 'Info.plist'),
+        plist.build({
+            CFBundleIdentifier: launcherId,
+            CFBundleExecutable: 'Squirrel',
+            CFBundlePackageType: 'FMWK',
+            CFBundleShortVersionString: version,
+            CFBundleVersion: version,
+        }),
+    );
+    symlinkSync('A', path.join(bundle, 'Versions/Current'));
+    symlinkSync('Versions/Current/Squirrel', path.join(bundle, 'Squirrel'));
+    symlinkSync('Versions/Current/Resources', path.join(bundle, 'Resources'));
+    symlinkSync('../Squirrel', path.join(resources, 'ShipIt'));
+    return bundle;
+}
 
 export function macBundleInfo(plan, shipping) {
     return {
@@ -76,12 +104,17 @@ function verifyBundle(plan, app) {
     };
     const hash = check(app, plan.appId);
     check(path.join(app, 'Contents', 'MacOS', plan.helper), helperId);
+    const launcher = path.join(app, legacyLaunchPath);
+    if (realpathSync(launcher) !== realpathSync(path.join(app, framework, 'Versions/A/Squirrel'))) {
+        throw new Error('The Electron relaunch path does not point to the signed launcher');
+    }
+    check(launcher, launcherId);
     run('xcrun', ['stapler', 'validate', app]);
     run('spctl', ['--assess', '--type', 'execute', app]);
     return hash;
 }
 
-export function prepareMacBundle({ plan, stage, prepackaged, resources, payload, shipping, builder }) {
+export function prepareMacBundle({ plan, stage, prepackaged, resources, payload, bin, shipping, builder }) {
     copyFileSync(path.join(stage, 'icon.icns'), path.join(resources, 'icon.icns'));
     writeFileSync(path.join(prepackaged, 'Contents', 'Info.plist'), builder('plist').build(macBundleInfo(plan, shipping)));
     if (!plan.direct) {
@@ -101,6 +134,8 @@ export function prepareMacBundle({ plan, stage, prepackaged, resources, payload,
             sign(path.join(payload, name), name === plan.helper ? helperId : plan.appId + '.' + name);
         }
     }
+    const launcher = stageLegacyLauncher(prepackaged, path.join(bin, plan.legacyLauncher), plan.version, builder('plist'));
+    sign(launcher, launcherId);
     sign(prepackaged, plan.appId);
     const submission = path.join(stage, 'notarize.zip');
     run('ditto', ['-c', '-k', '--keepParent', prepackaged, submission]);

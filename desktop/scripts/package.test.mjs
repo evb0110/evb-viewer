@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
-import { macBundleInfo, selectDeveloperId } from './package-macos.mjs';
+import { macBundleInfo, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 import { linuxFloor, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
@@ -49,6 +50,7 @@ test('Next stays isolated by default for all five targets', () => {
         assert.equal(next.appId, 'com.evb.viewer.next');
         assert.equal(next.executable, 'evb-viewer-next');
         assert.equal(next.helper, undefined);
+        assert.equal(next.legacyLauncher, undefined);
         assert.equal(next.expected.release, false);
         assert.equal(next.expected.macTeam, null);
         assert.equal(next.expected.windowsPublisher, null);
@@ -61,6 +63,7 @@ test('production identities preserve executable names and legacy associations', 
     for (const [platform, arch] of targets) {
         const plan = rehearsal(platform, arch);
         assert.equal(plan.appId, shipping.appId);
+        assert.equal(plan.legacyLauncher, platform === 'darwin' ? 'evb-shipit' : undefined);
         assert.equal(plan.productName, shipping.productName);
         assert.equal(plan.executable, platform === 'linux' ? 'evb-viewer' : 'EVB Viewer');
         assert.equal(plan.packageName, 'evb-viewer');
@@ -79,6 +82,23 @@ test('production identities preserve executable names and legacy associations', 
     );
     assert.equal(info.UTImportedTypeDeclarations[0].UTTypeIdentifier, 'com.lizardtech.djvu');
     assert.equal(info.LSUIElement, undefined);
+});
+
+test('both Electron ShipIt resource paths resolve to one launch helper', { skip: process.platform === 'win32' }, (t) => {
+    const dir = scratch(t);
+    const app = path.join(dir, 'EVB Viewer.app');
+    const source = path.join(dir, 'evb-shipit');
+    writeFileSync(source, 'launcher', { mode: 0o755 });
+    const require = createRequire(import.meta.url);
+    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+    stageLegacyLauncher(app, source, version, builder('plist'));
+    const framework = path.join(app, 'Contents/Frameworks/Squirrel.framework');
+    const executable = realpathSync(path.join(framework, 'Versions/A/Squirrel'));
+    for (const prefix of ['', 'Versions/A']) {
+        const resource = path.join(framework, prefix, 'Resources/ShipIt');
+        assert.equal(realpathSync(resource), executable);
+        assert.equal(readFileSync(resource, 'utf8'), 'launcher');
+    }
 });
 
 test('rehearsal, Store validation and Nightly versions cannot cross lanes', () => {

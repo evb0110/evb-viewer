@@ -112,7 +112,8 @@ export async function installedReader(directory: string, { platform }: INativeTa
     requireSigningRunner(process.env, os[platform], 'rehearsal');
     assert.equal(process.platform, platform);
     const { root, executable, asar, profile, stage } = paths(platform);
-    for (const path of [root, profile, stage].filter((entry) => entry !== null)) {
+    const shipItLog = platform === 'darwin' ? join(homedir(), 'Library/Caches/com.evb.viewer.ShipIt/ShipIt_stderr.log') : null;
+    for (const path of [root, profile, stage, shipItLog].filter((entry) => entry !== null)) {
         assert.ok(!existsSync(path), 'Rehearsal needs a fresh account and an empty installation');
     }
     assert.equal(process.env.EVB_APP_STATE_DIR, undefined);
@@ -256,6 +257,24 @@ export async function installedReader(directory: string, { platform }: INativeTa
         await output('/usr/bin/open', ['-a', root, source]);
     }
 
+    // No manual start here. The outgoing ShipIt must run the incoming
+    // launch-only helper at its old path after replacing the Electron app.
+    async function expectShipItLaunch(version: string) {
+        assert.ok(shipItLog);
+        await waitUntil(
+            'ShipIt to replace the installed Electron bundle',
+            async () => !existsSync(asar) && existsSync(executable),
+            150_000,
+        );
+        const plist = join(root, 'Contents/Info.plist');
+        assert.equal(await output('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist]), version);
+        console.log('ShipIt replaced Electron with', version);
+        await waitUntil('ShipIt to invoke the installed launcher', async () =>
+            (await readFile(shipItLog, 'utf8')).includes('EVB Viewer ShipIt ___launch___'),
+        );
+        console.log('ShipIt invoked ___launch___ in', version);
+    }
+
     async function stopped() {
         await waitUntil('installed reader exit', async () => (platform === 'linux' ? linuxPid === undefined : (await keys()) === 0));
     }
@@ -348,6 +367,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
         stage,
         start,
         openFile,
+        expectShipItLaunch,
         stopped,
         interrupt,
         install,
