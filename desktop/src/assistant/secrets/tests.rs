@@ -1,0 +1,203 @@
+use super::{
+    double::{Memory, Mode},
+    *,
+};
+
+const PROVIDERS: &[u8] = br#"{"version":1,"instances":[{"id":"claude","driver":"claude","displayName":"Claude","enabled":true,"environment":[{"name":"ANTHROPIC_API_KEY","secret":true,"encrypted":"djEwAAAAopaque=="}]}]}"#;
+
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files(&path));
+        } else {
+            out.push((path.clone(), std::fs::read(&path).unwrap()));
+        }
+    }
+    out
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn native_secrets_round_trip_while_providers_json_stays_byte_identical() {
+    let profile = tempfile::tempdir().unwrap();
+    let providers = profile.path().join("assistant").join("providers.json");
+    std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
+    std::fs::write(&providers, PROVIDERS).unwrap();
+    let memory = Memory::new();
+    let store = Store::open(profile.path(), Box::new(memory.clone()));
+    let field = "env:ANTHROPIC_API_KEY";
+    // The Electron blob is opaque: reauthorize, never decrypt or copy it.
+    assert_eq!(
+        store.get("claude", field, true),
+        Secret::NeedsReauthorization
+    );
+    assert_eq!(
+        store.get("claude", "env:OTHER", false),
+        Secret::NotConfigured
+    );
+    store.set("claude", field, "synthetic-first").unwrap();
+    assert_eq!(
+        store.get("claude", field, true),
+        Secret::Value("synthetic-first".into())
+    );
+    store.set("claude", field, "synthetic-second").unwrap();
+    assert_eq!(
+        store.get("claude", field, true),
+        Secret::Value("synthetic-second".into())
+    );
+    // Rotation leaves exactly one credential, the new one.
+    assert_eq!(memory.items.lock().unwrap().len(), 1);
+    assert_eq!(std::fs::read(&providers).unwrap(), PROVIDERS);
+    // No value reaches any file in the profile.
+    for (path, bytes) in files(profile.path()) {
+        for value in ["synthetic-first", "synthetic-second"] {
+            assert!(
+                !contains(&bytes, value),
+                "{} holds a secret",
+                path.display()
+            );
+        }
+    }
+    let references = std::fs::read_to_string(profile.path().join("assistant").join(FILE)).unwrap();
+    assert!(references.contains("\"version\": 1") && references.contains("\"generation\": 2"));
+}
+
+#[test]
+fn deletion_and_sign_out_cannot_be_undone_by_a_fallback() {
+    let profile = tempfile::tempdir().unwrap();
+    let memory = Memory::new();
+    let store = Store::open(profile.path(), Box::new(memory.clone()));
+    let field = "env:OPENAI_API_KEY";
+    store.set("codex", field, "synthetic").unwrap();
+    store.revoke("codex", field).unwrap();
+    assert!(memory.items.lock().unwrap().is_empty());
+    // Even with an Electron blob present, the field stays revoked.
+    assert_eq!(store.get("codex", field, true), Secret::Revoked);
+    // A revocation before any native value also blocks the legacy blob.
+    store.revoke("codex", "env:LEGACY_ONLY").unwrap();
+    assert_eq!(store.get("codex", "env:LEGACY_ONLY", true), Secret::Revoked);
+    // Only fresh consent, a new value, revives it.
+    store.set("codex", field, "synthetic-new").unwrap();
+    assert_eq!(
+        store.get("codex", field, true),
+        Secret::Value("synthetic-new".into())
+    );
+    // A credential removed behind our back asks for reauthorization.
+    memory.items.lock().unwrap().clear();
+    assert_eq!(
+        store.get("codex", field, false),
+        Secret::NeedsReauthorization
+    );
+}
+
+#[test]
+fn locked_absent_denied_failed_and_cancelled_storage_keep_the_previous_state() {
+    let profile = tempfile::tempdir().unwrap();
+    let memory = Memory::new();
+    let store = Store::open(profile.path(), Box::new(memory.clone()));
+    let field = "env:KEY";
+    store.set("pi", field, "kept").unwrap();
+    for (mode, expected) in [
+        (Mode::FailWrites, Failure::Failed("write failed".into())),
+        (Mode::Cancel, Failure::Cancelled),
+        (Mode::Denied, Failure::Denied),
+        (
+            Mode::Locked,
+            Failure::Unavailable("the keyring is locked".into()),
+        ),
+        (
+            Mode::Absent,
+            Failure::Unavailable("no credential service".into()),
+        ),
+    ] {
+        *memory.mode.lock().unwrap() = mode;
+        assert_eq!(store.set("pi", field, "replacement"), Err(expected));
+        *memory.mode.lock().unwrap() = Mode::Normal;
+        assert_eq!(
+            store.get("pi", field, false),
+            Secret::Value("kept".into()),
+            "after {:?}",
+            store.get("pi", field, false)
+        );
+    }
+    *memory.mode.lock().unwrap() = Mode::Locked;
+    assert!(matches!(
+        store.get("pi", field, false),
+        Secret::Unavailable(Failure::Unavailable(_))
+    ));
+    assert!(matches!(
+        Store::open(profile.path(), Box::new(Absent)).get("pi", field, false),
+        Secret::Unavailable(_)
+    ));
+}
+
+#[test]
+fn a_copied_profile_cannot_reach_the_original_credentials() {
+    let original = tempfile::tempdir().unwrap();
+    let memory = Memory::new();
+    Store::open(original.path(), Box::new(memory.clone()))
+        .set("codex", "env:K", "synthetic")
+        .unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(copy.path().join("assistant")).unwrap();
+    std::fs::copy(
+        original.path().join("assistant").join(FILE),
+        copy.path().join("assistant").join(FILE),
+    )
+    .unwrap();
+    let copied = Store::open(copy.path(), Box::new(memory.clone()));
+    assert_eq!(copied.get("codex", "env:K", false), Secret::NotConfigured);
+}
+
+/// The real OS service. Run on BGK (Secret Service) or Windows with
+/// `EVB_SECRET_SERVICE_CHECK=1`; never on the Mac, where a Keychain write may prompt.
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "touches the OS credential service"]
+fn system_credential_service_round_trip() {
+    assert_eq!(
+        std::env::var("EVB_SECRET_SERVICE_CHECK").as_deref(),
+        Ok("1")
+    );
+    let profile = tempfile::tempdir().unwrap();
+    let providers = profile.path().join("assistant").join("providers.json");
+    std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
+    std::fs::write(&providers, PROVIDERS).unwrap();
+    let store = Store::open(profile.path(), system());
+    let field = "env:EVB_SYNTHETIC_CHECK";
+    let value = format!("synthetic-{}", crate::store::fsio::random_hex(8));
+    store.set("check", field, &value).unwrap();
+    assert_eq!(
+        store.get("check", field, false),
+        Secret::Value(value.clone())
+    );
+    let rotated = format!("{value}-rotated");
+    store.set("check", field, &rotated).unwrap();
+    assert_eq!(
+        store.get("check", field, false),
+        Secret::Value(rotated.clone())
+    );
+    // The first generation is gone from the service itself.
+    let first = store.account("check", field, 1);
+    assert_eq!(store.credentials.get(&store.service, &first), Ok(None));
+    store.revoke("check", field).unwrap();
+    assert_eq!(store.get("check", field, false), Secret::Revoked);
+    let second = store.account("check", field, 2);
+    assert_eq!(store.credentials.get(&store.service, &second), Ok(None));
+    assert_eq!(std::fs::read(&providers).unwrap(), PROVIDERS);
+    for (path, bytes) in files(profile.path()) {
+        assert!(
+            !contains(&bytes, &value),
+            "{} holds a secret",
+            path.display()
+        );
+    }
+    println!("system credential service round trip: ok");
+}
