@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as v from 'valibot';
 import { stageNativeLeg, type INativeBuild } from '../nativeArtifacts';
+import { verifyNativeFeed } from '../nativeFeed';
 import { requireSigningRunner } from './hostedRunner';
 
 const platform = v.parse(v.picklist(['darwin', 'linux', 'win32']), process.platform);
@@ -72,6 +73,7 @@ async function buildLeg(build: INativeBuild, out: string, stage: string, signing
     console.log('Packaging native payload', build.version);
     await run('package.mjs', [...args, '--out', out], { ...process.env, ...signing });
     await stageNativeLeg(target, build, join(out, 'installers'), stage);
+    await verifyNativeFeed(target, build.version, stage);
 }
 
 async function rehearse(directory: string, commit: string, signing: NodeJS.ProcessEnv) {

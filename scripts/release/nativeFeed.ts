@@ -1,0 +1,29 @@
+// Check what the updater will read against what the signing job actually staged.
+// Keep the YAML parser on the build runner, outside the publishing job.
+import { hash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import * as v from 'valibot';
+import { parse } from 'yaml';
+import { nativeInstallerNames, type INativeTarget } from './nativeArtifacts';
+
+export async function verifyNativeFeed(target: INativeTarget, version: string, directory: string) {
+    if (target.platform === 'linux') {
+        return;
+    }
+    const { primary, other } = nativeInstallerNames(target, version);
+    const [url, metadata] = target.platform === 'darwin' ? other : [primary, ...other];
+    if (!url || !metadata) {
+        throw new Error('Missing Next update pair');
+    }
+    const installer = await readFile(join(directory, url));
+    const sha512 = hash('sha512', installer, 'base64');
+    const schema = v.strictObject({
+        version: v.literal(version),
+        path: v.literal(url),
+        sha512: v.literal(sha512),
+        files: v.strictTuple([v.strictObject({ url: v.literal(url), sha512: v.literal(sha512), size: v.literal(installer.length) })]),
+        releaseDate: v.pipe(v.string(), v.isoTimestamp()),
+    });
+    v.parse(schema, parse(await readFile(join(directory, metadata), 'utf8')));
+}

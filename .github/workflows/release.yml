@@ -1,5 +1,5 @@
 name: Release
-run-name: ${{ inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
+run-name: ${{ inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
 
 concurrency:
   group: release-${{ github.repository }}
@@ -34,6 +34,11 @@ on:
         type: boolean
       native_drill:
         description: Rehearse only EVB Viewer Next on a private feed, without uploading or publishing (Nightly dry runs only).
+        required: false
+        default: false
+        type: boolean
+      publish_next:
+        description: Publish an independent EVB Viewer Next prerelease after M27. Requires a live protected Nightly candidate.
         required: false
         default: false
         type: boolean
@@ -90,6 +95,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_DRILL: ${{ inputs.native_drill }}
+          PUBLISH_NEXT: ${{ inputs.publish_next }}
           ANDROID_DRILL: ${{ inputs.android }}
           # D29. Existing Nightly installers stay on Electron.
           NIGHTLY_DESKTOP: electron
@@ -104,7 +110,14 @@ jobs:
             echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
             exit 1
           fi
-          if [[ "${NATIVE_DRILL:-false}" == true ]]; then
+          if [[ "${PUBLISH_NEXT:-false}" == true ]]; then
+            if [[ "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != false || "${NATIVE_DRILL:-false}" != false ||
+                  "${ANDROID_DRILL:-false}" == true || -z "$INPUT_VERSION" || -z "$INPUT_CANDIDATE_SHA" ]]; then
+              echo '::error::Next requires an explicit live Nightly candidate without Android or a rehearsal.'
+              exit 1
+            fi
+            desktop=native
+          elif [[ "${NATIVE_DRILL:-false}" == true ]]; then
             desktop=rehearsal
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly && "$DRY_RUN" != true ]]; then
             [[ "$NIGHTLY_DESKTOP" == electron ]] || { echo '::error::Electron Nightly cannot publish Next.'; exit 1; }
@@ -145,6 +158,10 @@ jobs:
               node --input-type=module -e 'import {requireGreenPush} from "./scripts/release/nightly-releases.mjs"; import {run} from "./scripts/release/cut-release.mjs"; requireGreenPush(process.argv[1], run);' "$TARGET_SHA"
             fi
             drill=true
+          elif [[ "$desktop" == native ]]; then
+            TAG="next-v${INPUT_VERSION}"
+            TARGET_SHA="$INPUT_CANDIDATE_SHA"
+            node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
             TAG="v${INPUT_VERSION}"
             TARGET_SHA="$INPUT_CANDIDATE_SHA"
@@ -209,7 +226,11 @@ jobs:
             echo "channel=$EVB_RELEASE_CHANNEL"
             echo "desktop=$desktop"
             echo "tag=$TAG"
-            echo "version=${TAG#v}"
+            if [[ "$desktop" == native ]]; then
+              echo "version=${TAG#next-v}"
+            else
+              echo "version=${TAG#v}"
+            fi
             echo "target_sha=$TARGET_SHA"
             echo "drill=$drill"
           } >> "$GITHUB_OUTPUT"
@@ -286,7 +307,7 @@ jobs:
             exit 1
           fi
       - name: Select Android packaging
-        if: ${{ steps.resolve.outputs.desktop != 'rehearsal' }}
+        if: ${{ steps.resolve.outputs.desktop == 'electron' }}
         id: android
         shell: bash
         env:
@@ -324,7 +345,7 @@ jobs:
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Validate mirror credentials
-        if: ${{ steps.resolve.outputs.desktop != 'rehearsal' }}
+        if: ${{ steps.resolve.outputs.desktop == 'electron' }}
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
           MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
@@ -340,7 +361,7 @@ jobs:
   prepare_shared:
     name: Build shared WASM, renderer, and Electron JS
     needs: gate
-    if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop != 'rehearsal' }}
+    if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop == 'electron' }}
     runs-on: ubuntu-26.04
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     timeout-minutes: 25
@@ -1181,20 +1202,29 @@ jobs:
 
   # The private Next installers, loopback endpoints and keys stay on each runner.
   package_native:
-    name: EVB Viewer Next rehearsal (${{ matrix.os }}, ${{ matrix.arch }})
+    name: EVB Viewer Next ${{ inputs.publish_next && 'package' || 'rehearsal' }} (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [gate]
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' &&
           needs.gate.outputs.public_release != 'true' && needs.gate.outputs.channel == 'nightly' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
-          needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
-          !inputs.android && needs.gate.outputs.drill == 'true' }}
+          !inputs.android &&
+          ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
+            !inputs.publish_next && needs.gate.outputs.drill == 'true') ||
+           (needs.gate.outputs.desktop == 'native' && inputs.publish_next && !inputs.native_drill &&
+            !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
     runs-on: ${{ matrix.os }}
     environment: nightly
     timeout-minutes: 240
     permissions:
       contents: read
+    outputs:
+      mac_arm64: ${{ steps.binding.outputs.mac_arm64 }}
+      win_x64: ${{ steps.binding.outputs.win_x64 }}
+      win_arm64: ${{ steps.binding.outputs.win_arm64 }}
+      linux_x64: ${{ steps.binding.outputs.linux_x64 }}
+      linux_arm64: ${{ steps.binding.outputs.linux_arm64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1295,10 +1325,82 @@ jobs:
           fi
           exec "${command[@]}"
 
+      - name: Upload the signed Next leg and its binding
+        id: upload_next
+        if: ${{ inputs.publish_next && !inputs.native_drill && !inputs.dry_run && needs.gate.outputs.desktop == 'native' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: next-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: native-nightly-assets/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Expose the Next package artifact ID
+        id: binding
+        if: ${{ steps.upload_next.outcome == 'success' }}
+        env:
+          ARTIFACT_ID: ${{ steps.upload_next.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+  finalize_next:
+    name: Verify and publish EVB Viewer Next
+    needs: [gate, package_native]
+    if: >-
+      ${{ success() && inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
+          needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
+          needs.gate.outputs.drill == 'false' && needs.package_native.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: nightly
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Checkout the signed revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.target_sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Require five distinct Next artifacts
+        id: select
+        env:
+          MATRIX: ${{ toJSON(needs.package_native.outputs) }}
+        run: |
+          node -e '
+            const matrix = JSON.parse(process.env.MATRIX);
+            const ids = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"].map(key => matrix[key]);
+            if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== ids.length) {
+              throw new Error("Missing or duplicated Next artifact ID");
+            }
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, "ids=" + ids.join(",") + "\n");
+          '
+      - name: Download only this run's selected Next packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          artifact-ids: ${{ steps.select.outputs.ids }}
+          path: ${{ runner.temp }}/next-release/legs
+          merge-multiple: false
+          digest-mismatch: error
+      - name: Verify all five bindings and publish only the nine Next files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+        run: node scripts/release/publish-next.mjs
+
   desktop_packages:
     name: Select the complete desktop matrix
     needs: [gate, package]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop != 'rehearsal' }}
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.desktop == 'electron' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -1328,7 +1430,7 @@ jobs:
   package_android:
     name: Package signed Android APK and web update
     needs: [gate, prepare_shared]
-    if: ${{ needs.gate.outputs.android == 'true' && needs.gate.outputs.public_release != 'true' }}
+    if: ${{ needs.gate.outputs.desktop == 'electron' && needs.gate.outputs.android == 'true' && needs.gate.outputs.public_release != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     # Both live channels use the existing Android release identities. Keep
@@ -1435,7 +1537,7 @@ jobs:
   finalize:
     name: Validate assets, checksum, mirror, promote
     needs: [gate, desktop_packages, prepare_shared, package_android]
-    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && needs.gate.outputs.desktop != 'rehearsal' }}
+    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && !inputs.publish_next && needs.gate.outputs.desktop == 'electron' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}

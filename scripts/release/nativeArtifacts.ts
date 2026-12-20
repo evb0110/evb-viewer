@@ -88,10 +88,12 @@ async function verifyNativeLeg(target: INativeTarget, build: INativeBuild, asset
 
 export async function verifyNativeMatrix(commit: string, version: string, assets: string, receipts: string) {
     const installers = new Set<string>();
+    const verified = [];
     const bindings = new Set<string>();
     for (const target of Object.values(nativeMatrix)) {
         const leg = await verifyNativeLeg(target, { identity: 'nightly', commit, version }, assets, receipts);
         bindings.add(leg.name);
+        verified.push(...leg.assets);
         for (const { name } of leg.assets) {
             installers.add(name);
         }
@@ -106,4 +108,5 @@ export async function verifyNativeMatrix(commit: string, version: string, assets
             }
         }
     }
+    return verified;
 }
