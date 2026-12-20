@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PDFDocument } from 'pdf-lib';
 import * as v from 'valibot';
-import { downloadCandidate, installCandidate, typeComposition, withInstalledElectron } from './installedElectron';
+import { downloadCandidate, installCandidate, setRendererPreferences, typeComposition, withInstalledElectron } from './installedElectron';
 import type { packagePredecessor } from './installedPredecessor';
-import { fingerprint, waitForComposition } from './installedProfile';
+import { fingerprint, rendererFiles, waitForComposition, withBlockedDraftWrites } from './installedProfile';
 import { continueDraft, inspected, painted, readRecord, saveAndQuit, savedNotes } from './installedProof';
 import { installedReader, type TInstalledReader, waitUntil } from './installedReader';
 import { installerFiles, type INativeTarget } from './nativeMatrix';
@@ -99,19 +99,30 @@ async function stageSuccessor(reader: TInstalledReader, target: INativeTarget, f
     console.log('Native client verified the private successor', next.tag, name, bytes.sha256);
 }
 
-async function holdRestart(reader: TInstalledReader, file: string, expected: string) {
+async function cancelFailedRestart(reader: TInstalledReader, file: string, expected: string, annotation: string) {
     const original = await fingerprint(file);
     const draft = await waitForComposition(reader.profile, file, expected);
+    assert.equal(draft.annotation, annotation);
     const pid = await reader.keys();
     assert.ok(pid);
-    await reader.keys('down', 'down', 'enter');
-    await delay(1_000);
+    await reader.keys('escape');
+    await withBlockedDraftWrites(draft.directory, async () => {
+        await reader.keys('end', 'space', '2');
+        await reader.keys('settings', 'up', 'up', 'enter');
+        // Install, then Cancel. There is deliberately no Escape after this:
+        // only a live Cancel can return keyboard focus to the same editor.
+        await reader.keys('down', 'down', 'down', 'down', 'enter');
+        await reader.keys('down', 'enter');
+    });
+    assert.deepEqual(await waitForComposition(reader.profile, file, expected), draft);
+    await reader.keys('end', 'space', '3');
+    const text = expected + ' 2 3';
+    assert.equal((await waitForComposition(reader.profile, file, text)).annotation, annotation);
     assert.equal(await reader.keys(), pid);
     assert.equal(existsSync(join(reader.profile, 'update-health.json')), false);
     assert.equal(await fingerprint(file), original);
-    assert.equal((await waitForComposition(reader.profile, file, expected)).annotation, draft.annotation);
-    await reader.keys('escape');
-    console.log('A restart with an open editor preserved the document and did not charge an install attempt');
+    console.log('Cancelled after a blocked checkpoint. The same editor retained both edits and no install attempt was charged.');
+    return text;
 }
 
 async function document(directory: string) {
@@ -141,6 +152,7 @@ export async function exerciseInstalledUpdates(
         assert.equal(await fingerprint(reader.asar), predecessor.asar);
         const cursor = offered(feed, candidate);
         const note = await withInstalledElectron(reader.executable, source, async (page, quit) => {
+            await setRendererPreferences(page);
             if (direct) {
                 await downloadCandidate(page, candidate.version);
                 const { primary, other } = installerFiles(target, candidate.tag);
@@ -153,19 +165,22 @@ export async function exerciseInstalledUpdates(
             }
             return draft;
         });
+        const originalRenderer = await rendererFiles(reader.profile);
         if (!direct) {
             await installLocal(reader, target, feed, candidate);
             reader.start();
         }
         await inspected(reader, candidate.version, 1);
+        let text = firstText + ' 2';
         if (direct) {
             await painted(reader, candidate.version, 1);
             await stageSuccessor(reader, target, feed, successor);
-            await holdRestart(reader, source, firstText);
+            text = await cancelFailedRestart(reader, source, firstText, note.annotation);
+        } else {
+            await continueDraft(reader, source, note.annotation, firstText, '2');
         }
         assert.equal(await fingerprint(source), original);
-        await continueDraft(reader, source, note.annotation, firstText, '2');
-        const saved = { annotation: note.annotation, text: firstText + ' 2' };
+        const saved = { annotation: note.annotation, text };
         await saveAndQuit(reader, source, [saved]);
         const published = await fingerprint(source);
         if (direct) {
@@ -210,6 +225,8 @@ export async function exerciseInstalledUpdates(
         await continueDraft(reader, source, second.annotation, '3', '4');
         await saveAndQuit(reader, source, [saved, { annotation: second.annotation, text: '3 4' }]);
         assert.equal((await savedNotes(source)).length, 2);
+        assert.deepEqual(await rendererFiles(reader.profile), originalRenderer);
+        console.log('Assistant selection and favourites excluded. Electron Local Storage bytes unchanged through repair.');
         console.log(
             JSON.stringify({
                 installed: target,

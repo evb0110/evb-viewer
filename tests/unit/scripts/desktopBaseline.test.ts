@@ -181,7 +181,7 @@ const ledger = { empty: true, cpu: 0, gpu: 0, leases: 0 };
 const timeout = setTimeout(() => process.exit(3), 10000);
 let cycle = 0;
 const timer = setInterval(() => {
-    if (cycle && (!fs.existsSync(output) || !fs.statSync(output).size || JSON.parse(fs.readFileSync(output)).samples.length !== cycle)) return;
+    if (cycle && (!fs.existsSync(output) || JSON.parse(fs.readFileSync(output)).samples.length !== cycle)) return;
     if (cycle === 10) {
         clearInterval(timer);
         clearTimeout(timeout);

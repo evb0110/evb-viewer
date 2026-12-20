@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
-import { fingerprint, waitForCheckpoint, waitForComposition } from './installedProfile';
+import { excludedRendererPreferences, fingerprint, waitForCheckpoint, waitForComposition } from './installedProfile';
 import { type TInstalledReader, waitUntil } from './installedReader';
 
 const activation = v.object({
@@ -17,6 +17,7 @@ const activation = v.object({
     channel: v.literal('nightly'),
     exclusive: v.literal(true),
     restoredDocuments: v.nullable(v.number()),
+    excludedRendererPreferences: v.optional(v.array(v.string())),
 });
 const evidence = v.object({ start: v.number() });
 const health = v.object({
@@ -55,6 +56,7 @@ export async function inspected(reader: TInstalledReader, version: string, expec
                 return false;
             }
             assert.equal(result.restoredDocuments, expected);
+            assert.deepEqual(result.excludedRendererPreferences, excludedRendererPreferences);
             return true;
         },
         150_000,

@@ -1,13 +1,37 @@
 // Integration check against the actual frozen workspace and cached sources.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { reviewedPhosphorIcons } from './notices.mjs';
 
 const script = fileURLToPath(new URL('notices.mjs', import.meta.url));
+
+test('desktop notices accept exact Phosphor subsets and reject changed or unlicensed assets', (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'phosphor-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const license = path.join(dir, 'LICENSE');
+    const book = path.join(dir, 'book-open.svg');
+    const hand = path.join(dir, 'hand.svg');
+    const extra = path.join(dir, 'unlicensed-example.svg');
+    const assets = new URL('../assets/phosphor/', import.meta.url);
+    copyFileSync(new URL('LICENSE', assets), license);
+    copyFileSync(new URL('book-open.svg', assets), book);
+    assert.deepEqual(reviewedPhosphorIcons(dir), [book]);
+    copyFileSync(new URL('hand.svg', assets), hand);
+    assert.deepEqual(reviewedPhosphorIcons(dir).sort(), [book, hand]);
+    copyFileSync(book, extra);
+    assert.throws(() => reviewedPhosphorIcons(dir), /Unknown Phosphor asset: unlicensed-example\.svg/u);
+    rmSync(extra);
+    copyFileSync(book, hand);
+    assert.throws(() => reviewedPhosphorIcons(dir), /Phosphor SVG mismatch: hand\.svg/u);
+    rmSync(hand);
+    writeFileSync(license, 'MIT');
+    assert.throws(() => reviewedPhosphorIcons(dir), /Phosphor license mismatch/u);
+});
 
 test('desktop notices are reproducible, complete and checked byte for byte', (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'desktop-notices-'));

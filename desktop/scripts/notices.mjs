@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // node desktop/scripts/notices.mjs [--check] FILE
-// Prepare the cache with cargo fetch --locked. No network or compilation here.
+// Requires the frozen pnpm install and cargo fetch --locked. No network or compilation here.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -188,6 +188,36 @@ function crateNotices(pkg, packages, register) {
     return [`${key(pkg)} | ${elected.join(' AND ')} | ${authors}`, `  Source: ${source}`, `  ${refs.join(', ')}`].join('\n');
 }
 
+// Pin the licensed source, so the desktop can use any exact subset of the
+// Phosphor 2.1.1 assets in @iconify-json/ph 1.2.2 without a new receipt.
+export function reviewedPhosphorIcons(directory) {
+    const source = readFileSync(new URL(import.meta.resolve('@iconify-json/ph/icons.json')));
+    if (sha256(source) !== 'cf75b3541b06b3bb40f9e40880d4fb34a648c02c4bc8181f49b7db40e0f53d3c') {
+        throw new Error('Review the updated Phosphor catalog and desktop notices');
+    }
+    if (sha256(readFileSync(path.join(directory, 'LICENSE'))) !== 'b5b1f1da112d18ea2147decfd48ddc1bf2b5aeb6c265381579340e95b15a2bb2') {
+        throw new Error('Phosphor license mismatch');
+    }
+    const { icons } = JSON.parse(source.toString('utf8'));
+    const files = [];
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        if (entry.name === 'LICENSE') {
+            continue;
+        }
+        const match = /^([a-z0-9-]+)\.svg$/u.exec(entry.name);
+        if (!entry.isFile() || !match || !Object.hasOwn(icons, match[1])) {
+            throw new Error(`Unknown Phosphor asset: ${entry.name}`);
+        }
+        const file = path.join(directory, entry.name);
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">${icons[match[1]].body}</svg>\n`;
+        if (!readFileSync(file).equals(Buffer.from(svg))) {
+            throw new Error(`Phosphor SVG mismatch: ${entry.name}`);
+        }
+        files.push(file);
+    }
+    return files;
+}
+
 function assetNotices(packages) {
     const sections = [read(desktop, 'notices/assets.txt'), 'MIT terms for the GPUI adaptations above', mit];
     const append = (file) => sections.push(`=== ${path.relative(root, file).split(path.sep).join('/')} ===\n\n${read(file)}`);
@@ -220,20 +250,11 @@ function assetNotices(packages) {
             append(file.replace('-NOTICE.txt', '-OFL.txt'));
         }
     }
-    // Reviewed against the SVG bodies in @iconify-json/ph 1.2.2. Include
-    // the file names and the license in the digest, using LF on every host.
     const icons = path.join(desktop, 'assets/phosphor');
-    const names = readdirSync(icons).sort();
-    const inventory = names.map((name) => name + ' ' + sha256(readFileSync(path.join(icons, name))));
-    if (sha256(inventory.join('\n')) !== 'c4c8cdfc48501d7eb3200fe7929ac9eb37ff77913f8e410ecb78af7fe3419d23') {
-        throw new Error('Review the Phosphor SVGs and license before updating the desktop notices');
+    for (const file of reviewedPhosphorIcons(icons)) {
+        reviewed.add(file);
     }
     append(path.join(icons, 'LICENSE'));
-    for (const name of names) {
-        if (name.endsWith('.svg')) {
-            reviewed.add(path.join(icons, name));
-        }
-    }
     for (const source of readdirSync(path.join(desktop, 'src'), { recursive: true })) {
         if (!source.endsWith('.rs')) {
             continue;
@@ -289,20 +310,22 @@ function generate() {
     return result;
 }
 
-const args = process.argv.slice(2);
-const check = args[0] === '--check';
-if (check) {
-    args.shift();
-}
-if (args.length !== 1 || args[0].startsWith('-')) {
-    throw new Error('Usage: notices.mjs [--check] FILE');
-}
-const output = generate();
-if (check) {
-    if (!readFileSync(args[0]).equals(Buffer.from(output))) {
-        throw new Error('Missing, stale or altered desktop notices');
+if (import.meta.main) {
+    const args = process.argv.slice(2);
+    const check = args[0] === '--check';
+    if (check) {
+        args.shift();
     }
-} else {
-    writeFileSync(args[0], output);
+    if (args.length !== 1 || args[0].startsWith('-')) {
+        throw new Error('Usage: notices.mjs [--check] FILE');
+    }
+    const output = generate();
+    if (check) {
+        if (!readFileSync(args[0]).equals(Buffer.from(output))) {
+            throw new Error('Missing, stale or altered desktop notices');
+        }
+    } else {
+        writeFileSync(args[0], output);
+    }
+    console.log(`${check ? 'Verified' : 'Wrote'} ${Buffer.byteLength(output)} bytes, SHA-256 ${sha256(output)}`);
 }
-console.log(`${check ? 'Verified' : 'Wrote'} ${Buffer.byteLength(output)} bytes, SHA-256 ${sha256(output)}`);

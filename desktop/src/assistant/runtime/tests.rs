@@ -1,16 +1,13 @@
 //! The four combinations of the two opt-ins, observed from outside (which
-//! loopback ports accept connections, whether a provider or the embedded
+//! loopback ports serve HTTP, whether a provider or the embedded
 //! server exists), and the confirmed External MCP changes with Codex.
 use super::*;
-use std::{ffi::OsString, net::TcpStream};
+use crate::assistant::http::serves_http;
+use std::ffi::OsString;
 
 fn profile_with(dir: &std::path::Path, assistant: bool, mcp: bool) {
     let settings = serde_json::json!({"version": 2, "assistantPanelEnabled": assistant, "agentMcpEnabled": mcp});
     std::fs::write(dir.join("settings.json"), settings.to_string()).unwrap();
-}
-
-fn listening(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 /// A free port: `EVB_MCP_PORT` follows Electron's rule, which refuses 0.
@@ -43,7 +40,7 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
                 state.external.is_some(),
                 mcp,
                 "{assistant} {mcp}: {:?}",
-                state.external_error
+                state.guide.error
             );
             // Reading never starts a provider or the embedded server.
             assert!(state.chats.is_none());
@@ -52,7 +49,7 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
         });
         assert!(port.is_none_or(|p| p == free));
         if let Some(port) = port {
-            assert!(listening(port));
+            assert!(serves_http(port));
             assert!(
                 profile
                     .path()
@@ -65,12 +62,48 @@ fn the_four_opt_in_combinations_start_only_what_they_name(cx: &mut gpui::TestApp
             cx.update(|cx| cx.set_global(Settings::load(Some(profile.path()))));
             cx.run_until_parked();
             assert!(cx.read(|cx| cx.global::<Assistant>().external.is_none()));
-            assert!(!listening(port));
+            assert!(!serves_http(port));
         } else {
             assert!(!profile.path().join("agent-mcp").exists());
         }
         cx.update(shutdown);
     }
+}
+
+#[gpui::test]
+fn a_busy_external_port_is_reported_in_the_guide_without_moving_clients(
+    cx: &mut gpui::TestAppContext,
+) {
+    let owner = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = owner.local_addr().unwrap().port();
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), false, true);
+    let env = vec![
+        ("EVB_MCP_PORT".into(), port.to_string().into()),
+        ("PATH".into(), profile.path().into()),
+    ];
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        install_with(Some(profile.path().to_owned()), false, env, cx);
+        refresh_guide(cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = cx.global::<Assistant>();
+        assert!(state.external.is_none());
+        assert_eq!(state.guide.url, format!("http://127.0.0.1:{port}"));
+        assert!(
+            state
+                .guide
+                .error
+                .as_ref()
+                .is_some_and(|error| !error.is_empty())
+        );
+    });
+    cx.update(|cx| Settings::set_agent_mcp(false, cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Assistant>().guide.error.is_none()));
+    cx.update(shutdown);
 }
 
 /// Enabling and disabling External MCP from Settings: confirmed in the guide,
@@ -114,7 +147,7 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
             "nothing starts before the user allows it"
         );
     });
-    assert!(!listening(free));
+    assert!(!serves_http(free));
     // Cancel puts the setting back.
     cx.update(|cx| answer(false, cx));
     cx.run_until_parked();
@@ -135,7 +168,7 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
     assert!(
         config.contains("app.asar/scripts/evb-mcp-proxy.mjs") && !config.contains("PLACEHOLDER")
     );
-    assert!(listening(free));
+    assert!(serves_http(free));
     cx.read(|cx| {
         assert_eq!(
             cx.global::<Assistant>().guide.registration,
@@ -146,7 +179,7 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
     cx.update(|cx| Settings::set_agent_mcp(false, cx));
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(cx.global::<Assistant>().pending, Some(Pending::Disable)));
-    assert!(listening(free), "the server runs until the user confirms");
+    assert!(serves_http(free), "the server runs until the user confirms");
     cx.update(|cx| answer(true, cx));
     cx.run_until_parked();
     let config = std::fs::read_to_string(codex_home.path().join("config.toml")).unwrap();
@@ -154,6 +187,6 @@ fn external_mcp_changes_are_confirmed_and_register_with_codex(cx: &mut gpui::Tes
         !config.contains("evb_viewer_dev") && config.contains("[mcp_servers.github]"),
         "{config}"
     );
-    assert!(!listening(free));
+    assert!(!serves_http(free));
     cx.update(shutdown);
 }

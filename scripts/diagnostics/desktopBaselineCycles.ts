@@ -5,7 +5,7 @@
  * the Windows teardown fact of section 4.2 uses `--teardown-check`.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { delay } from 'es-toolkit/promise';
@@ -106,11 +106,12 @@ async function sampleQuietMarks<TMark>(options: {
 }) {
     const samples: IMarked<TMark>[] = [];
     const child = spawn(options.binary, options.args, { stdio: 'ignore' });
+    const report = join(options.directory, 'samples.json');
     const save = (outcome: object) => {
-        writeFileSync(
-            join(options.directory, 'samples.json'),
-            `${JSON.stringify({ method: memoryMethodForPlatform(), samples, ...outcome }, null, 2)}\n`,
-        );
+        // The producer can read the previous sample while this one is being written.
+        const pending = report + '.tmp';
+        writeFileSync(pending, `${JSON.stringify({ method: memoryMethodForPlatform(), samples, ...outcome }, null, 2)}\n`);
+        renameSync(pending, report);
     };
     try {
         await once(child, 'spawn');

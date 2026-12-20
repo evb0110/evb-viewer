@@ -10,6 +10,28 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/evb-icons.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/icon.iconset"
 
+# Next has its own padded illustration. Keep its assets separate from
+# the shipping icon, file associations, web and Store tiles.
+if [[ "$#" == 1 && "$1" == --next ]]; then
+  out=desktop/assets/next
+  rsvg-convert -w 1024 -h 1024 -o "$tmp/master.png" "$out/icon.svg"
+  magick "$tmp/master.png" -resize 512x512 -strip "PNG32:$out/icon.png"
+  magick "$tmp/master.png" -define icon:auto-resize=16,20,24,32,40,48,64,128,256 "$out/icon.ico"
+  # The mark fills 432/512 of its canvas. Fit it to the 824 px macOS grid.
+  magick "$tmp/master.png" -resize 977x977 -gravity center -background none -extent 1024x1024 "$tmp/mac-base.png"
+  magick "$tmp/mac-base.png" \( +clone -background black -shadow 30x8+0+6 \) \
+    +swap -background none -layers merge +repage -depth 8 "$tmp/mac.png"
+  for size in 16 32 128 256 512; do
+    magick "$tmp/mac.png" -resize "${size}x${size}" "$tmp/icon.iconset/icon_${size}x${size}.png"
+    magick "$tmp/mac.png" -resize "$((size * 2))x$((size * 2))" "$tmp/icon.iconset/icon_${size}x${size}@2x.png"
+  done
+  iconutil -c icns "$tmp/icon.iconset" -o "$out/icon.icns"
+  exit 0
+elif [[ "$#" != 0 ]]; then
+  echo "Usage: $0 [--next]" >&2
+  exit 2
+fi
+
 # Rasterize the compact artwork explicitly. librsvg does not apply viewport media queries.
 render() {
   local svg="$1" name="$2"

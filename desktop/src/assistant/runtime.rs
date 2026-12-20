@@ -39,7 +39,6 @@ pub struct Assistant {
     bridge: Arc<Bridge>,
     scopes: Scopes,
     pub external: Option<server::Running>,
-    pub external_error: Option<String>,
     embedded: Arc<Mutex<Option<server::Running>>>,
     pub chats: Option<Chats>,
     events: mpsc::UnboundedSender<Tagged>,
@@ -188,7 +187,6 @@ pub fn install_with(
         bridge: Arc::new(Bridge::new(jobs)),
         scopes: Scopes::default(),
         external: None,
-        external_error: None,
         embedded: Arc::default(),
         chats: None,
         events,
@@ -275,16 +273,16 @@ fn apply(cx: &mut App) {
                 match server::start_external(&profile, port, token, assistant.bridge.clone()) {
                     Ok(running) => {
                         assistant.external = Some(running);
-                        assistant.external_error = None;
+                        assistant.guide.error = None;
                     }
-                    Err(error) => assistant.external_error = Some(error.to_string()),
+                    Err(error) => assistant.guide.error = Some(error.to_string()),
                 }
                 assistant.applied.1 = true;
             }
             None => {
                 // Dropping the server cancels its requests and releases the port.
                 assistant.external = None;
-                assistant.external_error = None;
+                assistant.guide.error = None;
                 assistant.applied.1 = false;
             }
         }
@@ -341,7 +339,10 @@ pub fn refresh_guide(cx: &mut App) {
             let guide = &mut cx.global_mut::<Assistant>().guide;
             match state {
                 Ok(state) => guide.registration = Some(state),
-                Err(error) => guide.error = Some(super::sanitize(&error)),
+                // A registration query must not hide why the server failed to start.
+                Err(error) => {
+                    guide.error.get_or_insert_with(|| super::sanitize(&error));
+                }
             }
             trace_guide(cx);
             cx.refresh_windows();

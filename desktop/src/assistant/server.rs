@@ -265,7 +265,7 @@ mod tests {
         );
         assert_eq!(docs["result"]["structuredContent"]["documentCount"], 1);
         running.server.stop();
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(!http::serves_http(port));
         // Disabled then enabled again: same token, served again.
         let running = start_external(profile.path(), 0, None, fake).unwrap();
         assert_eq!(rpc(running.server.port(), &token, "ping", json!({})).0, 200);

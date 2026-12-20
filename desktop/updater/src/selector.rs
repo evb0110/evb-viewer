@@ -1043,11 +1043,23 @@ fn discard_on_refusal<T>(
     result
 }
 
-struct StageLock {
-    _file: File,
+/// An exclusive lock on a staging or handoff file. A concurrent spawn can
+/// temporarily retain another descriptor for the same open file on Unix.
+/// Release the lock at the end of the operation, even with that copy alive.
+pub struct StageLock(File);
+
+impl Drop for StageLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 impl StageLock {
+    pub fn try_lock(file: File) -> Result<Self, TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+
     fn acquire(dir: &Path) -> Result<Self, Refusal> {
         fs::create_dir_all(dir).map_err(storage)?;
         if !fs::symlink_metadata(dir).map_err(storage)?.is_dir() {
@@ -1068,8 +1080,8 @@ impl StageLock {
             }
             Err(error) => return Err(storage(error)),
         };
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+        match Self::try_lock(file) {
+            Ok(lock) => Ok(lock),
             Err(TryLockError::WouldBlock) => Err(Refusal::Busy),
             Err(TryLockError::Error(error)) => Err(storage(error)),
         }

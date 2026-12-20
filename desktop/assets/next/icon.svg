@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="sunset" x1=".38" y1="0" x2=".62" y2="1">
+      <stop stop-color="#FFAA27"/>
+      <stop offset=".46" stop-color="#FF711E"/>
+      <stop offset="1" stop-color="#F13935"/>
+    </linearGradient>
+    <linearGradient id="page" x1=".3" y1="0" x2=".7" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFF2DA"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#253B62"/>
+      <stop offset="1" stop-color="#111D39"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sunset)" d="M41 196C41 86 86 41 196 41H316C426 41 471 86 471 196V316C471 426 426 471 316 471H196C86 471 41 426 41 316Z"/>
+  <path fill="#A9261B" opacity=".24" d="M157 125H269L338 194V378Q338 401 315 401H157Q134 401 134 378V148Q134 125 157 125Z"/>
+  <path fill="url(#page)" d="M157 116H269L338 185V369Q338 392 315 392H157Q134 392 134 369V139Q134 116 157 116Z"/>
+  <path fill="#FFD5A8" d="M269 116V165Q269 185 289 185H338Z"/>
+  <path fill="none" stroke="#EAB78E" stroke-width="14" stroke-linecap="round" d="M174 198H234M174 236H254M174 274H232M174 312H248"/>
+  <path fill="none" stroke="#111D39" stroke-width="42" stroke-linecap="round" d="M338 330L391 383"/>
+  <circle cx="290" cy="282" r="82" fill="url(#lens)"/>
+  <path d="M276 246L312 282L276 318" stroke="#FFF" fill="none" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

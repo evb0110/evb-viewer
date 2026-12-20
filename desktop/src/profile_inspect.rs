@@ -38,6 +38,14 @@ const REPLACED_FILES: &[&str] = &[
     "scan-cleanup-settings.json",
 ];
 
+/// The native assistant starts with its own model choice and favourites.
+/// These are exclusions, never claims that a particular key was present.
+pub(crate) const EXCLUDED_RENDERER_PREFERENCES: [&str; 3] = [
+    "assistant.selection.v2",
+    "assistant.selection",
+    "assistant.modelFavorites",
+];
+
 /// Entries Chromium and Electron keep in user data. Recognized by name, never read.
 const CHROMIUM_ENTRIES: &[&str] = &[
     "Cache",
@@ -57,7 +65,6 @@ const CHROMIUM_ENTRIES: &[&str] = &[
     "GraphiteDawnCache",
     "IndexedDB",
     "Local State",
-    "Local Storage",
     "Network",
     "Network Persistent State",
     "Partitions",
@@ -526,6 +533,13 @@ fn profile_entry(name: &str, path: &Path, meta: &Metadata) -> Found {
         "logs" if dir => known("evb", "application logs"),
         "sentry" if dir => known("sentry-sdk", "Sentry SDK state; not read"),
         ".DS_Store" => known("os", "Finder metadata; not read"),
+        "Local Storage" => decoded(
+            "chromium",
+            "Local Storage stays with Electron. Native resets assistant model selection and favourites.",
+            Ok(Some(
+                json!({"excludedRendererPreferences": EXCLUDED_RENDERER_PREFERENCES}),
+            )),
+        ),
         _ if CHROMIUM_ENTRIES.contains(&name) => {
             known("chromium", "Chromium and Electron state; not read")
         }
@@ -1788,6 +1802,14 @@ mod tests {
         ] {
             assert_eq!(find(entries, path)["owner"], "chromium", "{path}");
         }
+        assert_eq!(
+            find(entries, "Local Storage")["summary"]["excludedRendererPreferences"],
+            json!([
+                "assistant.selection.v2",
+                "assistant.selection",
+                "assistant.modelFavorites"
+            ])
+        );
         #[cfg(unix)]
         assert_eq!(find(entries, "SingletonLock")["kind"], "symlink");
         for path in [

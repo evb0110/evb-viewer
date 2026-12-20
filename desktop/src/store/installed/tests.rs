@@ -120,6 +120,32 @@ fn inspect_every_working_copy_before_any_can_be_recovered() {
 }
 
 #[test]
+fn activation_records_renderer_exclusions_without_importing_or_resetting_electron_data() {
+    let copy = Copy::new();
+    let leveldb = copy.profile.join("Local Storage/leveldb");
+    fs::create_dir_all(&leveldb).unwrap();
+    let log = leveldb.join("000003.log");
+    let opaque = b"\x00assistant.selection.v2\xffprivate-selection\x00assistant.selection\x00assistant.modelFavorites";
+    fs::write(&log, opaque).unwrap();
+    let pending = copy.open().unwrap().unwrap();
+    pending.ready(0).unwrap();
+    let record = fs::read_to_string(&copy.record).unwrap();
+    let values: serde_json::Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(
+        values["excludedRendererPreferences"],
+        json!([
+            "assistant.selection.v2",
+            "assistant.selection",
+            "assistant.modelFavorites"
+        ])
+    );
+    assert!(!record.contains("private-selection"));
+    assert!(copy.open().unwrap().is_none());
+    assert_eq!(fs::read(&log).unwrap(), opaque);
+    assert_eq!(fs::read_dir(leveldb).unwrap().count(), 1);
+}
+
+#[test]
 fn unresolved_references_unknown_drafts_and_corrupt_protection_are_never_consumed() {
     let copy = Copy::new();
     let dir = copy.document("book");
