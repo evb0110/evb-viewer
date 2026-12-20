@@ -1,5 +1,7 @@
 //! The engine reports run transforms and advances, not UI font shapes.
 //! Work in each run's own axes until the last step, including for skewed OCR.
+mod bands;
+
 use super::{Direction, Item, Style};
 use std::ops::Range;
 use unicode_bidi::{Level, ParagraphBidiInfo};
@@ -95,6 +97,13 @@ impl Run {
         ))
     }
 
+    fn quad(&self, start: f64, end: f64) -> [f64; 8] {
+        let [a, b, c, d, x, y] = self.matrix;
+        let (l, r) = (x + a * start, x + a * end);
+        let (ly, ry) = (y + b * start, y + b * end);
+        [l + c, ly + d, r + c, ry + d, l, ly, r, ry]
+    }
+
     pub fn append_quads(
         &self,
         range: &Range<usize>,
@@ -103,17 +112,12 @@ impl Run {
         if range.start >= self.bytes.end || range.end <= self.bytes.start {
             return Ok(());
         }
-        let [a, b, c, d, x, y] = self.matrix;
+        let [a, b, c, d, _, _] = self.matrix;
         if !(a * d - b * c).is_finite() || a * d == b * c {
             // Separately painted combining marks and synthetic spaces
             // can have zero advance. Keep their text, without adding ink.
             return Ok(());
         }
-        let quad = |start: f64, end: f64| {
-            let (l, r) = (x + a * start, x + a * end);
-            let (ly, ry) = (y + b * start, y + b * end);
-            [l + c, ly + d, r + c, ry + d, l, ly, r, ry]
-        };
         let mut start = None;
         let mut cursor = 0.0;
         for cluster in &self.clusters {
@@ -123,12 +127,12 @@ impl Run {
                 }
                 start.get_or_insert(cursor);
             } else if let Some(left) = start.take() {
-                quads.push(quad(left, cursor));
+                quads.push(self.quad(left, cursor));
             }
             cursor = cluster.end;
         }
         if let Some(left) = start {
-            quads.push(quad(left, cursor));
+            quads.push(self.quad(left, cursor));
         }
         Ok(())
     }

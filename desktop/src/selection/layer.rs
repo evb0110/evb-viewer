@@ -7,8 +7,8 @@
 //! of each link's destination. The accessible page (M16, section 8.3) is the
 //! tagged structure in tree order when the page has one: headings, links
 //! with their destination action, figures by their alternate text and text
-//! runs. An untagged page keeps one text run, and a page without text says
-//! so without inventing structure.
+//! runs. Untagged pages use the selection geometry in logical reading order.
+//! Pages without text say so without inventing structure.
 mod reading;
 
 use super::{Inventory, Selection, Stop, geometry::Run};
@@ -764,32 +764,36 @@ impl Layer {
                 }
                 continue;
             }
-            let id = builder.synthetic_node_id((document, number));
-            let mut node = match text {
-                Some(text) => {
-                    let mut node = accesskit::Node::new(Role::TextRun);
-                    node.set_value(text.text());
-                    // AccessKit lengths count bytes in a u8. Scalar lengths
-                    // remain representable even for very long combining runs.
-                    node.set_character_lengths(
-                        text.text()
-                            .chars()
-                            .map(|c| c.len_utf8() as u8)
-                            .collect::<Vec<_>>(),
-                    );
-                    node
+            if let Some(text) = text {
+                let nodes = text.text_nodes(page.placement.matrix, scale, page_rect, MAX_ELEMENTS);
+                let id_at = |start: usize| (document, number, "text", start);
+                let mut previous = None;
+                let mut nodes = nodes.into_iter().peekable();
+                while let Some((start, mut node)) = nodes.next() {
+                    let id = builder.synthetic_node_id(id_at(start));
+                    if let Some(previous) = previous.take() {
+                        node.set_previous_on_line(previous);
+                    }
+                    if let Some((next, _)) = nodes.peek()
+                        && !text.text()[..*next].ends_with('\n')
+                    {
+                        node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
+                        previous = Some(id);
+                    }
+                    let mut mapped = selection;
+                    if let Some(range) = &mut mapped {
+                        range.run(number, id, start, node.character_lengths());
+                    }
+                    if builder.push_child(id, node) {
+                        selection = mapped;
+                    }
                 }
-                None => {
-                    let mut node = accesskit::Node::new(Role::Label);
-                    node.set_value(format!("Page {number}. {}", self.status(number)));
-                    node
-                }
-            };
-            node.set_bounds(page_rect);
-            if builder.push_child(id, node)
-                && let (Some(selection), Some(text)) = (&mut selection, text)
-            {
-                selection.run(number, id, 0, text.text(), 0);
+            } else {
+                let id = builder.synthetic_node_id((document, number));
+                let mut node = accesskit::Node::new(Role::Label);
+                node.set_value(format!("Page {number}. {}", self.status(number)));
+                node.set_bounds(page_rect);
+                builder.push_child(id, node);
             }
             // Untagged links still open their page.
             for (index, link) in page.links.iter().enumerate() {

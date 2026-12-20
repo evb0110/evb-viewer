@@ -1,14 +1,16 @@
 //! Map the current PDF selection onto this frame's actual AccessKit text runs.
 //! Page offsets are UTF-16, the inventory slices by byte, and these runs use
-//! one character length per Unicode scalar.
+//! one character length per selectable cluster.
 use super::{Layer, Selection, State};
 use accesskit::{NodeId, TextPosition, TextSelection};
 
+#[derive(Clone, Copy)]
 pub(in crate::selection) struct Reading {
     anchor: Endpoint,
     focus: Endpoint,
 }
 
+#[derive(Clone, Copy)]
 struct Endpoint {
     page: usize,
     byte: usize,
@@ -58,14 +60,22 @@ impl Reading {
         page: usize,
         id: NodeId,
         start: usize,
-        text: &str,
-        prefix: usize,
+        lengths: &[u8],
     ) {
         for point in [&mut self.anchor, &mut self.focus] {
-            if page == point.page && (start..=start + text.len()).contains(&point.byte) {
+            if page != point.page || point.byte < start {
+                continue;
+            }
+            let mut byte = start;
+            let mut index = 0;
+            while byte < point.byte && index < lengths.len() {
+                byte += usize::from(lengths[index]);
+                index += 1;
+            }
+            if byte == point.byte {
                 point.position = Some(TextPosition {
                     node: id,
-                    character_index: prefix + text[..point.byte - start].chars().count(),
+                    character_index: index,
                 });
             }
         }
@@ -81,7 +91,14 @@ impl Reading {
                 continue;
             }
             let start = item.bytes.start + item.text.len() - item.text.trim_start().len();
-            self.run(page, id, start, text, prefix);
+            for point in [&mut self.anchor, &mut self.focus] {
+                if page == point.page && (start..=start + text.len()).contains(&point.byte) {
+                    point.position = Some(TextPosition {
+                        node: id,
+                        character_index: prefix + text[..point.byte - start].chars().count(),
+                    });
+                }
+            }
             prefix += text.chars().count() + 1;
         }
     }
