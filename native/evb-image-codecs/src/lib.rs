@@ -206,7 +206,7 @@ pub(crate) fn composite_4bpp_row_over_white(
 }
 
 /// Composites `pixel_count` RGBA8 pixels onto white in place (`3 * i <= 4 * i`).
-pub(crate) fn composite_rgba_in_place_over_white(raw: &mut [u8], pixel_count: usize) {
+pub fn composite_rgba_in_place_over_white(raw: &mut [u8], pixel_count: usize) {
     debug_assert!(raw.len() >= pixel_count * 4);
     let mut i = 0usize;
     #[cfg(target_arch = "aarch64")]

@@ -220,13 +220,14 @@ fn encode_g4_row(writer: &mut FastBitWriter, reference: &[i32], current: &[i32],
     }
 }
 
-/// A Group 4 (`/K -1`) stream of `rows`, with black coded as black, so a PDF
-/// reads it with `/BlackIs1 false` and the default `/Decode [0 1]`.
-pub fn encode_ccitt_g4(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+/// A Group 4 (`/K -1`) stream of `rows` without the decode-back verification
+/// pass, matching `fax::encoder::Encoder` bit-for-bit (including ignoring any
+/// non-zero padding bits past `width` on each row).
+pub fn encode_ccitt_g4_unverified(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     let stride = validate_rows(rows, width, height)?;
     let line_width = u16::try_from(width).map_err(|_| "Bilevel width exceeds CCITT limits")?;
     let width_i32 = i32::from(line_width);
-    let mut writer = FastBitWriter::with_capacity((rows.len() / 8).max(4096));
+    let mut writer = FastBitWriter::with_capacity((rows.len() / 4).max(4096).div_ceil(8));
     let cap = (width as usize / 4).max(64) + 3;
     let mut reference = Vec::<i32>::with_capacity(cap);
     reference.extend_from_slice(&[width_i32, width_i32, width_i32]);
@@ -254,7 +255,14 @@ pub fn encode_ccitt_g4(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
     }
     writer.write(EDFB_HALF.data, EDFB_HALF.len);
     writer.write(EDFB_HALF.data, EDFB_HALF.len);
-    let data = writer.finish();
+    Ok(writer.finish())
+}
+
+/// A Group 4 (`/K -1`) stream of `rows`, with black coded as black, so a PDF
+/// reads it with `/BlackIs1 false` and the default `/Decode [0 1]`.
+pub fn encode_ccitt_g4(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+    let stride = validate_rows(rows, width, height)?;
+    let data = encode_ccitt_g4_unverified(rows, width, height)?;
     crate::ccitt::verify_g4_rows_slice(&data, width, stride, rows)?;
     Ok(data)
 }
@@ -430,5 +438,21 @@ mod tests {
     fn rejects_rows_that_do_not_match_their_size() {
         assert!(encode_ccitt_g4(&[0u8; 3], 13, 2).is_err());
         assert!(encode_jbig2_generic(&[0u8; 3], 13, 2).is_err());
+    }
+
+    #[test]
+    fn unverified_g4_encoder_ignores_dirty_padding_bits_like_fax() {
+        let width = 13u32;
+        let height = 5u32;
+        let stride = (width as usize).div_ceil(8);
+        let mut rows = checkerboard(width, height);
+        // Set dirty trailing padding bits (low 3 bits of byte 1 on each row).
+        for y in 0..height as usize {
+            rows[y * stride + 1] |= if y % 2 == 0 { 0b0000_0111 } else { 0b0000_0101 };
+        }
+        assert_eq!(
+            encode_ccitt_g4_unverified(&rows, width, height).unwrap(),
+            reference_encode_g4(&rows, width)
+        );
     }
 }

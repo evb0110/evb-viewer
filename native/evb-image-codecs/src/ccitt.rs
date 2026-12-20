@@ -578,7 +578,7 @@ fn decode_g4_impl<S: G4ByteSource>(
 }
 
 /// Fast slice-backed Group 4 decoder.
-pub(crate) fn decode_g4_rows_slice(
+pub fn decode_g4_rows_slice(
     bytes: &[u8],
     width: u32,
     row_stride: usize,
