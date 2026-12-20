@@ -54,9 +54,11 @@ impl Tier {
     pub fn policy(self) -> Policy {
         let (bytes, read_ahead) = match self {
             Self::Constrained => return Policy::CONSTRAINED,
-            Self::Small => (96 * MIB, true),
-            Self::Medium => (128 * MIB, true),
-            Self::Large => (192 * MIB, true),
+            // Room for the view, one more of its size and one read ahead,
+            // at a 2× full-HD viewport, with little else retained (G03).
+            Self::Small => (64 * MIB, true),
+            Self::Medium => (80 * MIB, true),
+            Self::Large => (96 * MIB, true),
         };
         // One request in flight on every tier: a second concurrent request
         // is admitted only once it is measured to shorten navigation (5.5).
@@ -434,10 +436,13 @@ mod tests {
 
         let pool = Pool::for_tier(Tier::Small);
         let windows: Vec<Ledger> = (0..3).map(|_| pool.join()).collect();
-        assert_eq!(windows[0].share(), 32 * MIB);
+        assert_eq!(windows[0].share(), FLOOR, "64 MiB over three is below the floor");
         let fourth = pool.join();
         assert_eq!(fourth.share(), FLOOR);
         drop(fourth);
-        assert_eq!(windows[2].share(), 32 * MIB);
+        assert_eq!(windows[2].share(), FLOOR);
+        drop(windows);
+        let two: Vec<Ledger> = (0..2).map(|_| pool.join()).collect();
+        assert_eq!(two[1].share(), 32 * MIB);
     }
 }
