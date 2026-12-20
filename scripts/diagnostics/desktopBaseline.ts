@@ -8,15 +8,25 @@
  *
  *   pnpm diag:desktop-baseline --out DIR [--app electron] [--cases P01,P02,P04,P05] [--runs 5] [--warmup 1]
  *   pnpm diag:desktop-baseline --installers --out DIR
+ *   pnpm diag:desktop-baseline --app evb-viewer-next --cycles --binary PATH --out DIR
+ *   pnpm diag:desktop-baseline --app evb-viewer-next --teardown --binary PATH --out DIR
+ *
+ *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --cases P01,P02,P04 --runs 1 --warmup 0 --out DIR
+ *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --paired [--renderer default|lavapipe|llvmpipe] --out DIR
+ *
+ * Native measurement runs on Linux x64 (X11 or Wayland, whichever the
+ * session names), Windows 11 x64 and macOS arm64, with EVB_ENGINE_PATH
+ * pointing at the same engine that lives beside the native executable.
  *
  * Fixtures are located by the size and SHA-256 that appendix C pins, so no
  * document name appears here. Raw runs and summaries go to DIR/<lane>/.
  */
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, loadavg, release, totalmem } from 'node:os';
 import { extname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { delay } from 'es-toolkit/promise';
 import * as v from 'valibot';
@@ -31,10 +41,26 @@ import {
 } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import { matchCaptureToEnginePage, type IPageMatchResult } from '@scripts/diagnostics/pageCaptureMatch';
 import { memoryMethodForPlatform, sampleProcessTreeMemory, type IProcessTreeMemorySample } from '@scripts/diagnostics/processTreeMemory';
+import { nativeAppUnderTest } from '@scripts/diagnostics/desktopBaselineNativeApp';
+import { measureDesktopCycles, measureDesktopTeardown } from '@scripts/diagnostics/desktopBaselineCycles';
+import {
+    comparePilotPairs,
+    currentPilotLane,
+    invalidObservation,
+    formatPilotTable,
+    pilotLane,
+    median,
+    METRICS,
+    mib,
+    P05_JUMPS,
+    WARM_RUNS,
+    type TPilotLane,
+} from '@scripts/diagnostics/desktopBaselinePilot';
 
 const execFileAsync = promisify(execFile);
 
-type TCaseId = 'P01' | 'P02' | 'P04' | 'P05';
+const CASE_IDS = ['P01', 'P02', 'P04', 'P05'] as const;
+type TCaseId = (typeof CASE_IDS)[number];
 
 interface ICaseFixture {
     bytes: number;
@@ -49,15 +75,13 @@ const CASE_FIXTURES = {
     P05: { bytes: 1_635_789, sha256: '3b6921b03219be852b4785beabf622bf37be2156c079e00351fdbf0e81bcd763' },
 } as const satisfies Readonly<Record<TCaseId, ICaseFixture | null>>;
 
-const APPS: readonly IAppUnderTest[] = [electronAppUnderTest];
 const LAUNCH_TIMEOUT_MS = 90_000;
 const PAGE_TIMEOUT_MS = 30_000;
 const SETTLE_TIMEOUT_MS = 15_000;
 const IDLE_AFTER_INPUT_MS = 45_000;
 const BUSY_SAMPLE_INTERVAL_MS = 250;
-const P05_JUMPS = [17, 80, 1] as const;
 
-interface IRunRecord {
+export interface IRunRecord {
     caseId: TCaseId;
     app: string;
     lane: string;
@@ -101,16 +125,19 @@ function laneName() {
     return `${os}-${arch()}`;
 }
 
+/**
+ * Sizes come from the working tree, not `git ls-tree -l`: in CI's blobless
+ * sparse checkout that reads every excluded blob over the network.
+ */
 function locateFixture(fixture: ICaseFixture) {
-    const listing = execFileSync('git', ['ls-tree', '-r', '-l', 'HEAD'], {
+    const listing = execFileSync('git', ['ls-files', '-z'], {
         cwd: projectRoot,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
     });
-    for (const line of listing.split('\n')) {
-        const match = /^\d+ blob [0-9a-f]+\s+(\d+)\t(.+)$/u.exec(line);
-        if (match?.[1] && match[2] && Number(match[1]) === fixture.bytes) {
-            const path = join(projectRoot, match[2]);
+    for (const file of listing.split('\0')) {
+        const path = join(projectRoot, file);
+        if (file && statSync(path, { throwIfNoEntry: false })?.size === fixture.bytes) {
             if (createHash('sha256').update(readFileSync(path)).digest('hex') === fixture.sha256) {
                 return path;
             }
@@ -287,6 +314,7 @@ async function replayInputScript(
 
 async function measureRun(options: {
     app: IAppUnderTest;
+    lane: string;
     caseId: TCaseId;
     run: number;
     warmup: boolean;
@@ -297,7 +325,7 @@ async function measureRun(options: {
     const record: IRunRecord = {
         caseId: options.caseId,
         app: options.app.name,
-        lane: laneName(),
+        lane: options.lane,
         run: options.run,
         warmup: options.warmup,
         startedAt: new Date().toISOString(),
@@ -377,7 +405,9 @@ async function measureRun(options: {
                     busy.resume();
                 }
             });
-            await session.waitForViewSettled(SETTLE_TIMEOUT_MS);
+            if ((await session.waitForViewSettled(SETTLE_TIMEOUT_MS)) === null) {
+                record.failure = 'View did not settle after the input script';
+            }
         } finally {
             const busySamples = await busy.stop();
             const traceSamples = await session.stopVisualTrace();
@@ -409,31 +439,6 @@ async function measureRun(options: {
     return record;
 }
 
-function median(values: readonly number[]) {
-    const sorted = [...values].sort((a, b) => a - b);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length === 0 ? null : sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
-}
-
-const METRICS = {
-    firstSignalMs: { label: 'Process start to app signal (ms)', read: (run: IRunRecord) => run.firstSignal?.msFromProcessStart ?? null },
-    firstContentMiB: { label: 'Memory at first content (MiB)', read: (run: IRunRecord) => mib(run.memory.firstContent) },
-    busyPeakMiB: { label: 'Memory busy peak (MiB)', read: (run: IRunRecord) => mib(run.memory.busyPeak) },
-    settled45sMiB: { label: 'Memory 45 s after last input (MiB)', read: (run: IRunRecord) => mib(run.memory.settled45s) },
-    longestBlankOrStaleMs: {
-        label: 'Longest blank or stale interval (ms)',
-        read: (run: IRunRecord) => run.blankOrStale?.longestMs ?? null,
-    },
-    slowestJumpMs: {
-        label: 'Slowest jump to correct page (ms)',
-        read: (run: IRunRecord) => (run.jumps.length > 0 ? Math.max(...run.jumps.map((jump) => jump.ms)) : null),
-    },
-} as const satisfies Readonly<Record<string, { label: string; read: (run: IRunRecord) => number | null }>>;
-
-function mib(sample: IProcessTreeMemorySample | null) {
-    return sample ? Math.round((sample.bytes / 1024 / 1024) * 10) / 10 : null;
-}
-
 function summarize(runs: readonly IRunRecord[]) {
     const counted = runs.filter((run) => !run.warmup);
     const cases = [...new Set(counted.map((run) => run.caseId))];
@@ -462,7 +467,8 @@ function summarize(runs: readonly IRunRecord[]) {
 }
 
 function formatSummaryMarkdown(lane: string, app: string, summary: ReturnType<typeof summarize>) {
-    const lines = [`# M01 baseline · ${app} · ${lane}`, '', '| Case | Metric | Median | Raw (run order) |', '|---|---|---:|---|'];
+    const label = app === 'evb-viewer-next' ? 'M07 native only' : 'M01 baseline';
+    const lines = [`# ${label} · ${app} · ${lane}`, '', '| Case | Metric | Median | Raw (run order) |', '|---|---|---:|---|'];
     for (const entry of summary) {
         for (const metric of entry.metrics) {
             lines.push(
@@ -503,31 +509,122 @@ async function collectInstallerBytes() {
     };
 }
 
-function readCases(value: string) {
-    const cases = value.split(',').map((entry) => entry.trim());
-    for (const caseId of cases) {
-        if (!(caseId in CASE_FIXTURES)) {
-            throw new Error(`Unknown case '${caseId}'. Known cases: ${Object.keys(CASE_FIXTURES).join(', ')}`);
-        }
+function prepareDocument(caseDir: string, caseId: TCaseId) {
+    mkdirSync(caseDir, { recursive: true });
+    const fixture = CASE_FIXTURES[caseId];
+    if (!fixture) {
+        return null;
     }
-    return cases as TCaseId[];
+    // Keep document names out of both window titles and evidence.
+    const source = locateFixture(fixture);
+    const path = join(caseDir, `${caseId}${extname(source)}`);
+    copyFileSync(source, path);
+    return path;
+}
+
+async function recordLaunch(caseDir: string, options: Parameters<typeof measureRun>[0]) {
+    const record = await measureRun(options);
+    const { lane, caseId, app, run, warmup } = record;
+    writeFileSync(join(caseDir, `${warmup ? 'warmup' : 'run'}-${run}.json`), `${JSON.stringify(record, null, 2)}\n`);
+    console.log(
+        `[${lane}] ${app} ${caseId} ${warmup ? 'warm-up' : 'run'} ${run}: signal=${record.firstSignal?.msFromProcessStart ?? 'n/a'}ms ` +
+            `blank=${record.blankOrStale?.longestMs ?? 'n/a'}ms settled=${mib(record.memory.settled45s) ?? 'n/a'}MiB` +
+            (record.failure ? ` FAILED: ${record.failure}` : ''),
+    );
+    return record;
+}
+
+/** Same process, host and fixture for each A/E block. Never zip separate historical summaries. */
+export async function runDesktopPilot(outDir: string, target: TPilotLane, native: IAppUnderTest, caseIds: readonly TCaseId[] = CASE_IDS) {
+    if (native.name !== 'evb-viewer-next') {
+        throw new Error('M07 requires evb-viewer-next');
+    }
+    const lane = pilotLane(target);
+    const laneDir = join(outDir, lane);
+    mkdirSync(outDir, { recursive: true });
+    mkdirSync(laneDir); // A new batch must never overwrite earlier attempts.
+    const cases = [];
+    for (const caseId of caseIds) {
+        const caseDir = join(laneDir, caseId);
+        const documentPath = prepareDocument(caseDir, caseId);
+        const referenceDir = join(caseDir, 'reference');
+        const pairs = [];
+        for (let block = 0; block <= WARM_RUNS; block += 1) {
+            const warmup = block === 0;
+            const launch = (app: IAppUnderTest) => {
+                const dir = join(caseDir, app.name);
+                mkdirSync(dir, { recursive: true });
+                return recordLaunch(dir, { app, lane, caseId, run: block || 1, warmup, documentPath, referenceDir });
+            };
+            // Alternate which process starts first. Neither is alive during the other's run.
+            const baselineFirst = warmup || block % 2 === 1;
+            const first = await launch(baselineFirst ? electronAppUnderTest : native);
+            const second = await launch(baselineFirst ? native : electronAppUnderTest);
+            pairs.push(baselineFirst ? { baseline: first, candidate: second } : { baseline: second, candidate: first });
+        }
+        cases.push(comparePilotPairs(pairs, target));
+        writeFileSync(join(laneDir, 'paired.md'), formatPilotTable(lane, cases));
+        writeFileSync(join(laneDir, 'paired.json'), `${JSON.stringify({ lane, cases }, null, 2)}\n`);
+    }
+    return cases;
+}
+
+function readCases(value: string) {
+    return v.parse(
+        v.array(v.picklist(CASE_IDS)),
+        value.split(',').map((entry) => entry.trim()),
+    );
 }
 
 async function main() {
     const { values } = parseArgs({
         options: {
             app: { type: 'string', default: 'electron' },
-            cases: { type: 'string', default: 'P01,P02,P04,P05' },
-            runs: { type: 'string', default: '5' },
+            cases: { type: 'string' },
+            paired: { type: 'boolean', default: false },
+            renderer: { type: 'string' },
+            runs: { type: 'string', default: String(WARM_RUNS) },
             warmup: { type: 'string', default: '1' },
             out: { type: 'string' },
             installers: { type: 'boolean', default: false },
+            cycles: { type: 'boolean', default: false },
+            teardown: { type: 'boolean', default: false },
+            binary: { type: 'string' },
         },
     });
     if (!values.out) {
         throw new Error('Pass --out DIR for raw runs and summaries.');
     }
     const outDir = resolve(values.out);
+    const renderer = v.parse(v.picklist(['default', 'lavapipe', 'llvmpipe']), values.renderer ?? 'default');
+    if (values.cycles || values.teardown) {
+        if (
+            values.app !== 'evb-viewer-next' ||
+            values.paired ||
+            values.renderer ||
+            !values.binary ||
+            values.installers ||
+            (values.cycles && values.teardown)
+        ) {
+            throw new Error('Use --app evb-viewer-next --cycles|--teardown --binary PATH for G09 or the teardown check');
+        }
+        const laneDir = join(outDir, pilotLane(currentPilotLane('default')));
+        mkdirSync(laneDir, { recursive: true });
+        const checkDir = join(laneDir, values.cycles ? 'G09' : 'teardown');
+        mkdirSync(checkDir); // Never overwrite an earlier attempt.
+        const result = values.cycles
+            ? await measureDesktopCycles(resolve(values.binary), prepareDocument(checkDir, 'P02')!, checkDir)
+            : await measureDesktopTeardown(resolve(values.binary), checkDir);
+        console.log(JSON.stringify(result, null, 2));
+        if (result.investigate) {
+            process.exitCode = 1;
+        }
+        return;
+    }
+    const native = values.app === 'evb-viewer-next';
+    if (native !== Boolean(values.binary) || ((values.paired || values.renderer) && !native) || (values.installers && native)) {
+        throw new Error('Native measurements require --app evb-viewer-next --binary PATH');
+    }
     if (values.installers) {
         mkdirSync(outDir, { recursive: true });
         const installers = await collectInstallerBytes();
@@ -535,35 +632,50 @@ async function main() {
         console.log(JSON.stringify(installers, null, 2));
         return;
     }
-    const app = APPS.find((candidate) => candidate.name === values.app);
-    if (!app) {
-        throw new Error(`Unknown --app '${values.app}'. Known: ${APPS.map((candidate) => candidate.name).join(', ')}`);
+    if (!native && values.app !== 'electron') {
+        throw new Error(`Unknown --app '${values.app}'`);
     }
-    const lane = laneName();
-    const laneDir = join(outDir, lane);
-    const runs: IRunRecord[] = [];
-    for (const caseId of readCases(values.cases)) {
-        const fixture = CASE_FIXTURES[caseId];
-        const caseDir = join(laneDir, caseId);
-        mkdirSync(caseDir, { recursive: true });
-        // A disposable copy named by case ID keeps document names out of window titles and evidence.
-        const documentPath = fixture ? join(caseDir, `${caseId}${extname(locateFixture(fixture))}`) : null;
-        if (fixture && documentPath) {
-            copyFileSync(locateFixture(fixture), documentPath);
+    const target = native ? currentPilotLane(renderer) : null;
+    const app = values.binary && target ? nativeAppUnderTest(resolve(values.binary), target) : electronAppUnderTest;
+    const cases = readCases(values.cases ?? CASE_IDS.join(','));
+    const warmups = v.parse(v.pipe(v.number(), v.integer(), v.minValue(0)), Number(values.warmup));
+    const runsToKeep = v.parse(v.pipe(v.number(), v.integer(), v.minValue(1)), Number(values.runs));
+    if (values.paired) {
+        if (warmups !== 1 || runsToKeep !== WARM_RUNS) {
+            throw new Error('Paired measurements require one warm-up and five measured runs');
         }
-        const warmups = Number(values.warmup);
-        const total = warmups + Number(values.runs);
+        const results = await runDesktopPilot(outDir, target!, app, cases);
+        if (results.some((result) => result.failures.length || result.metrics.some((metric) => metric.status === 'incomplete'))) {
+            process.exitCode = 1;
+        }
+        return;
+    }
+    const lane = target ? pilotLane(target) : laneName();
+    const laneDir = join(outDir, lane);
+    if (native) {
+        mkdirSync(outDir, { recursive: true });
+        mkdirSync(laneDir);
+    }
+    const runs: IRunRecord[] = [];
+    for (const caseId of cases) {
+        const caseDir = join(laneDir, caseId);
+        const documentPath = prepareDocument(caseDir, caseId);
+        const total = warmups + runsToKeep;
         for (let index = 0; index < total; index += 1) {
             const warmup = index < warmups;
             const run = warmup ? index + 1 : index - warmups + 1;
-            const record = await measureRun({ app, caseId, run, warmup, documentPath, referenceDir: join(caseDir, 'reference') });
-            runs.push(record);
-            writeFileSync(join(caseDir, `${warmup ? 'warmup' : 'run'}-${run}.json`), `${JSON.stringify(record, null, 2)}\n`);
-            console.log(
-                `[${lane}] ${caseId} ${warmup ? 'warm-up' : 'run'} ${run}: signal=${record.firstSignal?.msFromProcessStart ?? 'n/a'}ms ` +
-                    `blank=${record.blankOrStale?.longestMs ?? 'n/a'}ms settled=${mib(record.memory.settled45s) ?? 'n/a'}MiB` +
-                    (record.failure ? ` FAILED: ${record.failure}` : ''),
+            runs.push(
+                await recordLaunch(caseDir, { app, lane, caseId, run, warmup, documentPath, referenceDir: join(caseDir, 'reference') }),
             );
+        }
+    }
+    if (target) {
+        for (const run of runs) {
+            const reason = invalidObservation(run, target);
+            if (reason) {
+                console.error(`${run.caseId} run ${run.run}: ${reason}`);
+                process.exitCode = 1;
+            }
         }
     }
     const summary = summarize(runs);
@@ -572,7 +684,9 @@ async function main() {
     console.log(formatSummaryMarkdown(lane, app.name, summary));
 }
 
-await main().catch((error: unknown) => {
-    console.error(getErrorMessage(error));
-    process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    await main().catch((error: unknown) => {
+        console.error(getErrorMessage(error));
+        process.exitCode = 1;
+    });
+}

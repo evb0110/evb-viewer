@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -132,13 +133,12 @@ print(seconds * 1000 + microseconds / 1000)
 `;
 
 async function readLinuxProcessStartEpochMs(pid: number) {
-    const [stat, uptime, ticks] = await Promise.all([
-        readFile(`/proc/${pid}/stat`, 'utf8'),
-        readFile('/proc/uptime', 'utf8'),
-        execFileAsync('getconf', ['CLK_TCK']),
-    ]);
+    const [stat, ticks] = await Promise.all([readFile(`/proc/${pid}/stat`, 'utf8'), execFileAsync('getconf', ['CLK_TCK'])]);
     // Field 22 (starttime) counts clock ticks since boot; fields resume after the parenthesised name.
     const startTicks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+    // Uptime and the wall clock are read back to back. Awaiting anything between them, such as the
+    // getconf spawn, moved the boot epoch and so every start time later by that wait (M07).
+    const uptime = readFileSync('/proc/uptime', 'utf8');
     const bootEpochMs = Date.now() - Number(uptime.split(' ')[0]) * 1000;
     return bootEpochMs + (startTicks / Number(ticks.stdout.trim())) * 1000;
 }
