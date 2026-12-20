@@ -773,7 +773,8 @@ fn recognize_all<R: UnitRecognizer + Send>(
         return Ok(out);
     }
     let threads = recs.len().min(n.max(1));
-    let chunk = crate::engine::batch_chunk(n, threads, recs[0].max_batch());
+    let max_batch = recs[0].max_batch().max(1);
+    let chunk = crate::engine::batch_chunk(n, threads, max_batch);
     if threads <= 1 {
         let r = &mut recs[0];
         let mut out = Vec::with_capacity(n);
@@ -784,27 +785,56 @@ fn recognize_all<R: UnitRecognizer + Send>(
         }
         return Ok(out);
     }
+    // LPT (longest-processing-time first) bin-packing by estimated scaled width so all workers
+    // finish together and similar-width lines are batched inside each worker's `max_batch` chunks.
+    let mut active: Vec<(usize, u64)> = crops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            c.as_ref().map(|c| {
+                let (w, h) = if c.rot & 1 == 1 {
+                    (c.rect.3, c.rect.2)
+                } else {
+                    (c.rect.2, c.rect.3)
+                };
+                let est = ((w as u64).saturating_mul(48) / (h as u64).max(1)).max(1);
+                (i, est)
+            })
+        })
+        .collect();
+    if active.is_empty() {
+        return Ok(vec![Vec::new(); n]);
+    }
+    active.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let workers = threads.min(active.len());
+    let mut loads = vec![0u64; workers];
+    let mut buckets: Vec<Vec<usize>> = (0..workers).map(|_| Vec::new()).collect();
+    for (idx, weight) in active {
+        let mut best_w = 0;
+        for w in 1..workers {
+            if loads[w] < loads[best_w] {
+                best_w = w;
+            }
+        }
+        buckets[best_w].push(idx);
+        loads[best_w] = loads[best_w].saturating_add(weight);
+    }
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let next = AtomicUsize::new(0);
-    // one recognizer per share (persistent pool, `par::run`)
     type Slot<'a, R> = Mutex<(&'a mut R, Vec<(usize, Result<Vec<UnitWord>>)>)>;
-    let slots: Vec<Slot<'_, R>> = recs[..threads]
+    let slots: Vec<Slot<'_, R>> = recs[..workers]
         .iter_mut()
         .map(|r| Mutex::new((r, Vec::new())))
         .collect();
-    super::par::run(threads, |k| {
+    super::par::run(workers, |k| {
         let mut g = slots[k].lock().unwrap_or_else(|e| e.into_inner());
         let (r, done) = &mut *g;
-        loop {
-            let i0 = next.fetch_add(chunk, Ordering::Relaxed);
-            if i0 >= n {
-                break;
-            }
-            let i1 = (i0 + chunk).min(n);
-            done.extend((i0..i1).zip(super::par::with_threads(1, || {
-                recognize_group(*r, img, &crops[i0..i1], whole)
-            })));
+        let bucket = &buckets[k];
+        let mut group_crops: Vec<Option<Crop>> = Vec::with_capacity(max_batch.min(bucket.len()));
+        for idxs in bucket.chunks(max_batch) {
+            group_crops.clear();
+            group_crops.extend(idxs.iter().map(|&i| crops[i]));
+            let rs = super::par::with_threads(1, || recognize_group(*r, img, &group_crops, whole));
+            done.extend(idxs.iter().copied().zip(rs));
         }
     });
     let parts = slots

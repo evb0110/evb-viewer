@@ -429,7 +429,7 @@ fn apply_lin(lin: &Lin, input: &Tensor, n: usize, ctx: &mut Ctx, out: &mut Vec<f
             if m == a.mp {
                 gemm::gemm_f32_strided(a, Some(bias), src, c, n, out, a.mp, false);
             } else {
-                const CHUNK: usize = 64;
+                const CHUNK: usize = 96;
                 let mut j0 = 0;
                 while j0 < n {
                     let nb = CHUNK.min(n - j0);
@@ -503,19 +503,22 @@ pub fn forward(p: &Prep, x: Tensor, ctx: &mut Ctx) -> Tensor {
         } if x.is_int() && *kind != NT::Softmax => fc_int(&x, *kind, *no, a, bias, scale, ctx),
         Prep::FC { kind, no, lin, .. } => {
             let n = x.h * x.w;
-            let mut raw = std::mem::take(&mut ctx.accf);
-            apply_lin(lin, &x, n, ctx, &mut raw);
-            let raw_s = &mut raw[..n * no];
-            fc_activate(*kind, raw_s, *no);
             let out_int = x.is_int() && *kind != NT::Softmax;
             let d = if out_int {
+                let mut raw = std::mem::take(&mut ctx.accf);
+                apply_lin(lin, &x, n, ctx, &mut raw);
+                let raw_s = &mut raw[..n * no];
+                fc_activate(*kind, raw_s, *no);
                 let mut q = vec![0i8; n * no];
                 act::quantize_slice(raw_s, &mut q);
+                ctx.accf = raw;
                 Data::I(q)
             } else {
-                Data::F(raw_s.to_vec())
+                let mut out = Vec::new();
+                apply_lin(lin, &x, n, ctx, &mut out);
+                fc_activate(*kind, &mut out[..n * no], *no);
+                Data::F(out)
             };
-            ctx.accf = raw;
             Tensor {
                 h: x.h,
                 w: x.w,
@@ -607,6 +610,12 @@ pub fn forward_batch(p: &Prep, xs: Vec<Tensor>, ctxs: &mut [Ctx]) -> Vec<Tensor>
                 .map(|y| reverse(*kind, y))
                 .collect()
         }
+        Prep::FC {
+            kind,
+            no,
+            lin: Lin::F { a, bias },
+            ..
+        } if xs.iter().all(|x| !x.is_int()) => fc_batch_f32(&xs, *kind, *no, a, bias),
         Prep::Lstm {
             summary,
             ns,
@@ -628,6 +637,63 @@ pub fn forward_batch(p: &Prep, xs: Vec<Tensor>, ctxs: &mut [Ctx]) -> Vec<Tensor>
             out
         }
     }
+}
+
+/// Batched float FC across multiple input tensors: pools timesteps from all lines into
+/// fixed-size chunks (multiple of 12/8/6/4 for full NEON and AVX2 GEMM tiles), streams
+/// weight matrix `a` once per chunk, and applies `fc_activate` while each chunk is hot in cache.
+/// Bit-exact with calling [`forward`] on each tensor individually.
+fn fc_batch_f32(xs: &[Tensor], kind: NT, no: usize, a: &PackedF32, bias: &[f32]) -> Vec<Tensor> {
+    const CHUNK: usize = 96;
+    let mut outs: Vec<Vec<f32>> = xs.iter().map(|x| vec![0.0f32; x.h * x.w * no]).collect();
+    let mut ptrs: Vec<*const f32> = Vec::with_capacity(CHUNK);
+    let mut locs: Vec<(usize, usize)> = Vec::with_capacity(CHUNK);
+    let mut scratch: Vec<f32> = Vec::new();
+    let flush = |ptrs: &mut Vec<*const f32>,
+                 locs: &mut Vec<(usize, usize)>,
+                 scratch: &mut Vec<f32>,
+                 outs: &mut [Vec<f32>]| {
+        let nb = ptrs.len();
+        if nb == 0 {
+            return;
+        }
+        scratch.resize(nb * a.mp, 0.0);
+        // SAFETY: every pointer in `ptrs` points to `a.k` contiguous `f32` values from `xs`.
+        unsafe {
+            gemm::gemm_f32_rows(a, Some(bias), ptrs, scratch, a.mp, false);
+        }
+        for (k, &(ti, step)) in locs.iter().enumerate() {
+            let dst = &mut outs[ti][step * no..(step + 1) * no];
+            dst.copy_from_slice(&scratch[k * a.mp..k * a.mp + no]);
+            fc_activate(kind, dst, no);
+        }
+        ptrs.clear();
+        locs.clear();
+    };
+    for (ti, x) in xs.iter().enumerate() {
+        let n = x.h * x.w;
+        let c = x.c;
+        assert!(c >= a.k, "fc_batch_f32 input channel count {} < {}", c, a.k);
+        let src = x.f();
+        for step in 0..n {
+            let row = &src[step * c..step * c + a.k];
+            ptrs.push(row.as_ptr());
+            locs.push((ti, step));
+            if ptrs.len() == CHUNK {
+                flush(&mut ptrs, &mut locs, &mut scratch, &mut outs);
+            }
+        }
+    }
+    flush(&mut ptrs, &mut locs, &mut scratch, &mut outs);
+    xs.iter()
+        .zip(outs)
+        .map(|(x, data)| Tensor {
+            h: x.h,
+            w: x.w,
+            c: no,
+            d: Data::F(data),
+        })
+        .collect()
 }
 
 /// int8 input -> int8 output FC (non-Softmax): GEMM, scaling, activation and quantization
@@ -1401,11 +1467,21 @@ fn lstm_multi_f32(
     let mut x_ptrs = Vec::<*const f32>::with_capacity(K_GROUP * K_MAX_TIME_TILE);
     let mut col_off = [0usize; K_MAX_TIME_TILE];
     let mut act_at = [0usize; K_MAX_TIME_TILE];
+    let wx_bytes = ax.mp * ax.k * 4;
     let mut g0 = 0;
     while g0 < seqs.len() {
         let ng = (seqs.len() - g0).min(K_GROUP);
         let group = &seqs[g0..g0 + ng];
-        let time_tile = if ng >= 32 { 8 } else { K_MAX_TIME_TILE };
+        // Keep `pre` L1-resident when `Wx` already fits in L1 (e.g. L2 XYTranspose 256x16 = 16 KB)
+        // so `pre` does not evict `Wh` and the 64 KB activation tables between timesteps.
+        let time_tile = if wx_bytes <= 32_768 {
+            let step_bytes = (ng * g4p * 4).max(1);
+            (65_536 / step_bytes).clamp(1, K_MAX_TIME_TILE)
+        } else if ng >= 32 {
+            8
+        } else {
+            K_MAX_TIME_TILE
+        };
         let max_len = group[0].len;
         state.clear();
         state.resize(ng * ns, 0.0);
@@ -1434,16 +1510,20 @@ fn lstm_multi_f32(
             }
             let total_cols = x_ptrs.len();
             pre.resize(total_cols * g4p, 0.0);
+            let fuse_t0_bias = t0 == 0 && tile_len == 1;
+            let wx_bias = if fuse_t0_bias { Some(bias) } else { None };
             // SAFETY: every pointer in `x_ptrs` points to at least `ni == ax.k` floats inside `xs`.
-            unsafe { gemm::gemm_f32_rows(ax, None, &x_ptrs, &mut pre, g4p, false) };
+            unsafe { gemm::gemm_f32_rows(ax, wx_bias, &x_ptrs, &mut pre, g4p, false) };
             for dt in 0..tile_len {
                 let t = t0 + dt;
                 let a = act_at[dt];
                 let gates_t = &mut pre[col_off[dt] * g4p..(col_off[dt] + a) * g4p];
                 if t == 0 {
-                    for row in gates_t.chunks_exact_mut(g4p) {
-                        for (v, &b) in row[..g4].iter_mut().zip(&bias[..g4]) {
-                            *v += b;
+                    if !fuse_t0_bias {
+                        for row in gates_t.chunks_exact_mut(g4p) {
+                            for (v, &b) in row[..g4].iter_mut().zip(&bias[..g4]) {
+                                *v += b;
+                            }
                         }
                     }
                 } else {
@@ -1625,7 +1705,7 @@ fn conv3x3_tanh_maxpool(
                 } else {
                     0
                 };
-                let interior_start = usize::from(interior_end > 1);
+                let interior_start = 1usize;
                 if interior_start < interior_end {
                     let rm1p = rm1.as_ptr();
                     let r0p = r0.as_ptr();
@@ -1859,10 +1939,10 @@ fn conv3x3_tanh_maxpool(
             } else {
                 (&src[..0], &src[..0], &src[..0])
             };
-            #[cfg(target_arch = "x86_64")]
-            let x86_interior = if no == 16 && y_interior && ow > 2 && w > 2 {
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            let native_interior = if no == 16 && y_interior && ow > 2 && w > 2 {
                 let interior_end = ((w - 2) / sx).min(ow);
-                let interior_start = usize::from(interior_end > 1);
+                let interior_start = 1usize;
                 if interior_start < interior_end {
                     Some((interior_start, interior_end))
                 } else {
@@ -1871,8 +1951,8 @@ fn conv3x3_tanh_maxpool(
             } else {
                 None
             };
-            #[cfg(target_arch = "x86_64")]
-            if let Some((interior_start, interior_end)) = x86_interior {
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            if let Some((interior_start, interior_end)) = native_interior {
                 let mut do_border = |row_max: &mut [f32], ox: usize| {
                     let x0 = ox * sx;
                     let rm = &mut row_max[ox * 16..(ox + 1) * 16];
@@ -1908,7 +1988,7 @@ fn conv3x3_tanh_maxpool(
                 for ox in 0..interior_start {
                     do_border(&mut row_max, ox);
                 }
-                if gemm::conv3x3_16_interior_row_x86(
+                if gemm::conv3x3_16_interior_row_native(
                     a,
                     bias,
                     rm1,
@@ -2001,5 +2081,75 @@ fn conv3x3_tanh_maxpool(
         w: ow,
         c: no,
         d: Data::F(out),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn det_f32(seed: u64, n: usize) -> Vec<f32> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((s >> 40) as i32 - (1 << 23)) as f32 * (1.0 / (1 << 23) as f32)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fc_batch_f32_matches_single_forward_bit_exact() {
+        for &(ni, no, kind) in &[
+            (24usize, 13usize, NT::Softmax),
+            (32, 16, NT::Tanh),
+            (17, 29, NT::Logistic),
+        ] {
+            let w_data = det_f32(0x1020_3040 ^ (no as u64), no * (ni + 1));
+            let layer = Layer::FC {
+                kind,
+                ni,
+                no,
+                w: Weights::Float {
+                    rows: no,
+                    cols: ni + 1,
+                    w: w_data,
+                },
+            };
+            let prep = try_prepare(&layer).unwrap();
+            // Mix empty, small, and chunk-crossing (> 96 timesteps) inputs.
+            let shapes = [(1, 0), (1, 1), (1, 37), (2, 55), (1, 103)];
+            let xs: Vec<Tensor> = shapes
+                .iter()
+                .enumerate()
+                .map(|(idx, &(h, w))| Tensor {
+                    h,
+                    w,
+                    c: ni,
+                    d: Data::F(det_f32(0x8888 ^ (idx as u64 * 97 + no as u64), h * w * ni)),
+                })
+                .collect();
+            let mut single_ctxs: Vec<Ctx> = (0..xs.len()).map(|_| Ctx::new(0)).collect();
+            let want: Vec<Tensor> = xs
+                .iter()
+                .cloned()
+                .zip(single_ctxs.iter_mut())
+                .map(|(x, ctx)| forward(&prep, x, ctx))
+                .collect();
+            let mut batch_ctxs: Vec<Ctx> = (0..xs.len()).map(|_| Ctx::new(0)).collect();
+            let got = forward_batch(&prep, xs, &mut batch_ctxs);
+            assert_eq!(got.len(), want.len());
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!((g.h, g.w, g.c), (w.h, w.w, w.c));
+                assert_eq!(g.f().len(), w.f().len());
+                for (j, (&gv, &wv)) in g.f().iter().zip(w.f()).enumerate() {
+                    assert_eq!(
+                        gv.to_bits(),
+                        wv.to_bits(),
+                        "fc_batch mismatch kind={kind:?} ni={ni} no={no} item={i} elem={j}: got={gv} want={wv}",
+                    );
+                }
+            }
+        }
     }
 }
