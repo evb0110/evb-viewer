@@ -17,6 +17,8 @@
 mod djvu;
 mod djvu_check;
 mod engine;
+#[allow(dead_code)]
+mod history;
 mod job_check;
 mod layout;
 mod ledger;

@@ -1,0 +1,1070 @@
+{
+  "ledger": [
+    {
+      "name": "cross-source order",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "b",
+          "source": "annotation"
+        },
+        {
+          "op": "register",
+          "name": "c",
+          "source": "metadata"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "redo"
+        }
+      ]
+    },
+    {
+      "name": "forget removes only the owners of a removed id",
+      "steps": [
+        {
+          "op": "register",
+          "name": "file",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "shape",
+          "source": "annotation",
+          "entities": ["shape-1"]
+        },
+        {
+          "op": "register",
+          "name": "note",
+          "source": "annotation",
+          "entities": ["note-2"]
+        },
+        {
+          "op": "forget",
+          "source": "annotation",
+          "ids": ["shape-1"]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "an undone survivor stays redoable",
+      "steps": [
+        {
+          "op": "register",
+          "name": "shape",
+          "source": "annotation",
+          "entities": ["shape-1"]
+        },
+        {
+          "op": "register",
+          "name": "note",
+          "source": "annotation",
+          "entities": ["note-2"]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "forget",
+          "source": "annotation",
+          "ids": ["shape-1"]
+        },
+        {
+          "op": "redo"
+        }
+      ]
+    },
+    {
+      "name": "a stale undo retires",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "stale",
+          "source": "annotation",
+          "undo": [false]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "a stale redo retires",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "stale",
+          "source": "metadata",
+          "redo": [false]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "one cross-source byte budget",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "annotation",
+          "bytes": 20971520
+        },
+        {
+          "op": "register",
+          "name": "f",
+          "source": "file",
+          "bytes": 20971520
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "the newest stays undoable alone above budget",
+      "steps": [
+        {
+          "op": "register",
+          "name": "huge",
+          "source": "file",
+          "bytes": 67108864
+        },
+        {
+          "op": "register",
+          "name": "huger",
+          "source": "metadata",
+          "bytes": 67108865
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "128 commands are all kept",
+      "steps": [
+        {
+          "op": "registerMany",
+          "count": 128,
+          "prefix": "c",
+          "sources": ["file", "annotation", "metadata", "scan-cleanup"]
+        },
+        {
+          "op": "undoMany",
+          "count": 129
+        },
+        {
+          "op": "redoMany",
+          "count": 129
+        }
+      ]
+    },
+    {
+      "name": "the 129th command retires the oldest",
+      "steps": [
+        {
+          "op": "registerMany",
+          "count": 129,
+          "prefix": "c",
+          "sources": ["annotation", "file", "metadata"]
+        },
+        {
+          "op": "undoMany",
+          "count": 129
+        },
+        {
+          "op": "redoMany",
+          "count": 129
+        }
+      ]
+    },
+    {
+      "name": "costs of exactly 32 MiB are all kept",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "file",
+          "bytes": 16777216
+        },
+        {
+          "op": "register",
+          "name": "b",
+          "source": "annotation",
+          "bytes": 8388608
+        },
+        {
+          "op": "register",
+          "name": "c",
+          "source": "metadata",
+          "bytes": 8388608
+        },
+        {
+          "op": "undoMany",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "name": "one byte above 32 MiB retires the oldest",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "file",
+          "bytes": 16777216
+        },
+        {
+          "op": "register",
+          "name": "b",
+          "source": "annotation",
+          "bytes": 8388608
+        },
+        {
+          "op": "register",
+          "name": "c",
+          "source": "metadata",
+          "bytes": 8388609
+        },
+        {
+          "op": "undoMany",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "name": "default costs and the depth limit together",
+      "steps": [
+        {
+          "op": "register",
+          "name": "big",
+          "source": "file",
+          "bytes": 33424384
+        },
+        {
+          "op": "registerMany",
+          "count": 128,
+          "prefix": "d",
+          "sources": ["annotation", "metadata"]
+        },
+        {
+          "op": "undoMany",
+          "count": 130
+        }
+      ]
+    },
+    {
+      "name": "a new command discards the redo tail once",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "b",
+          "source": "annotation"
+        },
+        {
+          "op": "register",
+          "name": "c",
+          "source": "metadata"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "register",
+          "name": "d",
+          "source": "annotation"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "reset"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "redo"
+        }
+      ]
+    },
+    {
+      "name": "resetting one source rebases the cursor",
+      "steps": [
+        {
+          "op": "register",
+          "name": "f",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "a1",
+          "source": "annotation"
+        },
+        {
+          "op": "register",
+          "name": "m",
+          "source": "metadata"
+        },
+        {
+          "op": "register",
+          "name": "a2",
+          "source": "annotation"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "reset",
+          "source": "annotation"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "a command recorded during a replay is discarded",
+      "steps": [
+        {
+          "op": "register",
+          "name": "a",
+          "source": "file",
+          "undo": ["defer"]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "register",
+          "name": "echo",
+          "source": "annotation"
+        },
+        {
+          "op": "settle",
+          "outcome": true
+        },
+        {
+          "op": "redo"
+        }
+      ]
+    },
+    {
+      "name": "a forgotten pending undo skips no survivor",
+      "steps": [
+        {
+          "op": "register",
+          "name": "file",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "shape",
+          "source": "annotation",
+          "entities": ["shape-1"],
+          "undo": ["defer"]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "forget",
+          "source": "annotation",
+          "ids": ["shape-1"]
+        },
+        {
+          "op": "settle",
+          "outcome": true
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "a full reset during a pending undo stays empty",
+      "steps": [
+        {
+          "op": "register",
+          "name": "file",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "shape",
+          "source": "annotation",
+          "entities": ["shape-1"],
+          "undo": ["defer"]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "reset"
+        },
+        {
+          "op": "settle",
+          "outcome": true
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "register",
+          "name": "next",
+          "source": "metadata"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "a rejected undo stays retryable at its rebased position",
+      "steps": [
+        {
+          "op": "register",
+          "name": "file",
+          "source": "file"
+        },
+        {
+          "op": "register",
+          "name": "shape",
+          "source": "annotation",
+          "entities": ["shape-1"]
+        },
+        {
+          "op": "register",
+          "name": "survivor",
+          "source": "annotation",
+          "entities": ["note-2"],
+          "undo": ["defer", true]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "forget",
+          "source": "annotation",
+          "ids": ["shape-1"]
+        },
+        {
+          "op": "settle",
+          "outcome": "reject"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    },
+    {
+      "name": "a pending stale redo retires at its rebased position",
+      "steps": [
+        {
+          "op": "register",
+          "name": "shape",
+          "source": "annotation",
+          "entities": ["shape-1"]
+        },
+        {
+          "op": "register",
+          "name": "note",
+          "source": "annotation",
+          "entities": ["note-2"],
+          "redo": ["defer"]
+        },
+        {
+          "op": "register",
+          "name": "meta",
+          "source": "metadata"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "forget",
+          "source": "annotation",
+          "ids": ["shape-1"]
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "settle",
+          "outcome": false
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "undo"
+        }
+      ]
+    }
+  ],
+  "store": [
+    {
+      "name": "ED06 a persisted note deletes by its stable identity",
+      "steps": [
+        {
+          "op": "import",
+          "id": "note",
+          "contents": "note contents",
+          "persisted": true
+        },
+        {
+          "op": "delete",
+          "id": "note"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        }
+      ]
+    },
+    {
+      "name": "ED06 an unsaved deletion is no ghost and comes back after another save",
+      "steps": [
+        {
+          "op": "create",
+          "id": "draft",
+          "contents": "note contents"
+        },
+        {
+          "op": "create",
+          "id": "survivor",
+          "contents": "note contents"
+        },
+        {
+          "op": "delete",
+          "id": "draft"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "bindings": [["survivor", "12R"]]
+        },
+        {
+          "op": "save",
+          "frontier": "f2"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "save",
+          "frontier": "f3"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "save",
+          "frontier": "f4"
+        }
+      ]
+    },
+    {
+      "name": "ED06 a saved note deleted, recreated on undo and deleted again by its new reference",
+      "steps": [
+        {
+          "op": "create",
+          "id": "note",
+          "contents": "note contents"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "bindings": [["note", "12R"]]
+        },
+        {
+          "op": "delete",
+          "id": "note"
+        },
+        {
+          "op": "save",
+          "frontier": "f2"
+        },
+        {
+          "op": "ack",
+          "frontier": "f2"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "save",
+          "frontier": "f3"
+        },
+        {
+          "op": "ack",
+          "frontier": "f3",
+          "bindings": [["note", "24R"]]
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "save",
+          "frontier": "f4"
+        }
+      ]
+    },
+    {
+      "name": "ED06 history keeps a saved deletion until the timeline resets",
+      "steps": [
+        {
+          "op": "read",
+          "entities": [
+            {
+              "id": "thread",
+              "pdfRef": "10 0 R",
+              "contents": "thread",
+              "recoveryData": "0101"
+            }
+          ]
+        },
+        {
+          "op": "update",
+          "id": "thread",
+          "contents": "edited thread"
+        },
+        {
+          "op": "delete",
+          "id": "thread"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1"
+        },
+        {
+          "op": "read",
+          "entities": []
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "resetTimeline"
+        }
+      ]
+    },
+    {
+      "name": "ED06 an unsaved deletion outlives its expired command until saved",
+      "steps": [
+        {
+          "op": "read",
+          "entities": [
+            {
+              "id": "thread",
+              "pdfRef": "10 0 R",
+              "contents": "thread"
+            }
+          ]
+        },
+        {
+          "op": "delete",
+          "id": "thread"
+        },
+        {
+          "op": "resetTimeline"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1"
+        },
+        {
+          "op": "read",
+          "entities": []
+        }
+      ]
+    },
+    {
+      "name": "ED06 create then delete before the first save writes nothing",
+      "steps": [
+        {
+          "op": "create",
+          "id": "n",
+          "contents": "brief"
+        },
+        {
+          "op": "delete",
+          "id": "n"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "resetTimeline"
+        },
+        {
+          "op": "save",
+          "frontier": "f2"
+        }
+      ]
+    },
+    {
+      "name": "ED06 an edit to a saved note writes once and undo after save writes again",
+      "steps": [
+        {
+          "op": "read",
+          "entities": [
+            {
+              "id": "n",
+              "pdfRef": "16 0 R",
+              "contents": "before"
+            }
+          ]
+        },
+        {
+          "op": "update",
+          "id": "n",
+          "contents": "ܫܠܡܐ · שלום · café"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1"
+        },
+        {
+          "op": "save",
+          "frontier": "f2"
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "save",
+          "frontier": "f3"
+        },
+        {
+          "op": "ack",
+          "frontier": "f3"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "save",
+          "frontier": "f4"
+        },
+        {
+          "op": "ack",
+          "frontier": "f4"
+        },
+        {
+          "op": "save",
+          "frontier": "f5"
+        }
+      ]
+    },
+    {
+      "name": "ED06 undo of a saved creation deletes its object, redo recreates a transient",
+      "steps": [
+        {
+          "op": "create",
+          "id": "n",
+          "contents": "new"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "bindings": [["n", "12R"]]
+        },
+        {
+          "op": "undo"
+        },
+        {
+          "op": "save",
+          "frontier": "f2"
+        },
+        {
+          "op": "ack",
+          "frontier": "f2"
+        },
+        {
+          "op": "redo"
+        },
+        {
+          "op": "save",
+          "frontier": "f3"
+        },
+        {
+          "op": "ack",
+          "frontier": "f3",
+          "bindings": [["n", "20R"]]
+        },
+        {
+          "op": "save",
+          "frontier": "f4"
+        }
+      ]
+    },
+    {
+      "name": "S2a a refused publication keeps the working commit dirty and Save As adds nothing",
+      "steps": [
+        {
+          "op": "read",
+          "entities": [
+            {
+              "id": "n",
+              "pdfRef": "10 0 R",
+              "contents": "before"
+            }
+          ],
+          "token": "r1"
+        },
+        {
+          "op": "update",
+          "id": "n",
+          "contents": "after"
+        },
+        {
+          "op": "save",
+          "frontier": "f1",
+          "token": "r1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "token": "r1",
+          "preserve": true
+        },
+        {
+          "op": "save",
+          "frontier": "f2",
+          "token": "r2"
+        },
+        {
+          "op": "ack",
+          "frontier": "f2",
+          "token": "r2"
+        }
+      ]
+    },
+    {
+      "name": "S2a a stale revision never acknowledges",
+      "steps": [
+        {
+          "op": "read",
+          "entities": [
+            {
+              "id": "n",
+              "pdfRef": "10 0 R",
+              "contents": "before"
+            }
+          ],
+          "token": "r1"
+        },
+        {
+          "op": "update",
+          "id": "n",
+          "contents": "after"
+        },
+        {
+          "op": "save",
+          "frontier": "f1",
+          "token": "r1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "token": "r2"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "token": "r1"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "token": "r1"
+        }
+      ]
+    },
+    {
+      "name": "an edit after the frontier stays dirty for the next save",
+      "steps": [
+        {
+          "op": "create",
+          "id": "n",
+          "contents": "one"
+        },
+        {
+          "op": "save",
+          "frontier": "f1"
+        },
+        {
+          "op": "update",
+          "id": "n",
+          "contents": "two"
+        },
+        {
+          "op": "ack",
+          "frontier": "f1",
+          "bindings": [["n", "30R"]]
+        },
+        {
+          "op": "save",
+          "frontier": "f2"
+        },
+        {
+          "op": "ack",
+          "frontier": "f2",
+          "bindings": [["n", "31R"]]
+        },
+        {
+          "op": "ack",
+          "frontier": "f2"
+        },
+        {
+          "op": "save",
+          "frontier": "f3"
+        }
+      ]
+    }
+  ]
+}
