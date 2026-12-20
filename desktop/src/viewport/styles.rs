@@ -1,0 +1,426 @@
+//! The style controls: stroke width or text size, opacity and fill, for the next creations of the armed
+//! tool or for the selected annotation, as the predecessor's style editor offers them
+//! (`PdfAnnotationStyleEditor.vue`), with its defaults and ranges (`annotationDefaults.ts`). They float over
+//! the bottom of the pages, as the text status floats over their top, so arming a tool never moves the page.
+//!
+//! D28: the steppers move opacity by 5 percent (the predecessor's slider moves by 1, its number field by
+//! 5); fill is offered for rectangles and ellipses, the figures with an inside; a markup's default opacity
+//! is not offered, since a markup applies to the selection at once without an armed tool; the settings last
+//! as long as the edit tools, as the picked colour does.
+use super::{
+    Viewer,
+    editor::{SWATCHES, Tool},
+    figures::Figure,
+};
+use crate::{
+    history::annotations::Kind,
+    shell::{settings::Settings, theme::Theme},
+};
+use gpui::{
+    AnyElement, Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Role, div,
+    prelude::*, px,
+};
+use serde_json::{Value, json};
+
+/// A default the style controls change for the next creations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Setting {
+    InkThickness,
+    ShapeStrokeWidth,
+    TextSize,
+    InkOpacity,
+    ShapeOpacity,
+}
+
+impl Setting {
+    /// `DEFAULT_ANNOTATION_SETTINGS`.
+    pub(super) fn initial(self) -> f64 {
+        match self {
+            Self::InkThickness => 1.,
+            Self::ShapeStrokeWidth => 2.,
+            Self::TextSize => 22.,
+            Self::InkOpacity => 0.9,
+            Self::ShapeOpacity => 1.,
+        }
+    }
+}
+
+/// One stepper: the field it changes, its labels and its range.
+#[derive(Clone, Copy)]
+struct Stepper {
+    field: &'static str,
+    label: &'static str,
+    less: (&'static str, &'static str),
+    more: (&'static str, &'static str),
+    min: f64,
+    max: f64,
+    step: f64,
+    percent: bool,
+}
+
+const WIDTH_LESS: (&str, &str) = ("style-width-less", "annotations.decreaseWidth");
+const WIDTH_MORE: (&str, &str) = ("style-width-more", "annotations.increaseWidth");
+
+/// `ANNOTATION_PROPERTY_RANGES.inkThickness`.
+const INK_WIDTH: Stepper = Stepper {
+    field: "strokeWidth",
+    label: "annotations.drawThickness",
+    less: WIDTH_LESS,
+    more: WIDTH_MORE,
+    min: 1.,
+    max: 24.,
+    step: 1.,
+    percent: false,
+};
+
+/// `ANNOTATION_PROPERTY_RANGES.shapeStrokeWidth`.
+const SHAPE_WIDTH: Stepper = Stepper {
+    label: "annotations.stroke",
+    max: 10.,
+    step: 0.5,
+    ..INK_WIDTH
+};
+
+/// `ANNOTATION_PROPERTY_RANGES.textSize`.
+const TEXT_SIZE: Stepper = Stepper {
+    field: "fontSize",
+    label: "annotations.textSize",
+    min: 8.,
+    max: 72.,
+    ..INK_WIDTH
+};
+
+const OPACITY: Stepper = Stepper {
+    field: "opacity",
+    label: "annotationProperties.opacity",
+    less: ("style-opacity-less", "annotations.decreaseOpacity"),
+    more: ("style-opacity-more", "annotations.increaseOpacity"),
+    min: 0.,
+    max: 1.,
+    step: 0.05,
+    percent: true,
+};
+
+/// What the controls change: the selected annotation, or a tool's settings.
+enum Target {
+    Selected(String),
+    Tool,
+}
+
+/// The controls in view: steppers with their current values and, for a figure with an inside, its fill.
+struct Controls {
+    target: Target,
+    steppers: Vec<(Stepper, f64, Option<Setting>)>,
+    fill: Option<Option<String>>,
+}
+
+impl Viewer {
+    pub(super) fn setting(&self, setting: Setting) -> f64 {
+        self.editor
+            .settings
+            .get(&setting)
+            .copied()
+            .unwrap_or_else(|| setting.initial())
+    }
+
+    fn style_controls(&self) -> Option<Controls> {
+        if let Some(id) = self.editor.selected() {
+            let entity = self.document.as_ref()?.edits.as_ref()?.get(id)?;
+            if entity.fields.get("readOnly") == Some(&Value::Bool(true)) {
+                return None;
+            }
+            let value = |key: &str, fallback: f64| {
+                entity
+                    .fields
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(fallback)
+            };
+            let tool = entity.fields.get("tool").and_then(Value::as_str);
+            let (steppers, fill) = match (entity.kind, tool) {
+                (Kind::Shape, Some("draw")) => (
+                    vec![
+                        (INK_WIDTH, value("strokeWidth", 1.), None),
+                        (OPACITY, value("opacity", 1.), None),
+                    ],
+                    None,
+                ),
+                (Kind::Shape, _) => (
+                    vec![
+                        (SHAPE_WIDTH, value("strokeWidth", 1.), None),
+                        (OPACITY, value("opacity", 1.), None),
+                    ],
+                    matches!(tool, Some("rectangle" | "circle")).then(|| {
+                        entity
+                            .fields
+                            .get("fill")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    }),
+                ),
+                (Kind::TextMarkup, _) => (vec![(OPACITY, value("opacity", 1.), None)], None),
+                (Kind::TextBox, _) => (vec![(TEXT_SIZE, value("fontSize", 14.), None)], None),
+                _ => return None,
+            };
+            return Some(Controls {
+                target: Target::Selected(id.to_owned()),
+                steppers,
+                fill,
+            });
+        }
+        let with =
+            |stepper: Stepper, setting: Setting| (stepper, self.setting(setting), Some(setting));
+        let (steppers, fill) = match self.editor.tool? {
+            Tool::Draw => (
+                vec![
+                    with(INK_WIDTH, Setting::InkThickness),
+                    with(OPACITY, Setting::InkOpacity),
+                ],
+                None,
+            ),
+            Tool::Shape(figure) => (
+                vec![
+                    with(SHAPE_WIDTH, Setting::ShapeStrokeWidth),
+                    with(OPACITY, Setting::ShapeOpacity),
+                ],
+                matches!(figure, Figure::Rectangle | Figure::Circle)
+                    .then(|| self.editor.fill.map(str::to_owned)),
+            ),
+            Tool::Text => (vec![with(TEXT_SIZE, Setting::TextSize)], None),
+            Tool::Note => return None,
+        };
+        Some(Controls {
+            target: Target::Tool,
+            steppers,
+            fill,
+        })
+    }
+
+    /// A stepper's press: the selected annotation's field, else the tool's default, one step on.
+    fn step_style(&mut self, control: &'static str, cx: &mut Context<Self>) {
+        if self.editor.blocked() {
+            return;
+        }
+        let Some(controls) = self.style_controls() else {
+            return;
+        };
+        let Some((stepper, value, setting, sign)) =
+            controls
+                .steppers
+                .iter()
+                .find_map(|&(stepper, value, setting)| {
+                    if stepper.less.0 == control {
+                        Some((stepper, value, setting, -1.))
+                    } else if stepper.more.0 == control {
+                        Some((stepper, value, setting, 1.))
+                    } else {
+                        None
+                    }
+                })
+        else {
+            return;
+        };
+        let next =
+            ((value + sign * stepper.step).clamp(stepper.min, stepper.max) * 100.).round() / 100.;
+        match (controls.target, setting) {
+            (Target::Selected(id), _) => self.restyle(&id, stepper.field, json!(next), cx),
+            (Target::Tool, Some(setting)) => {
+                self.editor.settings.insert(setting, next);
+                self.record(json!({"event":"style","field":stepper.field,"value":next}));
+            }
+            (Target::Tool, None) => {}
+        }
+        cx.notify();
+    }
+
+    /// A fill swatch, or none: the selected figure's fill, else the shape tools' default.
+    fn pick_fill(&mut self, fill: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.editor.blocked() {
+            return;
+        }
+        match self.style_controls().map(|controls| controls.target) {
+            Some(Target::Selected(id)) => self.restyle(&id, "fill", json!(fill), cx),
+            Some(Target::Tool) => {
+                self.editor.fill = fill;
+                self.record(json!({"event":"style","field":"fill","value":fill}));
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn restyle(&mut self, id: &str, field: &'static str, value: Value, cx: &mut Context<Self>) {
+        let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
+            return;
+        };
+        match edits.restyle(id, field, value.clone()) {
+            Ok(true) => {
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-restyled","field":field,"value":value}));
+            }
+            Ok(false) => {}
+            Err(error) => self.editor.feedback(error.message),
+        }
+    }
+
+    /// The floating style controls, while edit tools are out and something takes a style.
+    pub(super) fn style_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editor.tools_shown() || self.editor.blocked() {
+            return None;
+        }
+        let controls = self.style_controls()?;
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let labels = active.strings.clone();
+        let mut ids: Vec<&'static str> = Vec::new();
+        let mut children: Vec<AnyElement> = Vec::new();
+        let step = |(id, label): (&'static str, &'static str),
+                    glyph: &'static str,
+                    cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(labels.text(label).to_owned())
+                .flex_none()
+                .px_1()
+                .cursor_pointer()
+                .child(glyph)
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                    window.prevent_default()
+                })
+                .on_click(
+                    cx.listener(move |viewer, _: &ClickEvent, _, cx| viewer.step_style(id, cx)),
+                )
+                .into_any_element()
+        };
+        for (stepper, value, _) in &controls.steppers {
+            let shown = if stepper.percent {
+                format!("{}%", (value * 100.).round())
+            } else if value.fract() == 0. {
+                format!("{value:.0}")
+            } else {
+                format!("{value:.1}")
+            };
+            let name = labels
+                .text(stepper.label)
+                .trim_end_matches(", %")
+                .to_owned();
+            ids.extend(["", stepper.less.0, "", stepper.more.0]);
+            children.push(div().text_color(theme.muted).child(name).into_any_element());
+            children.push(step(stepper.less, "−", cx));
+            children.push(
+                div()
+                    .id(stepper.field)
+                    .min_w(px(28.))
+                    .flex()
+                    .justify_center()
+                    .child(shown)
+                    .into_any_element(),
+            );
+            children.push(step(stepper.more, "+", cx));
+        }
+        if let Some(current) = &controls.fill {
+            ids.push("");
+            children.push(
+                div()
+                    .text_color(theme.muted)
+                    .child(labels.text("annotations.fillColor").to_owned())
+                    .into_any_element(),
+            );
+            let none = current.is_none();
+            ids.push("style-fill-none");
+            children.push(
+                div()
+                    .id("style-fill-none")
+                    .role(Role::Button)
+                    .aria_label(labels.text("annotations.noFill").to_owned())
+                    .aria_selected(none)
+                    .flex_none()
+                    .size(px(14.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if none { theme.text } else { theme.border })
+                    .cursor_pointer()
+                    .child(div().text_xs().text_color(theme.muted).child("∅"))
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(
+                        cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)),
+                    )
+                    .into_any_element(),
+            );
+            for (color, id) in SWATCHES.into_iter().zip(FILL_IDS) {
+                let picked = current.as_deref() == Some(color);
+                let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
+                ids.push(id);
+                children.push(
+                    div()
+                        .id(id)
+                        .role(Role::Button)
+                        .aria_label(format!("{} {color}", labels.text("annotations.fillColor")))
+                        .aria_selected(picked)
+                        .flex_none()
+                        .size(px(14.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(if picked { theme.text } else { theme.border })
+                        .bg(gpui::rgb(rgb))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                            viewer.pick_fill(Some(color), cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let entity = cx.entity();
+        Some(
+            div()
+                .absolute()
+                .bottom_2()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                            entity.update(cx, |viewer, _| {
+                                viewer.style_buttons = ids.iter().copied().zip(bounds).collect()
+                            });
+                        })
+                        .id("style-strip")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.overlay)
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .occlude()
+                        .children(children),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// The fill swatches' control names, in `SWATCHES` order.
+const FILL_IDS: [&str; 9] = [
+    "style-fill-#111827",
+    "style-fill-#ef4444",
+    "style-fill-#f59e0b",
+    "style-fill-#ffd400",
+    "style-fill-#22c55e",
+    "style-fill-#06b6d4",
+    "style-fill-#3b82f6",
+    "style-fill-#8b5cf6",
+    "style-fill-#ec4899",
+];

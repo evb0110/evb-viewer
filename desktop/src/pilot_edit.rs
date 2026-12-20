@@ -224,6 +224,12 @@ impl NoteDraft {
         })
     }
 
+    /// The label's text in `color`.
+    pub fn colored(mut self, color: &str) -> Self {
+        Arc::make_mut(&mut self.base).fields["color"] = json!(color);
+        self
+    }
+
     /// A sticky note placed with its icon's top left at PDF point `at` of `page`, in `color`.
     pub fn sticky(
         page_index: u32,
@@ -547,6 +553,26 @@ impl PilotEdit {
         }
         let mut patch = serde_json::Map::new();
         patch.insert(key.into(), json!(color));
+        self.update(id, patch).map(|()| true)
+    }
+
+    /// Sets one style field of a live annotation where its kind has it: a shape's or ink's `strokeWidth`
+    /// and `opacity`, a rectangle's or ellipse's `fill`, a markup's `opacity`, a label's `fontSize`.
+    pub fn restyle(&mut self, id: &str, key: &str, value: Value) -> Result<bool, Error> {
+        let entity = self.editable_entity(id)?;
+        let tool = entity.fields.get("tool").and_then(Value::as_str);
+        let takes = match (entity.kind, key) {
+            (Kind::Shape, "strokeWidth" | "opacity")
+            | (Kind::TextMarkup, "opacity")
+            | (Kind::TextBox, "fontSize") => true,
+            (Kind::Shape, "fill") => matches!(tool, Some("rectangle" | "circle")),
+            _ => false,
+        };
+        if !takes || entity.fields.get(key) == Some(&value) {
+            return Ok(false);
+        }
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.into(), value);
         self.update(id, patch).map(|()| true)
     }
 

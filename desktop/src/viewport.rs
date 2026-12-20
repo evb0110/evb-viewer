@@ -21,6 +21,7 @@ mod find;
 mod health;
 mod reader;
 mod review;
+mod styles;
 pub(crate) use reader::Readers;
 mod tab;
 pub use tab::{TabEvent, TabSeed, ViewState, WorkspaceContext};
@@ -393,6 +394,8 @@ pub struct Viewer {
     buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// The edit bar's controls, logged with the toolbar's (M17).
     edit_buttons: Vec<(&'static str, Bounds<Pixels>)>,
+    /// The floating style controls' bounds, for the diagnostic log.
+    style_buttons: Vec<(&'static str, Bounds<Pixels>)>,
     /// Sidebar search controls in window logical pixels, for the lanes (M16).
     sidebar_bounds: std::collections::BTreeMap<&'static str, Bounds<Pixels>>,
     /// The last frame gave bytes back: refused tiles may fit now.
@@ -456,6 +459,7 @@ impl Viewer {
             stepping: false,
             buttons: Vec::new(),
             edit_buttons: Vec::new(),
+            style_buttons: Vec::new(),
             sidebar_bounds: Default::default(),
             health: Default::default(),
             released: false,
@@ -1889,7 +1893,7 @@ impl Viewer {
                 "stale": document.tiles.counts.stale, "refused": document.tiles.counts.refused,
                 "evicted": document.tiles.counts.evicted},
             "ledger": self.ledger_json(),
-            "buttons": self.buttons.iter().chain(self.edit_buttons.iter())
+            "buttons": self.buttons.iter().chain(self.edit_buttons.iter()).chain(self.style_buttons.iter())
                 .chain(self.sidebar_bounds.iter().map(|(name, bounds)| (*name, *bounds)).collect::<Vec<_>>().iter())
                 .filter(|(name, _)| !name.is_empty())
                 .map(|(name, bounds)| {
@@ -2035,6 +2039,10 @@ impl Render for Viewer {
         let toolbar = self.header(window, cx);
         let status = self.notice(cx);
         let text_status = self.text_status(cx);
+        let style_strip = self.style_strip(cx);
+        if style_strip.is_none() {
+            self.style_buttons.clear();
+        }
         let sidebar = self.sidebar_element(cx);
         let review = self.review_element(window, cx);
         let update = self.update_notice(cx);
@@ -2316,7 +2324,8 @@ impl Render for Viewer {
                 )
                 .size_full(),
             )
-            .children(text_status);
+            .children(text_status)
+            .children(style_strip);
         div()
             .id("viewer")
             .track_focus(&self.focus)

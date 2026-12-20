@@ -303,28 +303,24 @@ impl Viewer {
             outline(window, doc, entity);
         }
         // The figure being dragged out, in its tool's style.
-        if let Some(sketch) = &self.editor.sketch {
-            let color = self
-                .editor
-                .color
-                .unwrap_or(super::editor::style(sketch.figure.action()).0);
-            if let serde_json::Value::Object(fields) = sketch.fields(color) {
-                let preview = Entity {
-                    kind: Kind::Shape,
-                    identity: crate::history::annotations::Identity {
-                        id: String::new(),
-                        pdf_ref: None,
-                    },
-                    page_index: sketch.page_index,
-                    revision: 0,
-                    persisted_revision: -1,
-                    deleted: false,
-                    author: None,
-                    materialized: false,
-                    fields,
-                };
-                paint_entity(window, doc, &preview, 0.8);
-            }
+        if let Some(sketch) = &self.editor.sketch
+            && let serde_json::Value::Object(fields) = self.sketch_fields(sketch)
+        {
+            let preview = Entity {
+                kind: Kind::Shape,
+                identity: crate::history::annotations::Identity {
+                    id: String::new(),
+                    pdf_ref: None,
+                },
+                page_index: sketch.page_index,
+                revision: 0,
+                persisted_revision: -1,
+                deleted: false,
+                author: None,
+                materialized: false,
+                fields,
+            };
+            paint_entity(window, doc, &preview, 0.8);
         }
         // The stroke being drawn, in the draw tool's style.
         if let Some(stroke) = &self.editor.stroke
@@ -334,13 +330,15 @@ impl Viewer {
             )
         {
             let placed = Placed { placement, page };
-            let (ink, opacity) = super::editor::style(crate::shell::commands::Action::Draw);
+            let (ink, _) = self.tool_style(crate::shell::commands::Action::Draw);
+            let opacity = self.setting(super::styles::Setting::InkOpacity);
+            let width = self.setting(super::styles::Setting::InkThickness) as f32 * placed.scale();
             let points: Vec<Point<Pixels>> =
                 stroke.points.iter().map(|p| placed.window(*p)).collect();
             if let Some(ink) = color(Some(&Value::String(ink.into())), opacity as f32) {
                 let bounds = placement.bounds;
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    stroke_path(window, &points, placed.scale(), false, ink)
+                    stroke_path(window, &points, width, false, ink)
                 });
             }
         }

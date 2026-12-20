@@ -2,7 +2,7 @@
 //! ellipse in the dragged box, a line or an arrow from the press to the release. An image comes from a file
 //! or the clipboard and is placed on the page in view, centred, at its natural size up to half the page;
 //! its bytes stay with the annotation until Save writes them, so the source may go away.
-use super::{Viewer, editor::Tool};
+use super::{Viewer, editor::Tool, styles::Setting};
 use crate::{
     history::annotations::Kind, pilot_edit::geometry::marker_point, shell::commands::Action,
 };
@@ -49,13 +49,20 @@ pub(super) struct Sketch {
 
 impl Sketch {
     /// The shape's canonical fields: what `create` takes and what the view paints while dragging.
-    pub(super) fn fields(&self, color: &str) -> Value {
+    pub(super) fn fields(
+        &self,
+        color: &str,
+        width: f64,
+        opacity: f64,
+        fill: Option<&str>,
+    ) -> Value {
         let [x0, y0] = self.start;
         let [x1, y1] = self.end;
         let rect = json!({"left": x0.min(x1), "top": y0.min(y1),
             "width": (x1 - x0).abs(), "height": (y1 - y0).abs()});
+        let fill = fill.filter(|_| matches!(self.figure, Figure::Rectangle | Figure::Circle));
         let mut fields = json!({"tool": self.figure.tool(), "rect": rect, "strokeColor": color,
-            "strokeWidth": 2, "fill": null, "opacity": 1});
+            "strokeWidth": width, "fill": fill, "opacity": opacity});
         if matches!(self.figure, Figure::Line | Figure::Arrow) {
             fields["points"] = json!([{"x": x0, "y": y0}, {"x": x1, "y": y1}]);
         }
@@ -102,6 +109,17 @@ impl Rasters {
 }
 
 impl Viewer {
+    /// The fields of the figure being dragged out, in the shape tools' current style.
+    pub(super) fn sketch_fields(&self, sketch: &Sketch) -> Value {
+        let (color, _) = self.tool_style(sketch.figure.action());
+        sketch.fields(
+            color,
+            self.setting(Setting::ShapeStrokeWidth),
+            self.setting(Setting::ShapeOpacity),
+            self.editor.fill,
+        )
+    }
+
     /// A press with a shape tool starts its figure on the page under it.
     pub(super) fn sketch_from(&mut self, position: Point<Pixels>) -> bool {
         let Some(Tool::Shape(figure)) = self.editor.tool else {
@@ -152,11 +170,7 @@ impl Viewer {
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
             return true;
         };
-        let color = self
-            .editor
-            .color
-            .unwrap_or(super::editor::style(sketch.figure.action()).0);
-        match edits.create(Kind::Shape, sketch.page_index, sketch.fields(color)) {
+        match edits.create(Kind::Shape, sketch.page_index, self.sketch_fields(&sketch)) {
             Ok(id) => {
                 self.commit_edits(edits, cx);
                 self.editor.select(Some(id));
