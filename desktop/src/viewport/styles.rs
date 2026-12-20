@@ -272,8 +272,25 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let labels = active.strings.clone();
-        let mut ids: Vec<&'static str> = Vec::new();
-        let mut children: Vec<AnyElement> = Vec::new();
+        // Wrap between properties first, keeping each label beside its controls.
+        let entity = cx.entity();
+        let group = |ids: Vec<&'static str>, children: Vec<AnyElement>| {
+            let entity = entity.clone();
+            div()
+                .flex()
+                .flex_wrap()
+                .max_w_full()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
+                    entity.update(cx, |viewer, _| {
+                        viewer.style_buttons.extend(ids.iter().copied().zip(bounds));
+                    });
+                })
+                .children(children)
+        };
+        let mut groups = Vec::new();
         let step = |(id, label): (&'static str, &'static str),
                     glyph: &'static str,
                     cx: &mut Context<Self>| {
@@ -305,22 +322,25 @@ impl Viewer {
                 .text(stepper.label)
                 .trim_end_matches(", %")
                 .to_owned();
-            ids.extend(["", stepper.less.0, "", stepper.more.0]);
-            children.push(div().text_color(theme.muted).child(name).into_any_element());
-            children.push(step(stepper.less, "−", cx));
-            children.push(
-                div()
-                    .id(stepper.field)
-                    .min_w(px(28.))
-                    .flex()
-                    .justify_center()
-                    .child(shown)
-                    .into_any_element(),
-            );
-            children.push(step(stepper.more, "+", cx));
+            groups.push(group(
+                vec!["", stepper.less.0, "", stepper.more.0],
+                vec![
+                    div().text_color(theme.muted).child(name).into_any_element(),
+                    step(stepper.less, "−", cx),
+                    div()
+                        .id(stepper.field)
+                        .min_w(px(28.))
+                        .flex()
+                        .justify_center()
+                        .child(shown)
+                        .into_any_element(),
+                    step(stepper.more, "+", cx),
+                ],
+            ));
         }
         if let Some(current) = &controls.fill {
-            ids.push("");
+            let mut ids = vec!["", "style-fill-none"];
+            let mut children = Vec::new();
             children.push(
                 div()
                     .text_color(theme.muted)
@@ -328,7 +348,6 @@ impl Viewer {
                     .into_any_element(),
             );
             let none = current.is_none();
-            ids.push("style-fill-none");
             children.push(
                 div()
                     .id("style-fill-none")
@@ -376,25 +395,25 @@ impl Viewer {
                         .into_any_element(),
                 );
             }
+            groups.push(group(ids, children));
         }
-        let entity = cx.entity();
         Some(
             div()
                 .absolute()
                 .bottom_2()
                 .left_0()
                 .right_0()
+                .px_2()
                 .flex()
                 .justify_center()
                 .child(
                     div()
-                        .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, cx| {
-                            entity.update(cx, |viewer, _| {
-                                viewer.style_buttons = ids.iter().copied().zip(bounds).collect()
-                            });
-                        })
                         .id("style-strip")
                         .flex()
+                        .max_w_full()
+                        .min_w_0()
+                        .flex_wrap()
+                        .justify_center()
                         .items_center()
                         .gap_1()
                         .px_2()
@@ -405,7 +424,7 @@ impl Viewer {
                         .border_color(theme.border)
                         .text_sm()
                         .occlude()
-                        .children(children),
+                        .children(groups),
                 )
                 .into_any_element(),
         )

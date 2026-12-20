@@ -917,14 +917,44 @@ impl Viewer {
             Action::Reader(Command::Redo),
             Action::Reader(Command::SaveAs),
         ];
+        // Move the colours together when a split leaves too little room on the first line.
+        let palette = div()
+            .flex()
+            .flex_wrap()
+            .max_w_full()
+            .items_center()
+            .gap_2()
+            .children(SWATCHES.into_iter().map(|color| {
+                let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
+                let picked = self.editor.color == Some(color);
+                div()
+                    .id(color)
+                    .role(Role::Button)
+                    .aria_label(format!("{} {color}", labels.text("annotations.style")))
+                    .aria_selected(picked)
+                    .flex_none()
+                    .size(px(16.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if picked { theme.text } else { theme.border })
+                    .bg(gpui::rgb(rgb))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                        viewer.pick_color(color, cx)
+                    }))
+            }));
         // The diagnostic log names each edit control with its bounds, as the toolbar's.
         let ids: Vec<&'static str> = std::iter::once("return-reader")
             .chain(tools.iter().map(|action| action.descriptor().0))
-            .chain(std::iter::once(""))
             .collect();
         let entity = cx.entity();
         Some(
             base.min_h(px(TOOLBAR))
+                .flex_wrap()
+                .py_1()
                 .on_children_prepainted(move |bounds, _, cx| {
                     entity.update(cx, |viewer, _| {
                         viewer.edit_buttons = ids.iter().copied().zip(bounds).collect()
@@ -948,28 +978,7 @@ impl Viewer {
                         .into_iter()
                         .map(|action| self.edit_control(action, focus, cx)),
                 )
-                .children(SWATCHES.into_iter().map(|color| {
-                    let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
-                    let picked = self.editor.color == Some(color);
-                    div()
-                        .id(color)
-                        .role(Role::Button)
-                        .aria_label(format!("{} {color}", labels.text("annotations.style")))
-                        .aria_selected(picked)
-                        .flex_none()
-                        .size(px(16.))
-                        .rounded_full()
-                        .border_2()
-                        .border_color(if picked { theme.text } else { theme.border })
-                        .bg(gpui::rgb(rgb))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                            window.prevent_default()
-                        })
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                            viewer.pick_color(color, cx)
-                        }))
-                }))
+                .child(palette)
                 .child(feedback)
                 .into_any_element(),
         )
