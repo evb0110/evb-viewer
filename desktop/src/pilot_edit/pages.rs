@@ -67,10 +67,11 @@ pub enum PageOp {
         pages: Vec<u32>,
         insert_at: u32,
     },
-    /// Inserts every page of the PDF `source` after the first `after` pages.
+    /// Inserts the pages of `sources` after the first `after` pages: one PDF as it is, any other files
+    /// (images, DjVu, several PDFs) made into one PDF first, in their order (M18 piece 3b).
     Insert {
         after: u32,
-        source: PathBuf,
+        sources: Vec<PathBuf>,
     },
     Crop {
         pages: Vec<u32>,
@@ -286,7 +287,12 @@ fn page_count(path: &Path) -> Result<u32, Error> {
 }
 
 /// The engine job of `op` on a `count`-page document, its inputs after the edited one, and its map.
-fn job(op: &PageOp, count: u32) -> Result<(Value, Vec<PathBuf>, PageMap), Error> {
+/// `insert`: the PDF an insertion takes its pages from.
+fn job(
+    op: &PageOp,
+    count: u32,
+    insert: Option<&Path>,
+) -> Result<(Value, Vec<PathBuf>, PageMap), Error> {
     let structure = |operation: &str, pages: Vec<u32>| json!({"kind": "pdf-operation", "options": {"operation": operation, "pages": pages}});
     let mutation = |payload: Value| {
         let mut payload = payload;
@@ -349,12 +355,13 @@ fn job(op: &PageOp, count: u32) -> Result<(Value, Vec<PathBuf>, PageMap), Error>
                 .collect();
             (structure("reorderPages", order), Vec::new(), map)
         }
-        PageOp::Insert { after, source } => {
+        PageOp::Insert { after, .. } => {
+            let source = insert.expect("an insertion has its source PDF");
             let inserted = page_count(source)?;
             let map = PageMap::insert(count, *after, inserted).map_err(map_error)?;
             let job = json!({"kind": "pdf-operation",
                 "options": {"operation": "insertPages", "afterPage": after}});
-            (job, vec![source.clone()], map)
+            (job, vec![source.to_owned()], map)
         }
     })
 }
@@ -402,7 +409,18 @@ impl PageTicket {
                 "The document changed. Nothing was changed.",
             ));
         }
-        let (job, extra, map) = job(&op, count)?;
+        // Images and several files become one PDF first, on this worker (`prepareInsertionSourcePdf`).
+        let insertion = match &op {
+            PageOp::Insert { sources, .. } => {
+                Some(super::combine::one_pdf(sources).map_err(|error| failed(&op, error))?)
+            }
+            _ => None,
+        };
+        let (job, extra, map) = job(
+            &op,
+            count,
+            insertion.as_ref().map(|(_, path)| path.as_path()),
+        )?;
         let inputs: Vec<&Path> = std::iter::once(base.as_path())
             .chain(extra.iter().map(PathBuf::as_path))
             .collect();

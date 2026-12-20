@@ -415,7 +415,12 @@ impl SharedDocument {
         self.destination = edits.source();
         self.directory = edits.directory_id();
         let working = edits.working();
-        let changed_bytes = result.is_ok() || working.is_some();
+        // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
+        // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
+        // the same document when its dialog returns.
+        let same_working = working.as_ref().map(|lease| &lease.path)
+            == self.working.as_ref().map(|lease| &lease.path);
+        let changed_bytes = result.is_ok() || (working.is_some() && !same_working);
         self.working = working.map(std::sync::Arc::new);
         self.requires_save_as = edits.needs_save_as();
         if changed_bytes {

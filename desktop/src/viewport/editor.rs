@@ -652,6 +652,8 @@ impl Viewer {
     /// Ends a close that waited on a Save: on with it once the edits are published, else abandoned with
     /// the edits kept.
     pub(super) fn settle_close(&mut self, published: bool, cx: &mut Context<Self>) {
+        // An Optimize waiting on this Save runs now, or says why not (M18).
+        self.optimize_saved(published, cx);
         if let Some((scope, changes)) = self.controls.closing.take() {
             cx.emit(if published {
                 super::TabEvent::Discarded { scope, changes }

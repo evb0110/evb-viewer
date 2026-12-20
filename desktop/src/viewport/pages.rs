@@ -241,7 +241,8 @@ impl Viewer {
         let response = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
+            multiple: true,
             prompt: Some(prompt.into()),
         });
         self.controls.set_picker(true);
@@ -254,9 +255,13 @@ impl Viewer {
                     return;
                 }
                 match outcome {
-                    Ok(Ok(Some(paths))) if paths.len() == 1 => {
-                        let source = paths.into_iter().next().unwrap();
-                        viewer.run_page_op(PageOp::Insert { after, source }, cx);
+                    Ok(Ok(Some(sources)))
+                        if !sources.is_empty()
+                            && sources
+                                .iter()
+                                .all(|path| crate::pilot_edit::combine::combinable(path)) =>
+                    {
+                        viewer.run_page_op(PageOp::Insert { after, sources }, cx);
                     }
                     Ok(Ok(None)) => {}
                     _ => viewer.page_op_failed("insert", &Error::new("dialog", ""), cx),
