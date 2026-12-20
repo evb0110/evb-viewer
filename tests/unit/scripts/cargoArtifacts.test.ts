@@ -306,6 +306,8 @@ describe('Cargo artifact staging', () => {
             expect(plan.manifestPath).toBe(`native/${tool.crateName}/Cargo.toml`);
             expect(plan.destinationPath).toBe(path.join('/repo', '.tmp', tool.stagingName, 'win32-arm64', 'bin', `${tool.binaryName}.exe`));
             expect(plan.rustTarget).toBe('aarch64-pc-windows-msvc');
+            expect(plan.cargoArgs).toContain('--bin');
+            expect(plan.cargoArgs[plan.cargoArgs.indexOf('--bin') + 1]).toBe(tool.binaryName);
         }
 
         for (const crateName of ['evb-djvu', 'evb-engine', 'pdf-search']) {

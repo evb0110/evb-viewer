@@ -12,7 +12,9 @@ import {
     computeWasmCacheKey,
     ensureWasmArtifacts,
     findWasmArtifactsToBuild,
+    parseEnsureWasmArgs,
     partitionWasmBuildLanes,
+    resolveWasmLaneConcurrency,
     restoreCachedWasmArtifact,
     storeCachedWasmArtifact,
     WASM_LOCAL_CACHE_KEEP_COUNT,
@@ -386,6 +388,35 @@ describe('ensure-wasm-artifacts build lanes', () => {
         expect(() => partitionWasmBuildLanes([entry('evb-engine')], { defaultTargetDirectory: null, root: '/repo' })).toThrow(
             'No Cargo target directory for Document engine WASM',
         );
+    });
+
+    it('splits Cargo jobs across parallel WASM lanes without oversubscribing and serializes single-job hosts', () => {
+        expect(resolveWasmLaneConcurrency(2, { env: {}, budget: { cargoBuildJobs: null, cpuCount: 10 } })).toEqual({
+            parallel: true,
+            jobsPerLane: 5,
+        });
+        expect(resolveWasmLaneConcurrency(2, { env: {}, budget: { cargoBuildJobs: 4, cpuCount: 8 } })).toEqual({
+            parallel: true,
+            jobsPerLane: 2,
+        });
+        expect(resolveWasmLaneConcurrency(2, { env: {}, budget: { cargoBuildJobs: 1, cpuCount: 4 } })).toEqual({
+            parallel: false,
+            jobsPerLane: 1,
+        });
+        expect(resolveWasmLaneConcurrency(2, { env: { CARGO_BUILD_JOBS: '6' }, budget: { cargoBuildJobs: 4, cpuCount: 8 } })).toEqual({
+            parallel: true,
+            jobsPerLane: null,
+        });
+        expect(resolveWasmLaneConcurrency(1, { env: {}, budget: { cargoBuildJobs: 3, cpuCount: 8 } })).toEqual({
+            parallel: false,
+            jobsPerLane: 3,
+        });
+    });
+
+    it('accepts supported ensure-wasm-artifacts flags and rejects unknown or retired flags', () => {
+        expect(parseEnsureWasmArgs([])).toEqual({ rebuildAll: false, restoreOnly: false });
+        expect(parseEnsureWasmArgs(['--rebuild-all', '--restore-only'])).toEqual({ rebuildAll: true, restoreOnly: true });
+        expect(() => parseEnsureWasmArgs(['--browser-only'])).toThrow('Unsupported ensure-wasm-artifacts option(s): --browser-only');
     });
 });
 

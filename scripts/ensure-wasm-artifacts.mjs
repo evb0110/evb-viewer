@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { buildWasmArtifact, createWasmToolBuildPlan, runCargo, stageWasmArtifact } from './build-wasm-tool.mjs';
 import { discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory } from './cargo-artifacts.mjs';
 import { getCargoBuildEnvironment, getCargoConfigurationInputs, getCargoFingerprintEnvironment } from './lib/build-environment.mjs';
+import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import {
     normalizeCacheInputLabel,
     normalizeProjectRootForCache,
@@ -267,8 +268,9 @@ export function assertWasmArtifactsCurrent(root) {
  * workspace Cargo invocation so shared dependencies compile once.
  * @param {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null}>} group
  * @param {string} cargoTargetDirectory
+ * @param {{jobs?: number | null}} [options]
  */
-async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
+async function buildWasmArtifactBatch(group, cargoTargetDirectory, { jobs = null } = {}) {
     const first = group[0].artifact;
     const { env } = getCargoBuildEnvironment({
         projectRoot,
@@ -292,6 +294,7 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
         '--lib',
         ...group.flatMap(({ artifact }) => ['-p', artifact.packageName]),
         ...(features.length > 0 ? ['--features', features.join(',')] : []),
+        ...(jobs !== null ? ['-j', String(jobs)] : []),
     ];
     await runCargo(cargoArgs, {
         cwd: projectRoot,
@@ -305,6 +308,47 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
         });
         await stageWasmArtifact(sourcePath, artifact);
     }
+}
+
+/**
+ * Computes whether WASM build lanes should run concurrently and how many Cargo
+ * jobs each lane gets, avoiding 2x CPU/memory oversubscription when two target
+ * directories compile side-by-side. Respects an explicit `CARGO_BUILD_JOBS`.
+ * @param {number} laneCount
+ * @param {{env?: NodeJS.ProcessEnv, budget?: {cargoBuildJobs: number | null, cpuCount: number}}} [options]
+ * @returns {{parallel: boolean, jobsPerLane: number | null}}
+ */
+export function resolveWasmLaneConcurrency(laneCount, { env = process.env, budget = resolveHostResourceBudget({ env }) } = {}) {
+    if (laneCount <= 1) {
+        return { parallel: false, jobsPerLane: env.CARGO_BUILD_JOBS ? null : budget.cargoBuildJobs };
+    }
+    if (env.CARGO_BUILD_JOBS) {
+        return { parallel: true, jobsPerLane: null };
+    }
+    const totalJobs = budget.cargoBuildJobs ?? budget.cpuCount;
+    if (totalJobs <= 1) {
+        return { parallel: false, jobsPerLane: 1 };
+    }
+    return {
+        parallel: true,
+        jobsPerLane: Math.max(1, Math.floor(totalJobs / laneCount)),
+    };
+}
+
+/**
+ * Parses CLI flags for `scripts/ensure-wasm-artifacts.mjs`.
+ * @param {string[]} [argv]
+ */
+export function parseEnsureWasmArgs(argv = process.argv.slice(2)) {
+    const supported = new Set(['--rebuild-all', '--restore-only']);
+    const unknown = argv.filter((arg) => !supported.has(arg));
+    if (unknown.length > 0) {
+        throw new Error(`Unsupported ensure-wasm-artifacts option(s): ${unknown.join(', ')}`);
+    }
+    return {
+        rebuildAll: argv.includes('--rebuild-all'),
+        restoreOnly: argv.includes('--restore-only'),
+    };
 }
 
 /**
@@ -518,51 +562,57 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
         root,
     });
 
-    // Wait for every lane before reporting a failure, so no Cargo process is
-    // left running unobserved.
-    const results = await Promise.allSettled(
-        lanes.map(async ({ groups, targetDirectory }) => {
-            for (const group of groups) {
-                if (group.length === 1) {
-                    await buildWasmArtifact(group[0].artifact);
-                } else {
-                    await buildWasmArtifactBatch(group, targetDirectory);
-                }
-                /** @type {Record<string, {buildId: string, sha256: string}>} */
-                const groupRecords = {};
-                for (const { artifact, buildId, cacheKey } of group) {
-                    const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
-                    const sha256 = sha256Hex(bytes);
-                    groupRecords[artifact.id] = {
-                        buildId: /** @type {string} */ (buildId),
-                        sha256,
-                    };
-                    if (localCacheDir && cacheKey) {
-                        storeCachedWasmArtifact({
-                            artifact,
-                            bytes,
-                            cacheDir: localCacheDir,
-                            cacheKey,
-                            sha256,
-                        });
-                    }
-                }
-                mergeWasmStageRecords(root, groupRecords);
+    const { parallel, jobsPerLane } = resolveWasmLaneConcurrency(lanes.length, { env });
+    const runLane = async ({ groups, targetDirectory }) => {
+        for (const group of groups) {
+            if (group.length === 1) {
+                await buildWasmArtifact(group[0].artifact, { jobs: jobsPerLane });
+            } else {
+                await buildWasmArtifactBatch(group, targetDirectory, { jobs: jobsPerLane });
             }
-        }),
-    );
-    const failure = results.find((result) => result.status === 'rejected');
-    if (failure) {
-        throw failure.reason;
+            /** @type {Record<string, {buildId: string, sha256: string}>} */
+            const groupRecords = {};
+            for (const { artifact, buildId, cacheKey } of group) {
+                const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
+                const sha256 = sha256Hex(bytes);
+                groupRecords[artifact.id] = {
+                    buildId: /** @type {string} */ (buildId),
+                    sha256,
+                };
+                if (localCacheDir && cacheKey) {
+                    storeCachedWasmArtifact({
+                        artifact,
+                        bytes,
+                        cacheDir: localCacheDir,
+                        cacheKey,
+                        sha256,
+                    });
+                }
+            }
+            mergeWasmStageRecords(root, groupRecords);
+        }
+    };
+
+    if (parallel) {
+        // Wait for every lane before reporting a failure, so no Cargo process is
+        // left running unobserved.
+        const results = await Promise.allSettled(lanes.map(runLane));
+        const failure = results.find((result) => result.status === 'rejected');
+        if (failure) {
+            throw failure.reason;
+        }
+    } else {
+        for (const lane of lanes) {
+            await runLane(lane);
+        }
     }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    await ensureWasmArtifacts({
-        rebuildAll: process.argv.includes('--rebuild-all'),
-        restoreOnly: process.argv.includes('--restore-only'),
-    }).catch((error) => {
-        console.error(getCliErrorMessage(error));
-        process.exitCode = 1;
-    });
+    Promise.resolve()
+        .then(() => ensureWasmArtifacts(parseEnsureWasmArgs()))
+        .catch((error) => {
+            console.error(getCliErrorMessage(error));
+            process.exitCode = 1;
+        });
 }

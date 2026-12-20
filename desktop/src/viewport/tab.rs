@@ -131,8 +131,13 @@ pub enum TabEvent {
     Workspace(Action),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
-    /// A document this view made, such as a scan cleanup's output: open it in a new tab in front.
+    /// An explicit command such as Combine opens its result in front.
     OpenDocument(Entity<SharedDocument>),
+    /// A finished cleanup follows its source tab without interrupting another reader.
+    ScanOutput {
+        document: Entity<SharedDocument>,
+        requested_here: bool,
+    },
 }
 
 impl EventEmitter<TabEvent> for Viewer {}

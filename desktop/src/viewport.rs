@@ -72,9 +72,17 @@ use std::{
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
 /// and 2, so the page area starts on the device grid.
 const TOOLBAR: f32 = 40.0;
-/// Commands that zoom with the wheel wait this long after the last notch
-/// before they request tiles at the new scale (the Electron gesture grace).
-const ZOOM_GRACE: Duration = Duration::from_millis(180);
+/// Continuous pixel-wheel and pinch gestures wait this long after the last
+/// update before requesting tiles at the new scale (coalesces 60-120 Hz
+/// gesture streams without delaying discrete wheel steps).
+const ZOOM_GRACE: Duration = Duration::from_millis(28);
+
+fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
+    match delta {
+        gpui::ScrollDelta::Lines(_) => Duration::ZERO,
+        gpui::ScrollDelta::Pixels(_) => ZOOM_GRACE,
+    }
+}
 const LINE: f32 = 20.0;
 /// A zoom-to-area drag smaller than this in either direction is a click.
 const AREA_MIN: f64 = 4.0;
@@ -399,6 +407,7 @@ pub struct Viewer {
     generation: u64,
     planned: Vec<TileKey>,
     zoom_settles: Option<Instant>,
+    zoom_timer: Option<Task<()>>,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
     entry: String,
@@ -448,13 +457,12 @@ impl Viewer {
             .global::<crate::workspace::session::Session>()
             .viewer_log
             .clone();
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         let mut viewer = Self {
             controls: controls::Controls::new(cx),
             editor: editor::Editor::default(),
             pilot: options.pilot.then(|| pilot::Pilot::start(window, cx)),
-            focus,
+            // The workspace focuses the selected tab. A new view can also open behind it.
+            focus: cx.focus_handle(),
             options: options.clone(),
             ledger: Self::join_pool(&options, cx),
             document: None,
@@ -473,6 +481,7 @@ impl Viewer {
             generation: 0,
             planned: Vec::new(),
             zoom_settles: None,
+            zoom_timer: None,
             page_hitbox: None,
             entry: String::new(),
             log,
@@ -1112,6 +1121,8 @@ impl Viewer {
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.zoom_settles = None;
+        self.zoom_timer = None;
         self.relayout_around(focus, |viewer| viewer.zoom = zoom);
     }
 
@@ -1280,7 +1291,12 @@ impl Viewer {
             return;
         }
         match intent {
-            wheel::Intent::Zoom { rate } => self.zoom_by((dy * rate).exp(), event.position, cx),
+            wheel::Intent::Zoom { rate } => self.zoom_by(
+                (dy * rate).exp(),
+                event.position,
+                wheel_zoom_grace(event.delta),
+                cx,
+            ),
             wheel::Intent::Scroll => {
                 // Wheel deltas follow the content: positive moves it down.
                 let (dx, dy) = if event.modifiers.shift && dx == 0.0 {
@@ -1304,27 +1320,35 @@ impl Viewer {
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
-            self.zoom_by(factor, event.position, cx);
+            self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
         }
     }
 
     /// Zoom by `factor` keeping the point under `position` in place, then
-    /// request tiles once the gesture pauses.
-    fn zoom_by(&mut self, factor: f64, position: Point<Pixels>, cx: &mut Context<Self>) {
+    /// request tiles immediately for discrete wheel notches or once a
+    /// continuous gesture pauses.
+    fn zoom_by(
+        &mut self,
+        factor: f64,
+        position: Point<Pixels>,
+        grace: Duration,
+        cx: &mut Context<Self>,
+    ) {
         let next = layout::clamp_manual_zoom(self.scale(self.viewport) * factor);
         let pointer = (
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
         );
         self.zoom_to(Zoom::Manual(next), pointer);
-        self.zoom_settles = Some(Instant::now() + ZOOM_GRACE);
-        let wait = cx.background_executor().timer(ZOOM_GRACE);
-        cx.spawn(async move |this, cx| {
-            wait.await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
+        if !grace.is_zero() {
+            self.zoom_settles = Some(Instant::now() + grace);
+            let wait = cx.background_executor().timer(grace);
+            self.zoom_timer = Some(cx.spawn(async move |this, cx| {
+                wait.await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1546,6 +1570,7 @@ impl Viewer {
             .is_some_and(|until| Instant::now() < until);
         if !settling {
             self.zoom_settles = None;
+            self.zoom_timer = None;
             self.plan(&placed, viewport, scale_factor);
             self.send_requests(cx);
         }
@@ -2639,5 +2664,19 @@ mod tests {
         assert!(text.reading() && text.awaits(5), "the read is still owed");
         // With no tile owed, a failure of the read's generation is the read's.
         assert!(text_owns_failure(&tiles, &text, 5, "unsupported"));
+    }
+
+    #[test]
+    fn discrete_wheel_zoom_renders_immediately_and_pixel_zoom_coalesces_briefly() {
+        assert_eq!(
+            wheel_zoom_grace(gpui::ScrollDelta::Lines(point(0.0, 1.0))),
+            Duration::ZERO
+        );
+        assert_eq!(
+            wheel_zoom_grace(gpui::ScrollDelta::Pixels(point(px(0.0), px(100.0)))),
+            ZOOM_GRACE
+        );
+        assert!(ZOOM_GRACE >= Duration::from_millis(24));
+        assert!(ZOOM_GRACE < Duration::from_millis(100));
     }
 }

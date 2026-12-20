@@ -10,7 +10,6 @@ use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Statu
 use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
-use ts_rs::TS;
 
 mod pages;
 mod write;
@@ -18,9 +17,10 @@ mod write;
 type Reals = std::collections::HashMap<ObjectId, crate::RealSpellings>;
 const MAX_EAGER_BYTES: u64 = MAX_ENCODED_PDF_BYTES as u64;
 
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-#[ts(rename = "StructureOperation")]
+#[cfg_attr(feature = "bindings", ts(rename = "StructureOperation"))]
 pub enum Operation {
     Check,
     PageCount,
@@ -44,25 +44,28 @@ pub enum Operation {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
-#[ts(rename = "StructureSelection")]
+#[cfg_attr(feature = "bindings", ts(rename = "StructureSelection"))]
 pub struct Selection {
     pub input: usize,
     pub range: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
-#[ts(rename = "StructureRotation")]
+#[cfg_attr(feature = "bindings", ts(rename = "StructureRotation"))]
 pub struct Rotation {
     pub degrees: u16,
     pub range: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(rename = "StructureReport")]
+#[cfg_attr(feature = "bindings", ts(rename = "StructureReport"))]
 pub struct Report {
     pub page_count: u32,
     pub warnings: Vec<String>,
