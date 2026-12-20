@@ -199,7 +199,9 @@ impl Viewer {
                 bar = bar.child(self.control(action, focus, cx));
             }
         }
-        let title = self.document.as_ref().map_or("", |doc| &doc.name);
+        // The document's name, as its tab shows it: a working revision's file is the store's, not
+        // the reader's (`r3.pdf` after a page operation or OCR).
+        let title = self.title(cx);
         let title = format!("\u{2068}{title}\u{2069}");
         ids.push("");
         bar = bar.child(
