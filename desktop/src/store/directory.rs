@@ -430,10 +430,6 @@ impl DocumentDirectory {
         self.dir.join(name)
     }
 
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
-    )]
     pub fn snapshot(&self) -> &Manifest {
         &self.manifest
     }

@@ -180,8 +180,13 @@ impl Manifest {
 
     /// `isDirty`: drafts exist, a publish is unresolved, or the current bytes are not known to be the baseline.
     pub fn is_dirty(&self) -> bool {
-        self.drafts.is_some()
-            || self.pending_publish.is_some()
+        self.drafts.is_some() || self.needs_publication()
+    }
+
+    /// Recovery may have consumed the drafts into working bytes before
+    /// publication. Those bytes still need Save even with an empty history.
+    pub fn needs_publication(&self) -> bool {
+        self.pending_publish.is_some()
             || self.unsettled.is_some()
             || self.current.as_ref().is_some_and(|current| {
                 !witness::same(current.witness.as_deref(), self.baseline.as_deref())

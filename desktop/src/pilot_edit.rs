@@ -148,6 +148,9 @@ pub struct PilotEdit {
     /// One directory per document, behind a lock: every call on it takes `&mut`.
     document: Slot,
     history: DocumentHistory,
+    /// An interrupted Save can leave the sole copy of the edits in the
+    /// working bytes, with no annotation commands left to replay.
+    unpublished: bool,
     /// Display previews of FreeText notes by annotation id; the saved note is generated from its text.
     appearances: HashMap<String, Arc<Appearance>>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
@@ -232,6 +235,7 @@ impl PilotEdit {
             source,
             document: Arc::new(Mutex::new(None)),
             history: DocumentHistory::default(),
+            unpublished: false,
             appearances: HashMap::new(),
             generation: 0,
         }
@@ -246,6 +250,7 @@ impl PilotEdit {
     ) -> Result<(Self, NoteDrafts), String> {
         let drafts = directory.state().drafts;
         let mut edits = Self::new(source);
+        edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.lock().unwrap() = Some(directory);
         let Some(drafts) = drafts else {
             return Ok((edits, NoteDrafts::new()));
@@ -447,7 +452,7 @@ impl PilotEdit {
     }
 
     pub fn dirty(&self) -> bool {
-        self.history.dirty()
+        self.unpublished || self.history.dirty()
     }
 
     /// Live annotations the working bytes do not hold yet.
@@ -567,7 +572,7 @@ impl PilotEdit {
             .list()
             .filter(|entity| entity.is_dirty() || entity.deleted)
             .collect();
-        if !self.dirty() && notes.is_empty() {
+        if !self.history.dirty() && notes.is_empty() {
             return None;
         }
         Some(json!({"annotationRecovery": {
@@ -582,8 +587,18 @@ impl PilotEdit {
 
     /// Stores `drafts` in the document's directory, creating it for the first unsaved edit; `None` clears
     /// them. Opening a file leaves nothing in the profile; editing it does, as in the old app.
-    pub fn store_drafts(&self, revision: &str, drafts: Option<Value>) -> Result<(), Error> {
+    pub fn store_drafts(
+        &self,
+        revision: &str,
+        drafts: Option<Value>,
+        permit: &std::sync::Weak<()>,
+    ) -> Result<(), Error> {
         let mut slot = self.document.lock().unwrap();
+        // Check under the same lock as Save and retire. A delayed snapshot
+        // cannot put consumed edits back or recreate a discarded directory.
+        if permit.strong_count() == 0 {
+            return Ok(());
+        }
         if slot.is_none() && drafts.is_none() {
             return Ok(());
         }
@@ -608,7 +623,7 @@ impl PilotEdit {
         let mut slot = self.document.lock().unwrap();
         if slot
             .as_ref()
-            .is_some_and(|document| discarded || !document.state().dirty)
+            .is_some_and(|document| discarded || !document.snapshot().needs_publication())
             && let Some(document) = slot.take()
         {
             document.remove().map_err(store_error)?;
@@ -679,6 +694,11 @@ impl PilotEdit {
         self.history
             .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
+        match done.outcome {
+            Outcome::Published(_) => self.unpublished = false,
+            Outcome::Working(_) => self.unpublished = true,
+            Outcome::Unwritten => {}
+        }
         self.generation += 1;
         done.result
     }

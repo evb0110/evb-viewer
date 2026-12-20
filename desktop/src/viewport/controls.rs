@@ -475,14 +475,9 @@ impl Viewer {
             return true;
         }
         if let Some(action) = Action::shortcut(event) {
-            if self.editor.composing()
-                && !matches!(
-                    action,
-                    Action::Reader(Command::Settings | Command::OpenFile | Command::Fullscreen)
-                        | Action::Menu
-                        | Action::Close
-                )
-            {
+            // Keep text editing with the field. Workspace shortcuts that
+            // preserve its draft use the same availability as the menu.
+            if self.editor.composing() && !action.state(self.focus_state(window, cx)).enabled {
                 return false;
             }
             let target = self.document.as_ref().map(|doc| doc.id);

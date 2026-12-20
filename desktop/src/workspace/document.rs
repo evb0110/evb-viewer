@@ -45,6 +45,8 @@ pub struct SharedDocument {
 
 #[derive(Default)]
 struct Drafts {
+    /// Invalidated when Save or final close takes ownership of the directory.
+    permit: std::sync::Arc<()>,
     writing: bool,
     again: bool,
     /// What the directory holds: the history generation and the note.
@@ -141,6 +143,7 @@ impl SharedDocument {
             return;
         }
         // Now, not on a worker: a quit that follows must not leave discarded work to come back.
+        self.drafts = Drafts::default();
         if let Some(edits) = &self.edits {
             self.working = None;
             if let Err(error) = edits.retire(discarded) {
@@ -202,12 +205,17 @@ impl SharedDocument {
         let edits = edits.clone();
         let revision = self.revision.clone();
         let notes = self.notes.clone();
+        let permit = std::sync::Arc::downgrade(&self.drafts.permit);
+        let writer = permit.clone();
         let task = cx.background_executor().spawn(async move {
-            edits.store_drafts(&revision, edits.drafts(&notes))?;
+            edits.store_drafts(&revision, edits.drafts(&notes), &writer)?;
             Ok::<_, Error>(edits.directory_id())
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            if permit.strong_count() == 0 {
+                return;
+            }
             let _ = this.update(cx, |document, cx| {
                 document.drafts.writing = false;
                 match result {
@@ -242,6 +250,9 @@ impl SharedDocument {
         }
         let ticket = self.edits.as_mut()?.begin_save(save_as, revision);
         self.saving = ticket.is_ok();
+        if self.saving {
+            self.drafts = Drafts::default();
+        }
         cx.notify();
         Some(ticket)
     }
