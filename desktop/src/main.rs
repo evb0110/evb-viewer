@@ -11,9 +11,9 @@
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
 //! platform path of D17, and `--inspect-profile DIR` lists what a profile
 //! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
-//! job supervisor's lifecycle checks against the real engine. M12: `store`
-//! is the document store of D14; the save path wires it in, and until then
-//! only its own checks call it.
+//! job supervisor's lifecycle checks against the real engine. M11 queues
+//! file activations before opening the workspace and uses the M12 store's
+//! witnesses to track which revision the user granted.
 mod application;
 mod djvu;
 mod djvu_check;
@@ -40,6 +40,7 @@ mod shell;
 mod store;
 mod text_layout;
 mod tiles;
+mod version;
 mod view_check;
 mod viewport;
 mod viewport_djvu;

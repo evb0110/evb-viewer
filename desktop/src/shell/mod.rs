@@ -31,7 +31,7 @@ pub fn menus(cx: &App) {
     let strings = &cx.global::<Settings>().active.strings;
     let label = |key| strings.text(key).to_owned();
     cx.set_menus([
-        Menu::new("EVB Viewer Next")
+        Menu::new(crate::version::product_name())
             .items([MenuItem::action(label("toolbar.settings"), Preferences)]),
         Menu::new(label("menu.file")).items([
             MenuItem::action(label("menu.openFile"), Open),

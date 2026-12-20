@@ -307,7 +307,7 @@ async fn create_window(
             ))),
             window_min_size: Some(size(px(440.), px(280.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("EVB Viewer Next".into()),
+                title: Some(crate::version::product_name().into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -328,6 +328,14 @@ async fn create_window(
     }
 }
 
+/// One per-user location for the instance lock, settings and native store.
+pub fn profile_root() -> std::io::Result<PathBuf> {
+    dirs::config_dir()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(crate::version::product_name()))
+        .ok_or_else(|| std::io::Error::other("missing configuration folder"))
+}
+
 pub fn run(
     mut options: Options,
     window_size: (f32, f32),
@@ -338,9 +346,7 @@ pub fn run(
     let mut profile = None;
     let mut owner = None;
     if !diagnostic {
-        let dir = dirs::config_dir()
-            .ok_or_else(|| std::io::Error::other("missing configuration folder"))?
-            .join("EVB Viewer Next");
+        let dir = profile_root()?;
         let Some(instance) = instance::Instance::claim(&dir, &paths, tx.clone())? else {
             return Ok(());
         };
