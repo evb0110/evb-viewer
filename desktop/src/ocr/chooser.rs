@@ -235,6 +235,33 @@ pub fn custom_problem(custom: &str, total: u32) -> bool {
     })
 }
 
+/// Shared range normalization for OCR, exports and printing. Callers accepting typed
+/// ranges strictly check `custom_problem` before expanding these merged intervals.
+pub fn custom_pages(text: &str, total: u32) -> Option<Pages> {
+    let mut ranges = text
+        .replace('–', "-")
+        .split(',')
+        .filter_map(|part| parse_part(part.trim()))
+        .filter(|(first, last)| first <= last)
+        .filter_map(|(first, last)| {
+            let first = first.max(1);
+            let last = last.min(u64::from(total));
+            (first <= last).then_some((first as u32, last as u32))
+        })
+        .collect::<Vec<_>>();
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (first, last) in ranges {
+        match merged.last_mut() {
+            Some(previous) if first <= previous.1.saturating_add(1) => {
+                previous.1 = previous.1.max(last);
+            }
+            _ => merged.push((first, last)),
+        }
+    }
+    (!merged.is_empty()).then_some(Pages::Ranges(merged))
+}
+
 impl Settings {
     /// `parseOcrPageSelection`'s lenient reading: parts outside the document are dropped or clamped.
     /// D28: custom pages go to the engine as merged ranges, not a page list; the pages read are the same.
@@ -242,38 +269,13 @@ impl Settings {
         if total == 0 {
             return None;
         }
-        let ranges = match self.page_range {
-            PageRange::All => return Some(Pages::All { count: total }),
-            PageRange::Current => {
-                return (1..=total)
-                    .contains(&current)
-                    .then(|| Pages::Ranges(vec![(current, current)]));
-            }
-            PageRange::Custom => self
-                .custom
-                .replace('–', "-")
-                .split(',')
-                .filter_map(|part| parse_part(part.trim()))
-                .filter(|(first, last)| first <= last)
-                .filter_map(|(first, last)| {
-                    let first = first.max(1);
-                    let last = last.min(u64::from(total));
-                    (first <= last).then_some((first as u32, last as u32))
-                })
-                .collect::<Vec<_>>(),
-        };
-        let mut ranges = ranges;
-        ranges.sort_unstable();
-        let mut merged: Vec<(u32, u32)> = Vec::new();
-        for (first, last) in ranges {
-            match merged.last_mut() {
-                Some(previous) if first <= previous.1.saturating_add(1) => {
-                    previous.1 = previous.1.max(last);
-                }
-                _ => merged.push((first, last)),
-            }
+        match self.page_range {
+            PageRange::All => Some(Pages::All { count: total }),
+            PageRange::Current => (1..=total)
+                .contains(&current)
+                .then(|| Pages::Ranges(vec![(current, current)])),
+            PageRange::Custom => custom_pages(&self.custom, total),
         }
-        (!merged.is_empty()).then_some(Pages::Ranges(merged))
     }
 
     /// `toggleLanguageSelection`: the last language stays; at most four.

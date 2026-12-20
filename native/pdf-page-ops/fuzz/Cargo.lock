@@ -384,13 +384,13 @@ dependencies = [
  "libc",
  "lopdf",
  "png",
+ "rayon",
  "scan-primitives",
  "serde",
  "serde_json",
  "sha2",
  "skrifa 0.50.0",
  "subsetter",
- "ts-rs",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-normalization",
@@ -409,7 +409,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-reader"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=c16c253596251b1d65ea27da9a38a6744c0cbcde#c16c253596251b1d65ea27da9a38a6744c0cbcde"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=488d0d54b4f548dc903612b92777202f95153045#488d0d54b4f548dc903612b92777202f95153045"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -429,7 +429,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-tile"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=c16c253596251b1d65ea27da9a38a6744c0cbcde#c16c253596251b1d65ea27da9a38a6744c0cbcde"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=488d0d54b4f548dc903612b92777202f95153045#488d0d54b4f548dc903612b92777202f95153045"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -439,7 +439,6 @@ dependencies = [
  "hayro-interpret",
  "hayro-jbig2",
  "kurbo",
- "miniz_oxide 0.9.1",
  "pic-scale",
  "rustc-hash",
  "self_cell",
@@ -450,7 +449,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=c16c253596251b1d65ea27da9a38a6744c0cbcde#c16c253596251b1d65ea27da9a38a6744c0cbcde"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=488d0d54b4f548dc903612b92777202f95153045#488d0d54b4f548dc903612b92777202f95153045"
 dependencies = [
  "serde",
  "serde_json",
@@ -604,15 +603,15 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.13.3"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "948d0741125ba89cd3e1c23e5642415b6ade7e1d29d67ba25fb925b533e989d6"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags",
  "bytemuck",
- "once_cell",
- "read-fonts 0.43.3",
+ "read-fonts 0.47.0",
  "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -659,7 +658,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=c16c253596251b1d65ea27da9a38a6744c0cbcde#c16c253596251b1d65ea27da9a38a6744c0cbcde"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=488d0d54b4f548dc903612b92777202f95153045#488d0d54b4f548dc903612b92777202f95153045"
 dependencies = [
  "bitflags",
  "hayro-cmap",
@@ -1092,17 +1091,6 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.43.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "005c8acf251756c478b0bf402885bfd88a1476020c4c7e6060edc1aa68da38ea"
-dependencies = [
- "bytemuck",
- "font-types",
- "once_cell",
-]
-
-[[package]]
-name = "read-fonts"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bdaa4fffe9ff3ca2c353fa9729792805b9b3e324695ff5a081f860612e81b330"
@@ -1331,15 +1319,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "termcolor"
-version = "1.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
-dependencies = [
- "winapi-util",
-]
-
-[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1378,28 +1357,6 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
-name = "ts-rs"
-version = "12.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
-dependencies = [
- "thiserror",
- "ts-rs-macros",
-]
-
-[[package]]
-name = "ts-rs-macros"
-version = "12.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38d90eea51bc7988ef9e674bf80a85ba6804739e535e9cab48e4bb34a8b652aa"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "termcolor",
-]
 
 [[package]]
 name = "typenum"
@@ -1495,30 +1452,6 @@ name = "weezl"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4ca08e5ef825b65b056d9efbd95c8750683f0a6d0466d02e96dc2e4e360f3d2"
-
-[[package]]
-name = "winapi-util"
-version = "0.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
-dependencies = [
- "windows-sys",
-]
-
-[[package]]
-name = "windows-link"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
-
-[[package]]
-name = "windows-sys"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
-dependencies = [
- "windows-link",
-]
 
 [[package]]
 name = "yoke"

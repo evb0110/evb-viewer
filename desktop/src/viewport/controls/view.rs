@@ -201,6 +201,8 @@ impl Viewer {
             (Reader(ViewMode), 830.),
             (Reader(DragMode), 870.),
             (Edit, 520.),
+            (Reader(Print), 960.),
+            (Reader(CaptureRegion), 1000.),
         ];
         for (action, minimum) in actions {
             if available < minimum || !action.state(focus).visible {
@@ -816,6 +818,9 @@ impl Viewer {
         if matches!(dialog.panel, Panel::Ocr(_)) {
             return Some(self.ocr_overlay(dialog, window, cx));
         }
+        if let Panel::Output(output) = &dialog.panel {
+            return Some(self.output_overlay(dialog, output, window, cx));
+        }
         if matches!(dialog.panel, Panel::Crop(_)) {
             return Some(self.crop_overlay(dialog, window, cx));
         }
@@ -881,6 +886,19 @@ impl Viewer {
                     ),
                 ],
             ),
+            Panel::PrintConfirm { queues, .. } => {
+                let mut rows = vec![(text(cx, "common.cancel"), "Esc".to_owned())];
+                if queues.is_empty() {
+                    rows.push((text(cx, "print.action"), String::new()));
+                } else {
+                    rows.extend(
+                        queues
+                            .iter()
+                            .map(|queue| (text(cx, "print.title"), queue.clone())),
+                    );
+                }
+                ("print.title", rows)
+            }
             Panel::ConfirmClose { .. } => (
                 "tabs.confirmCloseWindowDirtyTitle",
                 vec![
@@ -893,6 +911,7 @@ impl Viewer {
             Panel::Ocr(_)
             | Panel::Crop(_)
             | Panel::Numbering(_)
+            | Panel::Output(_)
             | Panel::Password(_)
             | Panel::Unprotected(_)
             | Panel::Combine(_)
@@ -963,6 +982,23 @@ impl Viewer {
                             })),
                     ),
             );
+        if let Panel::PrintConfirm { prepared, .. } = &dialog.panel
+            && prepared.omitted > 0
+        {
+            let warning = settings.active.strings.count(
+                "print.omittedAnnotationsDescription",
+                prepared.omitted as usize,
+            );
+            panel = panel.child(
+                div()
+                    .id("print-warning")
+                    .role(Role::Alert)
+                    .aria_label(SharedString::from(warning.clone()))
+                    .text_color(theme.warning)
+                    .whitespace_normal()
+                    .child(warning),
+            );
+        }
         if matches!(dialog.panel, Panel::Updates) {
             panel = panel.child(
                 div()

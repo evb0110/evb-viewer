@@ -2,6 +2,8 @@
 pub fn svg(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "ph:folder-open" => include_bytes!("../../assets/phosphor/folder-open.svg"),
+        "ph:scan" => include_bytes!("../../assets/phosphor/scan.svg"),
+        "ph:printer" => include_bytes!("../../assets/phosphor/printer.svg"),
         "ph:gear" => include_bytes!("../../assets/phosphor/gear.svg"),
         "ph:corners-out" => include_bytes!("../../assets/phosphor/corners-out.svg"),
         "ph:list" => include_bytes!("../../assets/phosphor/list.svg"),

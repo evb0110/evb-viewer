@@ -28,6 +28,7 @@ mod crop;
 mod numbering;
 mod ocr;
 mod optimize;
+mod output;
 mod protected;
 mod sheet;
 mod view;
@@ -53,6 +54,11 @@ enum Panel {
     Crop(crop::CropDialog),
     /// M18: printed page labels.
     Numbering(numbering::NumberingDialog),
+    Output(Box<output::OutputDialog>),
+    PrintConfirm {
+        prepared: Box<crate::output::Prepared>,
+        queues: Vec<String>,
+    },
     /// M18: the password of a protected PDF.
     Password(protected::PasswordDialog),
     /// M18: a Save of a protected PDF writes it without the protection.
@@ -95,7 +101,7 @@ impl Controls {
         // Typed text belongs to the dialog's field.
         matches!(
             self.dialog.as_ref().map(|d| &d.panel),
-            Some(Panel::Page(_) | Panel::Ocr(_))
+            Some(Panel::Page(_) | Panel::Ocr(_) | Panel::Output(_))
         )
     }
 
@@ -171,7 +177,10 @@ impl Viewer {
     }
 
     pub(super) fn accepts_input(&self) -> bool {
-        !self.editor.busy() && !self.controls.picker && self.controls.dialog.is_none()
+        !self.editor.busy()
+            && !self.controls.picker
+            && self.controls.dialog.is_none()
+            && !self.converting()
     }
 
     fn focus_state(&self, window: &Window, cx: &App) -> Focus {
@@ -191,14 +200,14 @@ impl Viewer {
             composing: self.editor.composing() || self.review_typing(window, cx),
             review: self.review_open(),
             scan: self.scan_open(),
-            exporting: self.exporting(),
+            exporting: self.exporting() || matches!(self.capture, super::capture::Capture::Copying),
             opening: edits.and_then(|edits| edits.metadata().opening.map(|opening| opening.0)),
             here: self.page.saturating_sub(1) as u32,
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
             busy: self.editor.busy()
                 || self.controls.picker
                 || matches!(self.status, Status::Opening),
-            modal: self.controls.dialog.is_some(),
+            modal: self.controls.dialog.is_some() || self.converting(),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
             fit_width: self.zoom == Zoom::FitWidth,
@@ -267,6 +276,23 @@ impl Viewer {
         Decision::Prompted
     }
 
+    pub(super) fn confirm_print(
+        &mut self,
+        prepared: crate::output::Prepared,
+        queues: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_panel(
+            Panel::PrintConfirm {
+                prepared: Box::new(prepared),
+                queues,
+            },
+            window,
+            cx,
+        );
+    }
+
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         // Replacing a dialog (for example, Recents with Clear Recent) must
         // return to the original control, not the newly retired dialog.
@@ -305,6 +331,7 @@ impl Viewer {
                         self.history(redo, cx);
                     }
                 }
+                Panel::PrintConfirm { .. } => self.print_cancelled(cx),
                 Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
@@ -397,6 +424,7 @@ impl Viewer {
             Panel::Ocr(_) => ("ocr", self.ocr_row_ids(cx)),
             Panel::Crop(_) => ("crop", Vec::new()),
             Panel::Numbering(_) => ("numbering", Vec::new()),
+            Panel::Output(dialog) => ("output", dialog.ids()),
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
             Panel::Combine(_) => ("combine", self.combine_rows()),
@@ -434,6 +462,7 @@ impl Viewer {
             "command",
             json!({"id":action.descriptor().0,"source":format!("{source:?}")}),
         );
+        self.cancel_capture(cx);
         let centre = self.centre();
         match action {
             Reader(OpenFile) => self.choose(window, cx),
@@ -535,6 +564,16 @@ impl Viewer {
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
             Reader(ExportDocx) => self.export_docx(cx),
+            Reader(CaptureRegion) => self.arm_capture(window, cx),
+            Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
+                self.open_output(action, window, cx)
+            }
+            Reader(PrintCurrentPage) => self.start_print(
+                crate::output::Print::default(),
+                vec![self.page as u32],
+                window,
+                cx,
+            ),
             CombineFiles => {
                 self.show_panel(Panel::Combine(combine::CombineDialog::new()), window, cx)
             }
@@ -595,6 +634,9 @@ impl Viewer {
                         RotatePagesCounterclockwise,
                         DeletePages,
                         ExtractPages,
+                        ExportImages,
+                        ExportTiff,
+                        ConvertDjvu,
                         InsertPagesBefore,
                         InsertPagesAfter,
                         NumberPages,
@@ -635,7 +677,6 @@ impl Viewer {
                 self.show_panel(Panel::Commands { actions, target }, window, cx);
             }
             Close => cx.emit(super::TabEvent::CloseRequested),
-            Reader(_) => return,
         }
         cx.notify();
     }
@@ -689,7 +730,20 @@ impl Viewer {
                 }
             }
             Panel::Page(_) => self.commit_page(window, cx),
-            Panel::Ocr(_) => {}
+            Panel::Ocr(_) | Panel::Output(_) => {}
+            Panel::PrintConfirm { queues, .. } => {
+                if index == 0 || index > queues.len().max(1) {
+                    self.dismiss(window, cx);
+                } else if let Some(Dialog {
+                    panel: Panel::PrintConfirm { prepared, queues },
+                    previous,
+                    ..
+                }) = self.controls.dialog.take()
+                {
+                    window.focus(&previous, cx);
+                    self.deliver_print(*prepared, queues.get(index - 1).cloned(), window, cx);
+                }
+            }
             Panel::Crop(_) => return self.crop_row(index, delta, window, cx),
             Panel::Numbering(_) => return self.numbering_row(index, delta, window, cx),
             Panel::Password(_) => return self.password_row(index, window, cx),
@@ -749,6 +803,20 @@ impl Viewer {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
+        if self.capture_key(event, window, cx) {
+            return true;
+        }
+        if self.converting() {
+            if let Some(action @ (Action::NewTab | Action::NextTab | Action::PreviousTab)) =
+                Action::shortcut(event)
+            {
+                cx.emit(super::TabEvent::Workspace(action));
+            } else if matches!(key, "escape" | "enter" | "space") && !m.modified() && !event.is_held
+            {
+                self.cancel_export(cx);
+            }
+            return true;
+        }
         // A key in a dialog changes what it shows: the next settled frame is a new rest.
         if self.controls.dialog.is_some() {
             self.rested = false;
@@ -764,12 +832,14 @@ impl Viewer {
                 Panel::Settings => LABELS.len() + usize::from(update::supported(cx)),
                 Panel::Updates => update::Command::ALL.len() + 1,
                 Panel::ClearRecent => 2,
+                Panel::PrintConfirm { queues, .. } => 1 + queues.len().max(1),
                 Panel::Recent(entries) => entries.len() + 1,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Commands { actions, .. } => actions.len(),
                 Panel::Page(_) => return true,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Numbering(_) => return self.numbering_key(event, window, cx),
+                Panel::Output(_) => return self.output_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
                 Panel::Combine(_) => return self.combine_key(event, window, cx),
@@ -828,9 +898,9 @@ impl Viewer {
                 application::cancel(cx);
                 return true;
             }
-            // Escape stops a DOCX export, as the toolbar's Cancel DOCX export does (A05).
+            // Escape and the progress line's Cancel action share one stop request.
             if self.exporting() {
-                self.cancel_docx(cx);
+                self.cancel_export(cx);
                 return true;
             }
         }

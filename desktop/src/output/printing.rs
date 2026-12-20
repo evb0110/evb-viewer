@@ -1,0 +1,246 @@
+//! Physical selection precedes imposition. In single/auto, composing the selected
+//! pages onto A4 would change the user's original page boxes.
+use super::{Conversion, Export, Format, Source, process, run_job, snapshot, valid_pages};
+use crate::{
+    engine::{self, Error},
+    jobs::{Output, Stop},
+    layout::ViewMode,
+    print,
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Orientation {
+    #[default]
+    Auto,
+    Portrait,
+    Landscape,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Print {
+    pub layout: ViewMode,
+    pub orientation: Orientation,
+}
+
+/// Keep the backing lease until the helper or spooler consumes the file.
+enum Pdf {
+    Original(snapshot::Snapshot),
+    Generated(Output),
+}
+
+impl Pdf {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Original(s) => &s.inputs[0],
+            Self::Generated(output) => &output.path,
+        }
+    }
+}
+
+pub struct Prepared {
+    pdf: Pdf,
+    title: PathBuf,
+    pub sheets: u32,
+    pub omitted: u32,
+}
+
+impl Prepared {
+    pub fn deliver(
+        self,
+        printer: Option<String>,
+        #[cfg(target_os = "linux")] parent: String,
+    ) -> Result<Value, Error> {
+        print::deliver_prepared(
+            self.pdf.path(),
+            self.title,
+            printer,
+            #[cfg(windows)]
+            self.sheets,
+            #[cfg(target_os = "linux")]
+            parent,
+        )
+    }
+}
+
+impl Print {
+    fn payload(self) -> String {
+        let layout = match self.layout {
+            ViewMode::Single => "single",
+            ViewMode::Facing => "facing",
+            ViewMode::FacingFirstSingle => "facing-first-single",
+        };
+        let orientation = match self.orientation {
+            Orientation::Auto => "auto",
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        };
+        format!("{layout} {orientation}")
+    }
+
+    fn sheets(self, pages: u32) -> u32 {
+        match self.layout {
+            ViewMode::Single => pages,
+            ViewMode::Facing => pages.div_ceil(2),
+            ViewMode::FacingFirstSingle => 1 + pages / 2,
+        }
+    }
+
+    pub fn prepare(
+        self,
+        source: &Source,
+        pages: Vec<u32>,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Prepared, Error> {
+        if !valid_pages(&pages, source.total) {
+            return Err(Error::new("pages", "Invalid print selection"));
+        }
+        let count = pages.len() as u32;
+        let snapshot = source.snapshot(stop)?;
+        let pdf = if source.components.is_some() {
+            let export = Export {
+                format: Format::Pdf,
+                pages,
+                conversion: Conversion::Original,
+                bookmarks: false,
+            };
+            let job = export.job(Format::Pdf, true, &snapshot.components);
+            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            if report["pageCount"] != count {
+                return Err(Error::new("pages", "Incomplete DjVu print selection"));
+            }
+            Pdf::Generated(output)
+        } else if count != source.total {
+            let job = json!({"kind":"pdf-operation","options":{"operation":"extractPages","pages":pages}});
+            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            if report["pageCount"] != count {
+                return Err(Error::new("pages", "Incomplete PDF print selection"));
+            }
+            Pdf::Generated(output)
+        } else {
+            Pdf::Original(snapshot)
+        };
+        let sheets = self.sheets(count);
+        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":self.payload()}});
+        let (output, report) = process(
+            source.owner,
+            vec![pdf.path().to_owned()],
+            job,
+            stop,
+            progress,
+        )?;
+        snapshot::check(stop)?;
+        let invalid = || Error::new("protocol", "Incomplete print layout");
+        let omitted = report["data"]["omittedAnnotationCount"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        if report["pageCount"] != sheets {
+            return Err(invalid());
+        }
+        let pdf = match output {
+            Some(file) if report["bytes"] == fs::metadata(&file.path)?.len() => {
+                Pdf::Generated(file)
+            }
+            None if self == Self::default() && report["bytes"] == 0 => pdf,
+            _ => return Err(invalid()),
+        };
+        let sizes = engine::read_page_sizes(pdf.path())?;
+        if sizes.page_count != sheets
+            || sizes.pages.len() != sheets as usize
+            || sizes.pages.iter().enumerate().any(|(i, p)| {
+                p.page_number != i as u32 + 1
+                    || ![p.width_points, p.height_points, p.user_unit]
+                        .iter()
+                        .all(|v| v.is_finite() && *v > 0.)
+            })
+        {
+            return Err(invalid());
+        }
+        snapshot::check(stop)?;
+        progress(count, count);
+        Ok(Prepared {
+            pdf,
+            title: source.destination.clone(),
+            sheets,
+            omitted,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_selected_physical_page_has_one_slot_in_the_expected_spreads() {
+        for (layout, counts) in [
+            (ViewMode::Single, [1, 2, 3, 4, 5, 6]),
+            (ViewMode::Facing, [1, 1, 2, 2, 3, 3]),
+            (ViewMode::FacingFirstSingle, [1, 2, 2, 3, 3, 4]),
+        ] {
+            let print = Print {
+                layout,
+                ..Print::default()
+            };
+            for (i, expected) in counts.into_iter().enumerate() {
+                assert_eq!(print.sheets(i as u32 + 1), expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn selections_preserve_geometry_and_composed_sheets_have_the_chosen_orientation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut inputs = Vec::new();
+        for fixture in [
+            "release/packaged-core-smoke.pdf",
+            "djvu/sources/mixed-dpi.djvu",
+        ] {
+            let source = super::super::tests::fixture_source(&root, fixture);
+            let prepare = |layout, orientation, pages| {
+                Print {
+                    layout,
+                    orientation,
+                }
+                .prepare(&source, pages, &Stop::default(), &mut |_, _| {})
+                .unwrap()
+            };
+            let natural = prepare(ViewMode::Single, Orientation::Auto, vec![1, 2]);
+            let pair = engine::read_page_sizes(natural.pdf.path()).unwrap();
+            assert_eq!(pair.page_count, 2);
+            for n in [1, 2] {
+                let selected = prepare(ViewMode::Single, Orientation::Auto, vec![n]);
+                let one = engine::read_page_sizes(selected.pdf.path()).unwrap();
+                assert_eq!(one.page_count, 1);
+                let reference = &pair.pages[n as usize - 1];
+                assert!((one.pages[0].width_points - reference.width_points).abs() < 0.01);
+                assert!((one.pages[0].height_points - reference.height_points).abs() < 0.01);
+            }
+            for (layout, orientation, expected) in [
+                (ViewMode::FacingFirstSingle, Orientation::Landscape, 2),
+                (ViewMode::Facing, Orientation::Portrait, 1),
+            ] {
+                let output = prepare(layout, orientation, vec![1, 2]);
+                let sizes = engine::read_page_sizes(output.pdf.path()).unwrap();
+                assert_eq!(sizes.page_count, expected);
+                assert!(
+                    sizes
+                        .pages
+                        .iter()
+                        .all(|p| (p.width_points > p.height_points)
+                            == (orientation == Orientation::Landscape))
+                );
+            }
+            inputs.push(natural.pdf.path().to_owned());
+        }
+        assert!(inputs.iter().all(|path| !path.exists()));
+    }
+}
