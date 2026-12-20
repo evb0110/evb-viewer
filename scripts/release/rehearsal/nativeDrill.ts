@@ -52,11 +52,11 @@ function takeSigningEnvironment() {
 }
 
 async function run(script: string, args: string[], env: NodeJS.ProcessEnv) {
-    // Keep the HTTPS feed responsive during child processes. Package tools
-    // can echo signing arguments on failure, so never forward their output.
+    // Only the unsigned Linux packager can forward its diagnostics. Windows
+    // and macOS package tools can echo signing arguments on failure.
     const child = spawn(process.execPath, ['desktop/scripts/' + script, ...args], {
         env,
-        stdio: script === 'build-payload.mjs' ? 'inherit' : 'ignore',
+        stdio: script === 'build-payload.mjs' || platform === 'linux' ? 'inherit' : 'ignore',
         windowsHide: true,
     });
     const [status, signal] = await once(child, 'close');

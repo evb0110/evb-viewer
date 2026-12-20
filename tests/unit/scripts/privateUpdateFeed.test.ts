@@ -54,12 +54,21 @@ describe('private release rehearsal', () => {
         const root = await mkdtemp(join(tmpdir(), 'private-update-'));
         onTestFinished(() => rm(root, { recursive: true, force: true }));
         const work = join(root, 'run');
+        // A hosted toolchain can supply its own CA extensions. LibreSSL appends
+        // -addext to these defaults, producing a duplicate rejected by webpki.
+        const defaults = join(root, 'openssl.cnf');
+        await writeFile(
+            defaults,
+            '[req]\ndistinguished_name=dn\nx509_extensions=v3_ca\n[dn]\n[v3_ca]\nbasicConstraints=critical,CA:TRUE\nsubjectAltName=DNS:host-default.invalid\n',
+        );
         const result = await run(process.execPath, ['--import', 'tsx', join(scripts, 'privateFeed.ts'), '--smoke', '--work', work], {
+            env: { ...process.env, OPENSSL_CONF: defaults },
             timeout: 30000,
         });
         expect(result.stdout).toContain('"ok":true');
         const ca = new X509Certificate(await readFile(join(work, 'tls', 'ca.der')));
         expect(ca.ca).toBe(true);
+        expect(ca.subjectAltName).toBeUndefined();
         expect(ca.raw).toEqual(new X509Certificate(await readFile(join(work, 'tls', 'ca.pem'))).raw);
         for (const key of ['leaf.key', 'ca.key']) {
             await expect(readFile(join(work, 'tls', key))).rejects.toMatchObject({ code: 'ENOENT' });

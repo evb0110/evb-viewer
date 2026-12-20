@@ -100,10 +100,13 @@ const platformPackagerFactory = windows ? await prepareWindowsFiles({ plan, buil
 checkBinaries();
 
 function debOptions() {
-    const symbols = plan.files
-        .map(([, name]) => execFileSync('objdump', ['-T', path.join(payload, name)], { encoding: 'utf8', maxBuffer: 16 << 20 }))
+    // The release engine is linked with +crt-static. On ARM64 it has no
+    // dynamic symbol table. readelf reports that as an empty set of version
+    // needs while still rejecting an invalid ELF or an unreadable file.
+    const versions = plan.files
+        .map(([, name]) => execFileSync('readelf', ['--version-info', path.join(payload, name)], { encoding: 'utf8', maxBuffer: 16 << 20 }))
         .join('\n');
-    const floor = linuxFloor(symbols, preview);
+    const floor = linuxFloor(versions, preview);
     return {
         packageName,
         // electron-builder's defaults chmod chrome-sandbox and install a
