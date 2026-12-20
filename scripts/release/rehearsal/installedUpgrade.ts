@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PDFDocument } from 'pdf-lib';
 import * as v from 'valibot';
-import { seedReturningAccount, type TAccountModels } from './installedAccount';
+import { readRecentFiles, seedReturningAccount, type TAccountModels } from './installedAccount';
 import { downloadCandidate, installCandidate, setRendererPreferences, typeComposition, withInstalledElectron } from './installedElectron';
 import { checkLegacyProxy } from './installedMcp';
 import type { packagePredecessor } from './installedPredecessor';
@@ -136,6 +136,29 @@ async function document(directory: string, label: string) {
     return realpath(file);
 }
 
+// Use never-opened files so neither a restored tab nor a stale recent entry
+// can stand in for delivery of the launch request. Both starts are cold.
+async function checkMacColdStarts(reader: TInstalledReader, directory: string) {
+    for (const route of ['argv', 'open-file']) {
+        await reader.stopped();
+        const folder = join(directory, route);
+        await mkdir(folder);
+        const source = await document(folder, 'Cold start ' + route);
+        const original = await fingerprint(source);
+        assert.ok(!(await readRecentFiles(reader.profile)).some((entry) => entry.originalPath === source));
+        if (route === 'argv') {
+            reader.start(source);
+        } else {
+            await reader.openFile(source);
+        }
+        await waitUntil('native macOS cold ' + route, async () => (await readRecentFiles(reader.profile))[0]?.originalPath === source);
+        await reader.keys('quit');
+        await reader.stopped();
+        assert.equal(await fingerprint(source), original);
+        console.log('Native macOS cold start opened the requested PDF', route);
+    }
+}
+
 export async function exerciseInstalledUpdates(
     target: INativeTarget,
     directory: string,
@@ -165,7 +188,7 @@ export async function exerciseInstalledUpdates(
         assert.equal(await fingerprint(reader.asar), predecessor.asar);
         await checkLegacyProxy(reader.executable, reader.asar);
         const cursor = offered(feed, candidate);
-        const note = await withInstalledElectron(reader.executable, source, async (page, quit) => {
+        const note = await withInstalledElectron(reader, source, async (page, quit) => {
             await setRendererPreferences(page);
             if (direct) {
                 await downloadCandidate(page, candidate.version);
@@ -261,6 +284,9 @@ export async function exerciseInstalledUpdates(
         await saveAndQuit(reader, source, [saved, { annotation: second.annotation, kind: second.kind, text: '3 4' }]);
         const repaired = await fingerprint(source);
         await checkLegacyProxy(reader.executable, reader.asar);
+        if (target.platform === 'darwin') {
+            await checkMacColdStarts(reader, directory);
+        }
         await reader.uninstall();
         await verifyProfiles('uninstalled');
         assert.equal(await fingerprint(source), repaired);

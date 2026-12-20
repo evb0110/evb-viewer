@@ -14,29 +14,35 @@ import { startCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/vi
 import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 import { waitForPackagedCdpEndpoint } from '../waitForPackagedCdpEndpoint';
 import { excludedRendererPreferences, fingerprint, waitForComposition } from './installedProfile';
+import type { TInstalledReader } from './installedReader';
 
-async function viewer(browser: Browser) {
+async function viewer(browser: Browser, reader: TInstalledReader, initial: string) {
     const target = await browser.waitForTarget((entry) => entry.type() === 'page' && entry.url().startsWith('evb-viewer://app/'), {
         timeout: 60_000,
     });
     const page = await target.page();
     assert.ok(page);
     await installPageEvaluationShims(page);
+    // bootSingleInstance ignores cold argv on packaged macOS. Send the real
+    // open-file event once the installed app owns the debugging session.
+    if (process.platform === 'darwin') {
+        await reader.openFile(initial);
+    }
     await waitForPdfLoaded(page, 60_000);
     await waitForViewerInteractive(page, 30_000);
     return page;
 }
 
 export async function withInstalledElectron<T>(
-    executable: string,
-    initial: string | null,
+    reader: TInstalledReader,
+    initial: string,
     run: (page: Page, quit: () => Promise<void>) => Promise<T>,
 ) {
     assert.equal(process.env.EVB_AUTOMATION_USER_DATA_DIR, undefined);
     const port = await findFreePort();
     const child = spawn(
-        executable,
-        ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port, ...(initial ? [initial] : [])],
+        reader.executable,
+        ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port, ...(process.platform === 'darwin' ? [] : [initial])],
         { stdio: 'ignore' },
     );
     const stop = new AbortController();
@@ -60,7 +66,7 @@ export async function withInstalledElectron<T>(
             assert.equal(signal, null);
             assert.equal(code, 0);
         };
-        return await run(await viewer(browser), quit);
+        return await run(await viewer(browser, reader, initial), quit);
     } finally {
         await browser?.disconnect();
         // An update may already have retired this process. Otherwise this

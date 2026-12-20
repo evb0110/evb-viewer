@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, realpath, rename } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -50,6 +50,15 @@ export async function finishElectronWizard(executable: string, version: string, 
         { stdio: 'inherit', windowsHide: true, timeout: 210_000 },
     );
     assert.deepEqual(await once(child, 'close'), [0, null], 'Assisted update did not finish');
+}
+
+// The installed app and RUNNER_TEMP can be on different drives. Keep a failed
+// binary outside the install tree, on its original volume, until repair ends.
+export async function displaceExecutable(executable: string) {
+    const folder = await mkdtemp(join(dirname(dirname(executable)), 'failed-reader-'));
+    const displaced = join(folder, 'failed.exe');
+    await rename(executable, displaced);
+    return displaced;
 }
 
 export async function waitUntil(description: string, check: () => Promise<boolean>, timeout = 60_000) {
@@ -242,6 +251,11 @@ export async function installedReader(directory: string, { platform }: INativeTa
         child.unref();
     }
 
+    async function openFile(source: string) {
+        assert.equal(platform, 'darwin');
+        await output('/usr/bin/open', ['-a', root, source]);
+    }
+
     async function stopped() {
         await waitUntil('installed reader exit', async () => (platform === 'linux' ? linuxPid === undefined : (await keys()) === 0));
     }
@@ -320,14 +334,29 @@ export async function installedReader(directory: string, { platform }: INativeTa
             await rename(root, damaged);
             await rename(join(damaged, 'Contents/MacOS', appName), join(directory, 'failed-binary'));
         } else if (platform === 'win32') {
-            await rename(executable, join(directory, 'failed.exe'));
+            await displaceExecutable(executable);
         } else {
             await output('sudo', ['-n', 'mv', executable, join(directory, 'failed-binary')]);
         }
         assert.ok(!existsSync(executable));
         console.log('Disabled the previous executable, retaining its user profile');
     }
-    return { profile, executable, asar, stage, start, stopped, interrupt, install, verifyNative, uninstall, disable, keys, stageIdle };
+    return {
+        profile,
+        executable,
+        asar,
+        stage,
+        start,
+        openFile,
+        stopped,
+        interrupt,
+        install,
+        verifyNative,
+        uninstall,
+        disable,
+        keys,
+        stageIdle,
+    };
 }
 
 export type TInstalledReader = Awaited<ReturnType<typeof installedReader>>;
