@@ -446,6 +446,119 @@ fn is_valley(
     radius: usize,
     contrast: ValleyContrast,
 ) -> bool {
+    let width = raw.width();
+    let height = raw.height();
+    if radius > 0 && x >= radius && x + radius < width && y >= radius && y + radius < height {
+        let stride = raw.stride();
+        let data = raw.data();
+        let center_idx = y.wrapping_mul(stride).wrapping_add(x);
+        debug_assert!(center_idx < data.len());
+        let center_u8 = data[center_idx];
+        let center = i16::from(center_u8);
+        let base_depth = paper - center;
+        let along_threshold = center - contrast.rise;
+        let s = stride as isize;
+        let radius_i = radius as isize;
+        // (across_stride, along_stride) matching `DIRECTIONS`.
+        let dir_strides = [(1isize, s), (s, 1isize), (s + 1, 1 - s), (1 - s, s + 1)];
+        // SAFETY: `radius > 0`, `x >= radius`, `x + radius < width`, `y >= radius`,
+        // `y + radius < height`, and `data.len() >= (height - 1) * stride + width`,
+        // so `center_ptr.offset((dy * s + dx) * step)` is in-bounds for all
+        // `|dx| <= 1, |dy| <= 1, |step| <= radius`.
+        let center_ptr = unsafe { data.as_ptr().add(center_idx) };
+        for (da, dl) in dir_strides {
+            let p1 = unsafe { *center_ptr.offset(da) };
+            if p1 < center_u8 {
+                continue;
+            }
+            let m1 = unsafe { *center_ptr.offset(-da) };
+            if m1 < center_u8 {
+                continue;
+            }
+            let darker_neighbour = i16::from(p1.min(m1));
+            let depth = base_depth + (paper - darker_neighbour).max(0);
+            if depth < contrast.depth {
+                continue;
+            }
+            let (rim0, rim1) = if radius == 1 {
+                (p1, m1)
+            } else {
+                let da_r = da.wrapping_mul(radius_i);
+                let pr = unsafe { *center_ptr.offset(da_r) };
+                if pr < center_u8 {
+                    continue;
+                }
+                let mr = unsafe { *center_ptr.offset(-da_r) };
+                if mr < center_u8 {
+                    continue;
+                }
+                (pr, mr)
+            };
+            if i16::from(rim0.min(rim1)) - center < contrast.rise {
+                continue;
+            }
+            if radius > 2 {
+                let mut ok = true;
+                let mut step = 2isize;
+                while step < radius_i {
+                    let off = da.wrapping_mul(step);
+                    let pv = unsafe { *center_ptr.offset(off) };
+                    let mv = unsafe { *center_ptr.offset(-off) };
+                    if pv < center_u8 || mv < center_u8 {
+                        ok = false;
+                        break;
+                    }
+                    step += 1;
+                }
+                if !ok {
+                    continue;
+                }
+            }
+            if along_threshold >= 0 {
+                let mut dark_pos = false;
+                let mut step = 1isize;
+                while step <= radius_i {
+                    if i16::from(unsafe { *center_ptr.offset(dl.wrapping_mul(step)) })
+                        <= along_threshold
+                    {
+                        dark_pos = true;
+                        break;
+                    }
+                    step += 1;
+                }
+                if dark_pos {
+                    let mut dark_neg = false;
+                    let mut step = 1isize;
+                    while step <= radius_i {
+                        if i16::from(unsafe { *center_ptr.offset(-dl.wrapping_mul(step)) })
+                            <= along_threshold
+                        {
+                            dark_neg = true;
+                            break;
+                        }
+                        step += 1;
+                    }
+                    if dark_neg {
+                        continue;
+                    }
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    is_valley_border(raw, paper, x, y, radius, contrast)
+}
+
+fn is_valley_border(
+    raw: &GrayImage,
+    paper: i16,
+    x: usize,
+    y: usize,
+    radius: usize,
+    contrast: ValleyContrast,
+) -> bool {
     let center = i16::from(raw.get(x, y));
     let sample = |(dx, dy): (isize, isize), step: isize| {
         let sx = x.checked_add_signed(dx * step)?;
@@ -803,5 +916,48 @@ mod tests {
         let cut = threshold(&image);
 
         assert_eq!(complete(&cut, &image), cut);
+    }
+
+    #[test]
+    fn is_valley_interior_fast_path_matches_reference_exactly() {
+        let (w, h) = (37usize, 31usize);
+        let mut raw = GrayImage::new(w, h, 225);
+        for y in 0..h {
+            for x in 0..w {
+                let mut v = ((x * 53 + y * 97 + (x ^ y) * 29) % 210 + 30) as u8;
+                if y == 15 || x == 18 || x == y {
+                    v = v.min(110);
+                }
+                raw.set(x, y, v);
+            }
+        }
+        let contrasts = [
+            ValleyContrast {
+                depth: 40,
+                rise: 10,
+            },
+            ValleyContrast {
+                depth: 85,
+                rise: 18,
+            },
+            ValleyContrast { depth: 36, rise: 0 },
+        ];
+        for radius in 0..=4 {
+            for contrast in contrasts {
+                for paper in [210i16, 235] {
+                    for y in 0..h {
+                        for x in 0..w {
+                            assert_eq!(
+                                is_valley(&raw, paper, x, y, radius, contrast),
+                                is_valley_border(&raw, paper, x, y, radius, contrast),
+                                "mismatch at ({x},{y}) r={radius} depth={} rise={}",
+                                contrast.depth,
+                                contrast.rise
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
