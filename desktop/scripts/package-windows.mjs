@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyAuthenticode } from '../../scripts/release/assert-windows-publisher.mjs';
 import { readSystemDllPattern, verifyWindowsPeDependencies } from '../../scripts/release/windows-pe-dependencies.mjs';
-import { requireSigningRunner } from './package-plan.mjs';
+import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 export function windowsSigning(plan, env) {
     const publisher = plan.expected.windowsPublisher;

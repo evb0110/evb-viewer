@@ -7,6 +7,7 @@ import path from 'node:path';
 import * as v from 'valibot';
 import { stringify } from 'yaml';
 import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const buildInfo = v.strictObject({
     binary: v.string(),
@@ -21,19 +22,6 @@ const buildInfo = v.strictObject({
     macTeam: v.nullable(v.string()),
     windowsPublisher: v.nullable(v.string()),
 });
-
-export function requireSigningRunner(env, os) {
-    if (
-        env.GITHUB_WORKFLOW_REF !== 'evb0110/evb-viewer/.github/workflows/release.yml@refs/heads/main' ||
-        env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
-        env.RUNNER_OS !== os ||
-        env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
-        env.EVB_RELEASE_CHANNEL !== 'nightly' ||
-        env.EVB_NATIVE_DRILL !== 'true'
-    ) {
-        throw new Error('Native signing requires the hosted Nightly rehearsal on protected main');
-    }
-}
 
 export function reserveOutput(directory) {
     mkdirSync(path.dirname(directory), { recursive: true });
@@ -79,13 +67,8 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
         if (rehearsal !== (nightly.baseVersion === '0.0.1')) {
             throw new Error('Only private rehearsals may use the reserved 0.0.1 release line');
         }
-        if (
-            !rehearsal &&
-            (env.GITHUB_WORKFLOW_REF !== 'evb0110/evb-viewer/.github/workflows/release.yml@refs/heads/main' ||
-                env.EVB_RELEASE_CHANNEL !== 'nightly' ||
-                env.EVB_NATIVE_DRILL !== 'true')
-        ) {
-            throw new Error('Native Nightly packages are restricted to release workflow drills');
+        if (!rehearsal) {
+            requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux');
         }
     }
     const direct = !preview && !store;

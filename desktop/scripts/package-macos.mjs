@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { notarizeMacDmgArtifacts } from '../../scripts/release/notarize-macos-dmgs.mjs';
-import { requireSigningRunner } from './package-plan.mjs';
+import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const helperId = 'com.evb.viewer.update-helper';
 

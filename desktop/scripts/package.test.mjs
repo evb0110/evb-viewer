@@ -7,7 +7,8 @@ import test from 'node:test';
 import { parse } from 'yaml';
 import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { macBundleInfo, selectDeveloperId } from './package-macos.mjs';
-import { linuxFloor, packagePlan, requireSigningRunner, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
+import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { linuxFloor, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
@@ -16,6 +17,11 @@ const team = 'ABCDE12345';
 const env = {
     GITHUB_WORKFLOW_REF: 'evb0110/evb-viewer/.github/workflows/release.yml@refs/heads/main',
     GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_REF_PROTECTED: 'true',
+    GITHUB_SHA: '3'.repeat(40),
+    EVB_RELEASE_TARGET_SHA: '3'.repeat(40),
+    EVB_RELEASE_DRY_RUN: 'true',
     RUNNER_ENVIRONMENT: 'github-hosted',
     RUNNER_OS: 'macOS',
     EVB_RELEASE_CHANNEL: 'nightly',
@@ -84,7 +90,8 @@ test('rehearsal, Store validation and Nightly versions cannot cross lanes', () =
     assert.throws(() => win({ identity: 'nightly' }));
     assert.throws(() => win({ ...real, env: {} }));
     assert.throws(() => win({ ...real, env: { ...env, EVB_NATIVE_DRILL: 'false' } }));
-    assert.equal(win(real).expected.rehearsal, false);
+    assert.throws(() => win(real));
+    assert.equal(win({ ...real, env: { ...env, RUNNER_OS: 'Windows' } }).expected.rehearsal, false);
     assert.throws(() => win({ identity: 'store' }));
     const store = win({ identity: 'store', version: '0.1.631' });
     assert.equal(store.expected.distribution, 'store');
@@ -177,7 +184,14 @@ test('the Windows 10 system imports cover GPUI and exclude redistributable libra
 
 test('only protected hosted drills can sign, with the exact enrolled identity', () => {
     requireSigningRunner(env, 'macOS');
+    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS'));
+    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS'));
     for (const key of [
+        'GITHUB_REF',
+        'GITHUB_REF_PROTECTED',
+        'GITHUB_SHA',
+        'EVB_RELEASE_TARGET_SHA',
+        'EVB_RELEASE_DRY_RUN',
         'GITHUB_WORKFLOW_REF',
         'GITHUB_EVENT_NAME',
         'RUNNER_OS',

@@ -32,6 +32,11 @@ on:
         required: false
         default: false
         type: boolean
+      native_drill:
+        description: Also rehearse private native installers on all desktop targets (Nightly dry runs only).
+        required: false
+        default: false
+        type: boolean
       android:
         description: Include Android in an isolated release drill (test signing only).
         required: false
@@ -83,12 +88,17 @@ jobs:
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
+          NATIVE_DRILL: ${{ inputs.native_drill }}
           REF: ${{ github.ref }}
           RUN_ID: ${{ github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
           drill=false
+          if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true ) ]]; then
+            echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
+            exit 1
+          fi
           case "$EVB_RELEASE_CHANNEL" in
             stable)
               if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REF" == refs/heads/main &&
@@ -1155,6 +1165,103 @@ jobs:
         run: |
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+  # Independent private rehearsal only. The existing package matrix remains
+  # the sole producer for finalize. No candidate or feed is uploaded.
+  package_native:
+    name: Rehearse private native installers (${{ matrix.os }}, ${{ matrix.arch }})
+    needs: [gate]
+    if: ${{ inputs.native_drill && inputs.dry_run && needs.gate.outputs.drill == 'true' && needs.gate.outputs.channel == 'nightly' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected && github.sha == needs.gate.outputs.target_sha }}
+    runs-on: ${{ matrix.os }}
+    environment: nightly
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: mac
+            arch: arm64
+          - os: windows-2022
+            platform: win
+            arch: x64
+          - os: windows-11-arm
+            platform: win
+            arch: arm64
+          - os: ubuntu-22.04
+            platform: linux
+            arch: x64
+          - os: ubuntu-22.04-arm
+            platform: linux
+            arch: arm64
+    env:
+      EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
+      EVB_NATIVE_DRILL: ${{ inputs.native_drill }}
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
+      EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
+      EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
+      EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
+      EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout the validated workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.gate.outputs.target_sha }}
+      - name: Setup private packaging environment
+        uses: ./.github/actions/setup-release-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          needs-system-fpm: ${{ matrix.platform == 'linux' }}
+          apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
+          skip-install-scripts: 'true'
+          electron-cache: 'false'
+      - name: Install pinned engine and desktop toolchains
+        run: |
+          (cd native && rustup toolchain install --profile minimal)
+          (cd desktop && rustup toolchain install --profile minimal && rustup component add llvm-tools)
+      - name: Restore dependencies without caching rehearsal binaries
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: |
+            native -> target
+            desktop -> target
+          shared-key: native-rehearsal-${{ matrix.platform }}-${{ matrix.arch }}
+          save-if: 'false'
+      - name: Configure Linux packaging
+        if: runner.os == 'Linux'
+        run: |
+          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+          if [ "$EVB_RELEASE_TARGET_ARCH" = arm64 ]; then
+            find node_modules -path '*/app-builder-bin/linux/arm64/app-builder' -type f -exec chmod +x {} +
+          fi
+      - name: Import the Developer ID certificate and prepare notarization
+        if: runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          bash scripts/release/configure-macos-signing.sh
+          bash scripts/release/import-macos-codesign-certificate.sh
+      - name: Send stapler traffic over TCP
+        if: runner.os == 'macOS'
+        run: |
+          echo "block return out quick proto udp from any to any port 443" | sudo pfctl -f -
+          sudo pfctl -E
+      - name: Verify native packages against the private Nightly feed
+        env:
+          WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+        run: node --import tsx scripts/release/rehearsal/nativeDrill.ts
 
   package_android:
     name: Package signed Android APK and web update

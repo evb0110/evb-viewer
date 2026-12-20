@@ -5,7 +5,7 @@ import * as v from 'valibot';
 import { detectArchitecture, detectPlatform } from '@releaseSelection';
 import { PRIVATE_FEED_ROUTES as paths, type IPrivateFeedHandle } from './privateUpdateFeed';
 
-const latestSchema = v.object({
+export const latestSchema = v.object({
     release: v.object({ tag: v.string() }),
     assets: v.array(
         v.object({
@@ -18,7 +18,7 @@ const latestSchema = v.object({
         }),
     ),
 });
-const recordSchema = v.object({
+export const recordSchema = v.object({
     tag_name: v.string(),
     draft: v.literal(false),
     prerelease: v.boolean(),

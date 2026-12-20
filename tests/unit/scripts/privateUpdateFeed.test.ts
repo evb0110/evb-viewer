@@ -29,6 +29,24 @@ const bundle = [
 const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 describe('private release rehearsal', () => {
+    it('loads only the host artifacts and rejects foreign updater metadata on the private feed', async ({ onTestFinished }) => {
+        const root = await mkdtemp(join(tmpdir(), 'private-matrix-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const result = await run(process.execPath, ['--import', 'tsx', resolve('tests/unit/scripts/privateUpdateMatrix.ts'), root], {
+            timeout: 30000,
+        });
+        expect(result.stdout).toContain('Verified five private installer routes');
+    }, 35000);
+
+    it('refuses local builds through the hosted drill entry point', async () => {
+        await expect(
+            run(process.execPath, ['--import', 'tsx', join(scripts, 'nativeDrill.ts')], {
+                env: { ...process.env, GITHUB_REF_PROTECTED: 'false' },
+                timeout: 10000,
+            }),
+        ).rejects.toThrow(/requires the hosted Nightly rehearsal/u);
+    }, 15000);
+
     it('serves the Landing handlers and feeds for both channels and rejects inactive, withdrawn and corrupt releases', async ({
         onTestFinished,
     }) => {
