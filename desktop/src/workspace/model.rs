@@ -185,9 +185,9 @@ impl Model {
     }
 
     /// A completion belongs to the source pane. Only show it if the reader stayed on the source.
-    pub fn insert_scan_output(&mut self, source: &str) -> String {
+    pub fn insert_scan_output(&mut self, source: &str, requested_here: bool) -> String {
         let pane = self.pane_of(source).map(|pane| pane.id.clone());
-        let show = self.active_tab().is_some_and(|tab| tab == source);
+        let show = requested_here && self.active_tab().is_some_and(|tab| tab == source);
         let output = new_id("tab");
         self.insert(output.clone(), pane.as_deref(), show);
         output
@@ -329,18 +329,21 @@ mod tests {
     fn a_cleanup_only_replaces_the_view_of_its_own_active_source() {
         let mut model = Model::new();
         model.insert("scan".into(), None, true);
-        let foreground = model.insert_scan_output("scan");
+        let orphan = model.insert_scan_output("scan", false);
+        assert_eq!(model.active_tab().map(String::as_str), Some("scan"));
+        assert_eq!(model.cycle(1), Some(orphan));
+        let foreground = model.insert_scan_output("scan", true);
         assert_eq!(model.active_tab(), Some(&foreground));
 
         model.insert("reader".into(), None, true);
-        let background = model.insert_scan_output("scan");
+        let background = model.insert_scan_output("scan", true);
         assert_eq!(model.active_tab().map(String::as_str), Some("reader"));
         assert_eq!(model.cycle(1), Some(background));
 
         model.activate("scan");
         let right = model.split(Direction::Right).unwrap();
         model.insert("other".into(), Some(&right), true);
-        let result = model.insert_scan_output("scan");
+        let result = model.insert_scan_output("scan", true);
         assert_eq!(model.active_tab().map(String::as_str), Some("other"));
         let source = model.pane_of("scan").unwrap();
         assert_eq!(source.active.as_deref(), Some("scan"));

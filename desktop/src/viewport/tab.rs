@@ -132,7 +132,10 @@ pub enum TabEvent {
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
     /// A finished cleanup follows its source tab without interrupting another reader.
-    ScanOutput(Entity<SharedDocument>),
+    ScanOutput {
+        document: Entity<SharedDocument>,
+        requested_here: bool,
+    },
 }
 
 impl EventEmitter<TabEvent> for Viewer {}

@@ -620,9 +620,12 @@ impl WorkspaceWindow {
                     viewer.update(cx, |viewer, cx| viewer.unlock(path, window, cx));
                 }
             }
-            TabEvent::ScanOutput(document) => {
+            TabEvent::ScanOutput {
+                document,
+                requested_here,
+            } => {
                 let seed = Seed::of(TabSeed {
-                    tab_id: Some(self.model.insert_scan_output(tab)),
+                    tab_id: Some(self.model.insert_scan_output(tab, *requested_here)),
                     shared: Some(document.clone()),
                     ..TabSeed::default()
                 });
