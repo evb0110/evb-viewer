@@ -54,18 +54,36 @@ struct Record {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MetadataRecovery {
-    bookmarks: Option<Part<Vec<Value>>>,
-    page_labels: Option<Part<Vec<crate::history::metadata::LabelRange>>>,
-    opening_page: Option<Part<Option<u64>>>,
+    bookmarks: Option<BookmarksPart>,
+    page_labels: Option<LabelsPart>,
+    opening_page: Option<OpeningPart>,
+}
+
+// Each part under its own key only: `items`, `ranges`, `page`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BookmarksPart {
+    revision: u64,
+    dirty: bool,
+    items: Vec<Value>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Part<T> {
+struct LabelsPart {
     revision: u64,
     dirty: bool,
-    #[serde(alias = "items", alias = "ranges", alias = "page")]
-    value: T,
+    ranges: Vec<crate::history::metadata::LabelRange>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpeningPart {
+    revision: u64,
+    dirty: bool,
+    /// Required; `null` is the default page.
+    #[serde(deserialize_with = "Option::deserialize")]
+    page: Option<u64>,
 }
 
 impl MetadataRecovery {
@@ -74,15 +92,20 @@ impl MetadataRecovery {
         let valid = |revision: u64, dirty: bool| dirty && revision <= MAX_SAFE;
         let mut parts = Recovered::default();
         if let Some(part) = self.bookmarks {
-            if !valid(part.revision, part.dirty) || !part.value.iter().all(bookmark_valid) {
+            if !valid(part.revision, part.dirty) {
                 return None;
             }
-            parts.bookmarks = Some(part.value);
+            parts.bookmarks = Some(
+                part.items
+                    .iter()
+                    .map(bookmark)
+                    .collect::<Option<Vec<_>>>()?,
+            );
         }
         if let Some(part) = self.page_labels {
             let styles = [None, Some("D"), Some("R"), Some("r"), Some("A"), Some("a")];
             if !valid(part.revision, part.dirty)
-                || !part.value.iter().all(|range| {
+                || !part.ranges.iter().all(|range| {
                     range.start_page >= 1
                         && range.start_number >= 1
                         && u64::from(range.start_page) <= MAX_SAFE
@@ -92,18 +115,18 @@ impl MetadataRecovery {
             {
                 return None;
             }
-            parts.labels = Some(part.value);
+            parts.labels = Some(part.ranges);
         }
         if let Some(part) = self.opening_page {
             if !valid(part.revision, part.dirty)
                 || part
-                    .value
+                    .page
                     .is_some_and(|page| page < 1 || page > u64::from(u32::MAX))
             {
                 return None;
             }
             parts.opening = Some(Opening(
-                part.value
+                part.page
                     .map(|page| page as u32 - 1)
                     .filter(|index| *index > 0),
             ));
@@ -112,27 +135,173 @@ impl MetadataRecovery {
     }
 }
 
-/// `PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA`'s shape: a title, a page or none, the style fields and children.
-fn bookmark_valid(entry: &Value) -> bool {
-    let Value::Object(entry) = entry else {
+/// `PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA` (`pdfBookmarkEntry.ts`): the entry rebuilt from its known keys,
+/// as the predecessor's object schema keeps them, or `None` when any of them is malformed.
+fn bookmark(entry: &Value) -> Option<Value> {
+    let entry = entry.as_object()?;
+    let field = |key: &str| entry.get(key);
+    let nullable_string = |key: &str| matches!(field(key), Some(Value::Null | Value::String(_)));
+    let page_ok = match field("pageIndex")? {
+        Value::Null => true,
+        page => safe_integer(page).is_some_and(|page| (0..i64::from(u32::MAX)).contains(&page)),
+    };
+    let ratio_ok = match field("pageYRatio") {
+        None | Some(Value::Null) => true,
+        Some(ratio) => ratio.as_f64().is_some_and(|r| (0.0..=1.0).contains(&r)),
+    };
+    if !field("title")?.is_string()
+        || !page_ok
+        || !ratio_ok
+        || !nullable_string("namedDest")
+        || !field("bold")?.is_boolean()
+        || !field("italic")?.is_boolean()
+        || !nullable_string("color")
+        || field("originalDestination").is_some_and(|d| !destination_valid(d))
+        || field("originalAction").is_some_and(|a| !action_valid(a))
+        || field("originalNamedDest").is_some_and(|n| !name_valid(n))
+    {
+        return None;
+    }
+    let items = field("items")?
+        .as_array()?
+        .iter()
+        .map(bookmark)
+        .collect::<Option<Vec<_>>>()?;
+    let mut out = Map::new();
+    for key in [
+        "title",
+        "pageIndex",
+        "pageYRatio",
+        "originalDestination",
+        "originalAction",
+        "originalNamedDest",
+        "namedDest",
+        "bold",
+        "italic",
+        "color",
+    ] {
+        if let Some(value) = field(key) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    out.insert("items".into(), Value::Array(items));
+    Some(Value::Object(out))
+}
+
+/// A JSON number within JavaScript's safe integers (`v.safeInteger()`).
+fn safe_integer(value: &Value) -> Option<i64> {
+    let number = value.as_f64()?;
+    (number.fract() == 0.0 && number.abs() <= MAX_SAFE as f64).then_some(number as i64)
+}
+
+/// A finite number that is also finite as a 32-bit float (`Math.fround`).
+fn finite_f32(value: &Value) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|v| v.is_finite() && (v as f32).is_finite())
+}
+
+/// `PDF_BOOKMARK_ORIGINAL_DESTINATION_SCHEMA`.
+fn destination_valid(value: &Value) -> bool {
+    let Some(map) = value.as_object() else {
         return false;
     };
-    entry.get("title").is_some_and(Value::is_string)
-        && entry.get("pageIndex").is_some_and(|page| {
-            page.is_null() || page.as_u64().is_some_and(|p| p <= u64::from(u32::MAX))
+    let count = match map.get("kind").and_then(Value::as_str) {
+        Some("XYZ") => 3,
+        Some("Fit" | "FitB") => 0,
+        Some("FitH" | "FitV" | "FitBH" | "FitBV") => 1,
+        Some("FitR") => 4,
+        _ => return false,
+    };
+    let target_ok = match map.get("sourceTarget") {
+        Some(Value::Object(reference)) => {
+            reference.len() == 2
+                && reference
+                    .get("num")
+                    .and_then(safe_integer)
+                    .is_some_and(|n| (1..=i64::from(u32::MAX)).contains(&n))
+                && reference
+                    .get("gen")
+                    .and_then(safe_integer)
+                    .is_some_and(|g| (0..=65_535).contains(&g))
+        }
+        Some(page) => safe_integer(page).is_some_and(|p| (0..=i64::from(u32::MAX)).contains(&p)),
+        None => false,
+    };
+    let coordinates_ok = map
+        .get("coordinates")
+        .and_then(Value::as_array)
+        .is_some_and(|c| c.len() == count && c.iter().all(|v| v.is_null() || finite_f32(v)));
+    map.len() == 3 && target_ok && coordinates_ok
+}
+
+/// `bookmarkActionBytesSchema`: at most 16,383 bytes.
+fn bytes_valid(value: &Value) -> bool {
+    value.as_array().is_some_and(|bytes| {
+        bytes.len() <= 16_383
+            && bytes
+                .iter()
+                .all(|b| safe_integer(b).is_some_and(|b| (0..=255).contains(&b)))
+    })
+}
+
+/// `BOOKMARK_NAME_SCHEMA`: one of `name`, `literal` or `hex`, and nothing else.
+fn name_valid(value: &Value) -> bool {
+    let Some(map) = value.as_object().filter(|map| map.len() == 1) else {
+        return false;
+    };
+    match map.iter().next() {
+        Some((key, Value::String(name))) if key == "name" => name.len() <= 16_383,
+        Some((key, bytes)) if key == "literal" || key == "hex" => bytes_valid(bytes),
+        _ => false,
+    }
+}
+
+/// `PDF_BOOKMARK_ACTION_SCHEMA`: within its size and nesting ceilings, then a dictionary of values.
+fn action_valid(value: &Value) -> bool {
+    // `isWithinBookmarkActionCeilings`: every value and string unit counts; arrays nest a level.
+    let mut size = 0usize;
+    let mut pending = vec![(value, 0usize)];
+    while let Some((current, depth)) = pending.pop() {
+        size += 1 + current.as_str().map_or(0, |s| s.encode_utf16().count());
+        if size > 65_536 || depth > 64 {
+            return false;
+        }
+        match current {
+            Value::Array(items) => pending.extend(items.iter().map(|item| (item, depth + 1))),
+            Value::Object(map) => pending.extend(map.values().map(|item| (item, depth))),
+            _ => {}
+        }
+    }
+    dict_valid(value)
+}
+
+fn dict_valid(value: &Value) -> bool {
+    let Some(map) = value.as_object().filter(|map| map.len() == 1) else {
+        return false;
+    };
+    map.get("dict")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().all(|entry| {
+                matches!(entry.as_array().map(Vec::as_slice),
+                Some([Value::String(_), value]) if action_value_valid(value))
+            })
         })
-        && entry
-            .get("namedDest")
-            .is_some_and(|name| name.is_null() || name.is_string())
-        && entry.get("bold").is_some_and(Value::is_boolean)
-        && entry.get("italic").is_some_and(Value::is_boolean)
-        && entry
-            .get("color")
-            .is_some_and(|color| color.is_null() || color.is_string())
-        && entry
-            .get("items")
-            .and_then(Value::as_array)
-            .is_some_and(|items| items.iter().all(bookmark_valid))
+}
+
+fn action_value_valid(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) => true,
+        Value::Number(_) => safe_integer(value).is_some(),
+        Value::Array(items) => items.iter().all(action_value_valid),
+        Value::Object(map) => match map.keys().next().map(String::as_str) {
+            Some("real") if map.len() == 1 => finite_f32(&map["real"]),
+            Some("dict") => dict_valid(value),
+            _ => name_valid(value),
+        },
+        Value::String(_) => false,
+    }
 }
 
 #[derive(Deserialize)]

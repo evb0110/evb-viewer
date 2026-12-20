@@ -354,6 +354,50 @@ fn a_draft_with_a_later_stage_type_is_refused_and_left_as_it_was() {
             "/pageOperations",
             json!([{"kind": "rotate", "pageIndex": 0}]),
         ),
+        // M18: the record's metadata, each part under its own key and in its schema.
+        (
+            "/metadata",
+            json!({"openingPage": {"revision": 4, "dirty": true, "items": null}}),
+        ),
+        (
+            "/metadata",
+            json!({"openingPage": {"revision": 4, "dirty": true}}),
+        ),
+        (
+            "/metadata",
+            json!({"bookmarks": {"revision": 4, "dirty": true, "ranges": []}}),
+        ),
+        (
+            "/metadata",
+            json!({"pageLabels": {"revision": 4, "dirty": true, "items": []}}),
+        ),
+        ("/metadata", bookmarks_with("pageYRatio", json!(2))),
+        (
+            "/metadata",
+            bookmarks_with("originalAction", json!({"dict": [["S", "GoTo"]]})),
+        ),
+        (
+            "/metadata",
+            bookmarks_with("originalAction", deep_action(70)),
+        ),
+        (
+            "/metadata",
+            bookmarks_with(
+                "originalDestination",
+                json!({"kind": "XYZ", "sourceTarget": 0, "coordinates": [1]}),
+            ),
+        ),
+        (
+            "/metadata",
+            bookmarks_with(
+                "originalDestination",
+                json!({"kind": "Fit", "sourceTarget": {"num": 0, "gen": 0}, "coordinates": []}),
+            ),
+        ),
+        (
+            "/metadata",
+            bookmarks_with("originalNamedDest", json!({"name": "x", "hex": [1]})),
+        ),
     ] {
         let mut record = electron_m17();
         record["annotationRecovery"]["workingCopyRef"] = Value::Null;
@@ -585,4 +629,56 @@ fn a_metadata_part_out_of_its_schema_refuses_the_whole_record() {
             "{pointer}"
         );
     }
+}
+
+/// A metadata record whose one bookmark carries `key: value`.
+fn bookmarks_with(key: &str, value: Value) -> Value {
+    let mut entry = json!({"title": "Chapter", "pageIndex": 0, "namedDest": null, "bold": false,
+        "italic": false, "color": null, "items": []});
+    entry[key] = value;
+    json!({"bookmarks": {"revision": 4, "dirty": true, "items": [entry]}})
+}
+
+/// An action nested `depth` arrays deep, past the predecessor's ceiling of 64.
+fn deep_action(depth: usize) -> Value {
+    let mut value = json!(null);
+    for _ in 0..depth {
+        value = json!([value]);
+    }
+    json!({"dict": [["Next", value]]})
+}
+
+#[test]
+fn valid_source_fields_stay_and_unknown_keys_go() {
+    let mut record = electron();
+    let mut metadata = bookmarks_with(
+        "originalAction",
+        json!({"dict": [["S", {"name": "URI"}], ["URI", {"literal": [104, 105]}], ["N", 2],
+            ["R", {"real": 0.5}]]}),
+    );
+    let entry = &mut metadata["bookmarks"]["items"][0];
+    entry["originalDestination"] = json!({"kind": "XYZ", "sourceTarget": {"num": 12, "gen": 0}, "coordinates": [null, 700, 0]});
+    entry["originalNamedDest"] = json!({"hex": [65, 66]});
+    entry["pageYRatio"] = json!(0.25);
+    entry["pageIndex"] = json!(2.0);
+    entry["stray"] = json!("dropped");
+    metadata["openingPage"] = json!({"revision": 4, "dirty": true, "page": null});
+    record["metadata"] = metadata;
+    let recovered = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    let kept = &recovered.metadata.bookmarks.unwrap()[0];
+    assert_eq!(
+        kept["originalAction"]["dict"][1][1]["literal"],
+        json!([104, 105])
+    );
+    assert_eq!(kept["originalDestination"]["sourceTarget"]["num"], 12);
+    assert_eq!(kept["originalNamedDest"]["hex"], json!([65, 66]));
+    assert!(
+        kept.get("stray").is_none(),
+        "an unknown key is not imported"
+    );
+    assert_eq!(
+        recovered.metadata.opening,
+        Some(crate::history::metadata::Opening(None)),
+        "page: null is the default page"
+    );
 }
