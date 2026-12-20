@@ -1318,17 +1318,17 @@ impl Viewer {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
+        if self.accepts_input() && self.scan_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.shell_key(event, window, cx) {
             // Enter and Escape are field actions. Leave character input
             // to the OS without forwarding it to the reader shortcuts.
             if !self.controls.entering_page() {
                 cx.stop_propagation();
             }
-            return;
-        }
-        // Keys in the scan cleanup workspace are its own (A22).
-        if self.scan_key(event, window, cx) {
-            cx.stop_propagation();
             return;
         }
         if self.scan_focused(window) {

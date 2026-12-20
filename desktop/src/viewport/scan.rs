@@ -231,6 +231,9 @@ pub(super) struct Workspace {
     image: Option<Bounds<Pixels>>,
     /// The last `scan-layout` line written, so a frame that moved nothing writes none.
     logged: String,
+    /// The shown page's measured boxes from the current detection records, and the turn they were
+    /// measured at: the automatic box, whatever choices the shown preview was rendered with.
+    measured: Option<(u16, crate::scan::settings::PerHalf<Rect>)>,
     _preview: Option<Task<()>>,
 }
 
@@ -739,14 +742,22 @@ impl Viewer {
         {
             return Some(drag.now);
         }
+        let placed = |rect: &Rect| Area {
+            x: output.region.x + rect.x_normalized,
+            y: output.region.y + rect.y_normalized,
+            w: rect.width_normalized,
+            h: rect.height_normalized,
+        };
+        let measured = self
+            .scan
+            .measured
+            .as_ref()
+            .filter(|(rotation, _)| *rotation == shown.rotation)
+            .and_then(|(_, boxes)| boxes.get(output.half));
         match page.manual_content_boxes.get(output.half) {
-            Some(rect) if rect.rotation_degrees == shown.rotation => Some(Area {
-                x: output.region.x + rect.x_normalized,
-                y: output.region.y + rect.y_normalized,
-                w: rect.width_normalized,
-                h: rect.height_normalized,
-            }),
-            _ => output.content,
+            Some(rect) if rect.rotation_degrees == shown.rotation => Some(placed(rect)),
+            // A preview rendered with a manual box reports that box; the records keep the measured one.
+            _ => measured.map(placed).or(output.content),
         }
     }
 
@@ -1015,6 +1026,10 @@ impl Viewer {
         let (key, records) = {
             let document = shared.read(cx);
             let records = document.scan.current(document.generation).cloned();
+            self.scan.measured = records
+                .as_ref()
+                .and_then(|records| records.page(self.scan.page))
+                .map(|record| (record.rotation, record.content.clone()));
             (
                 Key {
                     page: self.scan.page,
@@ -1832,7 +1847,14 @@ impl Viewer {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|viewer, event: &MouseDownEvent, _, cx| viewer.scan_press(event, cx)),
+                cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
+                    // The keyboard stays with the workspace: its undo follows a drag.
+                    window.prevent_default();
+                    if let Some(focus) = viewer.scan.focus.clone() {
+                        window.focus(&focus, cx);
+                    }
+                    viewer.scan_press(event, cx)
+                }),
             )
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 if event.dragging() {
