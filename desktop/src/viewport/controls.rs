@@ -23,10 +23,13 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+mod combine;
 mod crop;
 mod numbering;
 mod ocr;
+mod optimize;
 mod protected;
+mod sheet;
 mod view;
 
 enum Panel {
@@ -54,6 +57,10 @@ enum Panel {
     Password(protected::PasswordDialog),
     /// M18: a Save of a protected PDF writes it without the protection.
     Unprotected(protected::UnprotectedDialog),
+    /// M18: Combine Files to PDF.
+    Combine(combine::CombineDialog),
+    /// A14 (M18): Optimize PDF.
+    Optimize(optimize::OptimizeDialog),
 }
 
 struct Dialog {
@@ -302,6 +309,9 @@ impl Viewer {
                 Panel::Updates if update::held(cx) => update::perform(update::Command::Cancel, cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
+                // Closing the dialog stops its run: nothing it made opens.
+                Panel::Combine(dialog) => dialog.stop(),
+                Panel::Optimize(dialog) => dialog.stop(),
                 _ => {}
             }
             cx.notify();
@@ -390,6 +400,8 @@ impl Viewer {
             Panel::Numbering(_) => ("numbering", Vec::new()),
             Panel::Password(_) => ("password", self.password_rows()),
             Panel::Unprotected(_) => ("unprotected", self.unprotected_rows()),
+            Panel::Combine(_) => ("combine", self.combine_rows()),
+            Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
             _ => ("other", Vec::new()),
         };
@@ -524,6 +536,15 @@ impl Viewer {
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
             Reader(ExportDocx) => self.export_docx(cx),
+            CombineFiles => {
+                self.show_panel(Panel::Combine(combine::CombineDialog::new()), window, cx)
+            }
+            Reader(OptimizePdfForInteraction) => {
+                self.show_panel(Panel::Optimize(optimize::OptimizeDialog::new()), window, cx);
+                if let Some(dialog) = &mut self.controls.dialog {
+                    dialog.selected = 2;
+                }
+            }
             Reader(Crop) => {
                 let dialog = crop::CropDialog::new(self.page_targets(), self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
@@ -564,6 +585,7 @@ impl Viewer {
                     .chain((!session::recent_entries(cx).is_empty()).then_some(OpenRecent))
                     .chain([
                         RepairAndSave,
+                        CombineFiles,
                         PreviousPage,
                         NextPage,
                         ZoomOut,
@@ -677,6 +699,8 @@ impl Viewer {
             Panel::Numbering(_) => return self.numbering_row(index, delta, window, cx),
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
+            Panel::Combine(_) => return self.combine_row(index, cx),
+            Panel::Optimize(_) => return self.optimize_row(index, window, cx),
             Panel::ConfirmClose {
                 target,
                 scope,
@@ -753,6 +777,8 @@ impl Viewer {
                 Panel::Numbering(_) => return self.numbering_key(event, window, cx),
                 Panel::Password(_) => return self.password_key(event, window, cx),
                 Panel::Unprotected(_) => 3,
+                Panel::Combine(_) => return self.combine_key(event, window, cx),
+                Panel::Optimize(_) => return self.optimize_key(event, window, cx),
                 Panel::Ocr(_) => unreachable!("handled above"),
             };
             // The history waits for the question's answer instead of changing under it (E018).

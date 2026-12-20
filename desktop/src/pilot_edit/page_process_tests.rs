@@ -350,7 +350,7 @@ fn move_insert_and_crop_reopen_as_predicted() {
         &mut check,
         PageOp::Insert {
             after: 1,
-            source: other,
+            sources: vec![other],
         },
     )
     .unwrap();
