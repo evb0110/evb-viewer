@@ -1262,30 +1262,31 @@ fn unfilter_paeth_2(row: &mut [u8], previous: &[u8]) {
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 #[inline(always)]
-unsafe fn neon_paeth_step_u8(
-    r: core::arch::aarch64::uint8x8_t,
-    a: core::arch::aarch64::uint8x8_t,
-    b: core::arch::aarch64::uint8x8_t,
-    c: core::arch::aarch64::uint8x8_t,
-) -> core::arch::aarch64::uint8x8_t {
+unsafe fn neon_paeth_step_i16(
+    r: core::arch::aarch64::int16x4_t,
+    a: core::arch::aarch64::int16x4_t,
+    b: core::arch::aarch64::int16x4_t,
+    c: core::arch::aarch64::int16x4_t,
+    mask_ff: core::arch::aarch64::int16x4_t,
+) -> core::arch::aarch64::int16x4_t {
     use core::arch::aarch64::*;
     // Independent of loop-carried `a`:
-    let da = vreinterpretq_s16_u16(vsubl_u8(b, c));
-    let pa = vabdl_u8(b, c);
-    let rb = vadd_u8(r, b);
-    let rc = vadd_u8(r, c);
+    let pa = vabd_s16(b, c);
+    let t = vsub_s16(vadd_s16(c, c), b);
+    let rb = vand_s16(vadd_s16(r, b), mask_ff);
+    let rc = vand_s16(vadd_s16(r, c), mask_ff);
 
-    // Dependent on `a`:
-    let db = vreinterpretq_s16_u16(vsubl_u8(a, c));
-    let pb = vabdl_u8(a, c);
-    let ra = vadd_u8(r, a);
-    let pc = vreinterpretq_u16_s16(vabsq_s16(vaddq_s16(da, db)));
+    // Dependent on `a`: `|p - c| = |a + b - 2*c| = |a - (2*c - b)| = |a - t|`.
+    let pb = vabd_s16(a, c);
+    let pc = vabd_s16(a, t);
+    let ra = vand_s16(vadd_s16(r, a), mask_ff);
 
-    let mask_b = vmovn_u16(vcltq_u16(pb, pa));
-    let min_ab = vminq_u16(pa, pb);
-    let val_ab = vbsl_u8(mask_b, rb, ra);
-    let mask_c = vmovn_u16(vcltq_u16(pc, min_ab));
-    vbsl_u8(mask_c, rc, val_ab)
+    let mask_b = vclt_s16(pb, pa);
+    let lt_ca = vclt_s16(pc, pa);
+    let lt_cb = vclt_s16(pc, pb);
+    let mask_c = vand_u16(lt_ca, lt_cb);
+    let val_ab = vbsl_s16(mask_b, rb, ra);
+    vbsl_s16(mask_c, rc, val_ab)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1393,68 +1394,72 @@ fn unfilter_paeth_3(row: &mut [u8], previous: &[u8]) {
     #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     {
         use core::arch::aarch64::*;
+        const UNPACK_RGB: [u8; 16] = [0, 1, 2, 0, 3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11, 0];
+        const PACK_RGB: [u8; 16] = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 0, 0, 0, 0];
         let len = row.len();
         let row_ptr = row.as_mut_ptr();
         let prev_ptr = previous.as_ptr();
-        // Process 4 RGB pixels (12 bytes) per iteration with a single 16-byte load
-        // while `i + 16 <= len`, keeping all pixel shuffles inside NEON registers.
+        // Process 4 RGB pixels (12 bytes) per iteration keeping `a` and `c` in
+        // `int16x4_t` so the loop-carried dependency avoids widen/narrow stalls.
         // SAFETY: `i + 16 <= len` guarantees 16-byte reads and 12-byte stores are in bounds.
         let (done, mut a0, mut a1, mut a2, mut c0, mut c1, mut c2) = unsafe {
-            let mut a = vdup_n_u8(0);
-            let mut c = vdup_n_u8(0);
+            let unpack_tbl = vld1q_u8(UNPACK_RGB.as_ptr());
+            let pack_tbl = vld1q_u8(PACK_RGB.as_ptr());
+            let mask_ff = vdup_n_s16(0x00FF);
+            let mut a = vdup_n_s16(0);
+            let mut c = vdup_n_s16(0);
             let mut i = 0usize;
             while i + 16 <= len {
-                let prev16 = neon_load16(prev_ptr.add(i));
-                let raw16 = neon_load16(row_ptr.add(i));
+                let prev_u = vqtbl1q_u8(neon_load16(prev_ptr.add(i)), unpack_tbl);
+                let raw_u = vqtbl1q_u8(neon_load16(row_ptr.add(i)), unpack_tbl);
 
-                // Pixel 0: bytes 0..3
-                let b0 = vget_low_u8(prev16);
-                let r0 = vget_low_u8(raw16);
-                a = neon_paeth_step_u8(r0, a, b0, c);
+                let prev_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(prev_u)));
+                let prev_hi = vreinterpretq_s16_u16(vmovl_high_u8(prev_u));
+                let raw_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(raw_u)));
+                let raw_hi = vreinterpretq_s16_u16(vmovl_high_u8(raw_u));
+
+                let b0 = vget_low_s16(prev_lo);
+                let r0 = vget_low_s16(raw_lo);
+                a = neon_paeth_step_i16(r0, a, b0, c, mask_ff);
                 let out0 = a;
                 c = b0;
 
-                // Pixel 1: bytes 3..6
-                let b1 = vget_low_u8(vextq_u8::<3>(prev16, prev16));
-                let r1 = vget_low_u8(vextq_u8::<3>(raw16, raw16));
-                a = neon_paeth_step_u8(r1, a, b1, c);
+                let b1 = vget_high_s16(prev_lo);
+                let r1 = vget_high_s16(raw_lo);
+                a = neon_paeth_step_i16(r1, a, b1, c, mask_ff);
                 let out1 = a;
                 c = b1;
 
-                // Pixel 2: bytes 6..9
-                let b2 = vget_low_u8(vextq_u8::<6>(prev16, prev16));
-                let r2 = vget_low_u8(vextq_u8::<6>(raw16, raw16));
-                a = neon_paeth_step_u8(r2, a, b2, c);
+                let b2 = vget_low_s16(prev_hi);
+                let r2 = vget_low_s16(raw_hi);
+                a = neon_paeth_step_i16(r2, a, b2, c, mask_ff);
                 let out2 = a;
                 c = b2;
 
-                // Pixel 3: bytes 9..12
-                let b3 = vget_low_u8(vextq_u8::<9>(prev16, prev16));
-                let r3 = vget_low_u8(vextq_u8::<9>(raw16, raw16));
-                a = neon_paeth_step_u8(r3, a, b3, c);
+                let b3 = vget_high_s16(prev_hi);
+                let r3 = vget_high_s16(raw_hi);
+                a = neon_paeth_step_i16(r3, a, b3, c, mask_ff);
                 let out3 = a;
                 c = b3;
 
-                // Pack 12 output bytes: [out0[0..3], out1[0..3], out2[0..3], out3[0..3]]
-                let out01 = vext_u8::<5>(vext_u8::<3>(out0, out0), out1);
-                let out23 = vext_u8::<5>(vext_u8::<3>(out2, out2), out3);
-                let lo8 = vext_u8::<2>(vext_u8::<6>(out01, out01), out23);
-                let hi4 = vext_u8::<2>(out23, out23);
-                neon_store8(row_ptr.add(i), lo8);
+                let p01 = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(out0, out1)));
+                let p23 = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(out2, out3)));
+                let packed = vqtbl1q_u8(vcombine_u8(p01, p23), pack_tbl);
+                neon_store8(row_ptr.add(i), vget_low_u8(packed));
                 core::ptr::write_unaligned(
                     row_ptr.add(i + 8).cast::<u32>(),
-                    vget_lane_u32::<0>(vreinterpret_u32_u8(hi4)),
+                    vgetq_lane_u32::<2>(vreinterpretq_u32_u8(packed)),
                 );
                 i += 12;
             }
             (
                 i,
-                i32::from(vget_lane_u8::<0>(a)),
-                i32::from(vget_lane_u8::<1>(a)),
-                i32::from(vget_lane_u8::<2>(a)),
-                i32::from(vget_lane_u8::<0>(c)),
-                i32::from(vget_lane_u8::<1>(c)),
-                i32::from(vget_lane_u8::<2>(c)),
+                i32::from(vget_lane_s16::<0>(a)),
+                i32::from(vget_lane_s16::<1>(a)),
+                i32::from(vget_lane_s16::<2>(a)),
+                i32::from(vget_lane_s16::<0>(c)),
+                i32::from(vget_lane_s16::<1>(c)),
+                i32::from(vget_lane_s16::<2>(c)),
             )
         };
         let mut rc = row[done..].chunks_exact_mut(3);
@@ -1609,78 +1614,83 @@ fn unfilter_paeth_4(row: &mut [u8], previous: &[u8]) {
         let mut rc16 = row.chunks_exact_mut(16);
         let mut pc16 = previous.chunks_exact(16);
         // SAFETY: NEON is baseline on aarch64 and each chunk is 16 bytes.
-        let (mut a, mut c) = unsafe {
-            let mut a = vdup_n_u8(0);
-            let mut c = vdup_n_u8(0);
+        let (mut a, mut c, mask_ff) = unsafe {
+            let mask_ff = vdup_n_s16(0x00FF);
+            let mut a = vdup_n_s16(0);
+            let mut c = vdup_n_s16(0);
             for (r16, p16) in rc16.by_ref().zip(pc16.by_ref()) {
                 let prev16 = neon_load16(p16.as_ptr());
                 let raw16 = neon_load16(r16.as_ptr());
 
-                let b0 = vget_low_u8(prev16);
-                let r0 = vget_low_u8(raw16);
-                a = neon_paeth_step_u8(r0, a, b0, c);
+                let prev_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(prev16)));
+                let prev_hi = vreinterpretq_s16_u16(vmovl_high_u8(prev16));
+                let raw_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(raw16)));
+                let raw_hi = vreinterpretq_s16_u16(vmovl_high_u8(raw16));
+
+                let b0 = vget_low_s16(prev_lo);
+                let r0 = vget_low_s16(raw_lo);
+                a = neon_paeth_step_i16(r0, a, b0, c, mask_ff);
                 let out0 = a;
                 c = b0;
 
-                let b1 = vext_u8::<4>(b0, b0);
-                let r1 = vext_u8::<4>(r0, r0);
-                a = neon_paeth_step_u8(r1, a, b1, c);
-                let out_lo = vreinterpret_u8_u32(vzip1_u32(
-                    vreinterpret_u32_u8(out0),
-                    vreinterpret_u32_u8(a),
-                ));
+                let b1 = vget_high_s16(prev_lo);
+                let r1 = vget_high_s16(raw_lo);
+                a = neon_paeth_step_i16(r1, a, b1, c, mask_ff);
+                let out1 = a;
                 c = b1;
 
-                let b2 = vget_high_u8(prev16);
-                let r2 = vget_high_u8(raw16);
-                a = neon_paeth_step_u8(r2, a, b2, c);
+                let b2 = vget_low_s16(prev_hi);
+                let r2 = vget_low_s16(raw_hi);
+                a = neon_paeth_step_i16(r2, a, b2, c, mask_ff);
                 let out2 = a;
                 c = b2;
 
-                let b3 = vext_u8::<4>(b2, b2);
-                let r3 = vext_u8::<4>(r2, r2);
-                a = neon_paeth_step_u8(r3, a, b3, c);
-                let out_hi = vreinterpret_u8_u32(vzip1_u32(
-                    vreinterpret_u32_u8(out2),
-                    vreinterpret_u32_u8(a),
-                ));
+                let b3 = vget_high_s16(prev_hi);
+                let r3 = vget_high_s16(raw_hi);
+                a = neon_paeth_step_i16(r3, a, b3, c, mask_ff);
+                let out3 = a;
                 c = b3;
 
+                let out_lo = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(out0, out1)));
+                let out_hi = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(out2, out3)));
                 neon_store16(r16.as_mut_ptr(), vcombine_u8(out_lo, out_hi));
             }
-            (a, c)
+            (a, c, mask_ff)
         };
         let mut rc4 = rc16.into_remainder().chunks_exact_mut(4);
         let mut pc4 = pc16.remainder().chunks_exact(4);
         for (r, p) in rc4.by_ref().zip(pc4.by_ref()) {
             // SAFETY: each chunk is 4 bytes.
             unsafe {
-                let b = vreinterpret_u8_u32(vdup_n_u32(core::ptr::read_unaligned(
+                let b_u8 = vreinterpret_u8_u32(vdup_n_u32(core::ptr::read_unaligned(
                     p.as_ptr().cast::<u32>(),
                 )));
-                let rv = vreinterpret_u8_u32(vdup_n_u32(core::ptr::read_unaligned(
+                let r_u8 = vreinterpret_u8_u32(vdup_n_u32(core::ptr::read_unaligned(
                     r.as_ptr().cast::<u32>(),
                 )));
-                a = neon_paeth_step_u8(rv, a, b, c);
+                let b = vget_low_s16(vreinterpretq_s16_u16(vmovl_u8(b_u8)));
+                let rv = vget_low_s16(vreinterpretq_s16_u16(vmovl_u8(r_u8)));
+                a = neon_paeth_step_i16(rv, a, b, c, mask_ff);
+                let packed = vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(a, a)));
                 core::ptr::write_unaligned(
                     r.as_mut_ptr().cast::<u32>(),
-                    vget_lane_u32::<0>(vreinterpret_u32_u8(a)),
+                    vget_lane_u32::<0>(vreinterpret_u32_u8(packed)),
                 );
                 c = b;
             }
         }
-        // SAFETY: lane indices 0..3 are valid for `uint8x8_t`.
+        // SAFETY: lane indices 0..3 are valid for `int16x4_t`.
         let (a_arr, c_arr) = unsafe {
             (
                 [
-                    vget_lane_u8::<0>(a),
-                    vget_lane_u8::<1>(a),
-                    vget_lane_u8::<2>(a),
+                    vget_lane_s16::<0>(a) as u8,
+                    vget_lane_s16::<1>(a) as u8,
+                    vget_lane_s16::<2>(a) as u8,
                 ],
                 [
-                    vget_lane_u8::<0>(c),
-                    vget_lane_u8::<1>(c),
-                    vget_lane_u8::<2>(c),
+                    vget_lane_s16::<0>(c) as u8,
+                    vget_lane_s16::<1>(c) as u8,
+                    vget_lane_s16::<2>(c) as u8,
                 ],
             )
         };
