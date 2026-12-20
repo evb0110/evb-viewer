@@ -68,7 +68,7 @@ impl Runtime {
             })
         };
         Self {
-            packaged: crate::assistant::server::is_packaged(),
+            packaged: crate::version::is_packaged(),
             automation,
             ci: std::env::var("CI").is_ok_and(|v| !v.is_empty()),
             disabled: flag("EVB_USAGE_PING_DISABLED"),

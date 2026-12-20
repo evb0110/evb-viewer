@@ -1,6 +1,6 @@
 //! The two loopback MCP servers of `mcpServer.ts`. The external server is
 //! the opt-in service for clients the user configures: the persistent token
-//! of `token.rs`, port 38671 for the released app and 38672 otherwise, or
+//! of `token.rs`, a distinct default name and port per product, or
 //! `EVB_MCP_PORT`. The embedded server exists while an assistant chat needs
 //! it: an ephemeral port, and one token per conversation, which names its
 //! turn's scope. Both refuse browser-originated requests.
@@ -16,22 +16,28 @@ use std::{io, path::Path, sync::Arc};
 
 pub const PACKAGED_PORT: u16 = 38671;
 pub const DEVELOPMENT_PORT: u16 = 38672;
+const NEXT_PORT: u16 = 38673;
 /// `ASSISTANT_MCP_SERVER_NAME`: Codex keys its server table by it.
 pub const EMBEDDED_NAME: &str = "evb_viewer_embedded_v4";
 
-pub fn is_packaged() -> bool {
-    crate::version::product_name() != crate::version::NEXT_NAME
+fn external(packaged: bool, product: &str) -> (&'static str, u16) {
+    match (packaged, product) {
+        (false, _) => ("evb_viewer_dev", DEVELOPMENT_PORT),
+        (true, crate::version::NEXT_NAME) => ("evb_viewer_next", NEXT_PORT),
+        (true, _) => ("evb_viewer", PACKAGED_PORT),
+    }
 }
 
 pub fn identity(port: u16, embedded: bool, profile: Option<&Path>) -> Identity {
     let app = crate::version::product_name().to_owned();
-    let packaged = is_packaged();
+    let packaged = crate::version::is_packaged();
     Identity {
-        name: match (embedded, packaged) {
-            (true, _) => EMBEDDED_NAME.into(),
-            (false, true) => "evb_viewer".into(),
-            (false, false) => "evb_viewer_dev".into(),
-        },
+        name: if embedded {
+            EMBEDDED_NAME
+        } else {
+            external(packaged, &app).0
+        }
+        .into(),
         title: if embedded {
             format!("{app} Assistant")
         } else {
@@ -47,11 +53,11 @@ pub fn identity(port: u16, embedded: bool, profile: Option<&Path>) -> Identity {
 
 /// `EVB_MCP_PORT` when it is an integer in 1..=65535, else the default.
 pub fn configured_port(value: Option<&str>) -> u16 {
-    let default = if is_packaged() {
-        PACKAGED_PORT
-    } else {
-        DEVELOPMENT_PORT
-    };
+    let default = external(
+        crate::version::is_packaged(),
+        crate::version::product_name(),
+    )
+    .1;
     value
         .and_then(|v| v.trim().parse::<u16>().ok())
         .filter(|p| *p >= 1)
@@ -218,6 +224,19 @@ mod tests {
         )
         .unwrap();
         (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    #[test]
+    fn next_registration_can_coexist_with_electron_and_development() {
+        assert_eq!(
+            external(true, crate::version::NEXT_NAME),
+            ("evb_viewer_next", 38673)
+        );
+        assert_eq!(external(true, "EVB Viewer"), ("evb_viewer", 38671));
+        assert_eq!(
+            external(false, crate::version::NEXT_NAME),
+            ("evb_viewer_dev", 38672)
+        );
     }
 
     #[test]
