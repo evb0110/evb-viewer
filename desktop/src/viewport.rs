@@ -1908,8 +1908,10 @@ impl Render for Viewer {
                         event.modifiers.control
                     };
                     if viewer.area_armed || modifier {
+                        viewer.input("area-start", json!({}));
                         viewer.drag = Some(Drag::Area(event.position, event.position));
                     } else if viewer.hand {
+                        viewer.input("pan-start", json!({}));
                         viewer.drag = Some(Drag::Pan(event.position));
                     } else if let Some(document) = &mut viewer.document {
                         document.text.begin(event.position);
