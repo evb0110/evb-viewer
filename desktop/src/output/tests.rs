@@ -18,8 +18,12 @@ fn the_typed_extension_selects_the_encoder_without_redirecting_the_grant() {
     );
     assert!(Format::MultipageTiff.resolve(Path::new("a.png")).is_err());
     assert!(Format::Pdf.resolve(Path::new("a.jpg")).is_err());
-    for path in ["a", "a.png.exe", "a.pdf", "a.jpg."] {
+    for path in ["a", "a.png.exe", "a.pdf", "a.jpg.", "a.docx"] {
         assert!(Format::Jpeg.resolve(Path::new(path)).is_err());
+    }
+    assert!(docx::supported(Path::new("report.DoCx")));
+    for path in ["a", "a.docx.exe", "a.pdf", "a.png", "a.docx."] {
+        assert!(!docx::supported(Path::new(path)));
     }
 }
 
@@ -128,6 +132,22 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
         Outcome::Warning(message) if message.ends_with(&error.message)
     ));
     assert!(!dst.exists());
+    let word = docx::Request {
+        source,
+        reviewed: Default::default(),
+        fallback_rtl: false,
+    };
+    let strings = Strings::default();
+    let export_word = |name| {
+        word.run(&root.join(name), &Stop::default(), &strings, &|_, _| {})
+            .unwrap_err()
+    };
+    assert_eq!(
+        export_word("selection.docx"),
+        strings.text("errors.save.documentChanged")
+    );
+    assert!(export_word("wrong.pdf").contains(".docx"));
+    assert!(!root.join("selection.docx").exists() && !root.join("wrong.pdf").exists());
 }
 
 #[test]

@@ -279,17 +279,18 @@ impl Viewer {
         if self.editor.blocked() {
             return;
         }
-        let (Some(shared), Some(view_pages)) = (self.shared().cloned(), self.pdf_pages()) else {
+        let (Some(shared), Some(source)) = (self.shared().cloned(), self.output_source(cx)) else {
+            self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
             return;
         };
         let pages = self.page_targets();
-        let source = shared.read(cx).destination();
         let directory = source
+            .destination
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_owned();
-        let name = extract_name(&source, &pages);
+        let name = extract_name(&source.destination, &pages);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         let id = self.document.as_ref().map(|doc| doc.id);
@@ -312,7 +313,7 @@ impl Viewer {
                     }
                 };
                 let started = shared.update(cx, |shared, cx| {
-                    shared.extract(pages, destination, view_pages, cx)
+                    shared.extract(pages, destination, source, cx)
                 });
                 let task = match started {
                     Ok(task) => task,

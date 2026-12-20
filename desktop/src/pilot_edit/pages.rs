@@ -515,16 +515,6 @@ impl PageTicket {
     }
 }
 
-/// Extraction to a new PDF (`handlePageOpsExtract`), frozen on the UI thread.
-pub struct ExtractTicket {
-    pages: Vec<u32>,
-    destination: PathBuf,
-    source: PathBuf,
-    document: Arc<Slot>,
-    count: u32,
-    edits: OutputEdits,
-}
-
 /// The name Extract proposes: `name (1-3,5).pdf`, after `formatPageRange`.
 pub fn extract_name(document: &Path, pages: &[u32]) -> String {
     let stem = document
@@ -551,100 +541,6 @@ pub fn extract_name(document: &Path, pages: &[u32]) -> String {
         index += 1;
     }
     format!("{stem} ({}).pdf", runs.join(","))
-}
-
-impl PilotEdit {
-    /// Freezes an extraction of `pages` into `destination`; a name without `.pdf` gets it.
-    pub fn begin_extract(
-        &self,
-        pages: Vec<u32>,
-        destination: PathBuf,
-        view_pages: Arc<[PageBox]>,
-    ) -> Result<ExtractTicket, Error> {
-        let destination = match destination.extension() {
-            Some(extension) if extension.eq_ignore_ascii_case("pdf") => destination,
-            _ => {
-                let mut name = destination.into_os_string();
-                name.push(".pdf");
-                PathBuf::from(name)
-            }
-        };
-        if crate::store::fsio::same_file(&destination, &self.source())
-            || crate::store::fsio::same_file(&destination, &self.source)
-        {
-            return Err(Error::new(
-                "extract",
-                "Choose another name: the extracted pages cannot replace this document.",
-            ));
-        }
-        Ok(ExtractTicket {
-            count: view_pages.len() as u32,
-            pages,
-            destination,
-            source: self.source.clone(),
-            document: self.document.clone(),
-            edits: self.output_edits(view_pages),
-        })
-    }
-}
-
-impl ExtractTicket {
-    /// Writes the new file: the current bytes with the unsaved edits, then the chosen pages, published
-    /// in one step once complete. The document is not changed. Runs on a worker.
-    pub fn run(self) -> Result<PathBuf, Error> {
-        let lease = {
-            let slot = self.document.directory.lock().unwrap();
-            match slot.as_ref() {
-                Some(directory) => directory
-                    .lease_current()
-                    .map(|lease| (lease.path.clone(), Some(lease)))
-                    .or_else(|| {
-                        directory
-                            .state()
-                            .destination
-                            .map(|destination| (PathBuf::from(destination), None))
-                    }),
-                None => None,
-            }
-        };
-        let (input, _lease) = lease.unwrap_or_else(|| (self.source.clone(), None));
-        let (_edited, base) = self.edits.apply(&input)?;
-        if page_count(&base)? != self.count {
-            return Err(Error::new(
-                "revision",
-                "The document changed. Nothing was written.",
-            ));
-        }
-        let mut pages = self.pages.clone();
-        pages.sort_unstable();
-        pages.dedup();
-        if pages.len() != self.pages.len() || pages.last() >= Some(&self.count) || pages.is_empty()
-        {
-            return Err(Error::new("extract", "Invalid pages"));
-        }
-        let scratch = Scratch::create()?;
-        let job = json!({"kind": "pdf-operation",
-            "options": {"operation": "extractPages", "pages": one_based(&pages)}});
-        let result = engine::run(&[base.as_path()], &scratch, job)?;
-        let output = result
-            .output
-            .ok_or_else(|| Error::new("extract", "No PDF was produced"))?;
-        if page_count(&output)? != pages.len() as u32 {
-            return Err(Error::new(
-                "extract",
-                "The new PDF did not reopen as expected",
-            ));
-        }
-        let temp = crate::store::replace::sibling_temp(&self.destination);
-        let published = std::fs::copy(&output, &temp)
-            .and_then(|_| std::fs::File::open(&temp)?.sync_all())
-            .and_then(|()| crate::ocr::export::publish(&temp, &self.destination));
-        if let Err(error) = published {
-            let _ = std::fs::remove_file(&temp);
-            return Err(Error::new("extract", error));
-        }
-        Ok(self.destination)
-    }
 }
 
 #[cfg(test)]
