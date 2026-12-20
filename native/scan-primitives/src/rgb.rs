@@ -36,38 +36,48 @@ impl RgbImage {
         })
     }
 
+    #[inline]
     pub fn width(&self) -> usize {
         self.width
     }
 
+    #[inline]
     pub fn height(&self) -> usize {
         self.height
     }
 
+    #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
     }
 
+    #[inline]
     pub fn into_data(self) -> Vec<u8> {
         self.data
     }
 
+    #[inline]
     pub fn data_mut(&mut self) -> &mut [u8] {
         &mut self.data
     }
 
+    #[inline]
     pub fn row(&self, y: usize) -> &[u8] {
         &self.data[y * self.width * 3..(y + 1) * self.width * 3]
     }
 
+    #[inline]
     pub fn get(&self, x: usize, y: usize) -> [u8; 3] {
-        self.data[(y * self.width + x) * 3..(y * self.width + x + 1) * 3]
-            .try_into()
-            .unwrap()
+        let base = (y * self.width + x) * 3;
+        [self.data[base], self.data[base + 1], self.data[base + 2]]
     }
 
+    #[inline]
     pub fn set(&mut self, x: usize, y: usize, value: [u8; 3]) {
-        self.data[(y * self.width + x) * 3..(y * self.width + x + 1) * 3].copy_from_slice(&value);
+        let base = (y * self.width + x) * 3;
+        self.data[base] = value[0];
+        self.data[base + 1] = value[1];
+        self.data[base + 2] = value[2];
     }
 
     /// Resamples to the exact requested dimensions: area averaging where the

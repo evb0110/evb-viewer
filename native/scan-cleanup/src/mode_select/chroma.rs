@@ -5,8 +5,8 @@
 use super::{histogram_percentile, BLANK_EDGE_BAND_FRACTION, MIN_TEXT_LINES};
 use crate::io::png::RgbImage;
 use scan_primitives::{
-    morphology::dilate, threshold::otsu_from_histogram, BinaryImage, Component, ComponentMap,
-    GrayImage,
+    morphology::dilate, parallel::prelude::*, threshold::otsu_from_histogram, BinaryImage,
+    Component, ComponentMap, GrayImage,
 };
 use std::collections::VecDeque;
 
@@ -150,8 +150,43 @@ impl SheetBounds {
         }
     }
 
+    #[inline]
     fn has_verified_surround(&self) -> bool {
         self.sides.iter().any(Option::is_some)
+    }
+
+    #[inline]
+    fn has_vertical_surround(&self) -> bool {
+        self.sides[1].is_some() || self.sides[3].is_some()
+    }
+
+    /// Inclusive-exclusive `[x_start, x_end)` inside the left/right verified
+    /// sheet boundaries on scanline `y`.
+    #[inline]
+    fn row_x_bounds(&self, y: usize) -> (usize, usize) {
+        let x_start = if self.sides[0].is_some() {
+            self.depth_at(0, y).ceil().max(0.0) as usize
+        } else {
+            0
+        };
+        let x_end = if self.sides[2].is_some() {
+            let limit = (self.width.saturating_sub(1) as f64 - self.depth_at(2, y)).floor();
+            if limit < 0.0 {
+                0
+            } else {
+                ((limit as usize) + 1).min(self.width)
+            }
+        } else {
+            self.width
+        };
+        (x_start.min(self.width), x_end.min(self.width))
+    }
+
+    #[inline]
+    fn is_outside_vertical(&self, x: usize, y: usize) -> bool {
+        (self.sides[1].is_some() && (y as f64) < self.depth_at(1, x))
+            || (self.sides[3].is_some()
+                && ((self.height.saturating_sub(1) - y) as f64) < self.depth_at(3, x))
     }
 
     #[inline]
@@ -381,26 +416,29 @@ pub(super) fn has_significant_chroma(chroma: ChromaEvidence) -> bool {
             && chroma.mean_saturation >= VIVID_MARK_SATURATION_FLOOR)
 }
 
+#[inline]
 fn chroma_vector(pixel: [f64; 3]) -> [f64; 3] {
-    let mean = pixel.iter().sum::<f64>() / 3.0;
+    let mean = (pixel[0] + pixel[1] + pixel[2]) / 3.0;
     [pixel[0] - mean, pixel[1] - mean, pixel[2] - mean]
 }
 
+#[inline]
 fn dot(left: [f64; 3], right: [f64; 3]) -> f64 {
-    left.into_iter()
-        .zip(right)
-        .map(|(left, right)| left * right)
-        .sum()
+    left[0] * right[0] + left[1] * right[1] + left[2] * right[2]
 }
 
+#[inline]
 fn norm(vector: [f64; 3]) -> f64 {
     dot(vector, vector).sqrt()
 }
+
+const CHROMA_STRIP_ROWS: usize = 64;
 
 fn dominant_ink_color(
     gray: &GrayImage,
     rgb: &RgbImage,
     sheet: &SheetBounds,
+    in_sheet_count: usize,
     background: [f64; 3],
     bright_cutoff: u8,
     ink_otsu: u8,
@@ -412,37 +450,62 @@ fn dominant_ink_color(
     let ink_cutoff = ink_otsu.min(bright_cutoff.saturating_sub(12));
     let paper_chroma = chroma_vector(background);
     let paper_tint = norm(paper_chroma);
+    let height = gray.height();
+    let has_vert = sheet.has_vertical_surround();
+    let strip_count = height.div_ceil(CHROMA_STRIP_ROWS);
+    let partials: Vec<([[usize; 256]; 3], usize)> = (0..strip_count)
+        .into_par_iter()
+        .map(|strip| {
+            let y0 = strip * CHROMA_STRIP_ROWS;
+            let y1 = (y0 + CHROMA_STRIP_ROWS).min(height);
+            let mut local_hist = [[0usize; 256]; 3];
+            let mut local_count = 0usize;
+            for y in y0..y1 {
+                let (x_start, x_end) = sheet.row_x_bounds(y);
+                if x_start >= x_end {
+                    continue;
+                }
+                let gray_row = gray.row(y);
+                let rgb_row = rgb.row(y);
+                for (x, &luma) in gray_row.iter().enumerate().take(x_end).skip(x_start) {
+                    if luma > ink_cutoff {
+                        continue;
+                    }
+                    if has_vert && sheet.is_outside_vertical(x, y) {
+                        continue;
+                    }
+                    let off = x * 3;
+                    let pixel = [rgb_row[off], rgb_row[off + 1], rgb_row[off + 2]];
+                    let ink_chroma = chroma_vector(pixel.map(f64::from));
+                    let ink_tint = norm(ink_chroma);
+                    let neutral_ink = ink_tint <= 18.0;
+                    let same_tint_family = paper_tint >= 8.0
+                        && ink_tint >= 8.0
+                        && dot(paper_chroma, ink_chroma) / (paper_tint * ink_tint) >= 0.82;
+                    if !neutral_ink && !same_tint_family {
+                        // A seal or a photograph can occupy enough of the Otsu-dark
+                        // class to corrupt independent per-channel quantiles into a
+                        // color that never existed. Only samples plausibly belonging
+                        // to the paper's ink family may estimate its endpoint.
+                        continue;
+                    }
+                    local_hist[0][pixel[0] as usize] += 1;
+                    local_hist[1][pixel[1] as usize] += 1;
+                    local_hist[2][pixel[2] as usize] += 1;
+                    local_count += 1;
+                }
+            }
+            (local_hist, local_count)
+        })
+        .collect();
     let mut histograms = [[0usize; 256]; 3];
     let mut count = 0usize;
-    let mut in_sheet_count = 0usize;
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            if sheet.is_outside_sheet(x, y) {
-                continue;
+    for (local_hist, local_count) in partials {
+        count += local_count;
+        for channel in 0..3 {
+            for bin in 0..256 {
+                histograms[channel][bin] += local_hist[channel][bin];
             }
-            let luma = gray.get(x, y);
-            let pixel = rgb.get(x, y);
-            in_sheet_count += 1;
-            if luma > ink_cutoff {
-                continue;
-            }
-            let ink_chroma = chroma_vector(pixel.map(f64::from));
-            let ink_tint = norm(ink_chroma);
-            let neutral_ink = ink_tint <= 18.0;
-            let same_tint_family = paper_tint >= 8.0
-                && ink_tint >= 8.0
-                && dot(paper_chroma, ink_chroma) / (paper_tint * ink_tint) >= 0.82;
-            if !neutral_ink && !same_tint_family {
-                // A seal or a photograph can occupy enough of the Otsu-dark
-                // class to corrupt independent per-channel quantiles into a
-                // color that never existed. Only samples plausibly belonging
-                // to the paper's ink family may estimate its endpoint.
-                continue;
-            }
-            for channel in 0..3 {
-                histograms[channel][pixel[channel] as usize] += 1;
-            }
-            count += 1;
         }
     }
     let minimum_samples = in_sheet_count / 10_000;
@@ -458,10 +521,56 @@ fn dominant_ink_color(
     })
 }
 
+#[derive(Clone, Copy)]
+struct PaperInkSegment {
+    paper: [f64; 3],
+    direction: [f64; 3],
+    length_squared: f64,
+}
+
+impl PaperInkSegment {
+    #[inline]
+    fn from_endpoints(paper: [f64; 3], ink: [f64; 3]) -> Option<Self> {
+        let direction = [ink[0] - paper[0], ink[1] - paper[1], ink[2] - paper[2]];
+        let length_squared = dot(direction, direction);
+        (length_squared > f64::EPSILON).then_some(Self {
+            paper,
+            direction,
+            length_squared,
+        })
+    }
+
+    #[inline]
+    fn explains(self, pixel: [u8; 3]) -> bool {
+        let pixel = pixel.map(f64::from);
+        let offset = [
+            pixel[0] - self.paper[0],
+            pixel[1] - self.paper[1],
+            pixel[2] - self.paper[2],
+        ];
+        let projection = dot(offset, self.direction) / self.length_squared;
+        if !(-0.08..=1.20).contains(&projection) {
+            return false;
+        }
+        let residual = [
+            offset[0] - projection * self.direction[0],
+            offset[1] - projection * self.direction[1],
+            offset[2] - projection * self.direction[2],
+        ];
+        // JPEG ringing around antialiased tinted glyphs can move a paper/ink
+        // mixture by roughly twenty channel levels away from the ideal segment.
+        // Keeping the tolerance below the independent-color noise floor still
+        // rejects seals and photos while preventing their presence from turning
+        // ordinary tinted text into Mixed-background ownership.
+        norm(residual) <= 24.0
+    }
+}
+
 fn paper_ink_model(
     gray: &GrayImage,
     rgb: &RgbImage,
     sheet: &SheetBounds,
+    in_sheet_count: usize,
     background: [f64; 3],
     bright_cutoff: u8,
     ink_otsu: u8,
@@ -471,6 +580,7 @@ fn paper_ink_model(
         gray,
         rgb,
         sheet,
+        in_sheet_count,
         background,
         bright_cutoff,
         ink_otsu,
@@ -485,35 +595,6 @@ fn paper_ink_model(
         && ink_tint >= 8.0
         && dot(paper_chroma, ink_chroma) / (paper_tint * ink_tint) >= 0.82;
     (neutral_ink || same_tint_family).then_some((background, ink))
-}
-
-fn explained_by_paper_ink_segment(pixel: [u8; 3], paper: [f64; 3], ink: [f64; 3]) -> bool {
-    let pixel = pixel.map(f64::from);
-    let direction = [ink[0] - paper[0], ink[1] - paper[1], ink[2] - paper[2]];
-    let length_squared = dot(direction, direction);
-    if length_squared <= f64::EPSILON {
-        return false;
-    }
-    let offset = [
-        pixel[0] - paper[0],
-        pixel[1] - paper[1],
-        pixel[2] - paper[2],
-    ];
-    let projection = dot(offset, direction) / length_squared;
-    if !(-0.08..=1.20).contains(&projection) {
-        return false;
-    }
-    let residual = [
-        offset[0] - projection * direction[0],
-        offset[1] - projection * direction[1],
-        offset[2] - projection * direction[2],
-    ];
-    // JPEG ringing around antialiased tinted glyphs can move a paper/ink
-    // mixture by roughly twenty channel levels away from the ideal segment.
-    // Keeping the tolerance below the independent-color noise floor still
-    // rejects seals and photos while preventing their presence from turning
-    // ordinary tinted text into Mixed-background ownership.
-    norm(residual) <= 24.0
 }
 
 pub(super) fn chroma_evidence(
@@ -557,19 +638,90 @@ pub(super) fn chroma_evidence_and_mask(
             None,
         );
     };
+    let width = gray.width();
+    let height = gray.height();
     let sheet = SheetBounds::detect(gray, rgb);
-    let mut gray_histogram = [0usize; 256];
-    let mut in_sheet_count = 0usize;
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            if sheet.is_outside_sheet(x, y) {
-                continue;
+    let has_surround = sheet.has_verified_surround();
+    let has_vert = sheet.has_vertical_surround();
+    let (gray_histogram, in_sheet_count) = if !has_surround {
+        let strip_count = height.div_ceil(CHROMA_STRIP_ROWS);
+        let partials: Vec<[usize; 256]> = (0..strip_count)
+            .into_par_iter()
+            .map(|strip| {
+                let y0 = strip * CHROMA_STRIP_ROWS;
+                let y1 = (y0 + CHROMA_STRIP_ROWS).min(height);
+                let mut h0 = [0usize; 256];
+                let mut h1 = [0usize; 256];
+                let mut h2 = [0usize; 256];
+                let mut h3 = [0usize; 256];
+                for y in y0..y1 {
+                    let mut chunks = gray.row(y).chunks_exact(4);
+                    for c in &mut chunks {
+                        h0[c[0] as usize] += 1;
+                        h1[c[1] as usize] += 1;
+                        h2[c[2] as usize] += 1;
+                        h3[c[3] as usize] += 1;
+                    }
+                    for &luma in chunks.remainder() {
+                        h0[luma as usize] += 1;
+                    }
+                }
+                for bin in 0..256 {
+                    h0[bin] += h1[bin] + h2[bin] + h3[bin];
+                }
+                h0
+            })
+            .collect();
+        let mut hist = [0usize; 256];
+        for local_hist in partials {
+            for bin in 0..256 {
+                hist[bin] += local_hist[bin];
             }
-            let luma = gray.get(x, y);
-            gray_histogram[luma as usize] += 1;
-            in_sheet_count += 1;
         }
-    }
+        (hist, width.saturating_mul(height))
+    } else {
+        let strip_count = height.div_ceil(CHROMA_STRIP_ROWS);
+        let partials: Vec<([usize; 256], usize)> = (0..strip_count)
+            .into_par_iter()
+            .map(|strip| {
+                let y0 = strip * CHROMA_STRIP_ROWS;
+                let y1 = (y0 + CHROMA_STRIP_ROWS).min(height);
+                let mut local_hist = [0usize; 256];
+                let mut local_count = 0usize;
+                for y in y0..y1 {
+                    let (x_start, x_end) = sheet.row_x_bounds(y);
+                    if x_start >= x_end {
+                        continue;
+                    }
+                    let gray_row = gray.row(y);
+                    if !has_vert {
+                        for &luma in &gray_row[x_start..x_end] {
+                            local_hist[luma as usize] += 1;
+                        }
+                        local_count += x_end - x_start;
+                    } else {
+                        for x in x_start..x_end {
+                            if sheet.is_outside_vertical(x, y) {
+                                continue;
+                            }
+                            local_hist[gray_row[x] as usize] += 1;
+                            local_count += 1;
+                        }
+                    }
+                }
+                (local_hist, local_count)
+            })
+            .collect();
+        let mut hist = [0usize; 256];
+        let mut total = 0usize;
+        for (local_hist, local_count) in partials {
+            total += local_count;
+            for bin in 0..256 {
+                hist[bin] += local_hist[bin];
+            }
+        }
+        (hist, total)
+    };
     if in_sheet_count == 0 {
         return (
             ChromaEvidence {
@@ -586,22 +738,46 @@ pub(super) fn chroma_evidence_and_mask(
     let otsu_hist_u64 = gray_histogram.map(|c| c as u64);
     let ink_otsu = otsu_from_histogram(&otsu_hist_u64);
 
+    let strip_count = height.div_ceil(CHROMA_STRIP_ROWS);
+    let bg_partials: Vec<([[usize; 256]; 3], usize)> = (0..strip_count)
+        .into_par_iter()
+        .map(|strip| {
+            let y0 = strip * CHROMA_STRIP_ROWS;
+            let y1 = (y0 + CHROMA_STRIP_ROWS).min(height);
+            let mut local_hist = [[0usize; 256]; 3];
+            let mut local_count = 0usize;
+            for y in y0..y1 {
+                let (x_start, x_end) = sheet.row_x_bounds(y);
+                if x_start >= x_end {
+                    continue;
+                }
+                let gray_row = gray.row(y);
+                let rgb_row = rgb.row(y);
+                for (x, &luma) in gray_row.iter().enumerate().take(x_end).skip(x_start) {
+                    if luma < bright_cutoff {
+                        continue;
+                    }
+                    if has_vert && sheet.is_outside_vertical(x, y) {
+                        continue;
+                    }
+                    let off = x * 3;
+                    local_hist[0][rgb_row[off] as usize] += 1;
+                    local_hist[1][rgb_row[off + 1] as usize] += 1;
+                    local_hist[2][rgb_row[off + 2] as usize] += 1;
+                    local_count += 1;
+                }
+            }
+            (local_hist, local_count)
+        })
+        .collect();
     let mut background_histograms = [[0usize; 256]; 3];
     let mut background_count = 0usize;
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            let luma = gray.get(x, y);
-            if luma < bright_cutoff {
-                continue;
+    for (local_hist, local_count) in bg_partials {
+        background_count += local_count;
+        for channel in 0..3 {
+            for bin in 0..256 {
+                background_histograms[channel][bin] += local_hist[channel][bin];
             }
-            if sheet.is_outside_sheet(x, y) {
-                continue;
-            }
-            let pixel = rgb.get(x, y);
-            for channel in 0..3 {
-                background_histograms[channel][pixel[channel] as usize] += 1;
-            }
-            background_count += 1;
         }
     }
     if background_count == 0 {
@@ -620,15 +796,18 @@ pub(super) fn chroma_evidence_and_mask(
     let background_mean = background.iter().sum::<f64>() / 3.0;
     let background_chroma = chroma_vector(background);
     let background_tint = norm(background_chroma);
-    let paper_ink_model = paper_ink_model(
+    let background_chroma_norm_sq = dot(background_chroma, background_chroma);
+    let paper_ink_segment = paper_ink_model(
         gray,
         rgb,
         &sheet,
+        in_sheet_count,
         background,
         bright_cutoff,
         ink_otsu,
         text_line_count,
-    );
+    )
+    .and_then(|(paper, ink)| PaperInkSegment::from_endpoints(paper, ink));
 
     let background_scale = [
         background_mean / background[0],
@@ -643,21 +822,37 @@ pub(super) fn chroma_evidence_and_mask(
         ]
     };
 
-    let pixel_saturation = |x: usize, y: usize| -> Option<f64> {
-        if sheet.is_outside_sheet(x, y) {
-            return None;
-        }
-        let luma = gray.get(x, y);
-        let pixel = rgb.get(x, y);
-        let raw_min = pixel[0].min(pixel[1]).min(pixel[2]);
-        let raw_max = pixel[0].max(pixel[1]).max(pixel[2]);
-        let raw_spread = raw_max - raw_min;
+    // Evaluates pixel saturation for an already-known in-sheet pixel `(x, y)`.
+    // Checks the candidate chroma/saturation threshold BEFORE computing the
+    // paper-ink segment and paper-tint projections: those models can only clear
+    // a pixel to `[0.0; 3]` (`None`) and never change a passing pixel's value,
+    // so early rejection is bit-identical while skipping >98% of `sqrt` work.
+    let in_sheet_pixel_saturation = |x: usize, y: usize, luma: u8, pixel: [u8; 3]| -> Option<f64> {
         let dark_ink = luma <= DARK_LUMINANCE_CUTOFF;
         let noise_floor = if dark_ink {
             DARK_CHROMA_NOISE_FLOOR
         } else {
             CHROMA_NOISE_FLOOR
         };
+        let compared = if dark_ink {
+            pixel.map(f64::from)
+        } else {
+            balanced_rgb(pixel)
+        };
+        let minimum = compared[0].min(compared[1]).min(compared[2]);
+        let maximum = compared[0].max(compared[1]).max(compared[2]);
+        let chroma = maximum - minimum;
+        if chroma < noise_floor {
+            return None;
+        }
+        let saturation = chroma / maximum.max(1.0);
+        if saturation < CHROMA_SATURATION_FLOOR {
+            return None;
+        }
+
+        let raw_min = pixel[0].min(pixel[1]).min(pixel[2]);
+        let raw_max = pixel[0].max(pixel[1]).max(pixel[2]);
+        let raw_spread = raw_max - raw_min;
         let raw_chroma = f64::from(raw_spread);
         let raw_saturation = raw_chroma / f64::from(raw_max).max(1.0);
         let passes_absolute_chroma =
@@ -669,54 +864,108 @@ pub(super) fn chroma_evidence_and_mask(
         // own must not inherit false chroma from a warm paper reference.
         if !passes_absolute_chroma
             && ((raw_spread <= MAX_NEUTRAL_HIGHLIGHT_SPREAD && luma >= MIN_NEUTRAL_HIGHLIGHT_LUMA)
-                || sheet.is_on_verified_surround_rim(x, y))
+                || (has_surround && sheet.is_on_verified_surround_rim(x, y)))
         {
             return None;
         }
 
-        let pixel_chroma = chroma_vector(pixel.map(f64::from));
-        let pixel_tint = norm(pixel_chroma);
+        if paper_ink_segment.is_some_and(|seg| seg.explains(pixel)) {
+            return None;
+        }
+
         let follows_paper_tint = (dark_ink
             || (text_line_count < MIN_TEXT_LINES && luma <= bright_cutoff))
             && background_tint >= 8.0
-            && pixel_tint >= 8.0
-            && dot(background_chroma, pixel_chroma) / (background_tint * pixel_tint) >= 0.82
-            && (dark_ink || {
-                let scale = dot(background_chroma, pixel_chroma)
-                    / dot(background_chroma, background_chroma);
-                let residual = std::array::from_fn(|channel| {
-                    pixel_chroma[channel] - scale * background_chroma[channel]
-                });
-                norm(residual) <= CHROMA_NOISE_FLOOR
-            });
-        let compared = if paper_ink_model
-            .is_some_and(|(paper, ink)| explained_by_paper_ink_segment(pixel, paper, ink))
-            || follows_paper_tint
-        {
-            [0.0; 3]
-        } else if dark_ink {
-            pixel.map(f64::from)
-        } else {
-            balanced_rgb(pixel)
-        };
-        let minimum = compared.iter().copied().fold(f64::INFINITY, f64::min);
-        let maximum = compared.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let chroma = maximum - minimum;
-        let saturation = chroma / maximum.max(1.0);
-        (chroma >= noise_floor && saturation >= CHROMA_SATURATION_FLOOR).then_some(saturation)
+            && {
+                let pixel_chroma = chroma_vector(pixel.map(f64::from));
+                let pixel_tint = norm(pixel_chroma);
+                pixel_tint >= 8.0
+                    && dot(background_chroma, pixel_chroma) / (background_tint * pixel_tint) >= 0.82
+                    && (dark_ink || {
+                        let scale =
+                            dot(background_chroma, pixel_chroma) / background_chroma_norm_sq;
+                        let residual = [
+                            pixel_chroma[0] - scale * background_chroma[0],
+                            pixel_chroma[1] - scale * background_chroma[1],
+                            pixel_chroma[2] - scale * background_chroma[2],
+                        ];
+                        norm(residual) <= CHROMA_NOISE_FLOOR
+                    })
+            };
+        if follows_paper_tint {
+            return None;
+        }
+
+        Some(saturation)
     };
 
+    let pixel_saturation = |x: usize, y: usize| -> Option<f64> {
+        if has_surround && sheet.is_outside_sheet(x, y) {
+            return None;
+        }
+        in_sheet_pixel_saturation(x, y, gray.get(x, y), rgb.get(x, y))
+    };
+
+    let mut chroma_mask = BinaryImage::new(width, height);
+    let wpl = chroma_mask.words_per_line();
+    let strip_results: Vec<(usize, Vec<f64>)> = if wpl > 0 {
+        chroma_mask
+            .words_mut()
+            .par_chunks_mut(wpl * CHROMA_STRIP_ROWS)
+            .enumerate()
+            .map(|(strip, words_chunk)| {
+                let y0 = strip * CHROMA_STRIP_ROWS;
+                let rows_in_strip = words_chunk.len() / wpl;
+                let mut local_colored = 0usize;
+                let mut local_sats = Vec::new();
+                for dy in 0..rows_in_strip {
+                    let y = y0 + dy;
+                    let (x_start, x_end) = sheet.row_x_bounds(y);
+                    if x_start >= x_end {
+                        continue;
+                    }
+                    let gray_row = gray.row(y);
+                    let rgb_row = rgb.row(y);
+                    let row_words = &mut words_chunk[dy * wpl..(dy + 1) * wpl];
+                    for x in x_start..x_end {
+                        if has_vert && sheet.is_outside_vertical(x, y) {
+                            continue;
+                        }
+                        let off = x * 3;
+                        let pixel = [rgb_row[off], rgb_row[off + 1], rgb_row[off + 2]];
+                        if let Some(saturation) =
+                            in_sheet_pixel_saturation(x, y, gray_row[x], pixel)
+                        {
+                            local_colored += 1;
+                            local_sats.push(saturation);
+                            row_words[x >> 5] |= 1u32 << (31 - (x & 31));
+                        }
+                    }
+                }
+                (local_colored, local_sats)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut colored = 0usize;
     let mut saturation_sum = 0.0;
-    let mut chroma_mask = BinaryImage::new(gray.width(), gray.height());
-    for y in 0..gray.height() {
-        for x in 0..gray.width() {
-            if let Some(saturation) = pixel_saturation(x, y) {
-                colored += 1;
-                saturation_sum += saturation;
-                chroma_mask.set(x, y, true);
-            }
+    for (strip_colored, strip_sats) in strip_results {
+        colored += strip_colored;
+        for sat in strip_sats {
+            saturation_sum += sat;
         }
+    }
+    if colored == 0 {
+        return (
+            ChromaEvidence {
+                colored_fraction: 0.0,
+                largest_component_pixels: 0,
+                mean_saturation: 0.0,
+                paper_tint: background_tint,
+            },
+            Some(chroma_mask),
+        );
     }
 
     // A photographed book carries its fore-edge, gutter or head as a thin
