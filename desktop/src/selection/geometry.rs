@@ -95,6 +95,26 @@ impl Run {
         ))
     }
 
+    /// A pointer beside this run on its own line: the distance along the line in PDF units, and the
+    /// boundary at the near edge. A press just before a line or a drag past its end takes the line's
+    /// first or last glyph, as the predecessor's browser selection does.
+    pub fn beside(&self, point: [f64; 2]) -> Option<(f64, usize, bool)> {
+        let [u, v] = inverse(self.matrix, point);
+        if !(0.0..=1.0).contains(&v) || (0.0..=1.0).contains(&u) || !u.is_finite() {
+            return None;
+        }
+        let length = self.matrix[0].hypot(self.matrix[1]);
+        let (first, last) = (self.clusters.first()?, self.clusters.last()?);
+        Some(if u < 0.0 {
+            // The visual start: a left-to-right cluster's start, a right-to-left one's end.
+            let end = first.rtl;
+            (-u * length, if end { first.bytes.end } else { first.bytes.start }, end)
+        } else {
+            let end = !last.rtl;
+            ((u - 1.0) * length, if end { last.bytes.end } else { last.bytes.start }, end)
+        })
+    }
+
     pub fn append_quads(
         &self,
         range: &Range<usize>,
