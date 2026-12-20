@@ -39,6 +39,8 @@ import {
     type IBrowserOutputSink,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { showBrowserDocumentInDownloads } from '@app/platform/browser-api/showBrowserDocumentInDownloads';
+import { buildBlankPdf } from '@pdf-core/blankPdf';
+import { whiteboardBaseName } from '@pdf-core/whiteboard';
 import {
     assertBrowserWorkingCopyDecrypted,
     createBrowserWorkingCopyFromBytes,
@@ -841,6 +843,22 @@ export function createBrowserDocumentsFileCapability(
         },
         openExport: async () => false,
         showItemInFolder: showBrowserDocumentInDownloads,
+        // The whiteboard lives in this origin's document store, like a file
+        // opened here; Save As exports it.
+        createWhiteboard: () =>
+            browserDocumentStore.createStoredDocument(`${whiteboardBaseName(new Date())}.pdf`, buildBlankPdf(1), {
+                mimeType: 'application/pdf',
+                saveKind: 'pdf',
+                kind: 'source',
+                retention: 'durable',
+            }),
+        createWhiteboardPage: () =>
+            browserDocumentStore.createStoredDocument('page.pdf', buildBlankPdf(1), {
+                mimeType: 'application/pdf',
+                saveKind: 'pdf',
+                kind: 'output',
+                retention: 'transient',
+            }),
         getPathForFile(file) {
             return browserDocumentStore.getRefForFile(file);
         },

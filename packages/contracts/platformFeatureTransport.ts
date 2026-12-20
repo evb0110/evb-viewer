@@ -181,6 +181,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         onMenuToggleAssistant: { event: 'menu:toggleAssistant' },
         onMenuToggleMaximizePane: { event: 'menu:toggleMaximizePane' },
         onMenuTogglePenTabletMode: { event: 'menu:togglePenTabletMode' },
+        onMenuNewWhiteboard: { event: 'menu:newWhiteboard' },
         onMenuFind: { event: 'menu:find' },
         onMenuUndo: { event: 'menu:undo' },
         onMenuRedo: { event: 'menu:redo' },
@@ -230,6 +231,8 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         setWindowTitle: 'window:setTitle',
         openExport: 'shell:openExport',
         showItemInFolder: 'shell:showItemInFolder',
+        createWhiteboard: 'whiteboard:create',
+        createWhiteboardPage: 'whiteboard:createPage',
     },
     documentWorkingCopy: {
         createWorkingCopyFromData: 'working-copy:createFromData',

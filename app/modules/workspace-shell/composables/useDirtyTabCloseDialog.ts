@@ -1,5 +1,6 @@
 import type { InjectionKey } from 'vue';
 import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import { isWhiteboardDocument } from '@pdf-core/whiteboard';
 import {
     describeTabDocument,
     type IWorkspaceDocumentController,
@@ -52,6 +53,10 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
         const session = deps.getSession(tabId);
         if (!session) {
             return Promise.resolve<TDirtyCloseDecision>('cancel');
+        }
+        // A whiteboard keeps its strokes without asking.
+        if (isWhiteboardDocument(session.snapshot.value.identity)) {
+            return Promise.resolve<TDirtyCloseDecision>('save');
         }
         dirtyTabCloseTarget.value = {
             id: tabId,

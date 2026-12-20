@@ -1030,6 +1030,7 @@ export default {
             'Scegli uno strumento qui sopra per impostarne colore e dimensione oppure fai clic su un’annotazione per modificarla.',
         styleDescriptionNoAnnotations: 'Scegli uno strumento qui sopra per impostarne colore e dimensione.',
         keepActive: 'Mantieni lo strumento selezionato attivo',
+        addWhiteboardPage: 'Aggiungi pagina',
         penTabletMode: 'Modalità tavoletta grafica',
         penTabletModeDescription:
             'Gli strumenti restano attivi dopo ogni tratto. La penna usa lo strumento scelto, il mouse seleziona e sposta le annotazioni, e il tasto laterale o la gomma della penna cancella i tratti.',
@@ -1422,6 +1423,7 @@ export default {
         newPaneRight: 'Nuovo pannello a destra',
         newPaneDown: 'Nuovo pannello verso il basso',
         maximizePane: 'Ingrandisci pannello',
+        newWhiteboard: 'Nuova lavagna',
         moveActiveTabToNewWindow: 'Sposta scheda attiva in nuova finestra',
         moveActiveTabToWindow: 'Sposta scheda attiva in finestra',
         mergeWindowInto: 'Unisci questa finestra in',

@@ -513,6 +513,7 @@ export default defineNuxtConfig({
             'ph:arrows-out-line-vertical',
             'ph:sidebar-simple',
             'ph:pen-nib',
+            'ph:chalkboard-simple',
             'ph:plus',
             'ph:pencil',
             'ph:printer',
