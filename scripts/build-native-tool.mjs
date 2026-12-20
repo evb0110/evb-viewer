@@ -52,7 +52,9 @@ export function createNativeToolBuildPlan({ projectRoot: root, staticLinuxCrt = 
             '--release',
             '--locked',
             ...target.cargoTargetArgs,
-            ...(staticLinuxCrt ? ['--bin', tool.binaryName, '--', '-C', 'target-feature=+crt-static'] : []),
+            '--bin',
+            tool.binaryName,
+            ...(staticLinuxCrt ? ['--', '-C', 'target-feature=+crt-static'] : []),
         ],
         destinationPath: path.join(root, '.tmp', tool.stagingName, target.platformArch, 'bin', binaryName),
         manifestPath,
@@ -626,6 +628,7 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
             '--release',
             '--locked',
             ...first.cargoTargetArgs,
+            '--bins',
             ...entries.flatMap(({ packageName }) => ['-p', packageName]),
         ];
         const batchEnv = { ...cargoEnvironment.env };

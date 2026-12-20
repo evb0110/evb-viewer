@@ -4,14 +4,14 @@ use crate::*;
 use evb_native_support::job::Host;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use ts_rs::TS;
 
 mod policy;
 mod raster;
 pub use policy::*;
 const LOSSY_RATIO: f64 = 0.90;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum OptimizeOutcome {
     Ready,
@@ -19,7 +19,8 @@ pub enum OptimizeOutcome {
     Invalid,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OptimizeDiagnostics {
     pub replaced_pages: u32,
@@ -31,15 +32,16 @@ pub struct OptimizeDiagnostics {
     pub changed_page_numbers: Vec<u32>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(rename = "OptimizeReport")]
+#[cfg_attr(feature = "bindings", ts(rename = "OptimizeReport"))]
 pub struct Report {
     pub outcome: OptimizeOutcome,
     pub preset: OptimizePreset,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "bindings", ts(type = "number"))]
     pub original_bytes: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "bindings", ts(type = "number"))]
     pub optimized_bytes: u64,
     pub optimized_pages: u32,
     pub page_count: u32,
